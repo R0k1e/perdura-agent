@@ -1,0 +1,86 @@
+.ev-fire {
+  min-width: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  padding: var(--spacing-normal) var(--spacing-normal);
+  background: transparent;
+}
+
+.ev-fire-head {
+  gap: var(--spacing-tight) var(--spacing-normal);
+  min-width: 0;
+}
+
+.ev-fire-at {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ev-outcome {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--spacing-normal);
+  background: var(--surface);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.ev-outcome.is-succeeded {
+  border-color: color-mix(in srgb, var(--status-ok) 30%, transparent);
+  color: var(--status-ok);
+}
+
+.ev-outcome.is-failed {
+  border-color: color-mix(in srgb, var(--status-error) 30%, transparent);
+  color: var(--status-error);
+}
+
+.ev-outcome.is-rejected {
+  border-color: color-mix(in srgb, var(--status-warn) 30%, transparent);
+  color: var(--status-warn);
+}
+
+.ev-outcome.is-unsettled {
+  border-color: color-mix(in srgb, var(--status-done) 30%, transparent);
+  color: var(--status-done);
+}
+
+.ev-fire-text {
+  min-width: 0;
+}
+
+
+
+.ev-fire-occurrence {
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+
+.ev-fire-payload {
+  min-width: 0;
+}
+
+.event-recent-runs {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line-soft);
+  list-style: none;
+}
+
+.event-recent-run {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--spacing-normal);
+  min-width: 0;
+  padding-block: var(--spacing-normal);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.event-recent-run-line {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--role-code-size);
+}

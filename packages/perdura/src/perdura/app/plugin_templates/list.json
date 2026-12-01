@@ -1,0 +1,14 @@
+{
+  "updated_at": null,
+  "items": [
+    {
+      "title": "Project overview",
+      "url": "https://example.com/",
+      "details": ["Reference", "Ready to review"]
+    },
+    {
+      "title": "Upcoming milestones",
+      "details": ["Planning", "Waiting for dates"]
+    }
+  ]
+}

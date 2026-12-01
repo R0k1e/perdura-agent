@@ -1,0 +1,6 @@
+.access-path {
+  font-family: var(--font-mono);
+}
+.access-badge {
+  font-weight: var(--weight-regular);
+}

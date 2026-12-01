@@ -1,0 +1,18 @@
+{
+  "title": "Interface Sounds 1.0, glass_001.ogg",
+  "author": "Kenney (www.kenney.nl)",
+  "license": "CC0-1.0",
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "source": {
+    "url": "https://kenney.nl/assets/interface-sounds",
+    "member": "Audio/glass_001.ogg",
+    "sha256": "183eebee20eb0a532b0b85104d139cbf2673eb66d95c3cc733ac9ea98362e7e8"
+  },
+  "files": [
+    {
+      "name": "interaction.mp3",
+      "derived_by": "ffmpeg libmp3lame, mono, q5, metadata removed, so every Web Audio decoder reads it",
+      "sha256": "b1bb5a2c6732fa3285b321224ebcf29899d7ee6e0698a08a8cad539379c8abfa"
+    }
+  ]
+}

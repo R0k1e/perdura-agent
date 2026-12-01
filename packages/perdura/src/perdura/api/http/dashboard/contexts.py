@@ -1,0 +1,380 @@
+"""Dashboard transport for native Context and invocation projections."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Query, Request
+from perdura.api.http.boundary import invoke_application, request_call_context
+from perdura.api.http.deps import ApplicationServicesDep, DashboardMutationContextDep
+from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
+from perdura.app.application_boundary import BoundarySourcePlane
+from perdura.contracts.dashboard.context_metadata import (
+    DashboardContextMetadataPatchRequest,
+    DashboardContextMetadataView,
+)
+from perdura.contracts.dashboard.contexts import (
+    DashboardApplicationListView,
+    DashboardAttentionView,
+    DashboardContextApplicationListView,
+    DashboardContextCreateRequest,
+    DashboardContextDetailView,
+    DashboardContextProgressView,
+    DashboardContextResultDetailView,
+    DashboardContextResultListView,
+    DashboardContextSummaryView,
+    DashboardMarkSeenRequest,
+    DashboardPersonalContextView,
+    DashboardSeenView,
+    DashboardWorkspaceResultListView,
+)
+from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
+from perdura.contracts.dashboard.receipts import (
+    DashboardItemReceipt,
+    DashboardReceiptPeriod,
+    DashboardWorkspaceReceipts,
+)
+from perdura.contracts.dashboard.result_page import DashboardResultPage
+from perdura.contracts.dashboard.runs import (
+    DashboardRunDetailView,
+    DashboardRunListView,
+)
+from perdura.contracts.dashboard.work_items import DashboardContextWorkItemDetailView
+from perdura.primitive.identities import ContextId, MessageId, RunId, WorkItemId
+
+router = APIRouter(prefix="/ui-api/v1", responses=APPLICATION_PROBLEM_RESPONSES)
+
+
+@router.get(
+    "/contexts/{context_id}/work-items/{work_item_id}",
+    response_model=DashboardContextWorkItemDetailView,
+    operation_id="dashboard.context_work_item",
+)
+async def dashboard_context_work_item(
+    request: Request,
+    context_id: str,
+    work_item_id: str,
+    application: ApplicationServicesDep,
+) -> DashboardContextWorkItemDetailView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request,
+        application.contexts.work_item(
+            call, ContextId(context_id), WorkItemId(work_item_id)
+        ),
+    )
+
+
+@router.get(
+    "/receipts/period",
+    response_model=DashboardReceiptPeriod,
+    operation_id="dashboard.receipts_period",
+)
+async def dashboard_receipts_period(
+    request: Request,
+    application: ApplicationServicesDep,
+    since: float,
+    until: float,
+    day_starts: Annotated[list[float] | None, Query(max_length=43)] = None,
+) -> DashboardReceiptPeriod:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request,
+        application.contexts.receipts_period(
+            call, since=since, until=until, day_starts=tuple(day_starts or ())
+        ),
+    )
+
+
+@router.get(
+    "/contexts/{context_id}/receipts",
+    response_model=DashboardWorkspaceReceipts,
+    operation_id="dashboard.workspace_receipts",
+)
+async def dashboard_workspace_receipts(
+    request: Request,
+    context_id: str,
+    application: ApplicationServicesDep,
+    since: float | None = None,
+    until: float | None = None,
+    include_open: bool = False,
+) -> DashboardWorkspaceReceipts:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request,
+        application.contexts.workspace_receipts(
+            call,
+            ContextId(context_id),
+            since=since,
+            until=until,
+            include_open=include_open,
+        ),
+    )
+
+
+@router.get(
+    "/contexts/{context_id}/receipts/{work_item_id}",
+    response_model=DashboardItemReceipt,
+    operation_id="dashboard.item_receipt",
+)
+async def dashboard_item_receipt(
+    request: Request,
+    context_id: str,
+    work_item_id: str,
+    application: ApplicationServicesDep,
+) -> DashboardItemReceipt:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request,
+        application.contexts.item_receipt(
+            call, ContextId(context_id), WorkItemId(work_item_id)
+        ),
+    )
+
+
+@router.get("/attention", response_model=DashboardAttentionView)
+async def dashboard_attention(
+    request: Request, application: ApplicationServicesDep
+) -> DashboardAttentionView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(request, application.contexts.attention(call))
+
+
+@router.get(
+    "/deliveries",
+    response_model=DashboardDeliveryPage,
+    operation_id="dashboard.deliveries",
+)
+async def dashboard_deliveries(
+    request: Request,
+    application: ApplicationServicesDep,
+    since: Annotated[float | None, Query(ge=0, allow_inf_nan=False)] = None,
+    until: Annotated[float | None, Query(ge=0, allow_inf_nan=False)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 20,
+    cursor: str | None = None,
+) -> DashboardDeliveryPage:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request,
+        application.contexts.deliveries(
+            call, since=since, until=until, limit=limit, cursor=cursor
+        ),
+    )
+
+
+@router.get(
+    "/results",
+    response_model=DashboardResultPage,
+    operation_id="dashboard.results",
+)
+async def dashboard_results(
+    request: Request,
+    application: ApplicationServicesDep,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    context_id: str | None = None,
+    include_archived: bool = False,
+    limit: Annotated[int, Query(ge=1, le=100)] = 30,
+    cursor: str | None = None,
+) -> DashboardResultPage:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request,
+        application.contexts.result_page(
+            call,
+            query=q,
+            context_id=None if context_id is None else ContextId(context_id),
+            include_archived=include_archived,
+            limit=limit,
+            cursor=cursor,
+        ),
+    )
+
+
+@router.post(
+    "/contexts/{context_id}/seen",
+    response_model=DashboardSeenView,
+    operation_id="dashboard.context_seen",
+)
+async def mark_context_seen(
+    request: Request,
+    context_id: str,
+    body: DashboardMarkSeenRequest,
+    application: ApplicationServicesDep,
+    call: DashboardMutationContextDep,
+) -> DashboardSeenView:
+    return await invoke_application(
+        request, application.contexts.mark_seen(call, ContextId(context_id), body)
+    )
+
+
+@router.get(
+    "/applications",
+    response_model=DashboardApplicationListView,
+    operation_id="dashboard.workspace_applications",
+)
+async def dashboard_workspace_applications(
+    request: Request, application: ApplicationServicesDep
+) -> DashboardApplicationListView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request, application.contexts.workspace_applications(call)
+    )
+
+
+@router.get(
+    "/contexts/{context_id}/summary",
+    response_model=DashboardContextSummaryView,
+    operation_id="dashboard.context_summary",
+)
+async def dashboard_context_summary(
+    request: Request, context_id: str, application: ApplicationServicesDep
+) -> DashboardContextSummaryView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request, application.contexts.summary(call, ContextId(context_id))
+    )
+
+
+@router.get(
+    "/contexts/{context_id}/progress", response_model=DashboardContextProgressView
+)
+async def dashboard_context_progress(
+    request: Request, context_id: str, application: ApplicationServicesDep
+) -> DashboardContextProgressView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request, application.contexts.progress(call, ContextId(context_id))
+    )
+
+
+@router.post(
+    "/contexts",
+    response_model=DashboardContextDetailView,
+    operation_id="dashboard.context_create",
+)
+async def dashboard_context_create(
+    request: Request,
+    body: DashboardContextCreateRequest,
+    application: ApplicationServicesDep,
+    call: DashboardMutationContextDep,
+) -> DashboardContextDetailView:
+    return await invoke_application(request, application.contexts.create(call, body))
+
+
+@router.get("/personal-context", response_model=DashboardPersonalContextView)
+async def dashboard_personal_context(
+    request: Request, application: ApplicationServicesDep
+) -> DashboardPersonalContextView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(request, application.contexts.personal(call))
+
+
+@router.get("/contexts/{context_id}", response_model=DashboardContextDetailView)
+async def dashboard_context(
+    request: Request, context_id: str, application: ApplicationServicesDep
+) -> DashboardContextDetailView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request, application.contexts.detail(call, ContextId(context_id))
+    )
+
+
+@router.get(
+    "/contexts/{context_id}/applications",
+    response_model=DashboardContextApplicationListView,
+)
+async def dashboard_context_applications(
+    request: Request,
+    context_id: str,
+    application: ApplicationServicesDep,
+    run_id: str | None = None,
+) -> DashboardContextApplicationListView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request,
+        application.contexts.applications(
+            call,
+            ContextId(context_id),
+            RunId(run_id) if run_id is not None else None,
+        ),
+    )
+
+
+@router.get("/contexts/{context_id}/runs", response_model=DashboardRunListView)
+async def dashboard_context_runs(
+    request: Request, context_id: str, application: ApplicationServicesDep
+) -> DashboardRunListView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request, application.contexts.runs(call, ContextId(context_id))
+    )
+
+
+@router.get(
+    "/contexts/{context_id}/runs/{run_id}", response_model=DashboardRunDetailView
+)
+async def dashboard_context_run(
+    request: Request, context_id: str, run_id: str, application: ApplicationServicesDep
+) -> DashboardRunDetailView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request, application.contexts.run(call, ContextId(context_id), RunId(run_id))
+    )
+
+
+@router.get(
+    "/contexts/{context_id}/results", response_model=DashboardContextResultListView
+)
+async def dashboard_context_results(
+    request: Request, context_id: str, application: ApplicationServicesDep
+) -> DashboardContextResultListView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request, application.contexts.results(call, ContextId(context_id))
+    )
+
+
+@router.get(
+    "/contexts/{context_id}/workspace-results",
+    response_model=DashboardWorkspaceResultListView,
+)
+async def dashboard_workspace_results(
+    request: Request, context_id: str, application: ApplicationServicesDep
+) -> DashboardWorkspaceResultListView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request, application.contexts.workspace_results(call, ContextId(context_id))
+    )
+
+
+@router.get(
+    "/contexts/{context_id}/results/{result_id}",
+    response_model=DashboardContextResultDetailView,
+)
+async def dashboard_context_result(
+    request: Request,
+    context_id: str,
+    result_id: str,
+    application: ApplicationServicesDep,
+) -> DashboardContextResultDetailView:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request,
+        application.contexts.result(call, ContextId(context_id), MessageId(result_id)),
+    )
+
+
+@router.patch(
+    "/contexts/{context_id}",
+    response_model=DashboardContextMetadataView,
+    operation_id="dashboard.context_metadata_patch",
+)
+async def patch_context_metadata(
+    request: Request,
+    context_id: str,
+    body: DashboardContextMetadataPatchRequest,
+    application: ApplicationServicesDep,
+    call: DashboardMutationContextDep,
+) -> DashboardContextMetadataView:
+    reading = await invoke_application(
+        request, application.contexts.patch_metadata(call, ContextId(context_id), body)
+    )
+    return DashboardContextMetadataView.model_validate(reading, from_attributes=True)

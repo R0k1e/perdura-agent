@@ -1,0 +1,191 @@
+/* The job receipt: a paper strip with a torn lower edge, the receipt directory and the ticket that announces it. */
+
+
+/* The scrim shows a strip of paper that prints out of its slot. */
+.receipt-scrim { position: fixed; inset: 0; z-index: var(--z-overlay); display: flex; justify-content: center; align-items: flex-start; box-sizing: border-box; padding: var(--spacing-page) var(--spacing-normal); overflow-y: auto; overscroll-behavior: contain; background-color: var(--scrim); backdrop-filter: blur(3px); }
+.receipt-sheet { position: relative; width: min(28rem, 100%); min-width: 0; outline: none; }
+.receipt-paper--status > .receipt-close.btn { position: absolute; top: var(--spacing-tight); right: var(--spacing-tight); }
+.receipt-printer { display: grid; min-width: 0; }
+.receipt-slot { height: 8px; border-radius: 0 0 5px 5px; background-color: var(--surface-inverse); }
+.receipt-feed { overflow: hidden; padding-bottom: var(--spacing-page); }
+.receipt-paper {
+  --receipt-notch: 10px;
+  --receipt-mask: conic-gradient(from -45deg at bottom, transparent, currentColor 1deg 89deg, transparent 90deg) 50% 100% / var(--receipt-notch) calc(var(--receipt-notch) / 2) repeat-x, linear-gradient(currentColor 0 0) top / 100% calc(100% - var(--receipt-notch) / 2) no-repeat;
+  display: grid; gap: var(--spacing-tight); align-content: start; box-sizing: border-box; min-width: 0;
+  padding: var(--spacing-page) var(--spacing-page) var(--spacing-page);
+  background-color: var(--paper); color: var(--text-primary);
+  font-family: var(--font-mono); font-size: var(--role-meta-size); line-height: 1.4;
+  -webkit-mask: var(--receipt-mask); mask: var(--receipt-mask);
+  animation: receipt-print 1.1s cubic-bezier(.2, .8, .2, 1) both;
+}
+.receipt-printer { filter: drop-shadow(0 18px 30px var(--scrim)); }
+.receipt-paper--status { position: relative; min-height: 6rem; place-items: center; }
+.receipt-paper > * { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.receipt-top { display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-columns: auto; grid-auto-flow: column; align-items: center; gap: var(--spacing-normal); }
+.receipt-top b { font-weight: var(--weight-semibold); }
+.receipt-header { display: grid; gap: var(--spacing-tight); }
+.receipt-title { margin: 0; color: var(--text-secondary); font: inherit; }
+.receipt-rule { padding-block: var(--spacing-tight); }
+.receipt-rule hr { margin: 0; border: 0; border-top: 1px dashed var(--line-strong); width: 100%; }
+.receipt-section { display: grid; gap: var(--spacing-tight); }
+.receipt-section-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--spacing-tight); }
+.receipt-record-controls { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: end; gap: var(--spacing-tight) var(--spacing-normal); }
+.receipt-record-controls > a { white-space: nowrap; }
+.receipt-label { margin: 0; color: var(--text-tertiary); font: inherit; font-weight: var(--weight-semibold); }
+.receipt-section .personal-work-goal-text:not([data-expanded]) { -webkit-line-clamp: 4; }
+.receipt-section .personal-work-goal-copy > .btn { font: inherit; }
+.receipt-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.receipt-row.btn, .receipt-note.btn, .receipt-item.btn { display: grid; justify-content: stretch; align-items: baseline; width: 100%; min-height: 0; padding: calc(var(--spacing-tight) / 2) 0; text-align: start; white-space: normal; font: inherit; color: inherit; border-radius: var(--radius-xs); }
+/* The time column is as wide as the record's widest time, in whichever clock the locale reads. */
+ol.receipt-list { grid-template-columns: max-content minmax(0, 1fr) auto; column-gap: var(--spacing-normal); }
+ol.receipt-list > li, .receipt-row.btn, .receipt-note.btn { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; column-gap: var(--spacing-normal); }
+.receipt-row-caret { align-self: center; color: var(--text-secondary); }
+.receipt-row.btn:hover, .receipt-note.btn:hover, .receipt-item.btn:hover { color: var(--accent); background: var(--accent-wash); }
+.receipt-time { color: var(--text-tertiary); white-space: nowrap; }
+.receipt-row[data-tone="stop"] .activity-line-text { color: var(--status-error); font-weight: var(--weight-semibold); }
+.receipt-row[data-tone="ask"] .activity-line-text { color: var(--status-attention); }
+.receipt-row .activity-line-text, .receipt-row .activity-line-meta { display: inline; font-size: var(--role-meta-size); }
+.receipt-row .activity-line-meta { overflow: visible; text-overflow: clip; white-space: normal; color: var(--text-tertiary); }
+.receipt-row .activity-line-meta::before { content: " · "; }
+.receipt-row[data-delivery] .activity-line-meta { white-space: nowrap; }
+.receipt-note.btn { margin: 0; color: var(--text-secondary); }
+@media (any-pointer: coarse) {
+  .receipt-row.btn, .receipt-note.btn, .receipt-item.btn { min-height: var(--touch-target-min); align-items: center; }
+}
+.receipt-note-text { grid-column: 2; }
+.receipt-item.btn { grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--spacing-normal); }
+.receipt-item strong { color: var(--accent); font-weight: var(--weight-semibold); }
+.receipt-item span { color: var(--text-secondary); text-align: end; }
+.work-figures { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .6fr) minmax(0, 1fr) minmax(0, 1.4fr); gap: var(--spacing-tight); margin: 0; padding-block: var(--spacing-normal); }
+.work-figures--summary { grid-template-columns: minmax(0, 1fr) minmax(0, .6fr) minmax(0, 1.4fr); }
+.work-figures--period { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
+.work-figure { display: grid; grid-template-rows: subgrid; grid-row: span 2; }
+.work-figure dt { color: var(--text-secondary); font-size: var(--role-meta-size); }
+.work-figure dd { margin: 0; font-family: var(--font-mono); font-weight: var(--weight-semibold); }
+.work-figure dd > span { display: block; font-family: var(--font-ui); font-weight: var(--weight-regular); }
+.work-figures--period .work-figure-note { inline-size: max-content; font-size: var(--role-meta-size); }
+.work-figure dd > .work-figure-usage { font-size: var(--role-meta-size); color: var(--text-secondary); }
+.work-figure-usage > span { white-space: nowrap; }
+.work-figure[data-linked] { position: relative; border-radius: var(--radius-xs); }
+.work-figure[data-linked]:hover, .work-figure[data-linked]:focus-within { background: var(--content-hover-bg); }
+.work-figure-link, .work-figure-link:hover, .work-figure-link:visited { color: inherit; text-decoration: none; }
+.work-figure-link::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-xs); }
+.work-figure-link:focus-visible { outline: none; }
+.work-figure-link:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 2px; }
+.receipt-stamp { padding: var(--spacing-tight) var(--spacing-normal); border: 2px solid currentColor; border-radius: var(--radius-xs); font-weight: var(--weight-semibold); text-transform: uppercase; text-align: center; transform: rotate(-3deg); }
+.receipt-stamp[data-tone="ok"] { color: var(--accent); }
+.receipt-stamp[data-tone="ask"] { color: var(--status-attention); }
+.receipt-stamp[data-tone="bad"] { color: var(--status-error); }
+.receipt-why { color: var(--text-secondary); }
+.receipt-link, .receipt-link.btn { justify-self: start; min-height: 0; padding: 0; color: var(--accent); font: inherit; text-underline-offset: 0.2em; }
+.receipt-share { position: relative; }
+.receipt-share-notice { position: absolute; inset-block-start: 100%; inset-inline-end: 0; z-index: 1; color: var(--text-secondary); background: var(--paper); white-space: nowrap; }
+
+/* One line from the top edge, centred on the window: the page head and the chat column keep their controls clear. */
+.receipt-ticket { position: fixed; z-index: var(--z-overlay); top: 0; left: 0; right: 0; margin-inline: auto; display: flex; align-items: center; gap: var(--spacing-normal); width: min(24rem, calc(100vw - 2 * var(--spacing-normal))); padding: 0 var(--spacing-normal); background-color: var(--color-white); border: 1px solid var(--line-strong); border-top: 0; border-radius: 0 0 var(--radius-xs) var(--radius-xs); box-shadow: var(--e3); font-family: var(--font-mono); font-size: var(--role-meta-size); transform: translateY(-110%); transition: transform .7s cubic-bezier(.16, 1, .3, 1); }
+.receipt-ticket[data-out="true"] { transform: translateY(0); }
+.receipt-ticket-open.btn { display: flex; flex: 1; gap: var(--spacing-normal); justify-content: flex-start; align-items: baseline; min-width: 0; min-height: 0; padding: var(--spacing-tight) 0; text-align: start; white-space: nowrap; font: inherit; }
+.receipt-ticket-open b { font-weight: var(--weight-semibold); }
+.receipt-ticket-open span { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-tertiary); }
+
+@keyframes receipt-print { from { transform: translateY(-100%); } to { transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .receipt-paper { animation: none; }
+  .receipt-ticket { transition: none; }
+}
+@media (max-width: 700px) {
+  .receipt-scrim { padding-inline: var(--spacing-normal); }
+  .receipt-paper { padding: var(--spacing-loose); }
+}
+
+.receipt-directory-table { min-width: 0; container: receipt-rows / inline-size; }
+.receipt-workspace-select { flex: 0 1 min(100%, 15rem); min-width: 0; }
+.receipt-workspace-group::details-content { padding-inline: 0; }
+.receipt-workspace-group + .receipt-workspace-group { border-block-start: 1px solid var(--line); }
+.receipt-workspace-group h2 { margin: 0; overflow-wrap: anywhere; font: inherit; }
+.receipt-workspace-group h2 + span { color: var(--text-secondary); font-size: var(--role-meta-size); white-space: nowrap; }
+
+.receipt-directory-labels, .receipt-directory-table .receipt-directory-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5rem 5.5rem;
+  align-items: start;
+  gap: var(--spacing-normal);
+  padding-inline: var(--spacing-normal);
+}
+.receipt-directory-labels { padding-block: var(--spacing-tight); color: var(--text-secondary); font-size: var(--role-meta-size); }
+.receipt-directory-labels > :not(:first-child), .receipt-directory-number { text-align: end; }
+.receipt-directory-table .receipt-directory-entry { position: relative; padding-block: calc(var(--spacing-tight) / 2); }
+.receipt-directory-entry:has(.receipt-directory-row:hover) { background: var(--content-hover-bg); }
+.receipt-directory-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-tight); min-width: 0; }
+.receipt-directory-row.btn {
+  display: grid;
+  grid-template-columns: minmax(0, 47%) minmax(0, 1fr);
+  flex: 1 0 min(100%, 17rem);
+  justify-content: stretch;
+  align-items: center;
+  gap: var(--spacing-normal);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--spacing-tight) 0;
+  text-align: start;
+}
+.receipt-directory-row.btn::before { content: ""; position: absolute; inset: 0; }
+/* The entry's band is the row's one surface: the button inside it draws none
+   of its own in any state. */
+.receipt-directory-row.btn:is(:hover, :active, :focus-visible) { background: transparent; transform: none; }
+.receipt-directory-facts { display: flex; align-items: baseline; gap: var(--spacing-normal); min-width: 0; max-width: 100%; }
+.receipt-directory-facts > .receipt-directory-state { flex: 0 1 auto; }
+.receipt-directory-figures { display: none; flex: none; gap: var(--spacing-normal); margin-inline-start: auto; color: var(--text-secondary); font-size: var(--role-meta-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.receipt-directory-title, .receipt-directory-state, .receipt-directory-number { position: relative; min-width: 0; }
+.receipt-directory-state, .receipt-directory-number { font-size: var(--role-meta-size); }
+.receipt-directory-state { color: var(--text-secondary); }
+.receipt-directory-number { padding-block: var(--spacing-tight); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.receipt-directory-results { position: relative; max-width: 100%; }
+.receipt-directory-results > .btn { min-width: 0; max-width: 100%; }
+.workspace-overview .open-request-list { --open-request-list-background: color-mix(in srgb, var(--status-attention) 7%, var(--paper)); }
+.open-request-list > .pending-decision-pager { justify-self: stretch; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--open-request-list-background, var(--paper)); }
+.pending-decision-controls { padding-inline: var(--spacing-normal); color: var(--text-secondary); font-size: var(--role-meta-size); font-variant-numeric: tabular-nums; }
+.workspace-pending-request { min-width: 0; padding: var(--spacing-normal); }
+.workspace-request-source.btn { max-width: 100%; white-space: normal; text-align: start; }
+.workspace-overview-failure { min-width: 0; }
+
+@media (max-width: 700px) {
+  .receipt-directory-labels, .receipt-directory-table .receipt-directory-entry {
+    grid-template-columns: minmax(0, 1fr) 4.25rem 4rem;
+    gap: var(--spacing-tight);
+    padding-inline: var(--spacing-tight);
+  }
+  .receipt-directory-row.btn { grid-template-columns: minmax(0, 5fr) minmax(0, 4fr); gap: var(--spacing-tight); }
+  .receipt-directory-table .receipt-directory-number { white-space: normal; overflow-wrap: anywhere; }
+  .work-figure dt { overflow-wrap: anywhere; }
+}
+
+/* Where a row has no room for its title and state beside its figure columns,
+   on a phone or beside the chat column, the list drops the columns and their
+   headers: the title takes the row's width, and the line under it states the
+   row's state, then its active time and cost. Only a state longer than its
+   room is ellipsized. */
+@container receipt-rows (width <= 34rem) {
+  .receipt-directory-table > .receipt-directory-labels { display: none; }
+  .receipt-directory-table .receipt-directory-entry { grid-template-columns: minmax(0, 1fr); }
+  .receipt-directory-entry > .receipt-directory-number { display: none; }
+  .receipt-directory-row.btn { grid-template-columns: minmax(0, 1fr); gap: calc(var(--spacing-tight) / 2); }
+  .receipt-directory-figures { display: inline-flex; }
+}
+
+.receipt-directory-messages { grid-column: 1 / -1; min-width: 0; font-size: var(--role-meta-size); color: var(--text-secondary); }
+.receipt-directory-messages .unread-dot, .receipt-directory-results .unread-dot { flex: none; }
+.receipt-directory-state[data-tone="attention"] { color: var(--status-attention); }
+.briefing-calendar-day[data-has-records="true"] { position: relative; font-weight: var(--weight-semibold); }
+.briefing-calendar-day[data-has-records="true"]::after { content: ""; position: absolute; inset: auto calc(50% - 2px) 5px; width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
+
+.home-workspaces > .page-head { padding-block-end: 0; }
+.home-deliveries.btn { justify-self: start; padding-inline: 0; color: var(--text-secondary); }
+.home-block { min-width: 0; }
+.home-block[data-home-block="waiting"] .subject-rows > li { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--spacing-tight); }
+.home-block .subject-row-copy { overflow-wrap: anywhere; }
+.home-decision { min-width: 0; }
+.home-activity { display: flex; flex-wrap: wrap; gap: var(--spacing-tight) var(--spacing-normal); }
+.home-waiting-row .btn { min-width: 0; padding-inline: 0; white-space: normal; text-align: start; }
+.home-waiting-row { padding-inline-end: var(--spacing-normal); }
+.home-waiting-row .subject-row-copy > .btn { justify-self: start; }

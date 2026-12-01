@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "openai-codex-provider",
+  "version": "0.1.0",
+  "description": "Built-in OpenAI Codex default inference provider.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Runs models through your OpenAI Codex account.",
+        "zh-CN": "通过你的 OpenAI Codex 账户调用模型。"
+      }
+    }
+  }
+}

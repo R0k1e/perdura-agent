@@ -1,0 +1,110 @@
+"""Native operation facts and their explicit public projection."""
+
+from typing import Self
+
+from perdura.abi.execution.native_admission import NativeOperationAdmission
+from perdura.abi.execution.syscall import (
+    OperationOrigin,
+    OperationRecord,
+    OperationState,
+    StepOperationOrigin,
+    SyscallName,
+)
+from perdura.abi.execution.web_transfer_admission import (
+    WebTransferAdmission,
+    WebTransferKind,
+)
+from perdura.abi.tool.results import ShellExecutionInterval
+from perdura.primitive.identities import ContextId, OperationId, RunId
+from pydantic import Field, model_validator
+
+from .result_storage import ResultValueRef
+
+
+class NativeOperationRecord(OperationRecord):
+    host_handle_source_operation_id: OperationId | None
+    host_admission: NativeOperationAdmission | None = None
+    host_source_operation_id: OperationId | None = None
+    shell_execution: ShellExecutionInterval | None = None
+    value_ref: ResultValueRef | None = Field(
+        default=None, exclude_if=lambda ref: ref is None
+    )
+
+    @model_validator(mode="after")
+    def _require_native_source(self) -> Self:
+        validate_native_source(
+            self.request.name,
+            self.host_admission,
+            self.host_source_operation_id,
+            self.operation_id,
+            handle_source_operation_id=self.host_handle_source_operation_id,
+            context_id=self.context_id,
+            run_id=self.run_id,
+            origin=self.origin,
+        )
+        return self
+
+    def public_record(self) -> OperationRecord:
+        """Project Agent-visible operation data without Host source facts."""
+        return OperationRecord.model_validate(
+            self.model_dump(
+                exclude={
+                    "host_admission",
+                    "host_source_operation_id",
+                    "host_handle_source_operation_id",
+                    "shell_execution",
+                    "value_ref",
+                }
+            )
+        )
+
+
+NativeOperationState = OperationState[NativeOperationRecord]
+
+
+def validate_native_source(
+    name: SyscallName,
+    admission: NativeOperationAdmission | None,
+    source_operation_id: OperationId | None,
+    operation_id: OperationId,
+    *,
+    handle_source_operation_id: OperationId | None,
+    context_id: ContextId,
+    run_id: RunId | None,
+    origin: OperationOrigin,
+) -> None:
+    """Keep native source linkage inseparable from its closed admission facts."""
+    if handle_source_operation_id is not None and (
+        handle_source_operation_id == operation_id or run_id is None
+    ):
+        raise ValueError("Host Handle requires a distinct invoking Run operation")
+    if (admission is None) != (source_operation_id is None):
+        raise ValueError("Native admission requires its exact invoking operation")
+    if admission is not None:
+        expected = (
+            (
+                "web.download"
+                if admission.transfer_kind is WebTransferKind.DOWNLOAD
+                else "web.request"
+            )
+            if isinstance(admission, WebTransferAdmission)
+            else "web.search"
+        )
+        if name != SyscallName(expected) or source_operation_id == operation_id:
+            raise ValueError("Native admission requires a distinct matching source")
+        if (
+            isinstance(admission, WebTransferAdmission)
+            and source_operation_id != admission.source_operation_id
+        ):
+            raise ValueError(
+                "Web transfer admission source linkage must match its native record"
+            )
+        if isinstance(admission, WebTransferAdmission) and (
+            admission.context_id != context_id
+            or admission.run_id != run_id
+            or not isinstance(origin, StepOperationOrigin)
+            or admission.step_id != origin.step_id
+        ):
+            raise ValueError(
+                "Web transfer admission differs from its native Context, Run or Step"
+            )

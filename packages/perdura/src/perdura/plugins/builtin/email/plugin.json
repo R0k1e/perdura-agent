@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "email",
+  "version": "0.1.0",
+  "description": "Built-in email gateway provider backed by IMAP, SMTP, and Microsoft Graph.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Connects email accounts so Agents can read and send mail.",
+        "zh-CN": "连接邮箱，让 Agent 收发邮件。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.email.tool_result",
+          "schema_version": 1
+        }
+      ]
+    }
+  }
+}

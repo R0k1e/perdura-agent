@@ -1,0 +1,179 @@
+{
+  "packages": [
+    {
+      "name": "@awesome.me/webawesome",
+      "version": "3.15.0",
+      "license": "MIT AND BSD-3-Clause",
+      "notices": [
+        "webawesome-LICENSE.md",
+        "@floating-ui-core-LICENSE",
+        "@floating-ui-dom-LICENSE",
+        "@floating-ui-utils-LICENSE",
+        "@lit-reactive-element-LICENSE",
+        "@shoelace-style-animations-LICENSE.md",
+        "composed-offset-position-LICENSE.md",
+        "lit-LICENSE",
+        "lit-element-LICENSE",
+        "lit-html-LICENSE"
+      ]
+    },
+    {
+      "name": "fullcalendar",
+      "version": "6.1.22",
+      "license": "MIT",
+      "modules": [
+        {
+          "name": "@fullcalendar/core",
+          "version": "6.1.22",
+          "license": "MIT",
+          "notices": [
+            "fullcalendar-core-LICENSE.md"
+          ]
+        },
+        {
+          "name": "@fullcalendar/daygrid",
+          "version": "6.1.22",
+          "license": "MIT",
+          "notices": [
+            "fullcalendar-daygrid-LICENSE.md"
+          ]
+        },
+        {
+          "name": "@fullcalendar/timegrid",
+          "version": "6.1.22",
+          "license": "MIT",
+          "notices": [
+            "fullcalendar-timegrid-LICENSE.md"
+          ]
+        },
+        {
+          "name": "@fullcalendar/interaction",
+          "version": "6.1.22",
+          "license": "MIT",
+          "notices": [
+            "fullcalendar-interaction-LICENSE.md"
+          ]
+        }
+      ],
+      "notices": [
+        "fullcalendar-LICENSE.md",
+        "preact-LICENSE"
+      ]
+    },
+    {
+      "name": "sortablejs",
+      "version": "1.15.7",
+      "license": "MIT",
+      "notices": [
+        "sortable-LICENSE"
+      ]
+    },
+    {
+      "name": "chart.js",
+      "version": "4.6.1",
+      "license": "MIT",
+      "notices": [
+        "chart-LICENSE.md",
+        "@kurkle-color-LICENSE.md"
+      ]
+    }
+  ],
+  "files": [
+    {
+      "name": "@floating-ui-core-LICENSE",
+      "sha256": "0e4c9a9b6c71019cbbea3bdc20b01223110a9035700f9c960c8fcbf78c2325ce"
+    },
+    {
+      "name": "@floating-ui-dom-LICENSE",
+      "sha256": "0e4c9a9b6c71019cbbea3bdc20b01223110a9035700f9c960c8fcbf78c2325ce"
+    },
+    {
+      "name": "@floating-ui-utils-LICENSE",
+      "sha256": "0e4c9a9b6c71019cbbea3bdc20b01223110a9035700f9c960c8fcbf78c2325ce"
+    },
+    {
+      "name": "@kurkle-color-LICENSE.md",
+      "sha256": "89ba0032731489153d552db918b727feb05128cf9eca20092875a9ad14147671"
+    },
+    {
+      "name": "@lit-reactive-element-LICENSE",
+      "sha256": "45d31799d0db956cc3eb5469346abbd9b7025babc5ff29fab10d7095da992ef1"
+    },
+    {
+      "name": "@shoelace-style-animations-LICENSE.md",
+      "sha256": "ac9ffacbfc877b6f4253a481b3c0edbad0c019ac3506a3b51415b336f4a0c054"
+    },
+    {
+      "name": "chart-LICENSE.md",
+      "sha256": "41a84aa2caba645f966a18d9c2056b73e6d3a81d80bc0046bc0011a2634d4cce"
+    },
+    {
+      "name": "chart.js",
+      "sha256": "87364cc2b2a76a6684929e7d6b80b18a897794db38400caff1fcf1791c6925d2"
+    },
+    {
+      "name": "composed-offset-position-LICENSE.md",
+      "sha256": "086c588bc8fd118a6a316d4701cf46bba36aa934f94fcfd933a35127c24627e4"
+    },
+    {
+      "name": "fullcalendar-LICENSE.md",
+      "sha256": "4c0b0dae26c99e3b11be70b990a703be4deb75e21884104582e0e217786d3209"
+    },
+    {
+      "name": "fullcalendar-core-LICENSE.md",
+      "sha256": "4c0b0dae26c99e3b11be70b990a703be4deb75e21884104582e0e217786d3209"
+    },
+    {
+      "name": "fullcalendar-daygrid-LICENSE.md",
+      "sha256": "4c0b0dae26c99e3b11be70b990a703be4deb75e21884104582e0e217786d3209"
+    },
+    {
+      "name": "fullcalendar-interaction-LICENSE.md",
+      "sha256": "4c0b0dae26c99e3b11be70b990a703be4deb75e21884104582e0e217786d3209"
+    },
+    {
+      "name": "fullcalendar-timegrid-LICENSE.md",
+      "sha256": "4c0b0dae26c99e3b11be70b990a703be4deb75e21884104582e0e217786d3209"
+    },
+    {
+      "name": "fullcalendar.js",
+      "sha256": "88ea5e7abf5eff542424d71583319d742b316c86dc64ea5f28f8131557b35b4b"
+    },
+    {
+      "name": "lit-LICENSE",
+      "sha256": "45d31799d0db956cc3eb5469346abbd9b7025babc5ff29fab10d7095da992ef1"
+    },
+    {
+      "name": "lit-element-LICENSE",
+      "sha256": "45d31799d0db956cc3eb5469346abbd9b7025babc5ff29fab10d7095da992ef1"
+    },
+    {
+      "name": "lit-html-LICENSE",
+      "sha256": "2b66f9390afde29edfe4314daff93f01fb182e1178053e228120178987e5db75"
+    },
+    {
+      "name": "preact-LICENSE",
+      "sha256": "1fe6958409c8c257a70c587a18b6f7f412b179b456630790d30b2ec9a8e4b7d4"
+    },
+    {
+      "name": "sortable-LICENSE",
+      "sha256": "e94dfc31e800d169257569db270457c9f028440c9ccae41e7eb78b2db18f1298"
+    },
+    {
+      "name": "sortable.js",
+      "sha256": "bf4241bc73fef7f11c59a283a69fe8051cdd31c6d8ff5a2b9ba219e7831fcf76"
+    },
+    {
+      "name": "webawesome-LICENSE.md",
+      "sha256": "e024db6c0a83b08f33eedda3eb92d90439169903f7d9d7cfeb200c989cd62881"
+    },
+    {
+      "name": "webawesome.css",
+      "sha256": "25edbc90fa17a2a8a43ce780530ba8a5dd9b057f853237fc958d1a563e7d260f"
+    },
+    {
+      "name": "webawesome.js",
+      "sha256": "ff77d9d06eda4edb3b31fb99a5a054e3d8ed3581d58107b5f097a9982a908227"
+    }
+  ]
+}

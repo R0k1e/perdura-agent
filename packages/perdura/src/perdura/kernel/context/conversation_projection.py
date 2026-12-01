@@ -1,0 +1,285 @@
+"""Project durable conversation admission over canonical Context facts."""
+
+from __future__ import annotations
+
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.plugin.events import MsgActionSpec
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    InteractionResponseContent,
+    MediaMessageContent,
+    MessageAddressing,
+    PostedCommunicationMessage,
+    TextMessageContent,
+)
+from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.conversation import (
+    ContextConversationInput,
+    RunCommunicationOrigin,
+)
+from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
+from perdura.kernel.context.events.models import EventFired, EventTimerMissed
+from perdura.kernel.context.events.source_failure import (
+    SOURCE_FAILURE_MESSAGE_NAMES,
+    source_failure_owner,
+)
+from perdura.kernel.context.messages import (
+    CONVERSATION_INPUT_ASSIGNED,
+    RUN_ADMITTED,
+    ConversationInputAssigned,
+    RunAdmitted,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.messaging.definition_installation import (
+    EffectiveMessageDefinitionRegistry,
+)
+from perdura.kernel.run.delivered_result import interaction_answer_reads
+from perdura.kernel.run.inbox_models import RunInboxDelivery, RunInboxState
+from perdura.kernel.run.maintenance_round import is_idle_maintenance
+from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
+from perdura.kernel.syscall.messages import SyscallSettledInError, SyscallSucceeded
+from perdura.primitive.identities import LogPosition, MessageId
+
+
+def conversation_origin_was_admitted(
+    state: ContextState, origin: RunCommunicationOrigin
+) -> bool:
+    return state.has_conversation_origin(origin)
+
+
+def conversation_candidate_runs(
+    state: ContextState, posted: PostedCommunicationMessage
+) -> tuple[RunRecord, ...]:
+    if (
+        isinstance(posted.content, InteractionResponseContent)
+        and posted.reply_to is not None
+    ):
+        request = message_by_id(state.communication, posted.reply_to)
+        if (
+            request is not None
+            and isinstance(request.content, InteractionRequestContent)
+            and request.content.run_id is not None
+        ):
+            owner = state.run(request.content.run_id)
+            if owner.phase in {
+                RunPhase.QUEUED,
+                RunPhase.RUNNING,
+                RunPhase.PAUSING,
+            }:
+                return (owner,)
+    return tuple(
+        run
+        for run in state.open_runs()
+        if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
+        and not is_idle_maintenance(run.invocation)
+        and run.responsible_endpoint_id == state.record.responsible_endpoint_id
+    )
+
+
+def project_conversation_input(
+    state: ContextState,
+    *,
+    position: LogPosition,
+    message: Message,
+    definitions: EffectiveMessageDefinitionRegistry,
+) -> ContextState:
+    if isinstance(message.data, (SyscallSucceeded, SyscallSettledInError)):
+        notice = message.data.spawn_notice
+        if notice is not None and notice.context_id == state.record.context_id:
+            return _own_input(state, position=position, message=message)
+    if message.meta.name in SOURCE_FAILURE_MESSAGE_NAMES:
+        # A source stated refused, unavailable or restored is news the Agent
+        # acts on, so it opens an execution the way a directed message does.
+        if source_failure_owner(message) != state.record.context_id:
+            return state
+        return _own_input(state, position=position, message=message)
+    if message.meta.name == EVENT_TIMER_MISSED:
+        # Missed timer firings are told to the owner whatever the action, so
+        # they open an execution the way a firing of a message action does.
+        missed = require_closed_frozen_model_instance(
+            message.data, model_type=EventTimerMissed, location="context.input.missed"
+        )
+        if missed.owner_context_id != state.record.context_id:
+            return state
+        return _own_input(state, position=position, message=message)
+    if message.meta.name == EVENT_FIRED:
+        fired = require_closed_frozen_model_instance(
+            message.data, model_type=EventFired, location="context.input.event"
+        )
+        if (
+            not isinstance(fired.action, MsgActionSpec)
+            or state.events.require(fired.subscription_id).subscription.owner_context_id
+            != state.record.context_id
+        ):
+            return state
+        return _own_input(state, position=position, message=message)
+    if message.meta.name != MESSAGE_POSTED:
+        return state
+    return _project_posted_input(state, position=position, message=message)
+
+
+def _own_input(
+    state: ContextState, *, position: LogPosition, message: Message
+) -> ContextState:
+    """A Context's own runtime fact as an execution input, like a firing."""
+
+    owner = next(
+        (
+            run
+            for run in state.open_runs()
+            if run.phase in {RunPhase.QUEUED, RunPhase.RUNNING}
+            and not is_idle_maintenance(run.invocation)
+        ),
+        None,
+    )
+    return state.model_copy(
+        update={
+            "conversation_inputs": (
+                *state.conversation_inputs,
+                ContextConversationInput(
+                    message_id=message.meta.id,
+                    source_context_id=state.record.context_id,
+                    source_message_id=message.meta.id,
+                    position=position,
+                    assigned_run_id=None if owner is None else owner.invocation.run_id,
+                ),
+            ),
+        }
+    )
+
+
+def _project_posted_input(
+    state: ContextState, *, position: LogPosition, message: Message
+) -> ContextState:
+    posted = message_by_id(state.communication, message.meta.id)
+    if posted is None:
+        raise ValueError("Committed conversation message is absent")
+    if not isinstance(
+        posted.content,
+        (TextMessageContent, MediaMessageContent, InteractionResponseContent),
+    ):
+        return state
+    own = context_endpoint_id(state.record.context_id)
+    if (
+        posted.addressing is not MessageAddressing.DIRECTED
+        or posted.sender_endpoint_id == own
+        or not state.communication.is_member(posted.channel_id, own)
+    ):
+        return state
+    candidates = conversation_candidate_runs(state, posted)
+    assigned = candidates[0].invocation.run_id if len(candidates) == 1 else None
+    item = ContextConversationInput(
+        message_id=message.meta.id,
+        source_context_id=state.record.context_id,
+        source_message_id=message.meta.id,
+        channel_id=posted.channel_id,
+        position=position,
+        assigned_run_id=assigned,
+    )
+    return state.model_copy(
+        update={
+            "conversation_inputs": (*state.conversation_inputs, item),
+        }
+    )
+
+
+def assign_conversation_input(state: ContextState, message: Message) -> ContextState:
+    if message.meta.name == RUN_ADMITTED:
+        admitted = require_closed_frozen_model_instance(
+            message.data, model_type=RunAdmitted, location="conversation.admitted"
+        )
+        origin = admitted.run.invocation.communication_origin
+        if origin is None:
+            return state
+        run_id = admitted.run.invocation.run_id
+    elif message.meta.name == CONVERSATION_INPUT_ASSIGNED:
+        assigned = require_closed_frozen_model_instance(
+            message.data,
+            model_type=ConversationInputAssigned,
+            location="conversation.assigned",
+        )
+        if assigned.context_id != state.record.context_id:
+            raise ValueError("Conversation assignment belongs to another Context")
+        origin = assigned.origin
+        run_id = assigned.run_id
+        state.run(run_id)
+    else:
+        return state
+    item = next(
+        (
+            item
+            for item in state.conversation_inputs
+            if item.source_message_id == origin.message_id
+            and item.source_context_id == origin.source_context_id
+            and item.channel_id == origin.channel_id
+        ),
+        None,
+    )
+    if item is None or item.assigned_run_id is not None:
+        raise ValueError("Conversation admission must assign exactly one pending input")
+    delivery = RunInboxDelivery(
+        run_id=run_id,
+        message_id=item.message_id,
+        position=item.position,
+    )
+    inbox = RunInboxState(
+        frames=state.inbox.frames,
+        deliveries=tuple(
+            sorted(
+                (*state.inbox.deliveries, delivery),
+                key=lambda entry: int(entry.position),
+            )
+        ),
+    )
+    return state.model_copy(
+        update={
+            "inbox": inbox,
+            "conversation_inputs": tuple(
+                candidate.model_copy(update={"assigned_run_id": run_id})
+                if candidate.message_id == item.message_id
+                else candidate
+                for candidate in state.conversation_inputs
+            ),
+        }
+    )
+
+
+def reconcile_settled_conversation_input(
+    state: ContextState, message: Message
+) -> ContextState:
+    del message
+    replacements: dict[MessageId, ContextConversationInput] = {}
+    for item, run_id in state.pending_assigned_inputs():
+        if state.run(run_id).phase not in SETTLED_RUN_PHASES:
+            continue
+        posted = (
+            None
+            if item.channel_id is None
+            else state.communication.posted_message(item.source_message_id)
+        )
+        if (
+            posted is not None
+            and posted.reply_to is not None
+            and (
+                posted.reply_to,
+                item.message_id,
+            )
+            in interaction_answer_reads(state.operations, run_id=run_id)
+        ):
+            continue
+        replacements[item.message_id] = item.model_copy(
+            update={"assigned_run_id": None}
+        )
+    if not replacements:
+        return state
+    return state.model_copy(
+        update={
+            "conversation_inputs": tuple(
+                replacements.get(item.message_id, item)
+                for item in state.conversation_inputs
+            )
+        }
+    )

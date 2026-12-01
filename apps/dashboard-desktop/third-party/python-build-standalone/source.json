@@ -1,0 +1,43 @@
+{
+  "component": "python-build-standalone CPython",
+  "release": "20260805",
+  "python_version": "3.13.14",
+  "target": "aarch64-apple-darwin",
+  "retrieved": "2026-10-23",
+  "selection": "The libraries PYTHON.json of this release records as statically linked into the interpreter (links with a path_static), and the Tcl/Tk libraries and Tcl packages installed beside it in python/lib. Libraries it links from macOS itself (system or framework links) are not redistributed and are not listed.",
+  "sources": [
+    {
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20260805/cpython-3.13.14%2B20260805-aarch64-apple-darwin-pgo%2Blto-full.tar.zst",
+      "sha256": "b9717dd5b9476cc0c6fd100696c955b0d64ecb99fcab74867f44d3ef2f01d686",
+      "used": "python/PYTHON.json (linked libraries and their license files) and python/licenses/LICENSE.*.txt"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20260805/pythonbuild/downloads.py",
+      "used": "the version of each linked library"
+    },
+    {
+      "url": "https://prdownloads.sourceforge.net/tcl/tcl9.0.4-src.tar.gz",
+      "sha256": "d0aed49230bc02a65c1e0229e65f34590a4b037ec40d546f32573b467f7551ea",
+      "used": "tcl9.0.4/pkgs/itcl4.3.8/license.terms and tcl9.0.4/pkgs/thread3.0.6/license.terms, which the release does not publish"
+    },
+    {
+      "url": "https://prdownloads.sourceforge.net/tcl/tk9.0.4-src.tar.gz",
+      "sha256": "d7a146d2917eb8b5cc95276dbf0e3d03c7464d2b19c1675357857c989301dbb4",
+      "used": "tk9.0.4/license.terms; the release publishes the Tcl text for Tk"
+    }
+  ],
+  "components": [
+    { "name": "OpenSSL", "version": "3.5.7", "license": "Apache-2.0", "files": [{ "name": "LICENSE.openssl-3.txt", "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a" }] },
+    { "name": "SQLite", "version": "3.53.1", "license": "blessing (public domain)", "files": [{ "name": "LICENSE.sqlite.txt", "sha256": "38bef3d28b24f145ea293bd3b6eb4b20396982abc8303128fb493986ea5bc719" }] },
+    { "name": "bzip2", "version": "1.0.8", "license": "bzip2-1.0.6", "files": [{ "name": "LICENSE.bzip2.txt", "sha256": "1f38bbc7caacafd65169276d759c0d88c991b753b643ce35d0e45ea1971dd441" }] },
+    { "name": "libffi", "version": "3.4.6", "license": "MIT", "files": [{ "name": "LICENSE.libffi.txt", "sha256": "deaf3a42effb551a5b140fa9afefed183a27f1341c6d1bf430d106a5e6931fc0" }] },
+    { "name": "mpdecimal", "version": "4.0.0", "license": "BSD-2-Clause", "files": [{ "name": "LICENSE.mpdecimal.txt", "sha256": "669512af7219f58be03a398766d7c9da11a3b3df9d3f05cb74c5ceca25c8da3b" }] },
+    { "name": "Expat", "version": "2.8.2", "license": "MIT", "files": [{ "name": "LICENSE.expat.txt", "sha256": "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534" }] },
+    { "name": "liblzma (XZ Utils)", "version": "5.8.3", "license": "0BSD", "files": [{ "name": "LICENSE.liblzma.txt", "sha256": "9a4062de0a2c388a98cf35a35d348b62fa97c838a71c3c28ee1a2d7d0a565b02" }] },
+    { "name": "libuuid", "version": "1.0.3", "license": "BSD-3-Clause", "files": [{ "name": "LICENSE.libuuid.txt", "sha256": "122ee1f7e258f2c3c0e538a75c037684f420454bf3850ddc74ce750bbf5fe86b" }] },
+    { "name": "Tcl", "version": "9.0.4", "license": "TCL", "files": [{ "name": "LICENSE.tcl.txt", "sha256": "c0a69a2bfd757361ec7e6143973b103c90409316b49e9c88db26ad6388e79f16" }] },
+    { "name": "Tk", "version": "9.0.4", "license": "TCL", "files": [{ "name": "LICENSE.tk.txt", "sha256": "2cde822b93ca16ae535c954b7dfe658b4ad10df2a193628d1b358f1765e8b198" }] },
+    { "name": "Itcl", "version": "4.3.8", "license": "BSD-style Itcl terms", "files": [{ "name": "LICENSE.itcl.txt", "sha256": "b61edfaeead97546bc62b1f205b046f2e440b83bfc517bc0932b93bc3d505865" }] },
+    { "name": "Thread", "version": "3.0.6", "license": "TCL", "files": [{ "name": "LICENSE.thread.txt", "sha256": "0a03981c40f7813ce6ddbdfce9882020bcfd696ea044b21ef07619ed9b86abae" }] }
+  ]
+}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>__TITLE__</title>
+  <link rel="stylesheet" href="/dashboard/plugin-ui/webawesome.css">
+  <link rel="stylesheet" href="/dashboard/plugin-ui/theme.css">
+  <link rel="stylesheet" href="accent.css">
+  <script defer src="/dashboard/plugin-ui/webawesome.js"></script>
+  <script defer src="/dashboard/plugin-ui/sortable.js"></script>
+  <script defer src="/dashboard/plugin-ui/fullcalendar.js"></script>
+  <script defer src="/dashboard/plugin-ui/chart.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<main class="app-page" data-port="__PORT__">
+  <h1>__TITLE__</h1>
+  <p class="app-status" id="status" role="status">Loading…</p>
+  <wa-button id="retry" hidden>Reload data</wa-button>
+  <div id="content" hidden>
+    <section class="lead">
+      <h2>Make time for an easy run</h2>
+      <p>Four workouts this week. Leave a day for recovery.</p>
+      <wa-details class="disclosure" summary="Training note">
+        <span slot="expand-icon" aria-hidden="true">›</span><span slot="collapse-icon" aria-hidden="true">›</span>
+        Keep a pace that lets you hold a conversation.
+      </wa-details>
+    </section>
+    <wa-tab-group class="section" id="workout-tabs" aria-label="Workout log views">
+      <wa-tab slot="nav" panel="plan">Training plan</wa-tab>
+      <wa-tab slot="nav" panel="records">Workout records</wa-tab>
+      <wa-tab-panel name="plan">
+        <div class="manage-grid">
+          <section>
+            <h2>Training calendar</h2>
+            <div class="calendar-toolbar">
+              <div class="calendar-nav">
+                <wa-button size="s" id="cal-prev" aria-label="Previous period">‹</wa-button>
+                <strong class="calendar-title" id="cal-title"></strong>
+                <wa-button size="s" id="cal-next" aria-label="Next period">›</wa-button>
+              </div>
+              <div class="flow" aria-label="Calendar view">
+                <wa-button size="s" data-cal-view="dayGridMonth">Month</wa-button>
+                <wa-button size="s" data-cal-view="timeGridWeek">Week</wa-button>
+                <wa-button size="s" data-cal-view="timeGridDay">Day</wa-button>
+              </div>
+            </div>
+            <div class="app-calendar" id="calendar" aria-label="Training calendar"></div>
+            <p class="meta">Drag a session to reschedule it. On touchscreens, press and hold first.</p>
+          </section>
+          <section>
+            <h2>Planning board</h2>
+            <div class="board" id="board"></div>
+            <p class="meta">Drag a handle or use the arrow keys.</p>
+          </section>
+        </div>
+      </wa-tab-panel>
+      <wa-tab-panel name="records">
+        <h2>Workout records</h2>
+        <table class="app-records"><thead><tr><th scope="col">Workout</th><th scope="col">Date</th></tr></thead><tbody id="records"></tbody></table>
+        <p class="meta" id="empty" hidden>No workouts recorded.</p>
+      </wa-tab-panel>
+    </wa-tab-group>
+    <section class="section trend">
+      <h2>Weekly training time</h2>
+      <p class="meta">Minutes</p>
+      <div class="chart"><canvas id="chart" role="img"></canvas></div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

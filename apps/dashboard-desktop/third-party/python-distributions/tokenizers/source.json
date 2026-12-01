@@ -1,0 +1,16 @@
+{
+  "distribution": "tokenizers",
+  "version": "0.23.1",
+  "platform": "macos-arm64",
+  "source": {
+    "url": "https://files.pythonhosted.org/packages/c1/60/21f715d9faba5f5407ff759472ade058ec4a507ad62bcea47cb847239a73/tokenizers-0.23.1.tar.gz",
+    "sha256": "1feeeadf865a7915adc25445dea30e9933e593c31bb96c277cee36de227c8bfa"
+  },
+  "files": [
+    {
+      "name": "tokenizers--LICENSE",
+      "upstream_path": "tokenizers/LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    }
+  ]
+}

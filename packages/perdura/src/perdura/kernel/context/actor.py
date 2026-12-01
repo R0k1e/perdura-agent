@@ -1,0 +1,297 @@
+"""One bounded canonical-command writer for a durable Context."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from functools import partial
+
+import anyio
+from loguru import logger
+from perdura.abi.notice.message_definition import MessageScope
+from perdura.kernel.actor.domain_command import (
+    CommittedDomainBatch,
+    CommittedLogAdvanceObserver,
+    DomainCommandResult,
+    LogAdvanceObserver,
+    _process_domain_command,
+)
+from perdura.kernel.actor.ref import (
+    ActorFaultedError,
+    ActorMailbox,
+    ActorRef,
+    ActorRequest,
+)
+from perdura.kernel.context.change_coverage import (
+    ContextChangeCoverage,
+    ContextChangeCursor,
+    ContextReadSnapshot,
+)
+from perdura.kernel.context.current_state import (
+    assemble_context_state,
+    plan_context_state_commit,
+    prepare_context_state_keys,
+)
+from perdura.kernel.context.reduced_message import finish_context_message
+from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.messaging.actor_current_state import ActorStateCommitPlan
+from perdura.kernel.messaging.command import (
+    ActorScope,
+    Command,
+    CommandDefinitionRegistry,
+)
+from perdura.kernel.messaging.command_refusal import CommandRefusal
+from perdura.kernel.messaging.definition_installation import (
+    CommittedMessageDefinitionInstaller,
+    EffectiveMessageDefinitionRegistry,
+)
+from perdura.kernel.messaging.definition_publication import (
+    MessageDefinitionPublicationLoader,
+)
+from perdura.kernel.messaging.message_log import (
+    AppendReceipt,
+    CommandIdReuseDetected,
+    MessageLog,
+)
+from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
+from perdura.kernel.operation.stop_clock import SharedStopClock
+from perdura.kernel.run.change_names import committed_change_names
+from returns.result import Failure
+
+
+class ContextActor:
+    def __init__(
+        self,
+        *,
+        message_log: MessageLog,
+        initial_state: ContextState,
+        commands: CommandDefinitionRegistry,
+        message_definitions: EffectiveMessageDefinitionRegistry,
+        publication_loader: MessageDefinitionPublicationLoader,
+        publication_installer: CommittedMessageDefinitionInstaller,
+        observer: LogAdvanceObserver,
+        on_fault: Callable[[BaseException], None],
+        mailbox_capacity: int,
+        shutdown_timeout_seconds: float,
+        stop_clock: SharedStopClock | None = None,
+        history_loaded: Callable[[ContextState], Awaitable[None]] | None = None,
+    ) -> None:
+        if not commands.is_closed:
+            raise ValueError("ContextActor requires a closed Command registry")
+        if shutdown_timeout_seconds <= 0:
+            raise ValueError("ContextActor shutdown timeout must be positive")
+        if not isinstance(initial_state, ContextState):
+            raise TypeError("ContextActor requires a validated ContextState")
+        self._state = initial_state
+        if not isinstance(initial_state, CurrentContextState):
+            self._prepare_writer_indexes(initial_state)
+        self._history_loaded = history_loaded
+        # Held while history loads and while a Command runs, so a load never
+        # installs over a newer committed state.
+        self._writer = anyio.Lock()
+        self._coverage = ContextChangeCoverage()
+        if str(message_log.owner_id) != str(initial_state.record.context_id):
+            raise ValueError("ContextActor log belongs to another Context")
+        self._message_log = message_log
+        self._commands = commands
+        self._message_definitions = message_definitions
+        self._publication_loader = publication_loader
+        self._publication_installer = publication_installer
+        self._observer = observer
+        self._on_fault = on_fault
+        self._shutdown_timeout_seconds = shutdown_timeout_seconds
+        self._stop_clock = stop_clock
+        self._mailbox = ActorMailbox[Command, AppendReceipt](
+            actor_name=f"ContextActor:{initial_state.record.context_id}",
+            capacity=mailbox_capacity,
+        )
+        self._stopped = anyio.Event()
+        self._started = False
+
+    @property
+    def ref(self) -> ActorRef[Command, AppendReceipt]:
+        return self._mailbox.ref
+
+    @property
+    def state(self) -> ContextState:
+        if self._mailbox.fault_cause is not None:
+            raise ActorFaultedError(
+                "Context owner is unavailable"
+            ) from self._mailbox.fault_cause
+        return self._state
+
+    async def complete_state(self) -> ContextState:
+        """The complete state, loading the Context's history on first use."""
+
+        state = self.state
+        if not isinstance(state, CurrentContextState):
+            return state
+        async with self._writer:
+            return await self._complete_locked()
+
+    async def _complete_locked(self) -> ContextState:
+        current = self.state
+        if not isinstance(current, CurrentContextState):
+            return current
+        complete = assemble_context_state(await self._message_log.read_complete_state())
+        if complete.current_view() != current:
+            raise ValueError("Context history does not extend its current state")
+        self._prepare_writer_indexes(complete)
+        if self._history_loaded is not None:
+            await self._history_loaded(complete)
+        self._state = complete
+        return complete
+
+    @staticmethod
+    def _prepare_writer_indexes(state: ContextState) -> None:
+        state.prepare_execution_indexes()
+        prepare_context_state_keys(state)
+
+    @property
+    def fault_cause(self) -> BaseException | None:
+        return self._mailbox.fault_cause
+
+    def _install_state(self, state: ContextState) -> None:
+        self._state = state
+
+    def read_snapshot(self, after: ContextChangeCursor | None) -> ContextReadSnapshot:
+        return self._coverage.capture(self.state, after)
+
+    def _committed_state(self, plan: ActorStateCommitPlan) -> None:
+        try:
+            self._coverage.publish(plan)
+        except Exception as error:
+            self._coverage.clear()
+            logger.warning("Context change coverage publication failed: {}", error)
+
+    async def _process(self, request: ActorRequest[Command, AppendReceipt]) -> None:
+        async with self._writer:
+            await self._complete_locked()
+            receipt, committed = await self._commit(request.input)
+        await request.reply(receipt)
+        self._publish(committed)
+
+    async def _commit(self, command: Command) -> DomainCommandResult:
+        return await _process_domain_command(
+            command=command,
+            state=self._state,
+            state_type=ContextState,
+            installed_position=self._state.log_position,
+            actor_scope=ActorScope.CONTEXT,
+            message_scope=MessageScope.CONTEXT,
+            commands=self._commands,
+            message_definitions=self._message_definitions,
+            publication_loader=self._publication_loader,
+            publication_installer=self._publication_installer,
+            message_log=self._message_log,
+            state_commit_planner=partial(
+                plan_context_state_commit,
+                owner_id=self._message_log.owner_id,
+            ),
+            install_state=self._install_state,
+            committed_state=self._committed_state,
+            reduced_message_projector=finish_context_message,
+        )
+
+    def _publish(self, committed: CommittedDomainBatch | None) -> None:
+        if committed is not None:
+            try:
+                published = (
+                    self._observer.publish_committed(
+                        committed.receipt.last_position,
+                        committed_change_names(
+                            message for _, _, message in committed.frames
+                        ),
+                    )
+                    if isinstance(self._observer, CommittedLogAdvanceObserver)
+                    else self._observer.publish(committed.receipt.last_position)
+                )
+            except Exception as error:
+                logger.warning("Context log advance observer failed: {}", error)
+            else:
+                if isinstance(published, Failure):
+                    logger.warning(
+                        "Context log advance observer failed: {}", published.failure()
+                    )
+
+    async def _serve(self) -> None:
+        try:
+            while True:
+                try:
+                    request = await self._mailbox.receive()
+                except (anyio.EndOfStream, anyio.ClosedResourceError):
+                    return
+                try:
+                    await self._process(request)
+                except (CommandIdReuseDetected, CommandRefusal) as error:
+                    # A refusal is raised before anything is appended, so the
+                    # owner's state is untouched and only the request fails.
+                    await request.fail(error)
+                except Exception as error:
+                    try:
+                        self._on_fault(error)
+                    except Exception as notification_error:
+                        logger.error(
+                            "Context quarantine observer failed: {}", notification_error
+                        )
+                    await self._mailbox.fault(error)
+                    return
+        finally:
+            self._stopped.set()
+
+    def _shutdown_timeout(
+        self, deadline: LocalDeadline | None
+    ) -> tuple[float, LocalDeadline | None]:
+        """Seconds for the next shielded shutdown step.
+
+        Without a Host clock this keeps one local deadline so a later step
+        receives only what the first step left. With a clock, each step reads
+        the shared unwind allowance. A spent allowance is a zero timeout, not
+        a rejected deadline.
+        """
+
+        if self._stop_clock is None:
+            if deadline is None:
+                deadline = create_local_deadline(self._shutdown_timeout_seconds)
+            return deadline.remaining_seconds(anyio.current_time()), deadline
+        return (
+            max(0.0, self._stop_clock.unwind_allowance(self._shutdown_timeout_seconds)),
+            deadline,
+        )
+
+    async def quiesce(self) -> None:
+        await self._mailbox.close_ingress()
+        if self._stop_clock is None:
+            timeout = self._shutdown_timeout_seconds
+        else:
+            timeout = max(
+                0.0,
+                self._stop_clock.unwind_allowance(self._shutdown_timeout_seconds),
+            )
+        with anyio.fail_after(timeout):
+            await self._stopped.wait()
+
+    @asynccontextmanager
+    async def running(self) -> AsyncIterator[ContextActor]:
+        if self._started:
+            raise ValueError("ContextActor lifetime can only be opened once")
+        self._started = True
+        shutdown_deadline: LocalDeadline | None = None
+        try:
+            async with anyio.create_task_group() as task_group:
+                task_group.start_soon(self._serve)
+                try:
+                    yield self
+                finally:
+                    timeout, shutdown_deadline = self._shutdown_timeout(
+                        shutdown_deadline
+                    )
+                    with anyio.fail_after(timeout, shield=True):
+                        await self.quiesce()
+        finally:
+            timeout, _deadline = self._shutdown_timeout(shutdown_deadline)
+            with anyio.fail_after(timeout, shield=True):
+                try:
+                    await self._mailbox.close()
+                finally:
+                    await self._message_log.close()

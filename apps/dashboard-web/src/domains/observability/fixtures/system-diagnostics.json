@@ -1,0 +1,150 @@
+{
+  "contexts": {
+    "total": 6,
+    "open": 6,
+    "closed": 0
+  },
+  "runs": {
+    "running": 1,
+    "suspended": 13,
+    "total": 28
+  },
+  "steps": {
+    "total": 55,
+    "active_today": 54
+  },
+  "process": {
+    "pid": 11585,
+    "rss_bytes": 644579328,
+    "vms_bytes": 446569201664,
+    "cpu_percent": 0,
+    "agents_rss_bytes": 164741120,
+    "system_total_bytes": 68719476736
+  },
+  "process_boundary": {
+    "kind": "seatbelt",
+    "mode": "workspace-write",
+    "isolation_released": false,
+    "guarantees": [
+      "process_lifecycle",
+      "python_confinement",
+      "resource_limits",
+      "zmq_handshake_timeout",
+      "filesystem_isolation",
+      "syscall_restrictions",
+      "network_isolation"
+    ],
+    "degradation_code": null,
+    "degradation_detail": null,
+    "file_enforcement": "strict"
+  },
+  "storage": {
+    "state_bytes": {
+      "bytes": 32880978,
+      "sampled_at": "2026-10-28T20:19:48+00:00",
+      "unavailable_reason": null
+    },
+    "cache_roots": [
+      {
+        "root": "context-runtime",
+        "usage": {
+          "bytes": 1627243,
+          "sampled_at": "2026-10-28T20:19:48+00:00",
+          "unavailable_reason": null
+        }
+      },
+      {
+        "root": "discarded",
+        "usage": {
+          "bytes": 0,
+          "sampled_at": "2026-10-28T20:19:48+00:00",
+          "unavailable_reason": null
+        }
+      },
+      {
+        "root": "plugin-declarations",
+        "usage": {
+          "bytes": 773047,
+          "sampled_at": "2026-10-28T20:19:48+00:00",
+          "unavailable_reason": null
+        }
+      },
+      {
+        "root": "plugin-packages",
+        "usage": {
+          "bytes": 3401873,
+          "sampled_at": "2026-10-28T20:19:48+00:00",
+          "unavailable_reason": null
+        }
+      },
+      {
+        "root": "process-scratch",
+        "usage": {
+          "bytes": 0,
+          "sampled_at": "2026-10-28T20:19:48+00:00",
+          "unavailable_reason": null
+        }
+      }
+    ],
+    "shared_task_environment_bytes": {
+      "bytes": 121702520,
+      "sampled_at": "2026-10-28T20:19:48+00:00",
+      "unavailable_reason": null
+    }
+  },
+  "startup": {
+    "duration_ns": 1053292000,
+    "phases": [
+      {
+        "name": "config_load",
+        "duration_ns": 17084000,
+        "start_ns": 1793218304115499000,
+        "end_ns": 1793218304132583000
+      },
+      {
+        "name": "store_open",
+        "duration_ns": 10078000,
+        "start_ns": 1793218304132624000,
+        "end_ns": 1793218304142702000
+      },
+      {
+        "name": "process_boundary",
+        "duration_ns": 136836000,
+        "start_ns": 1793218304570452000,
+        "end_ns": 1793218304707288000
+      },
+      {
+        "name": "plugin_declaration",
+        "duration_ns": 357582000,
+        "start_ns": 1793218304575187000,
+        "end_ns": 1793218304932769000
+      },
+      {
+        "name": "browser_probe",
+        "duration_ns": 455413000,
+        "start_ns": 1793218304575398000,
+        "end_ns": 1793218305030811000
+      },
+      {
+        "name": "provider_init",
+        "duration_ns": 9783000,
+        "start_ns": 1793218305065261000,
+        "end_ns": 1793218305075044000
+      },
+      {
+        "name": "store_recover",
+        "duration_ns": 86959000,
+        "start_ns": 1793218305076668000,
+        "end_ns": 1793218305163627000
+      },
+      {
+        "name": "http_ready",
+        "duration_ns": 433000,
+        "start_ns": 1793218305168358000,
+        "end_ns": 1793218305168791000
+      }
+    ]
+  },
+  "uptime_seconds": 487.64425683021545,
+  "timestamp": "2026-10-28T20:19:48+00:00"
+}

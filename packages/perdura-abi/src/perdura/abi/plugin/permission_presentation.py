@@ -1,0 +1,237 @@
+"""Human-readable names for the canonical object-level permission contract."""
+
+from typing import assert_never
+
+from perdura.abi.execution.filesystem_identity import FilesystemNamespace
+from perdura.abi.execution.sandbox_policy import (
+    AlwaysAllowEntry,
+    EscalationKind,
+    command_text,
+)
+from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
+from perdura.abi.plugin.permission import (
+    AllPermissionObjects,
+    BrowserWorkspacePermissionObject,
+    ChannelPermissionObject,
+    CommandAction,
+    CommandRunsAs,
+    ContextPermissionObject,
+    ExecutionEnvironmentPermissionObject,
+    FilesystemObjectExtent,
+    FilesystemPermissionObject,
+    McpServerPermissionObject,
+    MessagingAccountPermissionObject,
+    MessagingCounterpartPermissionObject,
+    NetworkEndpointPermissionObject,
+    PermissionLevel,
+    PermissionObject,
+    PermissionRequest,
+    PluginBindingPermissionObject,
+    PluginCatalogPermissionObject,
+    PythonEnvironmentPermissionObject,
+    RuntimeResourcePermissionObject,
+    SecretBindingPermissionObject,
+    ServicePermissionObject,
+    SubscriptionAction,
+    SubscriptionSourceKind,
+    WebhookEndpointPermissionObject,
+    WebRequestAction,
+)
+from perdura.primitive.identities import InstanceId
+
+
+def _owner_label(owner: IMProfileOwner, instance_id: InstanceId) -> str:
+    if owner.scope is OwnerScopeKind.INSTANCE:
+        return f"Instance {instance_id}"
+    return f"Context {owner.owner_id}"
+
+
+def permission_level_label(level: PermissionLevel) -> str:
+    return {
+        PermissionLevel.NONE: "None",
+        PermissionLevel.READ: "Read",
+        PermissionLevel.READ_WRITE: "Read-write",
+    }[level]
+
+
+def permission_object_label(target: PermissionObject) -> str:
+    match target:
+        case AllPermissionObjects():
+            return "All objects in this instance"
+        case FilesystemPermissionObject():
+            extent = (
+                "Directory"
+                if target.extent is FilesystemObjectExtent.DIRECTORY
+                else "Path"
+            )
+            realm = (
+                "Host"
+                if target.namespace is FilesystemNamespace.HOST
+                else f"Task of Context {target.owner_context_id}"
+            )
+            return f"{realm} {extent.lower()} {target.path!r}"
+        case ContextPermissionObject():
+            return f"Context {target.context_id}"
+        case ChannelPermissionObject():
+            return f"Channel {target.channel_id} in Context {target.context_id}"
+        case MessagingAccountPermissionObject():
+            return f"{target.platform} account {target.account_identity!r} via profile {target.profile_name!r} ({target.owner.scope.value}/{target.owner.owner_id}; service {target.service_identity})"
+        case MessagingCounterpartPermissionObject():
+            return f"{target.counterpart_kind.value} counterpart {target.counterpart_id!r} through {permission_object_label(target.account)}"
+        case NetworkEndpointPermissionObject():
+            host = f"[{target.host}]" if ":" in target.host else target.host
+            return f"{target.namespace.value} endpoint {host}:{target.port}"
+        case BrowserWorkspacePermissionObject():
+            return f"Browser workspace {target.profile_identity!r} in Context {target.context_id}"
+        case McpServerPermissionObject():
+            return f"MCP server {target.name!r} at {target.endpoint_identity!r} owned by {target.owner.scope.value} {target.owner.owner_id}"
+        case PluginBindingPermissionObject():
+            return f"Plugin {target.package_name!r} in Context {target.context_id}"
+        case PluginCatalogPermissionObject():
+            return f"Plugin catalog {target.catalog_identity!r}"
+        case PythonEnvironmentPermissionObject():
+            return f"Python environment {target.environment_identity!r} in Context {target.context_id}"
+        case ExecutionEnvironmentPermissionObject():
+            command = (
+                f" of {command_text(target.argv)!r} in {target.cwd!r}"
+                if target.argv
+                else ""
+            )
+            return f"{target.boundary.value} execution{command} as {target.principal_identity!r} in Context {target.context_id}"
+        case SecretBindingPermissionObject():
+            return f"Secret binding {target.name!r} owned by {target.owner.scope.value} {target.owner.owner_id} ({target.binding_identity})"
+        case WebhookEndpointPermissionObject():
+            return f"Webhook {target.endpoint_identity!r} owned by {_owner_label(target.owner, target.instance_id)}"
+        case RuntimeResourcePermissionObject():
+            return f"{target.resource_kind} {target.resource_identity!r} in Context {target.context_id}"
+        case ServicePermissionObject():
+            return f"Service {target.service_identity!r} at {target.endpoint_identity!r} owned by {_owner_label(target.owner, target.instance_id)}"
+        case _:
+            assert_never(target)
+
+
+_LEAVING_TITLES: dict[EscalationKind, tuple[str, str]] = {
+    EscalationKind.WRITE_OUTSIDE: (
+        "Write a file outside the writable folders",
+        "Write {count} files outside the writable folders",
+    ),
+    EscalationKind.READ_PROTECTED: (
+        "Read a protected file",
+        "Read {count} protected files",
+    ),
+    EscalationKind.SHELL_EXTERNAL: (
+        "Run a command outside the sandbox",
+        "Run {count} commands outside the sandbox",
+    ),
+    EscalationKind.PLUGIN_CHANGE: (
+        "Install or enable a plugin",
+        "Install or enable {count} plugins",
+    ),
+    EscalationKind.NETWORK: (
+        "Connect to a website while the network is off",
+        "Connect to {count} websites while the network is off",
+    ),
+}
+
+
+def leaving_title(
+    items: tuple[AlwaysAllowEntry, ...],
+    action: CommandAction | WebRequestAction | SubscriptionAction | None,
+) -> str | None:
+    """The one action a sandbox card asks for, in plain words.
+
+    None when the card is not one kind of leaving; a surface then words its
+    own title from the permissions.
+    """
+
+    kinds = tuple(dict.fromkeys(item.kind for item in items))
+    if len(kinds) != 1:
+        return None
+    (kind,) = kinds
+    if isinstance(action, CommandAction) and action.runs_as is CommandRunsAs.ROOT:
+        return "Run a command as root"
+    if isinstance(action, WebRequestAction) and len(items) == 1:
+        return "Send a web request while the network is off"
+    if isinstance(action, SubscriptionAction) and kind is EscalationKind.READ_PROTECTED:
+        return "Watch a protected folder"
+    one, many = _LEAVING_TITLES[kind]
+    title = one if len(items) == 1 else many.format(count=len(items))
+    if (
+        isinstance(action, SubscriptionAction)
+        and action.source is SubscriptionSourceKind.SCHEDULED_COMMAND
+    ):
+        return f"Scheduled command: {title}"
+    return title
+
+
+def permission_action_lines(
+    action: CommandAction | WebRequestAction | SubscriptionAction,
+) -> str:
+    """The frozen action a card asks for, one fact per line."""
+
+    if isinstance(action, WebRequestAction):
+        return f"Request: {action.method} {action.url}"
+    if (
+        isinstance(action, SubscriptionAction)
+        and action.source is SubscriptionSourceKind.SCHEDULED_COMMAND
+    ):
+        return "\n".join(
+            (
+                f"Scheduled command: {action.subscription or action.target}",
+                f"Command: {action.target}",
+                "Allow once covers this scheduled command until it is cancelled "
+                "or the task ends.",
+            )
+        )
+    if isinstance(action, SubscriptionAction):
+        return "\n".join(
+            (
+                f"Watch: {action.target}",
+                "Allow once covers this watch until it is cancelled or the task ends.",
+            )
+        )
+    runs_as = (
+        "root" if action.runs_as is CommandRunsAs.ROOT else "you (your own account)"
+    )
+    return "\n".join(
+        (
+            f"Command: {command_text(action.argv)}",
+            f"Directory: {action.cwd}",
+            f"Runs as: {runs_as}",
+            f"Why: {action.justification}",
+        )
+    )
+
+
+def _requirement_lines(permission: PermissionRequest) -> str:
+    return "\n".join(
+        f"{permission_level_label(requirement.level)} — "
+        f"{permission_object_label(requirement.object)}"
+        for requirement in permission.requirements
+    )
+
+
+def _refused_by_a_scheduled_command(permission: PermissionRequest) -> bool:
+    action = permission.action
+    return (
+        isinstance(action, SubscriptionAction)
+        and action.source is SubscriptionSourceKind.SCHEDULED_COMMAND
+    )
+
+
+def permission_request_body(permissions: tuple[PermissionRequest, ...]) -> str:
+    return "\n\n".join(
+        (
+            # A scheduled command's card names the subscription and the
+            # exact access its firing was refused.
+            f"{permission_action_lines(permission.action)}\n{_requirement_lines(permission)}"
+            if permission.action is not None
+            and _refused_by_a_scheduled_command(permission)
+            else permission_action_lines(permission.action)
+            if permission.action is not None
+            else _requirement_lines(permission)
+        )
+        # A sandbox leaving's reason is its kind, which the title already names.
+        + ("" if permission.boundaries else f"\n{permission.reason}")
+        for permission in permissions
+    )

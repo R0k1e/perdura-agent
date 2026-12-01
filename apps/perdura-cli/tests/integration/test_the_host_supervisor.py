@@ -1,0 +1,298 @@
+"""`perdura start`'s supervisor restarts a Host that asks, and only then.
+
+A stand-in Host child records each start and ends with the status the case
+needs, so restart pacing and stop handling are observed without a real Host.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+from itertools import pairwise
+from pathlib import Path
+
+import anyio
+import pytest
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.subprocess_environment import host_subprocess_environment
+from perdura.cli.host_supervisor import (
+    HostLaunch,
+    HostRestartPolicy,
+    SupervisionEnd,
+    supervise_host,
+)
+from perdura.infra.runtime.host_restart import HOST_RESTART_EXIT_STATUS
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = pytest.mark.contract_family("cli.public")
+
+# Each stand-in records its launch (argv[2]) and reports ready on argv[3].
+
+# Ends with the restart status until it has been started `argv[4]` times, and
+# with 0 after that.
+_ASKING_HOST = (
+    """
+import os
+import sys
+from pathlib import Path
+
+launches = Path(sys.argv[1])
+with launches.open("a", encoding="utf-8") as stream:
+    stream.write(sys.argv[2] + "\\n")
+os.write(int(sys.argv[3]), b"ready")
+started = len(launches.read_text(encoding="utf-8").split())
+"""
+    + f"sys.exit({HOST_RESTART_EXIT_STATUS} if started <= int(sys.argv[4]) else 0)\n"
+)
+
+# Dies by SIGKILL, as an out-of-memory kill ends it.
+_KILLED_HOST = """
+import os
+import signal
+import sys
+from pathlib import Path
+
+with Path(sys.argv[1]).open("a", encoding="utf-8") as stream:
+    stream.write(sys.argv[2] + "\\n")
+os.write(int(sys.argv[3]), b"ready")
+os.kill(os.getpid(), signal.SIGKILL)
+"""
+
+# Waits for SIGTERM, then asks to be restarted anyway.
+_STOPPABLE_HOST = (
+    """
+import os
+import signal
+import sys
+from pathlib import Path
+
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+with Path(sys.argv[1]).open("a", encoding="utf-8") as stream:
+    stream.write(sys.argv[2] + "\\n")
+os.write(int(sys.argv[3]), b"ready")
+signal.sigwait({signal.SIGTERM})
+"""
+    + f"sys.exit({HOST_RESTART_EXIT_STATUS})\n"
+)
+
+_SUPERVISOR = """
+import json
+import sys
+
+from perdura.cli.host_supervisor import supervise_host
+
+child = json.loads(sys.argv[1])
+supervised = supervise_host(
+    lambda launch, ready: [*child, launch.value, str(ready)], hand_on_stdin=False
+)
+print(json.dumps({"end": supervised.end.value, "restarts": supervised.restarts}))
+sys.exit(supervised.exit_status)
+"""
+
+
+# Fails before it is ready, as a Host whose port is held does.
+_UNSTARTABLE_HOST = """
+import sys
+from pathlib import Path
+
+with Path(sys.argv[1]).open("a", encoding="utf-8") as stream:
+    stream.write(sys.argv[2] + "\\n")
+sys.exit(1)
+"""
+
+
+def _launches(path: Path) -> list[str]:
+    return path.read_text(encoding="utf-8").split() if path.exists() else []
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The stand-in Host child is this interpreter running a fixed script that only appends to a test-owned file and exits.",
+)
+def test_a_host_that_keeps_asking_soon_after_start_backs_off_then_stops(
+    tmp_path: Path,
+) -> None:
+    launches = tmp_path / "launches"
+    pauses: list[float] = []
+
+    def pause(seconds: float) -> bool:
+        pauses.append(seconds)
+        return False
+
+    supervised = supervise_host(
+        lambda launch, ready: [
+            sys.executable,
+            "-c",
+            _ASKING_HOST,
+            str(launches),
+            launch.value,
+            str(ready),
+            "100",
+        ],
+        hand_on_stdin=False,
+        policy=HostRestartPolicy(quick_restart_limit=3),
+        pause=pause,
+    )
+
+    assert supervised.end is SupervisionEnd.RESTART_LOOP
+    assert supervised.exit_status != 0
+    assert supervised.restarts == 3
+    assert _launches(launches) == [
+        HostLaunch.INITIAL.value,
+        *[HostLaunch.RESTART.value] * 3,
+    ]
+    assert len(pauses) == 3
+    assert all(earlier < later for earlier, later in pairwise(pauses))
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The stand-in Host child is this interpreter running a fixed script that only appends to a test-owned file and kills itself.",
+)
+def test_a_host_killed_by_a_signal_is_restarted_with_backoff_then_stops(
+    tmp_path: Path,
+) -> None:
+    launches = tmp_path / "launches"
+    pauses: list[float] = []
+    deaths: list[int] = []
+
+    def pause(seconds: float) -> bool:
+        pauses.append(seconds)
+        return False
+
+    supervised = supervise_host(
+        lambda launch, ready: [
+            sys.executable,
+            "-c",
+            _KILLED_HOST,
+            str(launches),
+            launch.value,
+            str(ready),
+        ],
+        hand_on_stdin=False,
+        policy=HostRestartPolicy(quick_restart_limit=2),
+        pause=pause,
+        on_host_died=deaths.append,
+    )
+
+    assert supervised.end is SupervisionEnd.RESTART_LOOP
+    assert supervised.restarts == 2
+    assert _launches(launches) == [
+        HostLaunch.INITIAL.value,
+        *[HostLaunch.RESTART.value] * 2,
+    ]
+    assert deaths == [-signal.SIGKILL] * 3
+    assert len(pauses) == 2
+    assert all(earlier < later for earlier, later in pairwise(pauses))
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The stand-in Host child is this interpreter running a fixed script that only appends to a test-owned file and exits.",
+)
+def test_a_host_that_ran_long_enough_restarts_at_once_and_its_end_is_kept(
+    tmp_path: Path,
+) -> None:
+    launches = tmp_path / "launches"
+    pauses: list[float] = []
+
+    def pause(seconds: float) -> bool:
+        pauses.append(seconds)
+        return False
+
+    supervised = supervise_host(
+        lambda launch, ready: [
+            sys.executable,
+            "-c",
+            _ASKING_HOST,
+            str(launches),
+            launch.value,
+            str(ready),
+            "2",
+        ],
+        hand_on_stdin=False,
+        # Every run counts as long enough.
+        policy=HostRestartPolicy(quick_run_seconds=0.0, quick_restart_limit=0),
+        pause=pause,
+    )
+
+    assert supervised.end is SupervisionEnd.HOST_STOPPED
+    assert supervised.exit_status == 0
+    assert supervised.restarts == 2
+    assert pauses == [0.0, 0.0]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The supervisor and its stand-in Host child are this interpreter running fixed scripts over a test-owned file.",
+)
+@pytest.mark.anyio
+async def test_sigterm_stops_the_host_and_does_not_start_another(
+    tmp_path: Path,
+) -> None:
+    launches = tmp_path / "launches"
+    child = [sys.executable, "-c", _STOPPABLE_HOST, str(launches)]
+    async with await anyio.open_process(
+        [sys.executable, "-c", _SUPERVISOR, json.dumps(child)],
+        env=host_subprocess_environment(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as supervisor:
+        try:
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while not _launches(launches):
+                    await anyio.sleep(0.05)
+            os.kill(supervisor.pid, signal.SIGTERM)
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await supervisor.wait()
+            assert supervisor.stdout is not None
+            ended = json.loads(await supervisor.stdout.receive())
+        finally:
+            if supervisor.returncode is None:
+                supervisor.kill()
+                await supervisor.wait()
+
+    assert supervisor.returncode == 0
+    assert ended == {"end": SupervisionEnd.STOPPED.value, "restarts": 0}
+    assert _launches(launches) == [HostLaunch.INITIAL.value]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The stand-in Host child is this interpreter running a fixed script that only appends to a test-owned file and exits.",
+)
+def test_a_host_that_fails_before_it_is_ready_is_not_started_again(
+    tmp_path: Path,
+) -> None:
+    launches = tmp_path / "launches"
+    deaths: list[int] = []
+
+    def pause(seconds: float) -> bool:
+        raise AssertionError(f"a start failure waited {seconds}s to restart")
+
+    supervised = supervise_host(
+        lambda launch, ready: [
+            sys.executable,
+            "-c",
+            _UNSTARTABLE_HOST,
+            str(launches),
+            launch.value,
+            str(ready),
+        ],
+        hand_on_stdin=False,
+        pause=pause,
+        on_host_died=deaths.append,
+    )
+
+    assert supervised.end is SupervisionEnd.STARTUP_FAILED
+    assert supervised.exit_status == 1
+    assert supervised.restarts == 0
+    assert _launches(launches) == [HostLaunch.INITIAL.value]
+    assert deaths == []

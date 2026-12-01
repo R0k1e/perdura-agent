@@ -1,0 +1,61 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Perdura",
+  "version": "0.1.0",
+  "identifier": "com.perdura.dashboard",
+  "build": {
+    "beforeDevCommand": "node ./scripts/dev-frontend.mjs",
+    "beforeBuildCommand": "node ./scripts/build-frontend.mjs",
+    "devUrl": "http://127.0.0.1:4173",
+    "frontendDist": "./target/native-frontend"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Perdura",
+        "width": 1440,
+        "height": 960,
+        "minWidth": 1080,
+        "minHeight": 720,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self' customprotocol: asset:",
+        "connect-src": "'self' ipc: http://ipc.localhost http://127.0.0.1:* https://*.ts.net",
+        "font-src": "'self' data:",
+        "frame-src": "'self' http://127.0.0.1:* https://*.ts.net",
+        "img-src": "'self' asset: http://asset.localhost data: http://127.0.0.1:* https://*.ts.net",
+        "style-src": "'self' 'unsafe-inline'"
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["perdura"]
+      },
+      "mobile": [
+        {
+          "scheme": ["perdura"],
+          "appLink": false
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

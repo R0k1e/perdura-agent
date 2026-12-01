@@ -1,0 +1,261 @@
+"""Native access failures shared by Context application and runtime boundaries."""
+
+from __future__ import annotations
+
+from enum import StrEnum, unique
+from typing import Protocol
+
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.context_resources import SharedContextResource
+from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.json import JsonObject
+from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
+from perdura.kernel.actor.log_advance import ContextChanges
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.open_lineage import ContextLifecycleRefused
+from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.resource_access import context_resource_access
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.context_provisioning import (
+    ContextDeletedError,
+    ContextDirectory,
+    ContextDirectoryEntry,
+    ContextProvisioningPhase,
+)
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import (
+    AppendReceipt,
+    MessageLogPage,
+    PositionedMessage,
+)
+from perdura.primitive.identities import (
+    ContextId,
+    ExportId,
+    LogPosition,
+    MessageId,
+    RunId,
+)
+from pydantic import BaseModel, ConfigDict
+
+
+class ContextNotFoundError(LookupError):
+    def __init__(self, context_id: ContextId) -> None:
+        self.context_id = context_id
+        super().__init__(f"Context does not exist: {context_id}")
+
+
+@unique
+class ContextDeletionRefusalReason(StrEnum):
+    PERSONAL_ROOT = "personal_root"
+    MEMBER_NOT_CLOSED = "member_not_closed"
+    LIVE_REFERENCE = "live_reference"
+
+
+class ContextDeletionBlocker(BaseModel):
+    """One fact that stops a delete: a member, or a reference into the subtree."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    lifecycle: ContextLifecycle
+    run_id: RunId | None = None
+    reference_id: MessageId | None = None
+    export_id: ExportId | None = None
+    source_context_id: ContextId | None = None
+
+
+class ContextDeletionRefused(ContextCommandRefused):
+    """A delete was refused before anything changed; `blockers` name why."""
+
+    def __init__(
+        self,
+        *,
+        reason: ContextDeletionRefusalReason,
+        context_id: ContextId,
+        blockers: tuple[ContextDeletionBlocker, ...],
+    ) -> None:
+        self.reason = reason
+        self.context_id = context_id
+        self.blockers = blockers
+        super().__init__(
+            f"{reason.value}: Context {context_id} cannot be deleted; "
+            f"blockers={len(blockers)}"
+        )
+
+    def detail(self) -> JsonObject:
+        return {
+            "reason": self.reason.value,
+            "context_id": self.context_id,
+            "blockers": [
+                blocker.model_dump(mode="json", exclude_none=True)
+                for blocker in self.blockers
+            ],
+        }
+
+
+class ContextRuntimeUnavailableError(RuntimeError):
+    """`context_id` names the Context whose owner cannot serve.
+
+    A quarantined owner states its typed cause; a transient exclusion such as
+    deletion or shutdown states none.
+    """
+
+    def __init__(
+        self,
+        context_id: ContextId,
+        *,
+        cause: ContextUnavailableCause | None = None,
+        failure: ContextOwnerFailure | None = None,
+        plugins: tuple[str, ...] = (),
+    ) -> None:
+        if failure is not None and cause is not ContextUnavailableCause.OWNER_FAILED:
+            raise ValueError(
+                "A Context owner failure kind requires the owner_failed cause"
+            )
+        self.context_id = context_id
+        self.cause = cause
+        self.failure = failure
+        self.plugins = plugins
+        super().__init__(f"Context owner is unavailable: {context_id}")
+
+    def detail(self) -> JsonObject:
+        """The typed facts every boundary states about this owner."""
+
+        detail: JsonObject = {"context_id": self.context_id}
+        if self.cause is not None:
+            detail["cause"] = self.cause.value
+            detail["plugins"] = list(self.plugins)
+        if self.failure is not None:
+            detail["failure"] = self.failure.value
+        return detail
+
+    @property
+    def agent_sentence(self) -> str:
+        """The fact an Agent reads when a call addressed this Context."""
+
+        subject = f"Agent {self.context_id} is unavailable"
+        if self.cause is ContextUnavailableCause.DEFINITION_PIN_UNAVAILABLE:
+            return (
+                f"{subject}: the Plugin packages it is bound to are missing from "
+                f"the Catalog ({', '.join(self.plugins)})."
+            )
+        if self.cause is ContextUnavailableCause.PARENT_UNAVAILABLE:
+            return f"{subject}: a Context above it cannot open."
+        if self.cause is ContextUnavailableCause.OWNER_FAILED:
+            reason = {
+                ContextOwnerFailure.RECORDS_INVALID: "its stored records failed validation when it opened",
+                ContextOwnerFailure.PLUGIN_FAILED: "a Plugin bound to it failed to load when it opened",
+                ContextOwnerFailure.STORE_FAILED: "its store could not be read or written",
+                ContextOwnerFailure.OTHER: "its owner stopped with an error",
+                None: "its owner stopped with an error",
+            }[self.failure]
+            return f"{subject}: {reason}. It stays unavailable until Perdura restarts."
+        return f"{subject} right now."
+
+
+def known_context_entry(
+    directory: ContextDirectory, context_id: ContextId
+) -> ContextDirectoryEntry:
+    entry = directory.entry(context_id)
+    if entry is None:
+        if directory.tombstone(context_id) is not None:
+            raise ContextDeletedError(context_id)
+        raise ContextNotFoundError(context_id)
+    if entry.phase is ContextProvisioningPhase.DELETING:
+        raise ContextDeletedError(context_id)
+    return entry
+
+
+def ready_context_entry(
+    directory: ContextDirectory, context_id: ContextId
+) -> ContextDirectoryEntry:
+    entry = known_context_entry(directory, context_id)
+    if entry.phase is not ContextProvisioningPhase.READY:
+        raise ContextRuntimeUnavailableError(context_id)
+    return entry
+
+
+def require_context_store_owner(
+    state: ContextState, entry: ContextDirectoryEntry
+) -> None:
+    if (
+        state.record.context_id != entry.intent.context_id
+        or state.record.parent_context_id != entry.intent.parent_context_id
+        or state.record.provisioning_message_id != entry.provisioning_message_id
+    ):
+        raise ValueError("Recovered Context does not match its Instance directory")
+    if (
+        entry.phase is ContextProvisioningPhase.READY
+        and state.record.opened_message_id != entry.opened_message_id
+    ):
+        raise ValueError("Recovered Context has a different opening acknowledgement")
+
+
+class ContextAccessDenied(PermissionError):
+    """The authenticated principal cannot exercise the requested Context capability."""
+
+
+class ContextLineageNotOpen(ContextAccessDenied):
+    """Access refused because the Context or an ancestor is not open.
+
+    It carries the one typed lifecycle refusal, so every boundary states
+    which Context and which lifecycle refused, whatever path refused it.
+    """
+
+    def __init__(self, refusal: ContextLifecycleRefused) -> None:
+        self.refusal = refusal
+        super().__init__(str(refusal))
+
+
+def require_context_control_access(
+    lineage: ContextLineage, grantee: ContextId, access: FileAccess
+) -> None:
+    """Apply the same source-owned grant to admitted Agent and Event effects."""
+    granted = context_resource_access(lineage, grantee, SharedContextResource.CONTEXT)
+    if granted is None or (
+        access is FileAccess.READ_WRITE and granted is not FileAccess.READ_WRITE
+    ):
+        raise ContextAccessDenied(
+            "Context target requires an explicit matching control grant"
+        )
+
+
+class ContextLogAdvanceSubscription(Protocol):
+    """Body-free wake hints; canonical Message bodies remain in the owner log."""
+
+    async def receive(self) -> LogPosition: ...
+
+    async def aclose(self) -> None: ...
+
+
+class ContextChangeSubscription(Protocol):
+    """Which Contexts advanced since the previous receive, without bodies."""
+
+    async def receive(self) -> ContextChanges: ...
+
+    async def aclose(self) -> None: ...
+
+
+class ContextActorAccess(Protocol):
+    """Internal capability for already-admitted execution, never an ingress grant."""
+
+    def resident_state(self, context_id: ContextId) -> ContextState: ...
+
+    async def snapshot(self, context_id: ContextId) -> ContextState:
+        """The complete state, loading the history a reopened Context has not."""
+        ...
+
+    async def submit(
+        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+    ) -> AppendReceipt: ...
+
+    def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
+
+    async def get_message(
+        self, context_id: ContextId, message_id: MessageId
+    ) -> PositionedMessage | None: ...
+
+    async def read_after(
+        self, context_id: ContextId, position: LogPosition, *, limit: int
+    ) -> MessageLogPage: ...

@@ -1,0 +1,4 @@
+# Preserve the digest-pinned bundles and notices byte for byte.
+*.js -text -whitespace linguist-generated=true
+*.css -text -whitespace linguist-generated=true
+*LICENSE* -text -whitespace

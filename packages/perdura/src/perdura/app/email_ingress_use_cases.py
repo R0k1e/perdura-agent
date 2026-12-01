@@ -1,0 +1,127 @@
+"""Where one watched mail goes, decided by the binding that owns its folder."""
+
+from __future__ import annotations
+
+from typing import Protocol
+
+from loguru import logger
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.plugin.email import EmailBinding, EmailEvent
+from perdura.abi.plugin.gateway import (
+    GatewayProfile,
+    gateway_profile_id,
+)
+from perdura.app.gateway_ingress_use_cases import (
+    CommunicationIngressRuntime,
+    CommunicationIngressService,
+    normalize_email_event,
+)
+from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.communication.queries import context_operator_channel
+from perdura.primitive.identities import ChannelId, ContextId
+
+
+class EmailIngressRuntime(CommunicationIngressRuntime, Protocol):
+    @property
+    def state(self) -> InstanceState: ...
+
+
+class EmailInboundService:
+    """Deliver watched mail to the Context that attached the folder it arrived in.
+
+    IM routes by Endpoint membership because an IM Endpoint *is* the
+    conversation. A mailbox is not: the Endpoint is whoever wrote in, so the
+    first message from a new correspondent would route nowhere — precisely the
+    case a monitored mailbox exists for. The binding says which Context owns the
+    folder, and that Context's operator Channel is where its email conversation
+    already lives, outbound included.
+    """
+
+    def __init__(self, runtime: EmailIngressRuntime) -> None:
+        self._runtime = runtime
+
+    async def deliver(
+        self,
+        *,
+        connection_id: str,
+        connection_name: str,
+        event: EmailEvent,
+    ) -> bool:
+        """Commit one watched message, or record why it went nowhere."""
+
+        connections = tuple(
+            connection
+            for connection in self._runtime.state.gateways.email_connections
+            if str(connection.connection_id) == connection_id
+            and connection.name == connection_name
+        )
+        if len(connections) != 1:
+            raise ValueError("Inbound Email connection has no exact canonical owner")
+        connection = connections[0]
+        binding = self._binding(connection_id, event.folder)
+        if binding is None:
+            return False
+        if binding.owner_context_id != connection.execution.context_id:
+            raise ValueError("Email binding has a different Context owner")
+        destination = await self._destination(binding)
+        if destination is None:
+            return False
+        context_id, channel_id = destination
+        envelope = normalize_email_event(
+            GatewayProfile(
+                profile_id=gateway_profile_id(
+                    connection.owner, "email", connection_name
+                ),
+                owner=connection.owner,
+                platform="email",
+                connection_name=connection_name,
+            ),
+            event,
+            occurred_at=self._runtime.command_time(),
+        )
+        await CommunicationIngressService(self._runtime, goal_grants=None).ingest_bound(
+            envelope,
+            context_id=context_id,
+            channel_id=channel_id,
+        )
+        return True
+
+    def _binding(self, connection_id: str, folder: str) -> EmailBinding | None:
+        matches = tuple(
+            binding
+            for binding in self._runtime.state.gateways.email_bindings
+            if str(binding.connection_id) == connection_id and binding.folder == folder
+        )
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise ValueError("Inbound Email folder has ambiguous canonical bindings")
+        logger.warning(
+            "[email-ingress] no single owner connection_id={!r} folder={!r} "
+            "imap_uid_owner_count={} ",
+            connection_id,
+            folder,
+            len(matches),
+        )
+        return None
+
+    async def _destination(
+        self, binding: EmailBinding
+    ) -> tuple[ContextId, ChannelId] | None:
+        context_id = binding.owner_context_id
+        if context_id not in self._runtime.context_ids():
+            raise RuntimeError("Inbound Email owning Context is unavailable")
+        state = await self._runtime.snapshot(context_id)
+        if state.record.lifecycle is not ContextLifecycle.OPEN:
+            return None
+        communication = state.communication
+        channel = context_operator_channel(communication, binding.owner_context_id)
+        if channel is None:
+            raise RuntimeError("Inbound Email owning Context has no operator channel")
+        return context_id, channel.definition.channel_id
+
+
+__all__ = [
+    "EmailInboundService",
+    "EmailIngressRuntime",
+]

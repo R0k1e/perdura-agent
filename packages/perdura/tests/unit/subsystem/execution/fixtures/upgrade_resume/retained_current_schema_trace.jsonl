@@ -1,0 +1,2 @@
+{"record_kind":"header","header":{"schema_version":1,"task_id":"resume-trace-task","job_id":"job-upgrade-resume","shape":"upgrade-resume-compat","exported_at":1700000000.0,"redacted":true}}
+{"record_kind":"task_event","seq":0,"event":{"task_id":"resume-trace-task","seq":0,"timestamp":1700000000.0,"kind":"task.step_advanced","schema_version":1}}

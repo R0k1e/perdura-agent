@@ -1,0 +1,798 @@
+"""Always allow carries across Agents; an approval covers what it was given for.
+
+An approval for the task covers the current goal. Allow once given to a
+subscription covers that subscription while it lives in its goal.
+"""
+
+from __future__ import annotations
+
+import json
+import platform
+import socket
+import tempfile
+import textwrap
+import threading
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from helpers.conversation_runs import personal_context_id, post_directed_message
+from helpers.grounded_work_prelude import grounded_programs
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.queued_inference import (
+    ExecutePythonTurn,
+    ProviderRequest,
+    QueuedInferenceServer,
+    ScriptedTurn,
+    configure_local_provider,
+    execute_python_turn,
+)
+from perdura.abi.execution.sandbox_policy import EscalationKind
+from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
+from perdura.abi.plugin.events import (
+    EventSubscriptionOrigin,
+    EventSubscriptionStatus,
+    FileEventSource,
+)
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.plugin.permission import (
+    NetworkEndpointPermissionObject,
+    SubscriptionAction,
+)
+from perdura.infra.config.paths import instance_runtime_status_path
+from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.communication.queries import interaction_response_for
+from perdura.kernel.context.state import ContextState
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = pytest.mark.contract_family("runtime.context")
+
+_ORIGIN_HOST = "0.0.0.0"
+_PERSONAL = "You are the user's entry point"
+_WATCH_GOAL = "Watch the price page and report each reading."
+
+
+class _CountingOrigin:
+    """A local origin that answers every GET and records the paths it served."""
+
+    def __init__(self, *, host: str = _ORIGIN_HOST) -> None:
+        self.host = host
+        self.connections = 0
+        self.paths: list[str] = []
+        outer = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                outer.paths.append(self.path)
+                body = b"price=1899"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                del format, args
+
+        class _Server(ThreadingHTTPServer):
+            def get_request(self):
+                connection, address = super().get_request()
+                outer.connections += 1
+                return connection, address
+
+        self._server = _Server((host, 0), _Handler)
+        self.port = int(self._server.server_address[1])
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    def __enter__(self) -> _CountingOrigin:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        del exc
+        self._server.shutdown()
+        self._server.server_close()
+
+
+class _ByAgentServer(QueuedInferenceServer):
+    """Answers each Agent from its own script, told apart by its goal.
+
+    Personal and the workspace it opens run at once, so their turns have no
+    order one queue could name. Scripts are tried in order: Personal's goal
+    never reaches a workspace's request, while a workspace's goal reaches
+    Personal's once Personal opened it.
+    """
+
+    def __init__(self, scripts: Mapping[str, Sequence[ScriptedTurn]]) -> None:
+        super().__init__(())
+        self._scripts = {marker: deque(turns) for marker, turns in scripts.items()}
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        asked = json.dumps(request.payload)
+        for marker, turns in self._scripts.items():
+            if marker in asked:
+                return turns.popleft() if turns else None
+        return None
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the scripted loopback origin and request path are quoted into this fixed GET-and-permission-observation producer.",
+)
+def _fetch(base_url: str, path: str) -> str:
+    """Read once: the same request waits for any necessary approval."""
+
+    return f"""page = await (await web.request("GET", {base_url!r} + {path!r})).get()
+status = page["status_code"]
+assert status == 200, page
+"""
+
+
+async def _restrict_network(host: LaneHost) -> None:
+    response = await host.http.patch(
+        "/ui-api/v1/settings/instance",
+        json={"execution": {"network": False, "approval": "on-request"}},
+        headers=headers("restrict-network", "restrict-network"),
+    )
+    assert response.status_code == 200, response.text
+
+
+def _turn(summary: str, code: str) -> ExecutePythonTurn:
+    return execute_python_turn(summary, code)
+
+
+_RETURN = _turn("Done.", "return")
+
+
+def _cards(state: ContextState) -> list[str]:
+    return [
+        str(message.message_id)
+        for message in state.communication.messages
+        if isinstance(message.content, InteractionRequestContent)
+        and isinstance(message.content.request, ApprovalRequest)
+    ]
+
+
+def _waiting_on_cards(count: int) -> Callable[[ContextState], bool]:
+    def waiting(state: ContextState) -> bool:
+        return len(_cards(state)) == count and any(
+            message.content.kind.value == "interaction_request"
+            and interaction_response_for(state.communication, message.message_id)
+            is None
+            for message in state.communication.messages
+        )
+
+    return waiting
+
+
+def _settled_or_asking(cards: int) -> Callable[[ContextState], bool]:
+    def settled(state: ContextState) -> bool:
+        # Personal's goal never settles: its turn ends when its run returns.
+        return (
+            state.record.goal_outcome is not None
+            or len(_cards(state)) > cards
+            or (
+                bool(state.runs)
+                and state.runs[-1].phase.value in {"failed", "succeeded"}
+            )
+        )
+
+    return settled
+
+
+async def _answer(
+    host: LaneHost,
+    context_id: str,
+    state: ContextState,
+    body: dict[str, object],
+    *,
+    port: int,
+    destination_host: str = _ORIGIN_HOST,
+) -> None:
+    card = next(
+        message
+        for message in reversed(state.communication.messages)
+        if isinstance(message.content, InteractionRequestContent)
+        and isinstance(message.content.request, ApprovalRequest)
+        and interaction_response_for(state.communication, message.message_id) is None
+    )
+    assert any(
+        isinstance(requirement.object, NetworkEndpointPermissionObject)
+        and requirement.object.host == destination_host
+        and requirement.object.port == port
+        for permission in card.content.request.permissions
+        for requirement in permission.requirements
+    )
+    answered = await host.http.post(
+        f"/api/v1/contexts/{context_id}/channels/messages/respond",
+        json={
+            "channel_id": str(card.channel_id),
+            "reply_to_message_id": str(card.message_id),
+            **body,
+        },
+        headers=headers(f"answer-{card.message_id}", f"answer-{card.message_id}"),
+    )
+    assert answered.status_code == 200, answered.text
+
+
+_ALWAYS = {
+    "response": {"intent": "approval", "decision": "always"},
+}
+_ONCE = {"response": {"intent": "approval", "decision": "approve"}}
+# Allow, do not ask again in this task, for the item shown.
+_FOR_TASK = {"response": {"intent": "approval", "decision": "for_task"}}
+
+
+@pytest.mark.anyio
+async def test_a_host_personal_allowed_for_good_is_not_asked_again_in_its_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "carried"
+    with _CountingOrigin() as origin:
+        scripts = {
+            _PERSONAL: (
+                _turn(
+                    "Reading the page, and asking for what its refusal names.",
+                    _fetch(origin.base_url, "/personal"),
+                ),
+                _turn(
+                    "Reading the page again and handing the watch to a workspace.",
+                    _fetch(origin.base_url, "/personal-again")
+                    + "assert status == 200\n"
+                    + f"watch = await workspace.open({_WATCH_GOAL!r})",
+                ),
+                _RETURN,
+                # The workspace's result wakes Personal, whose goal never settles.
+                _RETURN,
+            ),
+            _WATCH_GOAL: (
+                _turn(
+                    "Reading the page in the workspace.",
+                    _fetch(origin.base_url, "/workspace") + "assert status == 200",
+                ),
+                _RETURN,
+            ),
+        }
+        with _ByAgentServer(scripts) as server:
+            await configure_local_provider(root, server.port, monkeypatch)
+            async with open_lane_host(root) as host:
+                await _restrict_network(host)
+                state = host_server_state(host.app)
+                personal_id = await personal_context_id(host)
+                await post_directed_message(host, personal_id, "Watch the price.")
+                asked = await wait_for_context_state(
+                    state,
+                    context_id=personal_id,
+                    predicate=_waiting_on_cards(1),
+                    what="Personal asking for the host",
+                )
+                assert origin.paths == []
+                assert asked.steps[-1].terminal is None
+                await _answer(host, personal_id, asked, _ALWAYS, port=origin.port)
+                personal = await wait_for_context_state(
+                    state,
+                    context_id=personal_id,
+                    predicate=_settled_or_asking(1),
+                    what="Personal opening the workspace",
+                )
+                assert personal.runs[-1].phase.value == "succeeded", [
+                    run.error for run in personal.runs
+                ]
+                directory = state.services.runtime.state.contexts
+                [workspace_id] = [
+                    str(entry.intent.context_id)
+                    for entry in directory.entries
+                    if str(entry.intent.parent_context_id) == personal_id
+                ]
+                workspace = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=_settled_or_asking(0),
+                    what="the workspace reading the page",
+                )
+                assert _cards(workspace) == []
+                assert workspace.record.goal_outcome is not None, [
+                    run.error for run in workspace.runs
+                ]
+                assert origin.paths == ["/personal", "/personal-again", "/workspace"]
+
+
+@pytest.mark.anyio
+async def test_a_watch_allowed_for_its_task_reaches_its_host_on_every_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "watched"
+    with _CountingOrigin() as origin:
+        scripts = {
+            _WATCH_GOAL: (
+                _turn(
+                    "Reading the price, and asking for what its refusal names.",
+                    _fetch(origin.base_url, "/tick-0"),
+                ),
+                _turn(
+                    "Reading the price, then again when the timer fires.",
+                    _fetch(origin.base_url, "/tick-1") + "assert status == 200\n"
+                    "await events.subscribe(source=events.source.timer.after(0.5), "
+                    'action=events.action.msg(text="check the price"))\n'
+                    "await suspend()",
+                ),
+                _turn(
+                    "Reading the price on the timer's tick.",
+                    _fetch(origin.base_url, "/tick-2") + "assert status == 200",
+                ),
+                _turn("Done.", "return True"),
+            ),
+        }
+        with _ByAgentServer(scripts) as server:
+            await configure_local_provider(root, server.port, monkeypatch)
+            async with open_lane_host(root) as host:
+                await _restrict_network(host)
+                state = host_server_state(host.app)
+                await personal_context_id(host)
+                created = await host.http.post(
+                    "/api/v1/contexts",
+                    json={
+                        "goal": _WATCH_GOAL,
+                        "spec": {"model_id": "fake-model", "mcp_servers": []},
+                    },
+                    headers=headers("watch-workspace", "watch-workspace"),
+                )
+                assert created.status_code == 200, created.text
+                workspace_id = created.json()["context_id"]
+                asked = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=_waiting_on_cards(1),
+                    what="the watch asking for the host",
+                )
+                assert origin.paths == []
+                first_step_id = asked.steps[-1].step_id
+                assert asked.steps[-1].terminal is None
+                await _answer(host, workspace_id, asked, _FOR_TASK, port=origin.port)
+                finished = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=_settled_or_asking(1),
+                    what="the watch finishing the current goal without another approval",
+                )
+                assert len(_cards(finished)) == 1, origin.paths
+                assert finished.steps[0].step_id == first_step_id
+                assert finished.steps[0].terminal is not None
+                assert finished.record.goal_outcome is not None, (
+                    origin.paths,
+                    [run.error for run in finished.runs],
+                )
+                assert origin.paths == ["/tick-0", "/tick-1", "/tick-2"]
+
+
+@pytest.fixture
+def protected_folder(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A folder under a protected home directory, which a watch asks to read."""
+
+    with tempfile.TemporaryDirectory(
+        prefix="perdura-subscription-",
+        # Host files must not live in the Task's private IPC or /tmp views.
+        dir="/var/tmp",
+    ) as directory:
+        home = Path(directory).resolve() / "home"
+        folder = home / ".ssh" / "drops"
+        folder.mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+        yield folder
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the scripted protected folder path is quoted into this fixed file-watch subscribe producer.",
+)
+def _subscribe(folder: Path) -> str:
+    return (
+        "watch = await events.subscribe(\n"
+        f"    source=events.source.file.watch([{str(folder)!r}]),\n"
+        "    action=events.action.msg(text='a file arrived'),\n"
+        ")\n"
+    )
+
+
+def _watches(state: ContextState) -> list[tuple[str, EventSubscriptionStatus, int]]:
+    return [
+        (
+            str(record.subscription.subscription_id),
+            record.status,
+            record.fire_count,
+        )
+        for record in state.events.subscriptions
+        if isinstance(record.subscription.source, FileEventSource)
+        and record.subscription.origin is EventSubscriptionOrigin.AGENT
+    ]
+
+
+def _parked_on_watch(fired: int) -> Callable[[ContextState], bool]:
+    def parked(state: ContextState) -> bool:
+        watches = _watches(state)
+        return (
+            bool(watches)
+            and watches[-1][2] >= fired
+            and bool(state.runs)
+            and state.runs[-1].phase.value == "waiting"
+        )
+
+    return parked
+
+
+async def _answer_watch(
+    host: LaneHost,
+    context_id: str,
+    state: ContextState,
+    folder: Path,
+    body: dict[str, object],
+) -> None:
+    """Answer the open card, which names the watch and its folder."""
+
+    card = next(
+        message
+        for message in reversed(state.communication.messages)
+        if isinstance(message.content, InteractionRequestContent)
+        and isinstance(message.content.request, ApprovalRequest)
+        and interaction_response_for(state.communication, message.message_id) is None
+    )
+    request = card.content.request
+    [item] = request.always_allow
+    assert (item.kind, item.target) == (EscalationKind.READ_PROTECTED, str(folder))
+    [action] = [
+        permission.action
+        for permission in request.permissions
+        if permission.action is not None
+    ]
+    assert isinstance(action, SubscriptionAction)
+    assert action.target == str(folder)
+    answered = await host.http.post(
+        f"/api/v1/contexts/{context_id}/channels/messages/respond",
+        json={
+            "channel_id": str(card.channel_id),
+            "reply_to_message_id": str(card.message_id),
+            **body,
+        },
+        headers=headers(f"answer-{card.message_id}", f"answer-{card.message_id}"),
+    )
+    assert answered.status_code == 200, answered.text
+
+
+async def _workspace(host: LaneHost, goal: str) -> str:
+    await personal_context_id(host)
+    created = await host.http.post(
+        "/api/v1/contexts",
+        json={"goal": goal, "spec": {"model_id": "fake-model", "mcp_servers": []}},
+        headers=headers(f"create-{goal}", f"create-{goal}"),
+    )
+    assert created.status_code == 200, created.text
+    return created.json()["context_id"]
+
+
+_DROPS_GOAL = "Watch the drops folder and note each file that arrives."
+
+
+_AGAIN = "Watch the drops folder again."
+_AFTER_TWO_FIRINGS = """fired = [
+    row["fire_count"]
+    for row in await events.list_subscriptions()
+    if row["subscription_id"] == watch.subscription_id
+][0]
+if fired < 2:
+    await suspend()
+await watch.unsubscribe()
+return fired
+"""
+
+
+@pytest.mark.anyio
+async def test_a_watch_allowed_once_fires_without_asking_until_its_goal_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected_folder: Path
+) -> None:
+    scripts = {
+        # Only the next goal's turns name it; the first goal's never do.
+        _AGAIN: (
+            _turn(
+                "Watching the folder for the next goal.",
+                _subscribe(protected_folder) + "await suspend()",
+            ),
+            *(_turn("Waiting for the watch.", "await suspend()"),) * 4,
+        ),
+        _DROPS_GOAL: (
+            _turn(
+                "Watching the folder, and asking for what its refusal names.",
+                _subscribe(protected_folder) + "await suspend()",
+            ),
+            # Each wake reads the watch; it ends after its second firing.
+            *(_turn("Reading the watch.", _AFTER_TWO_FIRINGS),) * 6,
+        ),
+    }
+    with _ByAgentServer(scripts) as server:
+        await configure_local_provider(tmp_path / "watched", server.port, monkeypatch)
+        async with open_lane_host(tmp_path / "watched") as host:
+            state = host_server_state(host.app)
+            workspace_id = await _workspace(host, _DROPS_GOAL)
+            asked = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_waiting_on_cards(1),
+                what="the watch asking for its folder",
+            )
+            assert _watches(asked) == []
+            await _answer_watch(host, workspace_id, asked, protected_folder, _ONCE)
+            for fired, name in enumerate(("first.txt", "second.txt")):
+                parked = await wait_for_context_state(
+                    state,
+                    context_id=workspace_id,
+                    predicate=_parked_on_watch(fired),
+                    what=f"the watch parked after {fired} firings",
+                )
+                assert len(_cards(parked)) == 1
+                (protected_folder / name).write_text("arrived", encoding="utf-8")
+            finished = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_settled_or_asking(1),
+                what="the watch firing twice without another approval",
+            )
+            assert len(_cards(finished)) == 1
+            assert finished.record.goal_outcome is not None, [
+                run.error for run in finished.runs
+            ]
+            [(_, status, fire_count)] = _watches(finished)
+            assert (status, fire_count) == (EventSubscriptionStatus.CANCELLED, 2)
+            # The next goal holds nothing the watch was allowed once.
+            await post_directed_message(host, workspace_id, _AGAIN)
+            again = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_waiting_on_cards(2),
+                what="the next goal's watch asking again",
+            )
+            assert len(_cards(again)) == 2
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the scripted protected folder path is quoted into this fixed cancel-and-subscribe-again producer.",
+)
+def _renew(folder: Path) -> str:
+    """Once the first watch fired, cancel it and watch the folder anew."""
+
+    return (
+        "fired = [\n"
+        "    row['fire_count']\n"
+        "    for row in await events.list_subscriptions()\n"
+        "    if row['subscription_id'] == first_id\n"
+        "][0]\n"
+        "if fired >= 1 and not renewed:\n"
+        "    renewed = True\n"
+        "    await watch.unsubscribe()\n"
+        + textwrap.indent(_subscribe(folder), "    ")
+        + "await suspend()"
+    )
+
+
+@pytest.mark.anyio
+async def test_a_watch_registered_again_after_cancelling_asks_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, protected_folder: Path
+) -> None:
+    scripts = {
+        _DROPS_GOAL: (
+            _turn(
+                "Watching the folder.",
+                _subscribe(protected_folder)
+                + "first_id = watch.subscription_id\nrenewed = False\nawait suspend()",
+            ),
+            # Any later wake parks again.
+            *(_turn("Reading the watch.", _renew(protected_folder)),) * 8,
+        ),
+    }
+    with _ByAgentServer(scripts) as server:
+        await configure_local_provider(tmp_path / "renew", server.port, monkeypatch)
+        async with open_lane_host(tmp_path / "renew") as host:
+            state = host_server_state(host.app)
+            workspace_id = await _workspace(host, _DROPS_GOAL)
+            asked = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_waiting_on_cards(1),
+                what="the first watch asking for its folder",
+            )
+            await _answer_watch(host, workspace_id, asked, protected_folder, _ONCE)
+            await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_parked_on_watch(0),
+                what="the first watch parked",
+            )
+            (protected_folder / "first.txt").write_text("arrived", encoding="utf-8")
+            renewed = await wait_for_context_state(
+                state,
+                context_id=workspace_id,
+                predicate=_waiting_on_cards(2),
+                what="the watch registered after cancelling asking again",
+            )
+            [(_, status, fire_count)] = _watches(renewed)
+            assert (status, fire_count) == (EventSubscriptionStatus.CANCELLED, 1)
+
+
+@pytest.mark.anyio
+async def test_an_approval_for_the_task_ends_with_its_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "ended"
+    with _CountingOrigin() as origin:
+        scripts = {
+            _PERSONAL: (
+                _turn(
+                    "Reading the page, and asking for what its refusal names.",
+                    _fetch(origin.base_url, "/first"),
+                ),
+                _turn(
+                    "Read the approved endpoint again within this goal.",
+                    _fetch(origin.base_url, "/first-again"),
+                ),
+                _RETURN,
+                _turn(
+                    "Reading the page for the next request.",
+                    _fetch(origin.base_url, "/second"),
+                ),
+            ),
+        }
+        with _ByAgentServer(scripts) as server:
+            await configure_local_provider(root, server.port, monkeypatch)
+            async with open_lane_host(root) as host:
+                await _restrict_network(host)
+                state = host_server_state(host.app)
+                personal_id = await personal_context_id(host)
+                await post_directed_message(host, personal_id, "Read the page.")
+                asked = await wait_for_context_state(
+                    state,
+                    context_id=personal_id,
+                    predicate=_waiting_on_cards(1),
+                    what="Personal asking for the host",
+                )
+                assert origin.paths == []
+                assert asked.steps[-1].terminal is None
+                await _answer(host, personal_id, asked, _FOR_TASK, port=origin.port)
+                done = await wait_for_context_state(
+                    state,
+                    context_id=personal_id,
+                    predicate=_settled_or_asking(1),
+                    what="the first request ending",
+                )
+                assert done.runs[-1].phase.value == "succeeded", [
+                    run.error for run in done.runs
+                ]
+                await post_directed_message(host, personal_id, "Read it again.")
+                again = await wait_for_context_state(
+                    state,
+                    context_id=personal_id,
+                    predicate=_waiting_on_cards(2),
+                    what="the next request asking for the host again",
+                )
+                assert len(_cards(again)) == 2
+                assert origin.paths == ["/first", "/first-again"]
+
+
+@local_launch_effect(
+    LaunchEffect.PREPARED_RUNTIME,
+    reason="A real temporary Host runs one fixed curl command through its existing native Shell gateway; the only inserted data is the allocated local origin URL.",
+)
+@pytest.mark.anyio
+@pytest.mark.skipif(
+    platform.system() != "Linux", reason="Requires the native Linux Task gateway"
+)
+async def test_a_native_shell_network_approval_continues_the_original_invocation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "native-shell"
+    # A raw Task socket must address the Host's routable origin, not its own
+    # isolated loopback. UDP connect selects the existing route without sending.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+        route.connect(("192.0.2.1", 9))
+        origin_host = str(route.getsockname()[0])
+    goal = "Read the native Shell approval fixture once."
+    with _CountingOrigin(host=origin_host) as origin:
+        command = [
+            "curl",
+            "--noproxy",
+            "*",
+            "--silent",
+            "--show-error",
+            "--fail",
+            origin.base_url + "/native",
+        ]
+        scripts = {
+            goal: grounded_programs(
+                _turn(
+                    "Start the native command and wait on its original Handle.",
+                    "session = await shell.new_session()\n"
+                    f"invocation = await session.spawn({command!r}, timeout=60)\n"
+                    "await scenario_work.wait(invocation)\nawait suspend()",
+                ),
+                _turn(
+                    "Read the approved invocation without spawning another command.",
+                    "result = await invocation.get()\n"
+                    "assert result['exit_code'] == 0, result\n"
+                    "await session.close()\nawait scenario_work.complete()",
+                ),
+                _turn("Return the approved invocation result.", "return result"),
+            ),
+        }
+        with _ByAgentServer(scripts) as server:
+            await configure_local_provider(root, server.port, monkeypatch)
+            async with open_lane_host(root) as host:
+                await _restrict_network(host)
+                status = json.loads(instance_runtime_status_path(root).read_text())
+                assert status["sandbox"]["state"] == "available", status
+                state = host_server_state(host.app)
+                await personal_context_id(host)
+                created = await host.http.post(
+                    "/api/v1/contexts",
+                    json={
+                        "goal": goal,
+                        "spec": {"model_id": "fake-model", "mcp_servers": []},
+                    },
+                    headers=headers("native-shell:create", "native-shell:create"),
+                )
+                assert created.status_code == 200, created.text
+                context_id = created.json()["context_id"]
+                asked = await wait_for_context_state(
+                    state,
+                    context_id=context_id,
+                    predicate=_waiting_on_cards(1),
+                    what="the real native Shell request to wait for its network approval",
+                )
+                assert origin.connections == 0
+                assert origin.paths == []
+                (original,) = tuple(
+                    operation
+                    for operation in asked.operations.operations
+                    if str(operation.request.name) == "shell.invocation"
+                )
+                assert original.phase is OperationPhase.EXECUTING
+                await _answer(
+                    host,
+                    context_id,
+                    asked,
+                    _ONCE,
+                    port=origin.port,
+                    destination_host=origin_host,
+                )
+                finished = await wait_for_context_state(
+                    state,
+                    context_id=context_id,
+                    predicate=_settled_or_asking(1),
+                    what="the same approved native invocation to finish without retry",
+                )
+                assert len(_cards(finished)) == 1
+                assert finished.record.goal_outcome is not None
+                assert all(run.error is None for run in finished.runs)
+                (completed,) = tuple(
+                    operation
+                    for operation in finished.operations.operations
+                    if str(operation.request.name) == "shell.invocation"
+                )
+                assert completed.operation_id == original.operation_id
+                assert completed.origin == original.origin
+                assert completed.phase is OperationPhase.SETTLED
+                assert completed.outcome is OperationOutcome.SUCCEEDED
+                assert origin.connections == 1
+                assert origin.paths == ["/native"]

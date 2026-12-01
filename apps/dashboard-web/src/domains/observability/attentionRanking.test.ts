@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import type { DashboardContextDirectoryItemViewOutput } from "@/generated/ui/schemas";
+import { rankContexts } from "./ContextsRailPane";
+import { rankRuns } from "./ContextDetailPanel";
+import type {
+  DashboardAttentionListResponseOutput,
+  RunObservabilitySummaryViewOutput,
+} from "@/generated/ui/schemas";
+
+function group(
+  contextId: string | null,
+  runId: string | null,
+  occurrences: number,
+): DashboardAttentionListResponseOutput[number] {
+  return {
+    context_id: contextId,
+    run_id: runId,
+    kind: "step_error",
+    severity: "error",
+    subject: `${runId}-boom`,
+    summary: "boom",
+    superseded: false,
+    occurrence_count: occurrences,
+    first_occurred_at: 1,
+    last_occurred_at: 2,
+    latest_step_seq: 0,
+  };
+}
+
+function context(contextId: string): DashboardContextDirectoryItemViewOutput {
+  return { waits_only_for_reply: false, layer: "workspace", availability: "available", context_id: contextId, title: contextId, goal: "", lifecycle: "open", parent_context_id: null, revision: 1, pending_request_count: 0, failed_run_count: 0 };
+}
+
+function runSummary(
+  runId: string,
+  overrides: Partial<RunObservabilitySummaryViewOutput> = {},
+): RunObservabilitySummaryViewOutput {
+  return {
+    context_id: "context-1",
+    run_id: runId,
+    status: "succeeded",
+    failed_step_count: 0,
+    warning_count: 0,
+    error_count: 0,
+    usage: {
+    input_tokens: 0,
+    cached_input_tokens: 0,
+    cache_write_input_tokens: 0,
+    uncached_input_tokens: 0,
+      output_tokens: 0,
+      realized_hit_step_count: 0,
+      cache_hit_rate: 0,
+      total_cost: 0,
+      cost_basis: "none",
+    },
+    tools: { call_count: 0, succeeded_count: 0, failed_count: 0, by_name: [] },
+    ...overrides,
+  };
+}
+
+describe("attention ranking", () => {
+  it("puts the Context with open attention first without the reader sorting", () => {
+    const ranked = rankContexts(
+      [context("quiet"), context("failing"), context("also-quiet")],
+      [group("failing", "run-1", 2)],
+    );
+    expect(ranked.map((entry) => entry.context_id)).toEqual([
+      "failing",
+      "quiet",
+      "also-quiet",
+    ]);
+  });
+
+  it("ignores a group that named no Context when ordering the rail", () => {
+    const ranked = rankContexts([context("a"), context("b")], [group(null, null, 5)]);
+    expect(ranked.map((entry) => entry.context_id)).toEqual(["a", "b"]);
+  });
+
+  it("ranks Runs by open attention, then by recorded failures", () => {
+    const ranked = rankRuns(
+      [
+        runSummary("quiet"),
+        runSummary("failed-steps", { failed_step_count: 2 }),
+        runSummary("attended"),
+      ],
+      [group("context-1", "attended", 1)],
+    );
+    expect(ranked.map((entry) => entry.run_id)).toEqual([
+      "attended",
+      "failed-steps",
+      "quiet",
+    ]);
+  });
+});

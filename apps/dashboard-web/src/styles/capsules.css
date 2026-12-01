@@ -1,0 +1,100 @@
+:is(.badge, .pl-badge) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-tight);
+  border: 1px solid transparent;
+  border-radius: var(--capsule-radius);
+  background: var(--neutral-wash);
+  color: var(--text-tertiary);
+  padding: var(--capsule-padding-block) var(--capsule-padding-inline);
+  font-size: var(--role-tag-size);
+  font-weight: var(--weight-regular);
+  text-transform: var(--caps-transform);
+  letter-spacing: var(--tracking-wide);
+  white-space: nowrap;
+}
+
+:is(.badge.is-active, .pl-badge--ok) {
+  background: color-mix(in srgb, var(--status-ok) 10%, transparent);
+  color: var(--status-ok);
+}
+
+:is(.badge.is-done, .pl-badge--done) {
+  background: color-mix(in srgb, var(--status-done) 10%, transparent);
+  color: var(--status-done);
+}
+
+.badge.is-wait {
+  background: color-mix(in srgb, var(--status-wait) 10%, transparent);
+  color: var(--status-wait);
+}
+
+.pl-badge--warn {
+  background: color-mix(in srgb, var(--status-warn) 10%, transparent);
+  color: var(--status-warn);
+}
+
+:is(.badge.is-danger, .pl-badge--error) {
+  background: color-mix(in srgb, var(--status-error) 10%, transparent);
+  color: var(--status-error);
+}
+
+.badge.is-neutral {
+  background: color-mix(in srgb, var(--text-tertiary) 14%, transparent);
+}
+
+:is(.chip, .pl-chip) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-tight);
+  border: 1px solid var(--line);
+  border-radius: var(--capsule-radius);
+  background: var(--paper);
+  color: var(--text-secondary);
+  padding: var(--capsule-padding-block) var(--capsule-padding-inline);
+  font-size: var(--role-chip-size);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+:is(.chip--soft, .pl-chip--soft) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--text-primary) 5%, transparent);
+  color: var(--text-tertiary);
+}
+
+:is(.chip--mono, .pl-chip--mono) {
+  background: var(--paper-2);
+  font-family: var(--font-mono);
+}
+
+:is(.chip.is-active, .pl-chip--ok) {
+  color: var(--status-ok);
+  border-color: color-mix(in srgb, var(--status-ok) 30%, transparent);
+  background: color-mix(in srgb, var(--status-ok) 8%, transparent);
+}
+
+:is(.chip.is-done, .pl-chip--done) {
+  color: var(--status-done);
+  border-color: color-mix(in srgb, var(--status-done) 30%, transparent);
+  background: color-mix(in srgb, var(--status-done) 8%, transparent);
+}
+
+:is(.chip.is-blocked, .pl-chip--error) {
+  color: var(--status-error);
+  border-color: color-mix(in srgb, var(--status-error) 30%, transparent);
+  background: color-mix(in srgb, var(--status-error) 8%, transparent);
+}
+
+.chip.is-wait {
+  color: var(--status-wait);
+  border-color: color-mix(in srgb, var(--status-wait) 30%, transparent);
+  background: color-mix(in srgb, var(--status-wait) 8%, transparent);
+}
+
+.pl-chip--warn {
+  color: var(--status-warn);
+  border-color: color-mix(in srgb, var(--status-warn) 30%, transparent);
+  background: color-mix(in srgb, var(--status-warn) 8%, transparent);
+}

@@ -1,0 +1,695 @@
+"""Registered Web request preparation with real native state and current policy.
+
+Only HTTP transport is replaceable. Native operation admission, secret records,
+filesystem capabilities and every permission decision use production authorities.
+"""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import httpx
+from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
+from perdura.abi.execution.network import (
+    NetworkDestinationRequirement,
+    NetworkEgressPort,
+    NetworkHttpAccess,
+    NetworkHttpRequestHead,
+    TaskEgressUpstreamProxy,
+)
+from perdura.abi.execution.syscall import (
+    StepOperationOrigin,
+    SyscallName,
+    SyscallRequest,
+    SyscallResult,
+    operation_failure,
+)
+from perdura.abi.json import JsonObject
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
+from perdura.abi.plugin.host_egress import http_destination
+from perdura.abi.plugin.host_ports import PreparedEffectPort
+from perdura.abi.plugin.network_permission import NetworkPermissionAdmission
+from perdura.abi.plugin.ownership import IMProfileOwner
+from perdura.abi.plugin.permission import (
+    ObjectPermissionRule,
+    PermissionConfiguration,
+    PermissionLevel,
+    PermissionRequirement,
+    PermissionRuleLifetime,
+    PermissionRuleProvenance,
+)
+from perdura.abi.plugin.secret_boundary import bound_secret_arguments
+from perdura.abi.plugin.security import SecretBindingMetadata
+from perdura.app.context_actor_access import ContextLogAdvanceSubscription
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
+from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
+from perdura.infra.plugin.context_package_materialization import (
+    ContextPluginRuntimeView,
+)
+from perdura.infra.runtime.execution.live_step_context import LiveStepKernelContext
+from perdura.infra.runtime.registration import RuntimeDriverRegistry
+from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
+from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
+from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.admission import admit_run
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.resolution import (
+    ContextLineage,
+    ResolvedContext,
+    resolve_context,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.models import (
+    CancellationReason,
+    StepOutput,
+    StepTerminal,
+    StepTerminalKind,
+)
+from perdura.kernel.execution.opening_brief import opening_brief_message_ids
+from perdura.kernel.execution.opening_facts import RunOpeningFacts
+from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_secret_binding_id
+from perdura.kernel.messaging.message_log import CommandCommitReceipt, PositionedMessage
+from perdura.kernel.run.commands import (
+    CancelRun,
+    RecordStepExit,
+    RunContinue,
+    StartRun,
+    StartStep,
+)
+from perdura.kernel.run.definitions import (
+    CANCEL_RUN,
+    RECORD_STEP_EXIT,
+    START_RUN,
+    START_STEP,
+)
+from perdura.kernel.run.inbox_lane import pending_inbox_ids
+from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunInvocation
+from perdura.kernel.syscall.commands import (
+    RECORD_SYSCALL_EXECUTION_STARTED,
+    RECORD_SYSCALL_REQUEST,
+    RECORD_SYSCALL_SUCCESS,
+    RecordSyscallExecutionStarted,
+    RecordSyscallRequest,
+    RecordSyscallSuccess,
+)
+from perdura.kernel.vfs.dispatcher import VFSDispatcher
+from perdura.plugins.builtin.web.driver import WebDownloadDriver, WebRequestDriver
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RunId,
+    RuntimeComponentId,
+    SecretName,
+    StepId,
+)
+from pydantic import TypeAdapter
+
+from helpers.builtin_plugins import builtin_implementations, builtin_registry
+from helpers.context_execution import read_responsible
+from helpers.native_filesystem_views import acquired_native_filesystem_view
+from helpers.native_run_operation_boundary import NativeRunOperationBoundary
+from helpers.network_egress import TransportBackedEgress
+from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+
+
+@dataclass
+class NativeWebContexts:
+    """Context-ID reads are distinct from admission's validated ContextCaller."""
+
+    boundary: NativeRunOperationBoundary
+
+    def resident_state(self, context_id: ContextId) -> ContextState:
+        return self.boundary.resident_state(context_id)
+
+    async def current(self, context_id: ContextId) -> ContextState:
+        return (await self.snapshot(context_id)).current_view()
+
+    async def snapshot(self, context_id: ContextId) -> ContextState:
+        self.boundary.coordinator.require_held()
+        return self.resident_state(context_id)
+
+    def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription:
+        return self.boundary.subscribe(context_id)
+
+    async def get_message(
+        self, context_id: ContextId, message_id: MessageId
+    ) -> PositionedMessage | None:
+        return await self.boundary.get_message(context_id, message_id)
+
+    async def read_command_receipt(
+        self, context_id: ContextId, command_id: CommandId
+    ) -> CommandCommitReceipt | None:
+        raise AssertionError(
+            "Immediate Web operations do not query durable command receipts"
+        )
+
+
+class _WebBuiltinMaterializer:
+    """The real standard-plugin registry, with no additional Context packages."""
+
+    def __init__(self):
+        dispatcher = VFSDispatcher()
+        self.view = ContextPluginRuntimeView(
+            builtin_registry(),
+            RuntimeDriverRegistry(dispatcher, browser_driver=None),
+            dispatcher,
+            (),
+        )
+
+    async def ensure(self, configuration: ResolvedContext) -> None:
+        if any(plugin.binding is not None for plugin in configuration.plugins):
+            raise ValueError(
+                "Web fixture does not materialize additional Context packages"
+            )
+
+    def runtime_for(self, configuration: ResolvedContext) -> ContextPluginRuntimeView:
+        return self.view
+
+    async def release_run(
+        self, configuration: ResolvedContext, context_id: ContextId, run_id: RunId
+    ) -> None:
+        await self.view.driver_registry.release_run(context_id, run_id)
+
+    async def release_views(self, context_id: ContextId) -> None:
+        await self.view.driver_registry.release_context(context_id)
+
+
+def native_web_configurations(
+    boundary: NativeRunOperationBoundary,
+) -> ContextRuntimeQueries:
+    """Resolve current native records and exact registered syscall secret metadata."""
+    return ContextRuntimeQueries(
+        NativeWebContexts(boundary),
+        coordinator=boundary.coordinator,
+        defaults=ExecutionSettings(),
+        materializer=_WebBuiltinMaterializer(),
+    )
+
+
+class AuthorizedTransportEgress(NetworkEgressPort):
+    """A recording transport behind the same canonical admission as real egress."""
+
+    def __init__(
+        self, transport: httpx.AsyncBaseTransport, admission: NetworkPermissionAdmission
+    ):
+        self.transport = transport
+        self.authority = TaskEgressAuthority(
+            admission=admission,
+            instance_id=LOCAL_INSTANCE_ID,
+        )
+
+    @property
+    def policy(self):
+        return self.authority.policy
+
+    def with_admission(
+        self, admission: NetworkPermissionAdmission
+    ) -> NetworkEgressPort:
+        return AuthorizedTransportEgress(self.transport, admission)
+
+    async def authorize(self, destination: NetworkDestinationRequirement):
+        await self.authority.authorize(destination)
+
+    @asynccontextmanager
+    async def open_http(self, head: NetworkHttpRequestHead, body: AsyncIterator[bytes]):
+        await self.authority.authorize(
+            http_destination(head.url),
+            level=PermissionLevel.READ
+            if head.access is NetworkHttpAccess.READ
+            else PermissionLevel.READ_WRITE,
+        )
+        async with TransportBackedEgress(self.transport).open_http(
+            head, body
+        ) as exchange:
+            yield exchange
+
+    def open_tcp(self, destination: NetworkDestinationRequirement):
+        # This fixture replaces HTTP only. Raw connections retain real authority.
+        return self.authority.open_tcp(destination)
+
+
+@dataclass
+class WebRequestExecution:
+    boundary: NativeRunOperationBoundary
+    ctx: LiveStepKernelContext
+    driver: WebRequestDriver | WebDownloadDriver
+    prepared: PreparedEffectPort
+    tool_name: str = ""
+    arguments: JsonObject | None = None
+    secret_requirements: tuple[PermissionRequirement, ...] = ()
+    """What the boundary derives for the fixture's stored secrets."""
+    operation_id: OperationId | None = None
+    rule_sequence: int = 0
+
+    def grant(
+        self, *requirements: PermissionRequirement, level: PermissionLevel | None = None
+    ):
+        record = self.boundary.state.record
+        replaced = {requirement.object for requirement in requirements}
+        rules = tuple(
+            rule
+            for rule in record.declarations.permissions.rules
+            if rule.object not in replaced
+        )
+        offset = self.rule_sequence
+        self.rule_sequence += len(requirements)
+        added = tuple(
+            ObjectPermissionRule(
+                id=f"web-fixture-rule-{offset + index}",
+                object=requirement.object,
+                level=requirement.level if level is None else level,
+                lifetime=PermissionRuleLifetime.CONTINUING,
+                owner_context_id=record.context_id,
+                provenance=PermissionRuleProvenance.OPERATOR_EDIT,
+            )
+            for index, requirement in enumerate(requirements)
+        )
+        self.boundary.state = self.boundary.state.model_copy(
+            update={
+                "record": record.model_copy(
+                    update={
+                        "revision": record.revision + 1,
+                        "declarations": record.declarations.model_copy(
+                            update={
+                                "permissions": PermissionConfiguration(
+                                    rules=(*rules, *added)
+                                )
+                            }
+                        ),
+                    }
+                )
+            }
+        )
+
+    async def command_context(
+        self, name: str, arguments: JsonObject, *, successor: bool = False
+    ) -> LiveStepKernelContext:
+        """Admit a real subsequent call, optionally in a newly admitted Run."""
+        previous = self.ctx.run_owned_operations
+        run_id, step_id = self.ctx.run_id, self.ctx.step_id
+        source = RuntimeMessageSource(
+            kind=MessageSourceKind.RUNTIME,
+            content_authority=MessageAuthority.RUNTIME,
+            component_id=RuntimeComponentId("test:web-next-call"),
+        )
+        if successor:
+            run = self.boundary.state.run(run_id)
+            await self.boundary.family.submit(
+                Command(
+                    command_id=CommandId("web-fixture-finish-step"),
+                    name=RECORD_STEP_EXIT,
+                    data=RecordStepExit(
+                        context_id=self.ctx.context_id,
+                        run_id=run_id,
+                        step_id=step_id,
+                        attempt=run.attempt,
+                        terminal=StepTerminal(
+                            kind=StepTerminalKind.COMPLETED,
+                            output=StepOutput(value=None),
+                            error=None,
+                        ),
+                        transition=RunContinue(),
+                        message_id=MessageId("web-fixture-step-finished"),
+                        occurred_at=OccurredAt(12),
+                        source=source,
+                    ),
+                )
+            )
+            await self.boundary.family.submit(
+                Command(
+                    command_id=CommandId("web-fixture-end-run"),
+                    name=CANCEL_RUN,
+                    data=CancelRun(
+                        context_id=self.ctx.context_id,
+                        run_id=run_id,
+                        reason=CancellationReason.USER_REQUESTED,
+                        message_id=MessageId("web-fixture-run-ended"),
+                        occurred_at=OccurredAt(13),
+                        source=source,
+                    ),
+                )
+            )
+            assert self.boundary.state.run(run_id).phase in SETTLED_RUN_PHASES
+            state = self.boundary.state
+            lineage = ContextLineage(nodes=(state.record,))
+            run_id = RunId(f"{run_id}:successor")
+            self.boundary.state = admit_run(
+                state,
+                RunInvocation(
+                    context_id=self.ctx.context_id,
+                    run_id=run_id,
+                    operation_id=OperationId("web-fixture-successor-invocation"),
+                ),
+                lineage,
+                configuration=resolve_context(
+                    lineage, defaults=run.configuration.settings
+                ),
+                responsible=read_responsible(state),
+                system_recovery_ceiling=3,
+            )
+            await self.boundary.family.submit(
+                Command(
+                    command_id=CommandId("web-fixture-start-run"),
+                    name=START_RUN,
+                    data=StartRun(
+                        context_id=self.ctx.context_id,
+                        run_id=run_id,
+                        opening_facts=RunOpeningFacts(),
+                        opening_brief_message_ids=opening_brief_message_ids(
+                            CommandId("web-fixture-start-run")
+                        ),
+                        message_id=MessageId("web-fixture-run-started"),
+                        occurred_at=OccurredAt(14),
+                        source=source,
+                    ),
+                )
+            )
+            state = self.boundary.state
+            run = state.run(run_id)
+            step_id = StepId(f"{run_id}:step")
+            await self.boundary.family.submit(
+                Command(
+                    command_id=CommandId("web-fixture-start-step"),
+                    name=START_STEP,
+                    data=StartStep(
+                        context_id=self.ctx.context_id,
+                        run_id=run_id,
+                        step_id=step_id,
+                        seq=state.next_step_seq(),
+                        attempt=run.attempt,
+                        inbox_message_ids=pending_inbox_ids(state, run),
+                        message_id=MessageId("web-fixture-step-started"),
+                        occurred_at=OccurredAt(15),
+                        source=source,
+                    ),
+                )
+            )
+        operation_id = OperationId(
+            f"web-fixture-next:{len(self.boundary.state.operations.operations)}"
+        )
+        origin = StepOperationOrigin(step_id=step_id)
+        request = SyscallRequest(
+            name=SyscallName(name),
+            result_authority=MessageAuthority.RUNTIME,
+            arguments=arguments,
+        )
+        await self.boundary.family.submit(
+            Command(
+                command_id=CommandId(f"{operation_id}:request"),
+                name=RECORD_SYSCALL_REQUEST,
+                data=RecordSyscallRequest(
+                    host_handle_source_operation_id=None,
+                    context_id=self.ctx.context_id,
+                    run_id=run_id,
+                    operation_id=operation_id,
+                    origin=origin,
+                    request=request,
+                    message_id=MessageId(f"{operation_id}:requested"),
+                    occurred_at=OccurredAt(16),
+                    deadline_at=None,
+                ),
+            )
+        )
+        await self.boundary.family.submit(
+            Command(
+                command_id=CommandId(f"{operation_id}:execute"),
+                name=RECORD_SYSCALL_EXECUTION_STARTED,
+                data=RecordSyscallExecutionStarted(
+                    operation_id=operation_id,
+                    message_id=MessageId(f"{operation_id}:executing"),
+                    occurred_at=OccurredAt(17),
+                ),
+            )
+        )
+        executor = replace(
+            previous,
+            run_id=run_id,
+            step_id=step_id,
+            operation_id=operation_id,
+            operation_origin=origin,
+        )
+        self.ctx = replace(
+            self.ctx,
+            run_id=run_id,
+            step_id=step_id,
+            operation_id=operation_id,
+            operation_origin=origin,
+            request=request,
+            run_owned_operations=executor,
+        )
+        return self.ctx
+
+    async def start(self):
+        await self.ctx.require_permissions(
+            self.prepared.requirements,
+            ownership=self.prepared.ownership,
+            refusal_aliases=self.prepared.refusal_aliases,
+        )
+        # The dispatcher resolves declared secret inputs once, before the
+        # provider runs; this fixture drives the same production port.
+        resolved = (
+            await self.ctx.run_owned_operations.resolve_secret_inputs(
+                self.tool_name, self.arguments
+            )
+            if self.arguments is not None
+            else None
+        )
+        with bound_secret_arguments(resolved):
+            receipt = await self.prepared.invoke(self.ctx)
+        if isinstance(receipt, SyscallResult):
+            receipt = receipt.value
+        if not isinstance(receipt, dict) or not isinstance(
+            receipt.get("operation_id"), str
+        ):
+            raise TypeError("Registered Web request did not return its Handle receipt")
+        self.operation_id = OperationId(receipt["operation_id"])
+        await self.boundary.family.submit(
+            Command(
+                command_id=CommandId("web-fixture-source-settled"),
+                name=RECORD_SYSCALL_SUCCESS,
+                data=RecordSyscallSuccess(
+                    operation_id=self.ctx.operation_id,
+                    message_id=MessageId("web-fixture-source-result"),
+                    occurred_at=OccurredAt(11),
+                    result=SyscallResult(value=receipt),
+                ),
+            )
+        )
+        return receipt
+
+    async def result(self):
+        if self.operation_id is None:
+            await self.start()
+        operation_id = self.operation_id
+        if operation_id is None:
+            raise ValueError("Web request has no admitted native operation")
+        # Completion itself is production HandleCompletionTasks committing through
+        # the real native boundary. No background task is invoked or read directly.
+        async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            while True:
+                record = self.boundary.state.operations.require(operation_id)
+                if record.outcome is not None:
+                    if record.error is not None:
+                        raise operation_failure(record.outcome, record.error)
+                    if record.result is None:
+                        raise ValueError(
+                            "Successful Web transfer has no recorded result"
+                        )
+                    return record.result.value
+                await asyncio.sleep(0.001)
+
+
+@asynccontextmanager
+async def web_request_execution(
+    root: Path,
+    arguments: JsonObject,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    secrets: Mapping[str, str] | None = None,
+    requirements: tuple[PermissionRequirement, ...] = (),
+    grant_prepared: bool = True,
+    download: bool = False,
+    isolation_released: bool = False,
+    upstream_proxy: TaskEgressUpstreamProxy | None = None,
+):
+    root.mkdir(parents=True, exist_ok=True)
+    private = root / ".perdura"
+    private.mkdir(exist_ok=True)
+    boundary = NativeRunOperationBoundary(root)
+    recorded_arguments = TypeAdapter(JsonObject).validate_json(json.dumps(arguments))
+    operation = "web.download" if download else "web.request_start"
+    executor = boundary.executor(
+        operation, recorded_arguments, operation_id=OperationId("web-request-source")
+    )
+    projection = executor.services.filesystem_projection.model_copy(
+        update={"shared_root": private}
+    )
+    bindings = {}
+    instance = executor.services.instance_state()
+    records = []
+    for name, value in (secrets or {}).items():
+        key = SecretBindingKey(
+            owner_kind=SecretBindingOwnerKind.INSTANCE,
+            owner_id=str(LOCAL_INSTANCE_ID),
+            name=name,
+        )
+        command_id = CommandId("web-fixture-secret-" + name)
+        selected = executor.secret_backend.set(command_id, key, value)
+        executor.secret_backend.mark_committed(command_id)
+        if selected.revision is None:
+            raise ValueError("Fixture secret operation has no committed revision")
+        identity = derive_secret_binding_id(command_id, SecretName(name))
+        records.append(
+            InstanceSecretBinding(
+                name=SecretName(name),
+                binding_identity=identity,
+                revision=selected.revision,
+            )
+        )
+        bindings[name] = SecretBindingMetadata(
+            name=SecretName(name),
+            owner=IMProfileOwner.instance(),
+            binding_identity=identity,
+        )
+    instance = instance.model_copy(
+        update={
+            "settings": instance.settings.model_copy(
+                update={"secret_bindings": tuple(records)}
+            )
+        }
+    )
+
+    executor = replace(
+        executor,
+        contexts=NativeWebContexts(boundary),
+        services=replace(
+            executor.services,
+            filesystem_projection=projection,
+            instance_state=lambda: instance,
+            configurations=native_web_configurations(boundary),
+        ),
+    )
+
+    def reject_values():
+        raise AssertionError("Web preparation must not project credential values")
+
+    service = ProjectedRuntimeConfigService(
+        payload={}, secret_value_reader=reject_values, secret_bindings=bindings
+    )
+
+    async def runtime_config(plugin):
+        if plugin != "tool-web":
+            raise ValueError("Web fixture has no unrelated plugin configuration")
+        return service
+
+    @asynccontextmanager
+    async def policy():
+        yield CurrentFilePolicy(
+            instance_id=LOCAL_INSTANCE_ID,
+            context_id=executor.context_id,
+            goal_epoch=boundary.state.record.permission_goal_epoch,
+            lineage=ContextLineage(nodes=(boundary.state.record,)),
+        )
+
+    def reject_process_launch(current: CurrentFilePolicy) -> ExecutionFilesystemPlan:
+        raise AssertionError("Web transfer fixture cannot launch a process")
+
+    views = NativeFilesystemViews()
+    async with acquired_native_filesystem_view(
+        bindings=projection.source_bindings(LOCAL_INSTANCE_ID, resolve=Path.resolve),
+        ownership=projection.ownership(LOCAL_INSTANCE_ID, resolve=Path.resolve),
+        instance_id=LOCAL_INSTANCE_ID,
+        context_id=executor.context_id,
+        run_id=executor.run_id,
+        views=views,
+    ):
+        ctx = LiveStepKernelContext(
+            context_id=executor.context_id,
+            workspace_context_id=None,
+            context_lineage=(executor.context_id,),
+            run_id=executor.run_id,
+            step_id=executor.step_id,
+            operation_id=executor.operation_id,
+            operation_origin=executor.operation_origin,
+            request=boundary.state.operations.require(executor.operation_id).request,
+            workdir=root,
+            private_root=private,
+            filesystem_projection=projection,
+            filesystem_views=views,
+            file_policy_resolver=policy,
+            execution_profile_resolver=reject_process_launch,
+            runtime_root=root / "runtime",
+            environment_root=root / "environment",
+            media_inputs_root=root / "media",
+            shared_dir=None,
+            settings=boundary.state.run(executor.run_id).configuration.settings,
+            input_resource_ids=(),
+            readonly_resource_roots=(),
+            effective_sandbox_profile=executor.services.sandbox_profile,
+            process_boundary=SHARED_LOOPBACK_BOUNDARY,
+            pending_signals=frozenset(),
+            runtime_config_resolver=runtime_config,
+            memory_runtime_resolver=MagicMock(),
+            run_owned_operations=executor,
+            context_operations=MagicMock(),
+            live_permissions=executor.services.live_permissions,
+            gateway_sessions=MagicMock(),
+            email_connections=MagicMock(),
+            email_operations=MagicMock(),
+            im_operations=MagicMock(),
+            network_egress=TaskEgressAuthority(
+                admission=executor,
+                isolation_released=isolation_released,
+                upstream_proxy=upstream_proxy,
+            )
+            if transport is None
+            else AuthorizedTransportEgress(transport, executor),
+            deadline=executor.deadline_factory(),
+        )
+        driver = (
+            WebDownloadDriver()
+            if download
+            else WebRequestDriver(implementations=builtin_implementations("tool-web"))
+        )
+        await driver.open_context(ctx.context_id)
+        prepared = None
+        try:
+            registration = next(item for item in driver.ops() if item.name == operation)
+            if registration.prepare is None:
+                raise ValueError("Registered Web request has no preparation")
+            prepared = await registration.prepare(arguments, ctx)
+            peer = WebRequestExecution(
+                boundary,
+                ctx,
+                driver,
+                prepared,
+                tool_name=operation,
+                arguments=arguments,
+            )
+            if grant_prepared:
+                peer.grant(*prepared.requirements)
+            if requirements:
+                peer.grant(*requirements)
+            yield peer
+        finally:
+            try:
+                if prepared is not None:
+                    prepared.close()
+            finally:
+                await driver.shutdown()

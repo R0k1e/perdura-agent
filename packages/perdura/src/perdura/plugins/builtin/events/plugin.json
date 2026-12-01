@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "tool-events",
+  "version": "0.1.0",
+  "description": "Built-in event source tool module.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Wakes Agents on timers and file changes.",
+        "zh-CN": "在定时或文件变化时唤醒 Agent。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.tool-events.tool_result",
+          "schema_version": 1
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "tool-file",
+  "version": "0.1.0",
+  "description": "Built-in file inspection and editing tools.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "core": true,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Lets Agents read, search and edit files.",
+        "zh-CN": "让 Agent 阅读、搜索和编辑文件。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.tool-file.tool_result",
+          "schema_version": 1
+        },
+        {
+          "name": "plugin.tool-file.shown",
+          "schema_version": 1
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "component": "uv",
+  "version": "0.12.2",
+  "target": "aarch64-apple-darwin",
+  "retrieved": "2026-10-23",
+  "listing": "crates.json",
+  "sources": [
+    {
+      "url": "https://github.com/astral-sh/uv/releases/download/0.12.2/source.tar.gz",
+      "sha256": "8e4ef810b319e74e99a5fe4303f0ee6296adfd0e201486051e607ea2118e2a99",
+      "used": "Cargo.lock, the workspace license files and the embedded third-party license files of the workspace crates"
+    },
+    {
+      "url": "https://crates.io",
+      "used": "each crate's published package at the version Cargo.lock pins, fetched by cargo fetch --locked"
+    }
+  ],
+  "procedure": [
+    "cargo fetch --locked --target aarch64-apple-darwin --manifest-path uv-0.12.2/Cargo.toml",
+    "cargo metadata --format-version 1 --locked --offline --filter-platform aarch64-apple-darwin --features uv/self-update --manifest-path uv-0.12.2/Cargo.toml > metadata.json",
+    "node apps/dashboard-desktop/scripts/third-party-notices.mjs vendor-cargo --metadata metadata.json --root uv --out apps/dashboard-desktop/third-party/uv/crates.json"
+  ],
+  "features": "uv's default features with self-update, as its build-release-binaries workflow builds the published binary"
+}

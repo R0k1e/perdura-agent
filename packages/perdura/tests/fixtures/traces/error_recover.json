@@ -1,0 +1,11 @@
+{
+  "format": "canonical-message-log-v1",
+  "shape": "error_recover",
+  "messages": [
+    {"position": 1, "message_id": "recover-task-created", "name": "task.created", "data": {"task_id": "task-recover"}},
+    {"position": 2, "message_id": "recover-step-failed", "name": "task.step_failed", "data": {"step_id": "step-1", "code": "recoverable", "namespace": {"x": 1}}},
+    {"position": 3, "message_id": "recover-step-succeeded", "name": "task.step_committed", "data": {"step_id": "step-2", "result": {"recovered": true}}},
+    {"position": 4, "message_id": "recover-task-completed", "name": "task.completed", "data": {"result": {"recovered": true}}}
+  ],
+  "projection": {"phase": "completed", "result": {"recovered": true}, "failed_steps": ["step-1"], "step_count": 2}
+}

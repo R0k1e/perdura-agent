@@ -1,0 +1,416 @@
+# Event log and storage
+
+## Responsibility boundary
+
+This document owns immutable Message history, structural Command idempotency,
+atomically materialized Actor current state, storage generations, and
+definition-independent raw history. Runtime recovery policy belongs to
+[Current state and recovery](current-state-and-recovery.md).
+
+## MessageLog generations
+
+Instance and Context actors use the same SQLite adapter:
+
+```text
+<instance>/_instance/db/domain.db
+<instance>/contexts/<sha256(context_id)>/domain.db
+```
+
+Physical Context placement is independent of logical ancestry. execution content
+lives beneath its owning Context, not in a separate domain store.
+Each Message payload is stored as a tagged BLOB containing UTF-8 JSON.
+The writer uses an independent zlib frame when it is smaller than the raw
+bytes. Indexed envelope columns and command receipts are directly readable.
+Typed and raw history reads decode the payload from its row with a size limit.
+The pre-release native revision 1 fixture uses this layout.
+
+Selected large syscall result values use immutable content-addressed bytes
+in the owning Context's Resource store. The success Message and operation
+state carry a digest, size and codec. The bytes become durable before the
+log append and the history pin commits with the result. Startup retains
+content pinned by the operation history or by Resource registration.
+Typed reads hydrate the result and raw history returns its reference.
+SQLite upgrade snapshots use the original Context Resource root when
+restored. Trajectory export hydrates from that root.
+
+Each accepted Command computes its frozen resulting state before persistence.
+One SQLite transaction:
+
+1. checks that each Message of one non-empty batch carries its current
+   definition's payload model, and appends the batch -- the domain-command
+   boundary validated each payload once and hands the validated Messages
+   down, so the store does not validate them again;
+2. stores the structural Command receipt;
+3. applies inserted, updated, and deleted bounded current-state records;
+4. updates changed partition descriptors;
+5. advances the single Actor state root.
+
+The SQLite connection is touched only by its aiosqlite worker thread, and each
+submission to that thread is a round trip the event loop waits for, costing
+about one GIL switch interval when another Python thread is busy. The
+transaction therefore crosses to that thread a fixed number of times, whatever
+the batch or the owning Context holds: steps 1 to 5 run as one synchronous unit, and
+COMMIT is a second crossing, so a caller cancelled while the unit runs still
+rolls back before anything commits. An idempotent replay crosses once; a
+failure or cancellation adds one rollback crossing. The Command path's two
+pre-decision reads, the Command receipt and the high water, cross once each.
+
+Inside the unit, `sqlite3` releases the GIL around every statement it steps, and
+under the same contention each release waits about one switch interval, so the
+unit also runs a fixed set of statements: `BEGIN IMMEDIATE`, one read that
+returns as a single row every stored fact the checks use (the Command's stored
+receipt, the high water, the root, the partition descriptors, which of the
+batch's Message ids and relation targets are committed, and which of the
+delta's record keys exist), then one statement per kind of write -- the Message
+insert, the descriptor upsert, the record delete, the record upsert, and the
+root upsert. Row writes bind their values in one multi-row statement, split
+only when they exceed SQLite's per-statement variable limit. A partition's
+record count and the root digest are derived from that read and the plan, not
+re-read after the writes.
+
+The Actor installs the already computed state only after commit. The durable
+invariant is:
+
+```text
+actor_state_root.position == message_log.high_water
+```
+
+Message rows and current-state rows have different roles. Message rows are
+immutable queryable evidence. Current-state rows are the sole Actor readiness
+authority. Neither is a duplicate display DTO.
+
+There is one exception to immutable Message rows. A Command definition may
+declare `tombstones`; only `instance.mark_contexts_deleted` does. In the
+transaction that commits it, each deleted Context's
+`instance.context_provisioning` row is rewritten in place to
+`instance.context_tombstone`, keeping its position, identity, command metadata,
+source, causality and recorded time, with SQLite `secure_delete` on, and the WAL
+is truncated with `TRUNCATE` after the commit. No other Message is rewritten and
+there is no general update operation.
+
+The Instance store also declares an optional auxiliary `run_projection` table
+under the same root revision. Writable opening installs it; read-only admission
+accepts its absence and validates its exact schema when present. Its separately
+identified payload format contains only disposable measured execution rows and exact
+canonical dependency manifests. Observation reads write it on the existing
+serialized connection, outside the Actor commit. Finite entry and payload-byte
+limits bound it. Replacement and eviction use secure deletion. Context
+provisioning tombstones delete matching entries in the same secure-delete
+transaction and WAL truncation, and conditional writes refuse a tombstoned
+provisioning identity. This table contributes nothing to Message history,
+receipts, sealed state, raw-history exports or Actor readiness. Payload damage
+invalidates a projection; it never repairs canonical state.
+
+A Context store keeps disposable Work receipt metadata and sparse UTC
+quarter-hour totals for settled Steps. Each bucket groups counts, measured
+spans and pricing inputs by recorded Work scope, including unowned and
+shared work. Each bucket also keeps exact running totals through itself for
+the Context, for unowned work and for every Work item present in it. A range
+subtracts the running totals at its two inner bucket boundaries, so its cost
+does not grow with the range or the history. A partial first or last bucket
+uses its exact timestamps and clipped spans, so civil dates use the viewer's
+time zone even when an offset or a clock change moves the boundary. Settlement
+normally changes only the latest buckets; evidence dated before later buckets
+rewrites their running totals. The live Step and its inference Operation
+still come from current state.
+
+The owning writer upserts changed buckets and Work metadata in the same
+transaction as the log append and the state-root advance. Home and receipt
+lists use those totals and kept Context and Work dates. Opening one receipt can read its
+full activity record. Stored pricing inputs retain billed usage and the
+measurements needed to price unbilled usage against current settings.
+Missing or incompatible receipt data is rebuilt on writable opening from
+recorded Work Messages and materialized Step and Operation records. Rebuild
+does not reconstruct Actor state or change the canonical revision or upgrade
+interface.
+
+A definition is resolved by its exact stored `(name, schema_version)` through
+the current definition registry. Raw history and structural receipts do not
+need that semantic decode. A Step exit carries first-reachable Handle types,
+the report, the write receipt, idle evidence and atomic file captures alongside
+its execution record. The `context.step` partition retains the materialized
+Step. Work lifecycle facts and admitted wait resolutions carry their
+Context-change notices. A same-owner Handle terminal carries its matching
+readiness when both commit together. Typed reads resolve these items from
+scoped anchor IDs and validate the requested kind and ordinal. The views use
+the anchor's position, with idle at the command tail. Raw history exposes the
+compound payload and physical position. Command receipts remain physical.
+
+## Bounded current-state records
+
+`actor_state_root` owns scope, Actor identity, schema version, exact log
+position, the closed ordered partition manifest, and its digest.
+`actor_state_partition` owns record count, schema version, and last-changed
+position. `actor_state_record` owns a domain identity key, dense ordinal,
+record schema version, canonical UTF-8 JSON payload, digest, and
+last-changed position.
+
+Owners project their models, including Message aliases and excluded fields,
+before delegating compact sorted Unicode JSON to
+`perdura.primitive.json.canonical_json`. Command receipt fingerprints retain
+the RFC8785 encoding contract described below.
+
+Scope-specific codec registries are the single mapping between frozen
+`InstanceState` or `ContextState` and physical records. Collections persist
+one entity per record; no record may hide an unbounded peer collection.
+Ordinals preserve observable tuple order without creating a second domain
+identity.
+
+Current state holds no record per committed Message. A Message's identity and
+owner-log position are canonical only in `message_log` (`message_id` is unique,
+`seq` is the position), and the state carries the high-water `log_position`.
+Record and partition last-changed positions remain storage metadata; reducers
+and schedulers do not derive causal order from them.
+
+A Context read of current state leaves the records of its history partitions
+unread and states them as omitted; their descriptors stay in the root, so the
+root digest and every partition count are still checked. The complete read
+reads them all.
+
+Missing partitions, duplicate identities or ordinals, digest mismatches,
+unknown versions, and root/high-water divergence are readiness failures. There
+is no whole-Actor snapshot fallback.
+
+The Instance directory records Context provisioning and opening acknowledgments.
+Each Context stores its metadata, declarations, execution and Step records, inbox,
+WorkItems, communication, results and resources in the closed
+`CONTEXT_STATE_PARTITIONS` catalog. Disabled declarations have their own keyed
+records; inheritance does not introduce another store or copy ancestor state
+into live child declarations. An execution retains the configuration admitted for
+that execution. The owning Context stores each canonical configuration body once
+in the keyed `context.run_configuration` partition. Admission, lifecycle
+history, and the execution partition refer to it by SHA-256 and UTF-8 byte
+length. Body and reference commit together. Typed history resolves exact
+references by key in the same owner, checks the content and the referring
+command's committed range, and restores the admitted configuration. Raw history
+returns the stored reference. A start Message carries the Run identity and
+uses its envelope time to transition the admitted queued execution.
+
+## Immutable raw history
+
+The stable raw-history read validates only stored envelope identity, UTF-8,
+JSON shape, and pagination. It returns:
+
+```text
+MessageHistoryPage {
+  records: tuple[MessageHistoryRecord, ...]
+  next_after_position: LogPosition | None
+}
+```
+
+The record includes scope, owner, position, Command batch metadata, Message
+identity/name/source/causality, stored schema version, and parsed JSON data.
+Reading raw history never imports a payload class, reducer, Plugin runtime,
+presentation model, or historical Tool implementation. After an external
+Plugin package is removed, its settled Messages remain available in this raw
+form; a typed payload projection requires reinstalling and rebinding the exact
+package. A retained Context definition pin preserves identity and provenance,
+not package bytes or executable code.
+
+The Dashboard endpoint is:
+
+```text
+GET /ui-api/v1/history/{scope}/{owner_id}/messages
+```
+
+Command idempotency similarly reads structural receipt columns and does not
+decode Message payloads. Typed semantic reads remain available for current
+features but are not used for startup recovery. An owner's open checks that its
+retained Messages decode under the installed definitions only after the position
+the disposable `history_check` table recorded for the same definitions
+digest, so an unchanged Host does not decode its history again on every open.
+
+The fingerprint a receipt stores is the SHA-256 of the RFC 8785 canonical JSON
+of the Command name and the JSON-mode dump of its fingerprint projection
+(`kernel/messaging/command_registry.py`). The dump is serialised once by the
+standard library's C JSON encoder; only the number tokens RFC 8785 writes
+differently from Python (an exponent, an integral float, an integer outside the
+ECMAScript safe range) are rewritten, outside strings. A dump holding a
+non-finite float, a lone surrogate, or keys whose UTF-16 and code point orders
+could disagree takes the pure-Python RFC 8785 reference path. Both paths write
+the same bytes, so every stored fingerprint keeps matching.
+
+## Generation inspection, upgrade and refusal
+
+Creation and upgrade share one temporary SQLite publication owner. A complete,
+closed and validated database is published from a same-directory reservation
+through the shared durable-write helper. Exclusive creation links the completed
+file atomically. After an upgrade copy validates, SQLite checkpoints the old
+canonical incarnation before replacement, so its WAL cannot overwrite the new
+generation and an interruption before replacement retains the old commits.
+Under the Instance lock, readiness reclaims precisely recognised
+unpublished SQLite families in canonical store directories before strict
+inspection. Canonical stores and unknown files are never removed by that pass.
+
+SQLite `application_id` identifies the format and `user_version` carries its
+root revision. Their declared values live in
+`infra/persistence/message_log/format_identity.py`. Whole-instance inspection
+checks canonical Instance and Context stores before writable opening. Context
+layout recognition uses physical digest directories, not logical tree depth.
+Agent workspaces, execution content and extracted packages are pruned from that
+store walk. Unknown databases, incompatible format identities, misplaced
+stores and revisions outside the registered chain are refused unchanged.
+
+The persistence format declares one optional physical index, `idx_message_log_name_time_seq`, on
+`message_log(name, occurred_at DESC, seq DESC)`. Writable opening validates the
+canonical store before atomically creating a missing index on its owning
+connection. Read-only opening never creates it; named-time activity reads then
+report unavailable instead of scanning history or returning an empty page.
+Unknown indexes and a wrong definition of the declared index remain refused.
+Index initialization changes no history rows, sealed current state, format
+identity or root revision. Older binaries whose exact schema validator does
+not recognize this index refuse an indexed root without mutation; downgrade
+does not silently remove it.
+
+The release format identifies every SQLite root with a stable `application_id`
+(`PERSISTENCE_FORMAT_ID`) and uses `PRAGMA user_version` as its sole root
+revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
+ownership for email connections and bindings, independently admitted delivery
+routes, and declared disposable projections. Revision 1 is the first release
+format: the current revision and upgrade baseline are both 1, and the adjacent-step
+registry is empty. Revisions 2 to 4 existed only in development, no build shipped
+them and no step reads them, so a store carrying any other revision is refused
+without rewriting its source bytes. A fresh
+store has the current Context goal/outcome, continuation, conversation and
+internal execution shape. A matching revision number does not admit an
+incompatible shape: exact schema/current-state validation refuses it unchanged.
+Each Host-produced asynchronous Handle retains its exact Host invoking operation.
+Agent requests explicitly have no such source fact; public
+operation projections exclude it. File subscriptions retain their canonical filesystem
+source, and permission rules retain canonical objects and levels.
+There is no old-shape reader, backfill or release migration. The one value
+judged per record is a Catalog package's stored manifest, which is portable
+Agent Plugins JSON: a manifest the running build's model rejects refuses only
+that package, and the store opens (see [Plugin system](plugin-system.md)).
+
+The upgrade framework remains the authority for future adjacent steps. It plans
+all canonical Instance and Context stores under the Instance lock before
+writing, upgrades staged copies, validates each target generation and publishes
+atomically. Unknown/ahead revisions and failed staging leave canonical sources
+unchanged. Read-only trajectory export uses a leased upgraded scratch copy and
+leaves its source untouched. Source fixture provenance and chain
+registration/contiguity checks remain enforced.
+
+### Release format and migrations
+
+A release ships the persisted format of its exported tree. Operators who ran
+pre-release builds create fresh Instances for the first release. After
+publication, an incompatible format change requires an explicit decision
+that provides its migration. This policy relies on that decision and its
+migration evidence. The declarations check validates current shapes and the
+compatibility test shard exercises store admission and upgrades.
+
+Revision 1 Context stores written before file publications may omit the result
+partition. Their stored roots are validated as written. The Context starts with
+an empty result store and records the partition with its first publication.
+
+Because an upgrade rewrites only these canonical stores, the upgrade snapshot a
+source version switch takes holds exactly them and the observation database,
+copied through the SQLite backup API under the Instance lock into
+`_instance/superseded/upgrade-snapshot` beside a manifest. The generation gate
+does not walk that reserved subtree. A restore removes each store's journal
+sidecars before atomically replacing it with its copy, so a repeated restore
+completes an interrupted one. The
+[installation, release, upgrade and rollback](installation-release-upgrade-and-rollback.md#upgrade-and-rollback)
+page owns when a snapshot is taken, restored and removed.
+
+Message history is immutable evidence. A Context owner first assembles current
+state, installs definitions for its current live bindings and nonterminal executions,
+then validates history before publishing its Actor. Rows with an installed
+definition receive typed validation; a Plugin row whose package is no longer
+installed receives envelope and JSON validation through the raw-history
+contract. That check does not reduce history into state. `StepExecutionRecord`, including
+`canonical_code`, belongs to `context.step`. Current-state partitions are
+validated as one sealed root.
+
+Every generation stores Work restricted-Python expressions unchanged. Message and
+Webhook CEL conditions remain independently typed values and no persistence
+path translates between the predicate languages.
+
+Plugin artifact location is determined by Builtin-root or Instance-Catalog
+membership. Closed persisted payloads reject fields outside their declared
+schema; no alias or path-shape inference supplies artifact provenance.
+
+Namespace generations, Python-value documents and secret-operation documents
+carry revisions declared by their respective format owners. Each reader admits
+its declared supported revision chain and leaves unsupported source bytes
+unchanged. A lane that fails the observation contract is unavailable.
+
+Namespace metadata, Handle bindings, observations and Python-value manifests
+are non-executable structured documents validated by the Host. Python graph
+lanes and their buffers are opaque bytes: integrity validation, publication,
+copying, retained-reference checks and later-execution preparation never unpickle
+them on the Host. Only a receiving execution subprocess reconstructs these
+objects, including Context arguments, return contracts, Event inputs and returned
+values. A checksum establishes byte integrity and does not grant execution
+authority. Namespace transport uses the same split between metadata and graph
+segments as durable storage; executable envelopes have no Host decoding path.
+
+The persisted-contract catalog enumerates current writers, root identities,
+structural contracts and one current fixture per artifact owner. The repository
+check classifies core filesystem and SQLite write sites, validates current
+fixture provenance and SHA-256 coverage, and checks the declared current shapes.
+Fixtures use a placeholder home (`/Users/someone`) to keep developer paths out
+of fixture bytes. Adding an adjacent
+upgrade requires fixture coverage for its source version. MessageDefinition
+uses the shared JSON migration chain. Partition payload changes belong to the root upgrader.
+
+## Composition and implementation entrypoints
+
+- [`perdura.abi.notice.message_history`](../../packages/perdura-abi/src/perdura/abi/notice/message_history.py)
+  owns the definition-independent record and page contract shared by
+  persistence, application, and HTTP boundaries.
+- [`perdura.kernel.messaging.message_log`](../../packages/perdura/src/perdura/kernel/messaging/message_log.py)
+  defines typed history, raw-page, receipt, and atomic commit protocols.
+- [`perdura.kernel.messaging.actor_current_state`](../../packages/perdura/src/perdura/kernel/messaging/actor_current_state.py)
+  defines the root, partition, record, and delta contracts.
+- [`perdura.kernel.actor.instance_current_state`](../../packages/perdura/src/perdura/kernel/actor/instance_current_state.py)
+  and [`perdura.kernel.context.current_state`](../../packages/perdura/src/perdura/kernel/context/current_state.py)
+  own scope codec registries.
+- [`perdura.infra.persistence.message_log.sqlite`](../../packages/perdura/src/perdura/infra/persistence/message_log/sqlite.py)
+  is the sole SQLite implementation.
+- [`perdura.infra.persistence.instance.generation_gate`](../../packages/perdura/src/perdura/infra/persistence/instance/generation_gate.py)
+  performs read-only whole-instance inspection. Context layout builders
+  enumerate canonical stores independently of logical ancestry and identify
+  Context/execution content roots. Inspection does not traverse workspaces, extracted
+  packages or execution environments as candidate domain stores. Unknown stores
+  outside the declared content roots remain an explicit refusal.
+- [`perdura.infra.persistence.instance.generation_upgrade_runner`](../../packages/perdura/src/perdura/infra/persistence/instance/generation_upgrade_runner.py)
+  plans the complete canonical store set and atomically publishes eligible upgrades.
+- [`perdura.infra.persistence.message_log.generation_materialization`](../../packages/perdura/src/perdura/infra/persistence/message_log/generation_materialization.py)
+  owns staged copies and leased current-generation read views.
+- [`perdura.abi.notice.json_migration`](../../packages/perdura-abi/src/perdura/abi/notice/json_migration.py)
+  owns adjacent JSON steps shared by MessageDefinition payloads.
+- [`perdura.infra.persistence.contract_catalog`](../../packages/perdura/src/perdura/infra/persistence/contract_catalog.py)
+  owns writer and compatibility-evidence metadata.
+
+## Dependencies and consumers
+
+Persistence depends on canonical Commands, Message definitions, frozen state
+codecs, SQLite, and confined paths. Actors are the sole canonical writers;
+observation readers write only their declared auxiliary projection table on the
+owning connection. Raw history, current fixtures, diagnostics, search, and
+HTTP projections consume stored data
+without becoming recovery authorities.
+
+The live CLI provider snapshot is a bounded read-only SQLite connection using
+ordinary `mode=ro` locking, `query_only`, and one read transaction. It is not an
+`immutable=1` view: a resident Host may still be writing the same database, so
+the snapshot participates in SQLite's live locking and closes before the
+provider projection is rendered. The snapshot is permitted only after exact
+current-format validation; exclusive readiness owns generation upgrades.
+
+## Validation entrypoints
+
+- `packages/perdura/tests/unit/host/persistence/test_sqlite_message_log.py`
+- `packages/perdura/tests/integration/runtime/test_message_log_command_path.py`
+- `packages/perdura/tests/integration/runtime/test_a_commit_crosses_one_thread_once.py`
+- `packages/perdura/tests/integration/runtime/test_actor_current_state_recovery.py`
+- `packages/perdura/tests/integration/runtime/test_fresh_store_generation_gate.py`
+- `packages/perdura/tests/integration/runtime/test_current_store_admission.py`
+
+## External prerequisites
+
+The instance filesystem must support SQLite locking, atomic replacement, file
+and directory sync, and durable storage. Backup transport and secret recovery
+belong to their own boundaries.

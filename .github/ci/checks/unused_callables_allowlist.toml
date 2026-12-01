@@ -1,0 +1,188 @@
+# Dynamic entry points the unused-callable check cannot see.
+#
+# Each entry is `<repo-relative path>:<name>` as check_unused_callables.py
+# reports it. An entry that is no longer reported fails the check.
+
+[[group]]
+reason = "Plugin factories and plugin entry points named by string in their package declaration (plugin.py, attribute=...)"
+names = [
+  "packages/perdura/src/perdura/plugins/builtin/browser/factories.py:build_browser_driver",
+  "packages/perdura/src/perdura/plugins/builtin/browser/factories.py:build_config_provider",
+  "packages/perdura/src/perdura/plugins/builtin/claude_code_provider/factories.py:build_provider",
+  "packages/perdura/src/perdura/plugins/builtin/context/factories.py:build_context_execution_provider",
+  "packages/perdura/src/perdura/plugins/builtin/email/adapter.py:StandardEmailAdapter",
+  "packages/perdura/src/perdura/plugins/builtin/email/factories.py:build_email_connect_driver",
+  "packages/perdura/src/perdura/plugins/builtin/email/factories.py:build_email_execution_provider",
+  "packages/perdura/src/perdura/plugins/builtin/email/factories.py:build_gateway",
+  "packages/perdura/src/perdura/plugins/builtin/events/factories.py:build_event_execution_provider",
+  "packages/perdura/src/perdura/plugins/builtin/feishu/factories.py:build_gateway",
+  "packages/perdura/src/perdura/plugins/builtin/file/factories.py:build_file_driver",
+  "packages/perdura/src/perdura/plugins/builtin/file/shown_message.py:file_shown_guide",
+  "packages/perdura/src/perdura/plugins/builtin/im/factories.py:build_config_provider",
+  "packages/perdura/src/perdura/plugins/builtin/im/factories.py:build_gateway",
+  "packages/perdura/src/perdura/plugins/builtin/im/factories.py:build_im_execution_provider",
+  "packages/perdura/src/perdura/plugins/builtin/im/factories.py:build_im_setup_driver",
+  "packages/perdura/src/perdura/plugins/builtin/im/setup_guide.py:challenge_setup_next_call_guide",
+  "packages/perdura/src/perdura/plugins/builtin/im/setup_guide.py:credential_setup_next_call_guide",
+  "packages/perdura/src/perdura/plugins/builtin/litellm/factories.py:build_provider",
+  "packages/perdura/src/perdura/plugins/builtin/llm_wiki/factories.py:build_config_provider",
+  "packages/perdura/src/perdura/plugins/builtin/llm_wiki/factories.py:build_memory_driver",
+  "packages/perdura/src/perdura/plugins/builtin/llm_wiki/factories.py:build_memory_provider",
+  "packages/perdura/src/perdura/plugins/builtin/mcp/factories.py:build_config_provider",
+  "packages/perdura/src/perdura/plugins/builtin/mcp/factories.py:build_mcp_driver",
+  "packages/perdura/src/perdura/plugins/builtin/openai_codex_provider/factories.py:build_provider",
+  "packages/perdura/src/perdura/plugins/builtin/plugin/dev.perdura/plugin.py:_request_ui_authoring_guide_for_requester",
+  "packages/perdura/src/perdura/plugins/builtin/plugin/factories.py:build_plugin_execution_provider",
+  "packages/perdura/src/perdura/plugins/builtin/primitives/factories.py:build_determinism_kernel_ops",
+  "packages/perdura/src/perdura/plugins/builtin/primitives/factories.py:build_operation_execution_provider",
+  "packages/perdura/src/perdura/plugins/builtin/primitives/factories.py:build_package_execution_provider",
+  "packages/perdura/src/perdura/plugins/builtin/primitives/factories.py:build_primitive_execution_provider",
+  "packages/perdura/src/perdura/plugins/builtin/shell/factories.py:build_shell_driver",
+  "packages/perdura/src/perdura/plugins/builtin/skill/factories.py:build_skill_execution_provider",
+  "packages/perdura/src/perdura/plugins/builtin/telegram/adapter.py:enrich_telegram_webhook_event",
+  "packages/perdura/src/perdura/plugins/builtin/telegram/factories.py:build_gateway",
+  "packages/perdura/src/perdura/plugins/builtin/web/factories.py:build_config_provider",
+  "packages/perdura/src/perdura/plugins/builtin/web/factories.py:build_web_download_driver",
+  "packages/perdura/src/perdura/plugins/builtin/web/factories.py:build_web_request_driver",
+  "packages/perdura/src/perdura/plugins/builtin/web/factories.py:build_web_search_driver",
+  "packages/perdura/src/perdura/plugins/builtin/weixin/factories.py:build_gateway",
+  "packages/perdura/src/perdura/plugins/builtin/work/factories.py:build_work_execution_provider",
+]
+
+[[group]]
+reason = "CLI commands and compositions named by string in command_declarations.py and compositions.py"
+names = [
+  "apps/perdura-cli/src/perdura/cli/commands/dashboard.py:dashboard_command",
+  "apps/perdura-cli/src/perdura/cli/composition/api_token.py:ensure_api_token_path",
+  "apps/perdura-cli/src/perdura/cli/composition/local_run.py:open_local_cli_application",
+  "apps/perdura-cli/src/perdura/cli/composition/observe.py:open_recorded_diagnostics",
+  "apps/perdura-cli/src/perdura/cli/composition/remote_client.py:connect_remote_client",
+  "apps/perdura-cli/src/perdura/cli/composition/settings.py:read_instance_settings",
+  "apps/perdura-cli/src/perdura/cli/composition/startup.py:open_running_dashboard",
+]
+
+[[group]]
+reason = "Agent-facing Handle tools: nested HandleTool classes the Handle surface discovers by introspection"
+names = [
+  "packages/perdura-abi/src/perdura/abi/tool/agent_handle.py:attach_reference",
+  "packages/perdura-abi/src/perdura/abi/tool/agent_handle.py:revise",
+  "packages/perdura/src/perdura/plugins/builtin/email/tool.py:download_attachment",
+  "packages/perdura/src/perdura/plugins/builtin/im/im.py:activate_for_context",
+]
+
+[[group]]
+reason = "Standard-library and third-party overrides called by their base class"
+names = [
+  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:visit_AnnAssign",
+  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:visit_NamedExpr",
+  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:visit_MatchAs",
+  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:visit_MatchMapping",
+  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:visit_MatchStar",
+  "packages/perdura-abi/src/perdura/abi/tool/handle.py:__get__",
+  "packages/perdura/src/perdura/api/http/app.py:openapi",
+  "packages/perdura/src/perdura/bootstrap/http_server.py:capture_signals",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/python_file_io.py:seekable",
+  "packages/perdura/src/perdura/plugins/builtin/email/transport.py:_create_socket",
+  "packages/perdura/src/perdura/plugins/builtin/email/transport.py:_get_socket",
+  "packages/perdura/src/perdura/plugins/network_httpx.py:handle_request",
+]
+
+[[group]]
+reason = "Called from a module excluded from vulture in [tool.vulture] exclude (the sandbox exec flow, its patches and the gateway server)"
+names = [
+  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:step_return_refusals",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py:write_raw_shm",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:binds_kernel_name",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:drain_module_changes",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:flush_memory_accounting",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:shadowed_runtime_names",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/exec_cleanup.py:flush_pending_vfs_writes_or_emit_failure",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway.py:task_local_socket_path",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:begin_step_file_ledger",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:begin_step_identity",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:begin_step_unawaited_calls",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:capture_read_content",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:capture_write_before",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:configure_write_capture",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:record_pending_write",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolve_pending_write_before",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolved_step_file_reads",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolved_step_file_writes",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolved_step_workdir_delta",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:step_unawaited_calls",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/python_file_io.py:install_python_file_io",
+]
+
+[[group]]
+reason = "Sandbox process commands dispatched by message type or scheduled as tasks by name"
+names = [
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:_handle_syscall",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:check_code",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:load_tools",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:observe_data_plane_namespace",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:unload_tools",
+]
+
+[[group]]
+reason = "Public SDK surface for external callers, and code generated from the OpenAPI document"
+names = [
+  "packages/perdura-sdk/src/perdura/sdk/_client.py:with_call_options",
+  "packages/perdura-sdk/src/perdura/sdk/_client.py:review_block",
+  "packages/perdura-sdk/src/perdura/sdk/interactions.py:review_block",
+  "packages/perdura-sdk/src/perdura/sdk/_generated/models.py:BodyUploadApiV1ContextsContextIdUploadPost",
+  "packages/perdura-sdk/src/perdura/sdk/_generated/models.py:Upload",
+]
+
+[[group]]
+reason = "Plugin-authoring ABI with in-repo callers outside the source roots (examples and the plugin scaffold)"
+names = [
+  "packages/perdura-abi/src/perdura/abi/plugin/context.py:declare_data_plane_surface",
+  "packages/perdura-abi/src/perdura/abi/plugin/context.py:declare_hook_surface",
+  "packages/perdura-abi/src/perdura/abi/plugin/context.py:declare_port_surface",
+  "packages/perdura/src/perdura/app/plugin_host/declaration_document.py:declare_data_plane_surface",
+  "packages/perdura/src/perdura/app/plugin_host/declaration_document.py:declare_hook_surface",
+  "packages/perdura/src/perdura/app/plugin_host/declaration_document.py:declare_port_surface",
+]
+
+[[group]]
+reason = "Deliberate test seams: the only deterministic way for a functional test to reach or observe this state"
+names = [
+  "packages/perdura-abi/src/perdura/abi/execution/run_owned_operations.py:read_web_search_service",
+  "packages/perdura/src/perdura/app/provider_configuration_service.py:list_configuration",
+  "packages/perdura/src/perdura/infra/process/managed_process.py:live_identities",
+  "packages/perdura/src/perdura/infra/process/process_broker.py:kill_for_test",
+  "packages/perdura/src/perdura/infra/runtime/execution/run_owned_operation_executor.py:read_web_search_service",
+  "packages/perdura/src/perdura/infra/setup/gateway_sessions.py:session_ids",
+  "packages/perdura/src/perdura/kernel/messaging/actor_state_contracts.py:contextual_segment",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py:put_bytes",
+  "packages/perdura/src/perdura/kernel/vfs/dispatcher.py:register_kernel_op",
+]
+
+[[group]]
+reason = "Prepared by the repository's own tooling (prepare_worktree.py) rather than the product"
+names = [
+  "packages/perdura/src/perdura/infra/runtime/execution/task_environment.py:publish_shared_task_environment",
+  "packages/perdura/src/perdura/infra/runtime/execution/task_environment.py:require_shared_task_environment",
+]
+
+[[group]]
+reason = "Reached only by tests or by nothing; found by this check after the dead-code removal and kept for a follow-up decision rather than deleted unreviewed"
+names = [
+  "packages/perdura-abi/src/perdura/abi/tool/handle.py:session_live",
+  "packages/perdura/src/perdura/infra/persistence/message_log/sqlite.py:iter_after",
+  "packages/perdura/src/perdura/infra/plugin/declaration_store.py:declaration_source_digest",
+  "packages/perdura/src/perdura/infra/process/managed_process.py:reap",
+  "packages/perdura/src/perdura/infra/runtime/execution/provider_owned_tool_effects.py:provider_effect_is_owned",
+  "packages/perdura/src/perdura/infra/runtime/execution/provider_session_ownership.py:provider_effect_is_owned",
+  "packages/perdura/src/perdura/infra/runtime/instance_lifecycle.py:open_instance_lifecycle",
+  "packages/perdura/src/perdura/infra/setup/service.py:remove_gateway_profile",
+  "packages/perdura/src/perdura/kernel/messaging/message_log.py:iter_after",
+  "packages/perdura/src/perdura/plugins/builtin/shell/driver.py:alive",
+  "packages/perdura/src/perdura/plugins/builtin/shell/driver.py:invocations",
+]
+
+[[group]]
+reason = "Named by qualified name inside stored pickles of the current persisted revision and resolved by the unpickler on load"
+names = [
+  "packages/perdura/src/perdura/kernel/execution/namespace_value_graph.py:_top_level_value",
+]

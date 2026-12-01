@@ -1,0 +1,641 @@
+"""Admit directed canonical input through the same Context command writer."""
+
+import json
+from collections.abc import Callable
+from hashlib import sha256
+
+from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.abi.tool.availability import AgentRole
+from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_command_admission import (
+    ContextCommandActorPort,
+    ContextCommandAdmission,
+)
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.resource_use_cases import ResourceApplicationService
+from perdura.kernel.communication.models import (
+    ContextEndpointDescriptor,
+    MessageAddressing,
+)
+from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.context.admission import admit_run
+from perdura.kernel.context.commands import (
+    AdmitConversationRun,
+    AdmitRun,
+    AssignConversationInput,
+    ContextCommandRefused,
+)
+from perdura.kernel.context.conversation import RunCommunicationOrigin
+from perdura.kernel.context.conversation_projection import (
+    conversation_candidate_runs,
+    conversation_origin_was_admitted,
+)
+from perdura.kernel.context.definitions import (
+    ADMIT_CONVERSATION_RUN,
+    ADMIT_RUN,
+    ASSIGN_CONVERSATION_INPUT,
+)
+from perdura.kernel.context.execution_input import (
+    holds_input_to_judge,
+    pending_context_event_origins,
+    pending_context_wake_deliveries,
+)
+from perdura.kernel.context.received_message import (
+    RECEIVE_CONTEXT_MESSAGE,
+    ContextMessageReceived,
+    ReceiveContextMessage,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.wake_decision import context_input_wakes
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.definition_installation import (
+    EffectiveMessageDefinitionRegistry,
+)
+from perdura.kernel.messaging.idempotency import (
+    derive_downstream_command_id,
+    derive_intent_digest,
+    derive_message_id,
+)
+from perdura.kernel.run.final_failure import awaits_system_recovery
+from perdura.kernel.run.inbox_models import RunInboxFrame
+from perdura.kernel.run.maintenance_round import (
+    idle_maintenance_run_id,
+    is_idle_maintenance,
+)
+from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunInvocation, RunRecord
+from perdura.primitive.idempotency import IdempotencyKey
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RunId,
+    RuntimeComponentId,
+)
+
+
+class ContextConversationDispatcher:
+    def __init__(
+        self,
+        *,
+        contexts: ContextCommandActorPort,
+        definitions: Callable[[ContextId], EffectiveMessageDefinitionRegistry],
+        commands: ContextCommandAdmission,
+        configurations: ContextRuntimeQueries,
+        coordinator: ContextAdmissionCoordinator,
+        deadline: Callable[[], LocalDeadline],
+        execution_config: StepExecutionConfig,
+        resources: Callable[[ContextId], ResourceApplicationService],
+    ) -> None:
+        self._contexts = contexts
+        self._definitions = definitions
+        self._commands = commands
+        self._configurations = configurations
+        self._coordinator = coordinator
+        self._deadline = deadline
+        self._execution = execution_config
+        self._resources = resources
+
+    async def dispatch_pending_context_conversation(
+        self, context_id: ContextId
+    ) -> None:
+        async with self._coordinator.hold():
+            state = await self._contexts.current(context_id)
+            await self._forward_context_messages(state)
+            if (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                or state.record.paused
+                or (
+                    state.record.creation_requires_activation
+                    and state.record.creation_message_id is None
+                )
+            ):
+                return
+            try:
+                await self._configurations.require_context_access_held(context_id)
+            except ContextAccessDenied:
+                return
+            if holds_input_to_judge(state):
+                # A restarted Context opens with current state; deciding
+                # whether its pending input wakes it reads its history.
+                state = await self._contexts.snapshot(context_id)
+            if not any(
+                run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
+                for run in state.runs
+            ):
+                conversations = {
+                    item.message_id
+                    for item in state.conversation_inputs
+                    if item.channel_id is not None
+                }
+                triggered = {run.invocation.wake_message_id for run in state.runs}
+                eligible = {
+                    item.message_id: item
+                    for item in pending_context_wake_deliveries(
+                        state, self._definitions(context_id)
+                    )
+                    if not state.inbox.has_consumed(item.message_id)
+                    and item.message_id not in conversations | triggered
+                }
+                wake = min(
+                    eligible.values(), key=lambda item: int(item.position), default=None
+                )
+                opening = (
+                    (state.record.creation_message_id or state.record.opened_message_id)
+                    if not state.runs
+                    and (
+                        state.record.goal_signature.creator is not None
+                        or state.record.creation_message_id is not None
+                        or (
+                            state.record.layer is not AgentRole.PERSONAL
+                            and bool(state.record.goal.strip())
+                        )
+                    )
+                    else None
+                )
+                resume = (
+                    state.record.control_message_id
+                    if state.record.control_action is ContextControlAction.RESUME
+                    and state.record.control_message_id not in triggered
+                    and state.record.control_execution_id is not None
+                    and state.run(state.record.control_execution_id).phase
+                    is RunPhase.PAUSED
+                    else None
+                )
+                retry = (
+                    state.record.control_message_id
+                    if state.record.control_action is ContextControlAction.RETRY
+                    and state.record.control_message_id not in triggered
+                    and state.runs
+                    and state.runs[-1].invocation.run_id
+                    == state.record.control_execution_id
+                    and state.runs[-1].phase is RunPhase.FAILED
+                    else None
+                )
+                pending_conversation = any(
+                    item.channel_id is not None
+                    and state.communication.posted_message(
+                        item.source_message_id
+                    ).sender_endpoint_id
+                    != context_endpoint_id(context_id)
+                    and item.assigned_run_id is None
+                    and not conversation_origin_was_admitted(
+                        state,
+                        RunCommunicationOrigin(
+                            channel_id=item.channel_id,
+                            source_context_id=item.source_context_id,
+                            message_id=item.source_message_id,
+                        ),
+                    )
+                    for item in state.conversation_inputs
+                )
+                if (
+                    resume is not None
+                    and state.record.control_occurred_at is not None
+                    and not pending_conversation
+                ):
+                    await self._admit_wake(
+                        state, resume, state.record.control_occurred_at
+                    )
+                elif (
+                    retry is not None
+                    and state.record.control_occurred_at is not None
+                    and not pending_conversation
+                ):
+                    await self._admit_wake(
+                        state, retry, state.record.control_occurred_at
+                    )
+                elif wake is not None:
+                    await self._admit_wake(
+                        state,
+                        wake.message_id,
+                        state.inbox.frame(wake.message_id).meta.at,
+                    )
+                elif (
+                    event_input := next(
+                        iter(
+                            pending_context_event_origins(
+                                state, self._definitions(context_id)
+                            )
+                        ),
+                        None,
+                    )
+                ) is not None:
+                    await self._admit_wake(
+                        state,
+                        event_input.message_id,
+                        state.inbox.frame(event_input.message_id).meta.at,
+                    )
+                elif state.runs and awaits_system_recovery(state.runs[-1]):
+                    failed = state.runs[-1]
+                    if (
+                        failed.transition_message_id is None
+                        or failed.transitioned_at is None
+                    ):
+                        raise ValueError(
+                            "Recovery requires committed execution failure evidence"
+                        )
+                    await self._admit_wake(
+                        state,
+                        failed.transition_message_id,
+                        failed.transitioned_at,
+                        recovery_of=failed.invocation.run_id,
+                    )
+                elif opening is not None:
+                    await self._admit_wake(
+                        state, opening, self._directory_occurrence(state)
+                    )
+                state = await self._contexts.current(context_id)
+            for pending in state.conversation_inputs:
+                if pending.channel_id is None or pending.assigned_run_id is not None:
+                    continue
+                if state.communication.posted_message(
+                    pending.source_message_id
+                ).sender_endpoint_id == context_endpoint_id(context_id):
+                    continue
+                current = await self._contexts.current(context_id)
+                actual = next(
+                    item
+                    for item in current.conversation_inputs
+                    if item.message_id == pending.message_id
+                )
+                if actual.channel_id is None or actual.assigned_run_id is not None:
+                    continue
+                previous_runs = tuple(
+                    str(delivery.run_id)
+                    for delivery in current.inbox.deliveries_of_message(
+                        actual.message_id
+                    )
+                )
+                posted = current.communication.posted_message(actual.source_message_id)
+                candidates = conversation_candidate_runs(current, posted)
+                if len(candidates) > 1 or (
+                    not candidates
+                    and any(run.phase in MUTATING_RUN_PHASES for run in current.runs)
+                ):
+                    continue
+                origin = RunCommunicationOrigin(
+                    channel_id=actual.channel_id,
+                    source_context_id=actual.source_context_id,
+                    message_id=actual.source_message_id,
+                )
+                if not candidates and conversation_origin_was_admitted(current, origin):
+                    continue
+                source = RuntimeMessageSource(
+                    kind=MessageSourceKind.RUNTIME,
+                    content_authority=MessageAuthority.RUNTIME,
+                    component_id=RuntimeComponentId("context-conversation"),
+                )
+                if candidates:
+                    command_id = derive_downstream_command_id(
+                        actual.message_id, ASSIGN_CONVERSATION_INPUT
+                    )
+                    if previous_runs:
+                        command_id = CommandId(
+                            derive_intent_digest(
+                                "conversation-assignment",
+                                str(actual.message_id),
+                                *previous_runs,
+                            )
+                        )
+                    command = Command(
+                        command_id=command_id,
+                        name=ASSIGN_CONVERSATION_INPUT,
+                        data=AssignConversationInput(
+                            context_id=context_id,
+                            run_id=candidates[0].invocation.run_id,
+                            origin=origin,
+                            message_id=derive_message_id(command_id, 0),
+                            occurred_at=posted.occurred_at,
+                            source=source,
+                        ),
+                    )
+                else:
+                    if not context_input_wakes(
+                        current, actual.message_id, self._definitions(context_id)
+                    ):
+                        continue
+                    endpoint_id = current.record.responsible_endpoint_id
+                    if endpoint_id is None:
+                        raise ContextCommandRefused(
+                            "Conversation Context has no responsible endpoint"
+                        )
+                    responsible = current.communication.endpoint(
+                        endpoint_id
+                    ).endpoint.descriptor
+                    if (
+                        not isinstance(responsible, ContextEndpointDescriptor)
+                        or responsible.context_id != context_id
+                    ):
+                        raise ContextCommandRefused(
+                            "Conversation responsibility is not Context-owned"
+                        )
+                    configuration = (
+                        await self._configurations.configuration_for_admission_held(
+                            current
+                        )
+                    )
+                    identity = sha256(
+                        json.dumps(
+                            (
+                                "context-conversation",
+                                context_id,
+                                actual.channel_id,
+                                actual.message_id,
+                                previous_runs,
+                            ),
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ).encode()
+                    ).hexdigest()
+                    invocation = RunInvocation(
+                        context_id=context_id,
+                        run_id=RunId(f"conversation-{identity}"),
+                        operation_id=OperationId(f"conversation-{identity}"),
+                        communication_origin=origin,
+                        wake_message_id=(
+                            current.record.control_message_id
+                            if current.record.control_action
+                            is ContextControlAction.RESUME
+                            and not any(
+                                run.invocation.wake_message_id
+                                == current.record.control_message_id
+                                for run in current.runs
+                            )
+                            else None
+                        ),
+                    )
+                    command_id = derive_downstream_command_id(
+                        actual.message_id, ADMIT_CONVERSATION_RUN
+                    )
+                    if previous_runs:
+                        command_id = CommandId(
+                            derive_intent_digest(
+                                "conversation-admission",
+                                str(actual.message_id),
+                                *previous_runs,
+                            )
+                        )
+                    command = Command(
+                        command_id=command_id,
+                        name=ADMIT_CONVERSATION_RUN,
+                        data=AdmitConversationRun(
+                            invocation=invocation,
+                            configuration=configuration,
+                            system_recovery_ceiling=self._execution.max_system_recovery_restarts,
+                            responsible=responsible,
+                            message_id=derive_message_id(command_id, 0),
+                            occurred_at=posted.occurred_at,
+                            source=source,
+                        ),
+                    )
+                await self._commands.submit_held(
+                    context_id, command, deadline=self._deadline()
+                )
+
+    async def _forward_context_messages(self, state: ContextState) -> None:
+        source_context_id = state.record.context_id
+        targets_by_channel = {}
+        for channel in state.communication.channels:
+            channel_id = channel.definition.channel_id
+            member_ids = tuple(
+                member.endpoint_id
+                for member in state.communication.memberships
+                if member.channel_id == channel_id
+            )
+            endpoints = tuple(
+                state.communication.endpoint(member).endpoint for member in member_ids
+            )
+            targets = tuple(
+                endpoint.descriptor.context_id
+                for endpoint in endpoints
+                if isinstance(endpoint.descriptor, ContextEndpointDescriptor)
+                and endpoint.descriptor.context_id != source_context_id
+            )
+            if targets:
+                targets_by_channel[channel_id] = (
+                    channel,
+                    member_ids,
+                    endpoints,
+                    targets,
+                )
+        if not targets_by_channel:
+            return
+        for posted in state.communication.messages:
+            if posted.addressing is not MessageAddressing.DIRECTED:
+                continue
+            channel_targets = targets_by_channel.get(posted.channel_id)
+            if channel_targets is None:
+                continue
+            channel, member_ids, endpoints, targets = channel_targets
+            positioned = await self._contexts.get_message(
+                source_context_id, posted.message_id
+            )
+            if positioned is None or positioned[2].meta.name != MESSAGE_POSTED:
+                continue
+            _, version, source_message = positioned
+            for receiver_id in targets:
+                receiver = await self._contexts.snapshot(receiver_id)
+                if receiver.record.lifecycle is not ContextLifecycle.OPEN or any(
+                    item.source_context_id == source_context_id
+                    and item.source_message_id == posted.message_id
+                    for item in receiver.conversation_inputs
+                ):
+                    continue
+                await self._configurations.require_context_access_held(receiver_id)
+                identity = derive_intent_digest(
+                    "context.message_received",
+                    str(source_context_id),
+                    str(posted.message_id),
+                    str(receiver_id),
+                )
+                command_id = CommandId(identity)
+                attachments = []
+                for attachment in posted.attachments:
+                    service = self._resources(source_context_id)
+                    record = service.resolve_record(attachment.resource_id)
+                    resource_id = await self._resources(receiver_id).register(
+                        idempotency_key=IdempotencyKey(
+                            derive_intent_digest(
+                                "context.received.file",
+                                identity,
+                                str(attachment.resource_id),
+                            )
+                        ),
+                        data=service.read(attachment.resource_id),
+                        media_type=record.media_type,
+                        occurred_at=source_message.meta.at,
+                    )
+                    attachments.append(
+                        ResourceAttachment(
+                            resource_id=resource_id, name=attachment.name
+                        )
+                    )
+                await self._commands.submit_held(
+                    receiver_id,
+                    Command(
+                        command_id=command_id,
+                        name=RECEIVE_CONTEXT_MESSAGE,
+                        data=ReceiveContextMessage(
+                            payload=ContextMessageReceived(
+                                context_id=receiver_id,
+                                source_context_id=source_context_id,
+                                source_message_id=posted.message_id,
+                                source_frame=RunInboxFrame(
+                                    message_id=posted.message_id,
+                                    schema_version=version,
+                                    meta=source_message.meta,
+                                    payload=source_message.data.model_dump(mode="json"),
+                                ),
+                                channel=channel.definition,
+                                endpoints=endpoints,
+                                members=member_ids,
+                                attachments=tuple(attachments),
+                            ),
+                            message_id=derive_message_id(command_id, 0),
+                            occurred_at=source_message.meta.at,
+                            source=RuntimeMessageSource(
+                                kind=MessageSourceKind.RUNTIME,
+                                content_authority=MessageAuthority.RUNTIME,
+                                component_id=RuntimeComponentId("context-conversation"),
+                            ),
+                        ),
+                    ),
+                    deadline=self._deadline(),
+                )
+
+    async def reconcile_idle_maintenance(
+        self,
+        context_id: ContextId,
+        now: OccurredAt,
+        fits: Callable[[ContextState, RunRecord], bool],
+    ) -> OccurredAt | None:
+        async with self._coordinator.hold():
+            state = await self._contexts.current(context_id)
+            if (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                or state.record.paused
+                or state.record.goal_outcome is not None
+                or not state.runs
+                or any(
+                    run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
+                    for run in state.runs
+                )
+            ):
+                return None
+            last = state.runs[-1]
+            settlement = last.transition_message_id
+            if (
+                last.phase in {RunPhase.CANCELLED, RunPhase.PAUSED}
+                or is_idle_maintenance(last.invocation)
+                or awaits_system_recovery(last)
+                or last.settled_at is None
+                or (
+                    state.record.control_action is ContextControlAction.CANCEL
+                    and state.record.control_occurred_at is not None
+                    and last.settled_at <= state.record.control_occurred_at
+                )
+                or settlement is None
+                or not state.has_normal_steps_since_maintenance()
+            ):
+                return None
+            due_at = OccurredAt(
+                last.settled_at + self._execution.maintenance_idle_seconds
+            )
+            if now < due_at:
+                return due_at
+            try:
+                await self._configurations.require_context_access_held(context_id)
+                await self._admit_wake(
+                    state, settlement, now, idle_maintenance_fits=fits
+                )
+            except ContextAccessDenied:
+                return None
+            return None
+
+    @staticmethod
+    def _directory_occurrence(state: ContextState) -> OccurredAt:
+        endpoint_id = state.record.responsible_endpoint_id
+        if endpoint_id is None:
+            raise ContextCommandRefused("Creation requires a responsible endpoint")
+        return state.communication.endpoint(endpoint_id).registered_at
+
+    async def _admit_wake(
+        self,
+        state: ContextState,
+        message_id: MessageId,
+        occurred_at: OccurredAt,
+        *,
+        recovery_of: RunId | None = None,
+        idle_maintenance_fits: Callable[[ContextState, RunRecord], bool] | None = None,
+    ) -> None:
+        endpoint_id = state.record.responsible_endpoint_id
+        if endpoint_id is None:
+            raise ContextCommandRefused("Context has no responsible endpoint")
+        responsible = state.communication.endpoint(endpoint_id).endpoint.descriptor
+        if not isinstance(responsible, ContextEndpointDescriptor):
+            raise ContextCommandRefused("Context responsibility is not Context-owned")
+        lineage = await self._configurations.lineage_for_held(state)
+        configuration = await self._configurations.configuration_for_admission_held(
+            state, recovery_of=recovery_of
+        )
+        context_id = state.record.context_id
+        if idle_maintenance_fits is None:
+            run_id = RunId(
+                derive_intent_digest("context.wake", str(context_id), str(message_id))
+            )
+        else:
+            run_id = idle_maintenance_run_id(context_id, message_id)
+        invocation = RunInvocation(
+            context_id=context_id,
+            run_id=run_id,
+            operation_id=OperationId(str(run_id)),
+            wake_message_id=message_id,
+            recovery_of=recovery_of,
+        )
+        if idle_maintenance_fits is not None:
+            admitted = admit_run(
+                state,
+                invocation,
+                lineage,
+                configuration=configuration,
+                responsible=responsible,
+                system_recovery_ceiling=self._execution.max_system_recovery_restarts,
+            )
+            if not idle_maintenance_fits(state, admitted.run(run_id)):
+                return
+        command_id = CommandId(str(run_id))
+        await self._commands.submit_held(
+            state.record.context_id,
+            Command(
+                command_id=command_id,
+                name=ADMIT_RUN,
+                data=AdmitRun(
+                    invocation=invocation,
+                    lineage=lineage,
+                    configuration=configuration,
+                    responsible=responsible,
+                    system_recovery_ceiling=self._execution.max_system_recovery_restarts,
+                    message_id=derive_message_id(command_id, 0),
+                    occurred_at=occurred_at,
+                    source=RuntimeMessageSource(
+                        kind=MessageSourceKind.RUNTIME,
+                        content_authority=MessageAuthority.RUNTIME,
+                        component_id=RuntimeComponentId("context-wake"),
+                    ),
+                ),
+            ),
+            deadline=self._deadline(),
+        )

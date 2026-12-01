@@ -1,0 +1,676 @@
+"""Native Context planning and recovery on the shared current-state mechanism."""
+
+from __future__ import annotations
+
+from functools import partial
+from typing import TypedDict
+
+from perdura.abi.context_reference import ReferenceRecord
+from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.plugin.permission import PermissionConfiguration
+from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.context.conversation import ContextConversationInput
+from perdura.kernel.context.conversation_lineage import ConversationLineage
+from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_COMMUNICATION_CHANNEL,
+    CONTEXT_COMMUNICATION_ENDPOINT,
+    CONTEXT_COMMUNICATION_MEMBERSHIP,
+    CONTEXT_COMMUNICATION_MESSAGE,
+    CONTEXT_COMMUNICATION_READ_CURSOR,
+    CONTEXT_CONVERSATION,
+    CONTEXT_CONVERSATION_INPUT,
+    CONTEXT_CURRENT_OPERATION,
+    CONTEXT_CURRENT_STEP,
+    CONTEXT_DEFINITION_PIN,
+    CONTEXT_DELIVERY,
+    CONTEXT_DELIVERY_CIRCUIT,
+    CONTEXT_EVENT_SUBSCRIPTION,
+    CONTEXT_HISTORY_BLOB,
+    CONTEXT_METADATA,
+    CONTEXT_NAMESPACE_HEAD,
+    CONTEXT_OPERATION,
+    CONTEXT_PERMISSION_RULE,
+    CONTEXT_PLUGIN_BINDING,
+    CONTEXT_PLUGIN_CONFIGURATION,
+    CONTEXT_PLUGIN_DISABLEMENT,
+    CONTEXT_PROMPT_DEFINITION,
+    CONTEXT_REFERENCE,
+    CONTEXT_RESOURCE,
+    CONTEXT_RESOURCE_EXPORT,
+    CONTEXT_RESOURCE_GRANT,
+    CONTEXT_RESULT_STORE,
+    CONTEXT_RUN,
+    CONTEXT_RUN_CONFIGURATION,
+    CONTEXT_RUN_INBOX_DELIVERY,
+    CONTEXT_RUN_INBOX_FRAME,
+    CONTEXT_RUN_NAME,
+    CONTEXT_SCHEDULE,
+    CONTEXT_SECRET_BINDING,
+    CONTEXT_SECRET_DISABLEMENT,
+    CONTEXT_SETTINGS,
+    CONTEXT_STEP,
+    CONTEXT_STEP_PROMPT,
+    CONTEXT_WORK_ITEM,
+)
+from perdura.kernel.context.current_state_records import (
+    ContextPluginDisabled,
+    ContextSecretDisabled,
+)
+from perdura.kernel.context.events.models import EventState
+from perdura.kernel.context.models import (
+    ContextDeclarations,
+    ContextDefinitionPin,
+    ContextMetadata,
+    ContextRecord,
+)
+from perdura.kernel.context.scheduling.models import ScheduleState
+from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.work.publications import ResultStore
+from perdura.kernel.context.work.records import WorkState
+from perdura.kernel.delivery.models import DeliveryState
+from perdura.kernel.execution.models import StepExecutionRecord
+from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
+from perdura.kernel.execution.prompt_definition_state import PromptDefinitionState
+from perdura.kernel.execution.step_prompt_state import StepPromptState
+from perdura.kernel.messaging.actor_current_state import (
+    ActorCurrentStateMaterialization,
+    ActorStateCommitPlan,
+    ActorStateInitialPlan,
+    ActorStateOwnerId,
+    actor_state_record_key,
+)
+from perdura.kernel.messaging.actor_state_partitions import (
+    CONTEXT_STATE_PARTITIONS,
+    accepts_partition_catalog,
+)
+from perdura.kernel.messaging.actor_state_planning import (
+    ActorStatePartitionProjection,
+    initial_partition_delta,
+    plan_projected_partition_deltas,
+    prepare_projected_partition_keys,
+)
+from perdura.kernel.operation.records import NativeOperationState
+from perdura.kernel.resource.models import ResourceScope, ResourceState
+from perdura.kernel.run.configuration_storage import StoredRun, configuration_ref
+from perdura.kernel.run.inbox_models import RunInboxState
+from perdura.kernel.run.models import RunNameEntry, RunRecord
+from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.run.step_storage import StoredStepProjection
+from perdura.primitive.identities import LogPosition, MessageId, RunId
+
+
+def _metadata(record: ContextRecord) -> ContextMetadata:
+    return ContextMetadata.model_validate(
+        record.model_dump(mode="python", exclude={"declarations"})
+    )
+
+
+def _conversation(
+    materialization: ActorCurrentStateMaterialization,
+) -> ConversationLineage:
+    lineages = CONTEXT_CONVERSATION.payloads(materialization)
+    if len(lineages) > 1:
+        raise ValueError("A Context has one conversation lineage")
+    return lineages[0] if lineages else ConversationLineage()
+
+
+def _namespace_head(
+    materialization: ActorCurrentStateMaterialization,
+) -> NamespaceLineageEntry | None:
+    heads = CONTEXT_NAMESPACE_HEAD.payloads(materialization)
+    if len(heads) > 1:
+        raise ValueError("A Context has at most one namespace head")
+    return heads[0] if heads else None
+
+
+CONTEXT_PARTITION_PROJECTIONS: tuple[
+    ActorStatePartitionProjection[ContextState], ...
+] = tuple(
+    sorted(
+        (
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_COMMUNICATION_ENDPOINT.partition,
+                read_segments=lambda state: (
+                    CONTEXT_COMMUNICATION_ENDPOINT.segment(
+                        state.communication.endpoints
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_COMMUNICATION_CHANNEL.partition,
+                read_segments=lambda state: (
+                    CONTEXT_COMMUNICATION_CHANNEL.segment(state.communication.channels),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_COMMUNICATION_MEMBERSHIP.partition,
+                read_segments=lambda state: (
+                    CONTEXT_COMMUNICATION_MEMBERSHIP.segment(
+                        state.communication.memberships
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_COMMUNICATION_MESSAGE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_COMMUNICATION_MESSAGE.segment(state.communication.messages),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_COMMUNICATION_READ_CURSOR.partition,
+                read_segments=lambda state: (
+                    CONTEXT_COMMUNICATION_READ_CURSOR.segment(
+                        state.communication.channel_read_cursors
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_DELIVERY.partition,
+                read_segments=lambda state: (
+                    CONTEXT_DELIVERY.segment(state.delivery.deliveries),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_DELIVERY_CIRCUIT.partition,
+                read_segments=lambda state: (
+                    CONTEXT_DELIVERY_CIRCUIT.segment(state.delivery.circuit_breakers),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_DEFINITION_PIN.partition,
+                read_segments=lambda state: (
+                    CONTEXT_DEFINITION_PIN.segment(state.definition_pins),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_METADATA.partition,
+                read_segments=lambda state: (
+                    CONTEXT_METADATA.singleton_segment(state.record, _metadata),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_SETTINGS.partition,
+                read_segments=lambda state: (
+                    CONTEXT_SETTINGS.singleton_segment(
+                        state.record.declarations.settings, lambda value: value
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_PLUGIN_BINDING.partition,
+                read_segments=lambda state: (
+                    CONTEXT_PLUGIN_BINDING.segment(
+                        state.record.declarations.plugin_bindings
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_PLUGIN_CONFIGURATION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_PLUGIN_CONFIGURATION.segment(
+                        state.record.declarations.plugin_configurations
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_PLUGIN_DISABLEMENT.partition,
+                read_segments=lambda state: (
+                    CONTEXT_PLUGIN_DISABLEMENT.derived_segment(
+                        (),
+                        state.record.declarations.disabled_plugins,
+                        lambda name: ContextPluginDisabled(name=name),
+                        key_of=actor_state_record_key,
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_SECRET_BINDING.partition,
+                read_segments=lambda state: (
+                    CONTEXT_SECRET_BINDING.segment(
+                        state.record.declarations.secret_bindings
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_SECRET_DISABLEMENT.partition,
+                read_segments=lambda state: (
+                    CONTEXT_SECRET_DISABLEMENT.derived_segment(
+                        (),
+                        state.record.declarations.disabled_secrets,
+                        lambda name: ContextSecretDisabled(name=name),
+                        key_of=actor_state_record_key,
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RESOURCE_GRANT.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RESOURCE_GRANT.segment(
+                        state.record.declarations.resource_grants
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_PERMISSION_RULE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_PERMISSION_RULE.segment(
+                        state.record.declarations.permissions.rules
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_STEP.partition,
+                read_segments=lambda state: (
+                    CONTEXT_STEP.derived_segment(
+                        (),
+                        state.steps,
+                        StoredStepProjection.from_step,
+                        key_of=lambda step: actor_state_record_key(step.step_id),
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CURRENT_STEP.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CURRENT_STEP.segment(state.current_steps),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CURRENT_OPERATION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CURRENT_OPERATION.segment(
+                        state.current_operations.operations
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RUN_NAME.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RUN_NAME.segment(state.run_names),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CONVERSATION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CONVERSATION.segment(
+                        ()
+                        if state.conversation == ConversationLineage()
+                        else (state.conversation,)
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_NAMESPACE_HEAD.partition,
+                read_segments=lambda state: (
+                    CONTEXT_NAMESPACE_HEAD.segment(
+                        () if state.namespace_head is None else (state.namespace_head,)
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RESULT_STORE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RESULT_STORE.segment((state.results,)),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_WORK_ITEM.partition,
+                read_segments=lambda state: (
+                    CONTEXT_WORK_ITEM.segment(state.work.items),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_SCHEDULE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_SCHEDULE.segment(state.schedules.schedules),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_OPERATION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_OPERATION.segment(state.operations.operations),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_HISTORY_BLOB.partition,
+                read_segments=lambda state: (
+                    CONTEXT_HISTORY_BLOB.segment(state.history_blobs),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_STEP_PROMPT.partition,
+                read_segments=lambda state: (
+                    CONTEXT_STEP_PROMPT.segment(state.step_prompts.records),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_PROMPT_DEFINITION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_PROMPT_DEFINITION.segment(state.prompt_definitions.records),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RUN_INBOX_FRAME.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RUN_INBOX_FRAME.segment(state.inbox.frames),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RUN_INBOX_DELIVERY.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RUN_INBOX_DELIVERY.segment(state.inbox.deliveries),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_EVENT_SUBSCRIPTION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_EVENT_SUBSCRIPTION.segment(state.events.subscriptions),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CONVERSATION_INPUT.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CONVERSATION_INPUT.segment(state.conversation_inputs),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RUN.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RUN.derived_segment(
+                        (),
+                        state.runs,
+                        StoredRun.from_run,
+                        key_of=lambda run: actor_state_record_key(
+                            run.invocation.run_id
+                        ),
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RUN_CONFIGURATION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RUN_CONFIGURATION.segment(state.run_configurations()),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RESOURCE_EXPORT.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RESOURCE_EXPORT.segment(state.resources.export_heads),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RESOURCE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RESOURCE.segment(state.resources.records),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_REFERENCE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_REFERENCE.segment(state.references),
+                ),
+            ),
+        ),
+        key=lambda projection: projection.partition.value,
+    )
+)
+if (
+    tuple(projection.partition for projection in CONTEXT_PARTITION_PROJECTIONS)
+    != CONTEXT_STATE_PARTITIONS
+):
+    raise ValueError("Every Context partition requires one current-state projection")
+
+
+def prepare_context_state_keys(state: ContextState) -> None:
+    prepare_projected_partition_keys(CONTEXT_PARTITION_PROJECTIONS, state)
+
+
+def plan_initial_context_state(state: ContextState) -> ActorStateInitialPlan:
+    if state.log_position != 0:
+        raise ValueError("Initial Context state must precede its first Message")
+    return ActorStateInitialPlan(
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(str(state.record.context_id)),
+        required_partitions=CONTEXT_STATE_PARTITIONS,
+        partition_deltas=tuple(
+            initial_partition_delta(
+                partition=projection.partition, values=projection.read_values(state)
+            )
+            for projection in CONTEXT_PARTITION_PROJECTIONS
+        ),
+    )
+
+
+def plan_context_state_commit(
+    previous: ContextState,
+    resulting: ContextState,
+    *,
+    resulting_position: LogPosition,
+    owner_id: ActorStateOwnerId,
+) -> ActorStateCommitPlan:
+    if (
+        str(previous.record.context_id) != owner_id
+        or str(resulting.record.context_id) != owner_id
+    ):
+        raise ValueError("Persisted Context owner cannot change during a commit")
+    return ActorStateCommitPlan(
+        scope=MessageScope.CONTEXT,
+        owner_id=owner_id,
+        expected_position=previous.log_position,
+        resulting_position=resulting_position,
+        required_partitions=CONTEXT_STATE_PARTITIONS,
+        partition_deltas=plan_projected_partition_deltas(
+            CONTEXT_PARTITION_PROJECTIONS,
+            previous=previous,
+            resulting=resulting,
+        ),
+    )
+
+
+def _hydrate_steps(
+    stored: tuple[StoredStepProjection, ...],
+) -> tuple[StepProjection, ...]:
+    result: list[StepProjection] = []
+    previous: dict[RunId, tuple[MessageId, StepExecutionRecord]] = {}
+
+    def resolve(run_id: RunId, base: MessageId) -> StepExecutionRecord:
+        prior = previous.get(run_id)
+        if prior is None or prior[0] != base:
+            raise ValueError(
+                "Stored Step delta must reference its previous Run capture"
+            )
+        return prior[1]
+
+    for item in stored:
+        step = item.hydrate(partial(resolve, item.run_id))
+        result.append(step)
+        if step.terminal_message_id is not None and step.execution is not None:
+            previous[step.run_id] = step.terminal_message_id, step.execution
+    return tuple(result)
+
+
+# Partitions only a read of history needs. A Context opens without them; the
+# current partitions hold the Steps and Operations current state uses.
+CONTEXT_HISTORY_PARTITIONS = (
+    CONTEXT_HISTORY_BLOB.partition,
+    CONTEXT_OPERATION.partition,
+    CONTEXT_PROMPT_DEFINITION.partition,
+    CONTEXT_STEP.partition,
+    CONTEXT_STEP_PROMPT.partition,
+)
+
+
+class _CurrentFields(TypedDict):
+    log_position: LogPosition
+    record: ContextRecord
+    conversation_inputs: tuple[ContextConversationInput, ...]
+    runs: tuple[RunRecord, ...]
+    namespace_head: NamespaceLineageEntry | None
+    conversation: ConversationLineage
+    run_names: tuple[RunNameEntry, ...]
+    events: EventState
+    inbox: RunInboxState
+    results: ResultStore
+    work: WorkState
+    schedules: ScheduleState
+    communication: CommunicationState
+    delivery: DeliveryState
+    definition_pins: tuple[ContextDefinitionPin, ...]
+    references: tuple[ReferenceRecord, ...]
+    resources: ResourceState
+
+
+def _current_fields(
+    materialization: ActorCurrentStateMaterialization,
+) -> _CurrentFields:
+    root = materialization.root
+    if root is None:
+        raise ValueError(
+            "Context current-state root is required; provision it explicitly"
+        )
+    if root.scope is not MessageScope.CONTEXT:
+        raise ValueError("Current-state root does not describe a Context")
+    partitions = tuple(descriptor.partition for descriptor in root.partitions)
+    if not accepts_partition_catalog(partitions, CONTEXT_STATE_PARTITIONS):
+        raise ValueError("Context current-state partitions do not match this format")
+    metadata = CONTEXT_METADATA.singleton(materialization)
+    if metadata.model_fields_set != set(ContextMetadata.model_fields):
+        raise ValueError("Persisted Context metadata must have the exact current shape")
+    signature = metadata.goal_signature
+    if signature.model_fields_set != set(type(signature).model_fields):
+        raise ValueError(
+            "Persisted Context goal signature must have the exact current shape"
+        )
+    if str(metadata.context_id) != root.owner_id:
+        raise ValueError("Context metadata identity differs from its persisted owner")
+    declarations = ContextDeclarations(
+        settings=CONTEXT_SETTINGS.singleton(materialization),
+        resource_grants=CONTEXT_RESOURCE_GRANT.payloads(materialization),
+        plugin_bindings=CONTEXT_PLUGIN_BINDING.payloads(materialization),
+        plugin_configurations=CONTEXT_PLUGIN_CONFIGURATION.payloads(materialization),
+        disabled_plugins=tuple(
+            item.name for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
+        ),
+        secret_bindings=CONTEXT_SECRET_BINDING.payloads(materialization),
+        disabled_secrets=tuple(
+            item.name for item in CONTEXT_SECRET_DISABLEMENT.payloads(materialization)
+        ),
+        permissions=PermissionConfiguration(
+            rules=CONTEXT_PERMISSION_RULE.payloads(materialization),
+        ),
+    )
+    if any(
+        rule.owner_context_id != metadata.context_id
+        for rule in declarations.permissions.rules
+    ):
+        raise ValueError("Persisted permission rule belongs to another Context")
+    configurations = {
+        configuration_ref(config).sha256: config
+        for config in CONTEXT_RUN_CONFIGURATION.payloads(materialization)
+    }
+    stored_runs = CONTEXT_RUN.payloads(materialization)
+    if configurations.keys() != {run.configuration_ref.sha256 for run in stored_runs}:
+        raise ValueError("Persisted Run configurations must match their Run references")
+    return {
+        "log_position": root.position,
+        "record": ContextRecord(
+            **metadata.model_dump(mode="python"), declarations=declarations
+        ),
+        "conversation_inputs": CONTEXT_CONVERSATION_INPUT.payloads(materialization),
+        "runs": tuple(
+            run.hydrate(configurations[run.configuration_ref.sha256])
+            for run in stored_runs
+        ),
+        "namespace_head": _namespace_head(materialization),
+        "conversation": _conversation(materialization),
+        "run_names": CONTEXT_RUN_NAME.payloads(materialization),
+        "events": EventState(
+            subscriptions=CONTEXT_EVENT_SUBSCRIPTION.payloads(materialization)
+        ),
+        "inbox": RunInboxState(
+            frames=CONTEXT_RUN_INBOX_FRAME.payloads(materialization),
+            deliveries=CONTEXT_RUN_INBOX_DELIVERY.payloads(materialization),
+        ),
+        "results": (
+            CONTEXT_RESULT_STORE.singleton(materialization)
+            if CONTEXT_RESULT_STORE.partition in partitions
+            else ResultStore()
+        ),
+        "work": WorkState(items=CONTEXT_WORK_ITEM.payloads(materialization)),
+        "schedules": ScheduleState(
+            schedules=CONTEXT_SCHEDULE.payloads(materialization)
+        ),
+        "communication": CommunicationState(
+            endpoints=CONTEXT_COMMUNICATION_ENDPOINT.payloads(materialization),
+            channels=CONTEXT_COMMUNICATION_CHANNEL.payloads(materialization),
+            memberships=CONTEXT_COMMUNICATION_MEMBERSHIP.payloads(materialization),
+            messages=CONTEXT_COMMUNICATION_MESSAGE.payloads(materialization),
+            channel_read_cursors=CONTEXT_COMMUNICATION_READ_CURSOR.payloads(
+                materialization
+            ),
+        ),
+        "delivery": DeliveryState(
+            deliveries=CONTEXT_DELIVERY.payloads(materialization),
+            circuit_breakers=CONTEXT_DELIVERY_CIRCUIT.payloads(materialization),
+        ),
+        "definition_pins": CONTEXT_DEFINITION_PIN.payloads(materialization),
+        "references": CONTEXT_REFERENCE.payloads(materialization),
+        "resources": ResourceState(
+            scope=ResourceScope.CONTEXT,
+            records=CONTEXT_RESOURCE.payloads(materialization),
+            export_heads=CONTEXT_RESOURCE_EXPORT.payloads(materialization),
+        ),
+    }
+
+
+def assemble_current_context_state(
+    materialization: ActorCurrentStateMaterialization,
+) -> CurrentContextState:
+    """Assemble what a Context opens with: current state, without its history."""
+
+    if materialization.omitted_partitions != CONTEXT_HISTORY_PARTITIONS:
+        raise ValueError("Current Context state is read without its history")
+    return CurrentContextState(
+        **_current_fields(materialization),
+        steps=CONTEXT_CURRENT_STEP.payloads(materialization),
+        operations=NativeOperationState(
+            operations=CONTEXT_CURRENT_OPERATION.payloads(materialization)
+        ),
+    )
+
+
+def assemble_context_state(
+    materialization: ActorCurrentStateMaterialization,
+) -> ContextState:
+    """Assemble the complete state: current state and its whole history."""
+
+    if materialization.omitted_partitions:
+        raise ValueError("Complete Context state requires its whole history")
+    history_blobs = CONTEXT_HISTORY_BLOB.payloads(materialization)
+    registered_blobs = frozenset(history_blobs)
+    operations = CONTEXT_OPERATION.payloads(materialization)
+    if any(
+        operation.value_ref is not None
+        and operation.value_ref.blob not in registered_blobs
+        for operation in operations
+    ):
+        raise ValueError("Persisted syscall result has no Context history Resource pin")
+    state = ContextState(
+        **_current_fields(materialization),
+        steps=_hydrate_steps(CONTEXT_STEP.payloads(materialization)),
+        operations=NativeOperationState(operations=operations),
+        history_blobs=history_blobs,
+        step_prompts=StepPromptState(
+            records=CONTEXT_STEP_PROMPT.payloads(materialization)
+        ),
+        prompt_definitions=PromptDefinitionState(
+            records=CONTEXT_PROMPT_DEFINITION.payloads(materialization)
+        ),
+    )
+    if state.current_steps != CONTEXT_CURRENT_STEP.payloads(
+        materialization
+    ) or state.current_operations.operations != CONTEXT_CURRENT_OPERATION.payloads(
+        materialization
+    ):
+        raise ValueError("Stored current Steps or Operations differ from history")
+    return state

@@ -1,0 +1,1 @@
+"""Channel boundary contracts."""

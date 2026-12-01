@@ -1,0 +1,216 @@
+"""Behavior: a Runtime started by the desktop app does not outlive it.
+
+The desktop app starts `perdura start` as its child, with a pipe on each of the
+child's standard streams, and drains its output. A stand-in plays that parent
+here, because the test process cannot kill itself and then look: it starts the
+Runtime the way the desktop does, forwards the Runtime's output, and either is
+killed with SIGKILL or exits without stopping its child. Either way the Runtime
+must stop through its ordinary shutdown, which the host log records.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+from contextlib import suppress
+from enum import Enum
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import anyio
+import httpx
+import psutil
+import pytest
+from anyio import to_thread
+from anyio.abc import ByteReceiveStream, Process
+from helpers.queued_inference import reserve_local_port
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.subprocess_environment import host_subprocess_environment
+from perdura.infra.persistence.security.api_token import InstanceApiToken
+from perdura.primitive.logging import HOST_LOG_RELATIVE_PATH
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = pytest.mark.contract_family("cli.public")
+
+_READY_LINE = b"[api] resident ApplicationServices ready"
+_SHUTDOWN_COMPLETE = "[api] shutdown complete"
+_RESOURCES_RELEASED = "[api] host resources released"
+
+# The stand-in desktop. Like the Tauri shell it gives the Runtime a pipe on
+# stdin, stdout, and stderr, keeps the stdin pipe for its whole life, and drains
+# the output. It reports the Runtime's pid first, then forwards the output, and
+# returns normally -- without signalling its child -- when its own stdin closes.
+_STAND_IN_DESKTOP = """
+import json, subprocess, sys, threading
+
+argv = json.loads(sys.argv[1])
+runtime = subprocess.Popen(
+    argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+)
+sys.stdout.write(f"{runtime.pid}\\n")
+sys.stdout.flush()
+
+def forward() -> None:
+    for line in runtime.stdout:
+        sys.stdout.buffer.write(line)
+        sys.stdout.flush()
+
+threading.Thread(target=forward, daemon=True).start()
+sys.stdin.buffer.read()
+"""
+
+
+class DesktopEnding(Enum):
+    KILLED = "killed"
+    EXITED = "exited"
+
+
+def _runtime_argv(instance_dir: Path, port: int) -> list[str]:
+    """The desktop's launch, run by this test's interpreter."""
+
+    return [
+        sys.executable,
+        "-m",
+        "perdura",
+        "--instance",
+        str(instance_dir),
+        "start",
+        "--port",
+        str(port),
+        "--no-open",
+        "--stop-on-stdin-eof",
+    ]
+
+
+async def _read_until_ready(stream: ByteReceiveStream, received: bytearray) -> None:
+    while _READY_LINE not in received:
+        try:
+            received.extend(await stream.receive())
+        except anyio.EndOfStream:
+            raise AssertionError(
+                "the Runtime ended before it was ready; "
+                f"output_tail={bytes(received[-4000:])!r}"
+            ) from None
+
+
+def _runtime_is_gone(pid: int, timeout: float) -> bool:
+    try:
+        psutil.Process(pid).wait(timeout=timeout)
+    except psutil.NoSuchProcess:
+        return True
+    except psutil.TimeoutExpired:
+        return False
+    return True
+
+
+def _end_what_the_test_started(*pids: int) -> None:
+    for pid in pids:
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
+async def _end_desktop(desktop: Process, ending: DesktopEnding) -> None:
+    if ending is DesktopEnding.KILLED:
+        desktop.kill()
+    elif desktop.stdin is not None:
+        await desktop.stdin.aclose()
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        await desktop.wait()
+
+
+@local_launch_effect(
+    LaunchEffect.PREPARED_RUNTIME,
+    reason="The embedded desktop receives only the fixed perdura start argv as JSON; the selector proved its exact runtime before this test.",
+)
+@pytest.mark.parametrize("ending", list(DesktopEnding), ids=lambda e: e.value)
+async def test_the_runtime_stops_when_its_desktop_is_gone(
+    tmp_path: Path, ending: DesktopEnding
+) -> None:
+    instance_dir = tmp_path / "instance"
+    desktop = await anyio.open_process(
+        [
+            sys.executable,
+            "-c",
+            _STAND_IN_DESKTOP,
+            json.dumps(_runtime_argv(instance_dir, reserve_local_port())),
+        ],
+        env=host_subprocess_environment(PERDURA_INSTANCE_DIR=str(instance_dir)),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    runtime_pid = 0
+    try:
+        assert desktop.stdout is not None
+        received = bytearray()
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await _read_until_ready(desktop.stdout, received)
+        runtime_pid = int(bytes(received).split(b"\n", 1)[0])
+
+        await _end_desktop(desktop, ending)
+        gone = await to_thread.run_sync(
+            _runtime_is_gone, runtime_pid, RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+    finally:
+        _end_what_the_test_started(*(pid for pid in (runtime_pid, desktop.pid) if pid))
+        await desktop.aclose()
+
+    assert gone, (
+        f"the Runtime (pid {runtime_pid}) outlived its desktop parent, which "
+        f"was {ending.value}"
+    )
+    host_log = (instance_dir / HOST_LOG_RELATIVE_PATH).read_text(encoding="utf-8")
+    assert _SHUTDOWN_COMPLETE in host_log, host_log[-4000:]
+    assert _RESOURCES_RELEASED in host_log, host_log[-4000:]
+
+
+async def test_start_admits_plugins_with_a_long_temporary_directory(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    instance = tmp_path / "instance"
+    port = reserve_local_port()
+    with TemporaryDirectory(prefix="perdura-tmp-", dir="/tmp") as scratch:
+        # Socket limits count bytes; a valid data path can exceed them even
+        # when the interpreter's character-length fallback accepts it.
+        temporary = Path(scratch).resolve() / ("é" * 24)
+        temporary.mkdir()
+        async with await anyio.open_process(
+            _runtime_argv(instance, port),
+            env=host_subprocess_environment(
+                HOME=str(home),
+                TMPDIR=str(temporary),
+                PERDURA_INSTANCE_DIR=str(instance),
+            ),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        ) as runtime:
+            try:
+                assert runtime.stdout is not None
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await _read_until_ready(runtime.stdout, bytearray())
+                token = InstanceApiToken(instance).read()
+                async with httpx.AsyncClient(
+                    base_url=f"http://127.0.0.1:{port}",
+                    headers={"Authorization": f"Bearer {token}"},
+                    trust_env=False,
+                ) as client:
+                    catalog = await client.get("/ui-api/v1/plugins/catalog")
+                assert catalog.status_code == 200, catalog.text
+                assert {"openai-codex-provider", "claude-code-provider"} <= {
+                    package["name"] for package in catalog.json()["packages"]
+                }
+            finally:
+                if runtime.returncode is None:
+                    runtime.terminate()
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        await runtime.wait()

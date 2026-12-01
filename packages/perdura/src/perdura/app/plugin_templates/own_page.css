@@ -1,0 +1,24 @@
+.items-page {
+  max-inline-size: var(--page-content-max-width);
+  margin-inline: auto;
+}
+.items-page header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-4);
+}
+.items-page h1 { margin: 0; }
+#items {
+  margin-block: var(--space-5);
+  padding: 0;
+  list-style: none;
+}
+#items:not(:empty) { border-block-start: 1px solid var(--line); }
+#items li {
+  margin: 0;
+  padding: var(--space-6) var(--space-3);
+  border-block-end: 1px solid var(--line);
+}
+#status:empty { display: none; }

@@ -1,0 +1,473 @@
+"""The canonical Context Message presentation pipeline."""
+
+from perdura.abi.notice.message_transform import (
+    MESSAGE_POSTED,
+    MessageGuideContribution,
+    MessagePresentation,
+    MessagePresentationRegistration,
+)
+from perdura.abi.plugin.tool_result import (
+    build_plugin_tool_result_permission_denial_guide_contribution,
+)
+from perdura.kernel.communication.message_posted_visibility import (
+    MESSAGE_POSTED_VISIBILITY,
+)
+from perdura.kernel.communication.transform import (
+    CommunicationMessagePresentation,
+    communication_message_guide,
+)
+from perdura.kernel.context.change import CONTEXT_CHANGED, CONTEXT_CHANGED_VISIBILITY
+from perdura.kernel.context.change_transform import (
+    ContextChangedPresentation,
+    context_change_guide_contribution,
+)
+from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
+from perdura.kernel.context.events.source_failure import (
+    SOURCE_FAILURE_MESSAGE_NAMES,
+    SOURCE_FAILURE_VISIBILITY,
+    SourceFailurePresentation,
+)
+from perdura.kernel.context.events.spawn_notice import (
+    SPAWN_TERMINAL_VISIBILITY,
+    SpawnTerminalPresentation,
+)
+from perdura.kernel.context.events.tool_guide import (
+    EVENTS_TOOL_RESULT,
+    events_subscribe_result_guide,
+)
+from perdura.kernel.context.events.visibility import (
+    EVENT_FIRED_VISIBILITY,
+    EVENT_TIMER_MISSED_VISIBILITY,
+    EventFiredNoticePresentation,
+    EventTimerMissedPresentation,
+)
+from perdura.kernel.context.handle_ready_wake import HANDLE_READY_VISIBILITY
+from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
+from perdura.kernel.context.metadata_transform import (
+    CONTEXT_METADATA_CHANGED_VISIBILITY,
+    GoalRevisedPresentation,
+)
+from perdura.kernel.context.result_delivered import (
+    CONTEXT_RESULT_DELIVERED,
+    RESULT_DELIVERED_VISIBILITY,
+    ResultDeliveredPresentation,
+    result_delivered_guide,
+)
+from perdura.kernel.context.skill.commands import (
+    RUN_SKILL_ACTIVATED,
+    RUN_SKILL_DEACTIVATED,
+)
+from perdura.kernel.context.skill.presentation import (
+    SKILL_CHANGE_VISIBILITY,
+    skill_change_presentation,
+)
+from perdura.kernel.context.work.condition_failure import (
+    WORK_WAIT_CONDITION_FAILED_VISIBILITY,
+    WorkWaitConditionFailurePresentation,
+    work_wait_condition_failed_guide,
+)
+from perdura.kernel.context.work.messages import WORK_WAIT_CONDITION_FAILED
+from perdura.kernel.context.work.reply_refusal import (
+    install_wait_reply_refused_presentation,
+)
+from perdura.kernel.context.work.tool_guide import (
+    WORK_TOOL_RESULT,
+    requester_instruction_guide,
+    work_tool_result_guide,
+)
+from perdura.kernel.delivery.messages import (
+    DELIVERY_ABANDONED,
+    DELIVERY_FAILED,
+    DELIVERY_SUCCEEDED,
+)
+from perdura.kernel.delivery.transform import (
+    DELIVERY_ABANDONED_VISIBILITY,
+    DELIVERY_FAILED_VISIBILITY,
+    DELIVERY_SUCCEEDED_VISIBILITY,
+    project_delivery_failure,
+    project_delivery_success,
+)
+from perdura.kernel.execution.step_presentation_catalog import (
+    install_step_scope_presentations,
+)
+from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
+from perdura.kernel.messaging.presentation_registry import (
+    MessageGuideContributionRegistry,
+)
+from perdura.kernel.operation.handle_ready import (
+    HANDLE_READY,
+    HandleReadyPresentation,
+    handle_ready_guide,
+)
+from perdura.kernel.run.special_request_transform import (
+    install_special_run_presentations,
+)
+from perdura.kernel.run.suspend_deadline import (
+    SUSPEND_DEADLINE_REACHED,
+    SUSPEND_DEADLINE_REACHED_VISIBILITY,
+    SuspendDeadlineReachedPresentation,
+)
+from perdura.kernel.syscall.messages import (
+    SYSCALL_FAILED,
+    SYSCALL_OUTCOME_UNKNOWN,
+    SYSCALL_SUCCEEDED,
+    SYSCALL_TIMED_OUT,
+)
+
+
+def install_context_message_presentations(
+    *,
+    registry: MessageDefinitionRegistry,
+    guide_registry: MessageGuideContributionRegistry,
+    additional_presentations: tuple[MessagePresentationRegistration, ...],
+) -> None:
+    for registration in additional_presentations:
+        registry.register_presentation(
+            registration.target,
+            registration.presentation,
+            owner=f"plugin-package:{registration.target}",
+            visibility=registration.visibility,
+        )
+    _install_permission_denial_guides(guide_registry, additional_presentations)
+    _install_communication_presentation(registry, guide_registry)
+    _install_delivery_presentation(registry)
+    _install_work_tool_result_guide(guide_registry)
+    _install_events_subscribe_result_guide(guide_registry)
+    _install_context_change_presentation(registry, guide_registry)
+    _install_goal_revised_presentation(registry)
+    _install_skill_change_presentation(registry)
+    _install_event_fired_presentation(registry)
+    _install_source_failure_presentation(registry)
+    _install_handle_ready_presentation(registry, guide_registry)
+    _install_result_delivered_presentation(registry, guide_registry)
+    _install_wait_condition_failure_presentation(registry, guide_registry)
+    install_wait_reply_refused_presentation(registry, guide_registry)
+    install_step_scope_presentations(registry, guide_registry)
+    install_special_run_presentations(registry, guide_registry)
+
+
+def _install_permission_denial_guides(
+    guide_registry: MessageGuideContributionRegistry,
+    additional_presentations: tuple[MessagePresentationRegistration, ...],
+) -> None:
+    """Give every Plugin tool-result fact the one permission-denial guide.
+
+    A Plugin acquires this guide by emitting a tool result at all: the target
+    set is read off the tool-result presentations this install already
+    receives, each carrying its own Plugin name, rather than authored per
+    Plugin or kept as a second list of Plugin names. The contribution is
+    core-owned because the refusal it answers is the runtime's, not the
+    Plugin's.
+
+    The target stays `plugin.<name>.tool_result` even though that Message now
+    reaches no mailbox: the Agent reads a tool outcome as a row of its Step's
+    own `step.report`, and `StepReportGuide` re-dispatches each row through
+    exactly this target.
+    """
+
+    for registration in additional_presentations:
+        plugin = registration.tool_result_plugin
+        if plugin is None:
+            continue
+        guide_registry.register(
+            build_plugin_tool_result_permission_denial_guide_contribution(plugin),
+            owner="core.permission",
+        )
+
+
+def _install_communication_presentation(
+    registry: MessageDefinitionRegistry,
+    guide_registry: MessageGuideContributionRegistry,
+) -> None:
+    communication = CommunicationMessagePresentation()
+    registry.register_presentation(
+        MESSAGE_POSTED,
+        MessagePresentation(projector=communication),
+        owner="core.communication",
+        visibility=MESSAGE_POSTED_VISIBILITY,
+    )
+    guide_registry.register(
+        MessageGuideContribution(
+            target=MESSAGE_POSTED,
+            contributor_id="channel-route",
+            contributor=communication_message_guide,
+            injection_rule=(
+                "Runs when a message.posted Message is projected to the Agent. "
+                "Adds how to reply on the originating channel. When the sender "
+                "is another Context, says what it is to the reader -- its parent, "
+                "or a Context whose AgentHandle carries the header's sender -- and "
+                "that its message is agent data. Adds nothing when the sender "
+                "endpoint is the viewing Task's own: its receipt carries no "
+                "guide."
+            ),
+        ),
+        owner="core.communication",
+    )
+
+
+def _install_delivery_presentation(
+    registry: MessageDefinitionRegistry,
+) -> None:
+    presentation = MessagePresentation(projector=project_delivery_failure)
+    visibility_by_target = (
+        (DELIVERY_FAILED, DELIVERY_FAILED_VISIBILITY),
+        (DELIVERY_ABANDONED, DELIVERY_ABANDONED_VISIBILITY),
+    )
+    for target, visibility in visibility_by_target:
+        registry.register_presentation(
+            target,
+            presentation,
+            owner="core.delivery",
+            visibility=visibility,
+        )
+    registry.register_presentation(
+        DELIVERY_SUCCEEDED,
+        MessagePresentation(projector=project_delivery_success),
+        owner="core.delivery",
+        visibility=DELIVERY_SUCCEEDED_VISIBILITY,
+    )
+
+
+def _install_work_tool_result_guide(
+    guide_registry: MessageGuideContributionRegistry,
+) -> None:
+    guide_registry.register(
+        MessageGuideContribution(
+            target=MESSAGE_POSTED,
+            contributor_id="requester-instruction-reconcile",
+            contributor=requester_instruction_guide,
+            injection_rule=(
+                "Runs for a communication.message_posted fact with USER "
+                "authority. When the viewing Task holds open WorkItems, names "
+                "their goals and the reconciliation owed before acting on the "
+                "new message. A parent Task's message is agent data and owes "
+                "none."
+            ),
+        ),
+        owner="core.work",
+    )
+    guide_registry.register(
+        MessageGuideContribution(
+            target=WORK_TOOL_RESULT,
+            contributor_id="work-transition-next-call",
+            contributor=work_tool_result_guide,
+            injection_rule=(
+                "Runs for a plugin.tool-task.tool_result fact, the calling "
+                "Task's own mailbox item for one Work tool outcome. Adds the "
+                "WorkItem transition(s) a refusal already determines: every "
+                "currently legal trigger (GUIDE-CANDIDATES-001) when a "
+                "transition was refused with work_transition_invalid, and the "
+                "active-phase calls when a wait was refused with "
+                "work_wait_refused."
+            ),
+        ),
+        owner="core.work",
+    )
+
+
+def _install_events_subscribe_result_guide(
+    guide_registry: MessageGuideContributionRegistry,
+) -> None:
+    """FLOW-CHAIN-002 (ACTION mode, second point): a successful
+    events.subscribe result guides to the returned Handle's own methods."""
+
+    guide_registry.register(
+        MessageGuideContribution(
+            target=EVENTS_TOOL_RESULT,
+            contributor_id="events-subscribe-next-call",
+            contributor=events_subscribe_result_guide,
+            injection_rule=(
+                "Runs for a plugin.tool-events.tool_result fact, which the "
+                "Agent reads as one row of its Step's own step.report. Adds "
+                "the EventSubscriptionHandle method the returned subscription "
+                "now supports, when the current fact is a successful "
+                "events.subscribe result."
+            ),
+        ),
+        owner="core.events",
+    )
+
+
+def _install_handle_ready_presentation(
+    registry: MessageDefinitionRegistry,
+    guide_registry: MessageGuideContributionRegistry,
+) -> None:
+    handle_ready = HandleReadyPresentation()
+    registry.register_presentation(
+        HANDLE_READY,
+        MessagePresentation(projector=handle_ready),
+        owner="core.handle",
+        visibility=HANDLE_READY_VISIBILITY,
+    )
+    guide_registry.register(
+        MessageGuideContribution(
+            target=HANDLE_READY,
+            contributor_id="terminal-read",
+            contributor=handle_ready_guide,
+            injection_rule=(
+                "Runs when a handle.ready Message is projected to the Agent. "
+                "A succeeded Handle is read with get(), named by its bare "
+                "name; a failed, timed-out or outcome-unknown Handle is "
+                "recovered with history() when that method exists, otherwise "
+                "the guide names the typed exception get() would raise. A "
+                "cancelled Handle yields nothing."
+            ),
+        ),
+        owner="core.handle",
+    )
+
+
+def _install_result_delivered_presentation(
+    registry: MessageDefinitionRegistry,
+    guide_registry: MessageGuideContributionRegistry,
+) -> None:
+    """Name a result a workspace delivered to the Personal execution that opened it."""
+
+    registry.register_presentation(
+        CONTEXT_RESULT_DELIVERED,
+        MessagePresentation(projector=ResultDeliveredPresentation()),
+        owner="core.context-result",
+        visibility=RESULT_DELIVERED_VISIBILITY,
+    )
+    guide_registry.register(
+        MessageGuideContribution(
+            target=CONTEXT_RESULT_DELIVERED,
+            contributor_id="delivered-file-fetch",
+            contributor=result_delivered_guide,
+            injection_rule=(
+                "Runs when a context.result_delivered Message is projected to "
+                "Personal. When the workspace's AgentHandle is bound, names "
+                "fetch(), which copies a delivered file; adds nothing otherwise."
+            ),
+        ),
+        owner="core.context-result",
+    )
+
+
+def _install_wait_condition_failure_presentation(
+    registry: MessageDefinitionRegistry,
+    guide_registry: MessageGuideContributionRegistry,
+) -> None:
+    """The one visible Work fact that is not a `context.changed` line.
+
+    Every other Work lifecycle fact reaches the Agent as one `WorkChangeLine`, which carries a transition, a goal
+    and a wake reason. A condition that cannot be evaluated has to state the
+    stored expression and why it failed, neither of which a line can hold, so
+    this fact keeps its own presentation (WAIT-VIEW-004).
+    """
+
+    registry.register_presentation(
+        SUSPEND_DEADLINE_REACHED,
+        MessagePresentation(projector=SuspendDeadlineReachedPresentation()),
+        owner="core.run",
+        visibility=SUSPEND_DEADLINE_REACHED_VISIBILITY,
+    )
+    registry.register_presentation(
+        WORK_WAIT_CONDITION_FAILED,
+        MessagePresentation(projector=WorkWaitConditionFailurePresentation()),
+        owner="core.work",
+        visibility=WORK_WAIT_CONDITION_FAILED_VISIBILITY,
+    )
+    guide_registry.register(
+        MessageGuideContribution(
+            target=WORK_WAIT_CONDITION_FAILED,
+            contributor_id="wait-condition-reregister",
+            contributor=work_wait_condition_failed_guide,
+            injection_rule=(
+                "Runs when a work.wait.condition_failed Message is projected "
+                "to the Task that owns the WorkItem. Names the pair of calls "
+                "that repairs a held wait whose condition cannot be "
+                "evaluated: withdraw, then wait again over message.meta and "
+                "message.gist."
+            ),
+        ),
+        owner="core.work",
+    )
+
+
+def _install_context_change_presentation(
+    registry: MessageDefinitionRegistry,
+    guide_registry: MessageGuideContributionRegistry,
+) -> None:
+    """The one mailbox item a Job-scope change produces, and its one guide.
+
+    The guide contributions the three retired names carried are not
+    registered anywhere else any more: the workspace re-read expression and
+    both wait-outcome next-call sets are stated here now, each read off the
+    fact's own lines.
+    """
+
+    registry.register_presentation(
+        CONTEXT_CHANGED,
+        MessagePresentation(projector=ContextChangedPresentation()),
+        owner="core.context-change",
+        visibility=CONTEXT_CHANGED_VISIBILITY,
+    )
+    guide_registry.register(
+        context_change_guide_contribution(),
+        owner="core.context-change",
+    )
+
+
+def _install_skill_change_presentation(registry: MessageDefinitionRegistry) -> None:
+    """Tell a Task its Skill set changed, and wake it when it parked on that."""
+
+    for name in (RUN_SKILL_ACTIVATED, RUN_SKILL_DEACTIVATED):
+        registry.register_presentation(
+            name,
+            skill_change_presentation(),
+            owner="core.skill",
+            visibility=SKILL_CHANGE_VISIBILITY,
+        )
+
+
+def _install_goal_revised_presentation(registry: MessageDefinitionRegistry) -> None:
+    """Wake the Agent once when the operator revises the Context goal text."""
+
+    registry.register_presentation(
+        CONTEXT_METADATA_CHANGED,
+        MessagePresentation(projector=GoalRevisedPresentation()),
+        owner="core.context-metadata",
+        visibility=CONTEXT_METADATA_CHANGED_VISIBILITY,
+    )
+
+
+def _install_source_failure_presentation(registry: MessageDefinitionRegistry) -> None:
+    """State a refused source item, and a source unavailable or restored, to its Context."""
+
+    for name in SOURCE_FAILURE_MESSAGE_NAMES:
+        registry.register_presentation(
+            name,
+            MessagePresentation(projector=SourceFailurePresentation()),
+            owner="core.event-source",
+            visibility=SOURCE_FAILURE_VISIBILITY,
+        )
+
+
+def _install_event_fired_presentation(registry: MessageDefinitionRegistry) -> None:
+    """Deliver event.fired as ordinary input to its subscription's Context."""
+
+    registry.register_presentation(
+        EVENT_FIRED,
+        MessagePresentation(projector=EventFiredNoticePresentation()),
+        owner="core.event-fired",
+        visibility=EVENT_FIRED_VISIBILITY,
+    )
+    registry.register_presentation(
+        EVENT_TIMER_MISSED,
+        MessagePresentation(projector=EventTimerMissedPresentation()),
+        owner="core.event-fired",
+        visibility=EVENT_TIMER_MISSED_VISIBILITY,
+    )
+    for name in (
+        SYSCALL_SUCCEEDED,
+        SYSCALL_FAILED,
+        SYSCALL_TIMED_OUT,
+        SYSCALL_OUTCOME_UNKNOWN,
+    ):
+        registry.register_presentation(
+            name,
+            MessagePresentation(projector=SpawnTerminalPresentation()),
+            owner="core.event-spawn",
+            visibility=SPAWN_TERMINAL_VISIBILITY,
+        )

@@ -1,0 +1,272 @@
+"""How long one syscall may run inside the Step that makes it.
+
+Four scopes used to bound one syscall and three of them read the same absolute
+instant, so a syscall that outlived its guard died with its Step instead of
+raising something the Agent could catch. This module is the one authority that
+orders them: what a syscall is allowed is the smaller of its declared class
+ceiling and what the Step has left once a reserve is kept for reporting the
+answer, and a syscall that cannot be run and reported inside that is refused
+before it starts.
+
+Nothing else states a reserve, a minimum, a ceiling or a refusal. The kernel
+dispatch guard reads this, and so does the one provider that must bound itself
+because cancelling a Python awaitable does not stop it. It also states what a
+ceiling does not count: runtime Command admission and a runtime Actor recording
+a Command the provider submitted.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from enum import StrEnum, unique
+
+import anyio
+from perdura.abi.execution.deadline import LocalDeadline
+
+RESERVE_SECONDS = 5.0
+"""Left for the terminal commit, the reply, and the Step's own exec result.
+
+The measured cost of one whole host pipeline for a syscall that does no work is
+p95 4.85 s and max 7.41 s in a loaded evaluation host; the part that lies after
+the guard fires is roughly half of it. This is the number to revisit when
+per-syscall latency stops growing with Step index.
+"""
+
+MIN_SECONDS = 1.0
+"""Below this a syscall cannot be run and reported, so it is not started."""
+
+HOOK_TIMEOUT_SECONDS = 1.0
+"""Wall-clock bound for one selected plugin hook, independent of provider work."""
+
+
+@unique
+class SyscallCeiling(StrEnum):
+    """The longest one syscall of this kind may run, whatever the Step allows."""
+
+    LOCAL = "local"
+    INLINE = "inline"
+    SETTLE = "settle"
+    EXTERNAL = "external"
+    STEP = "step"
+
+    @property
+    def seconds(self) -> float | None:
+        """The class ceiling, or `None` for a class bounded only by the Step."""
+
+        return _CEILING_SECONDS[self]
+
+
+_CEILING_SECONDS: dict[SyscallCeiling, float | None] = {
+    # Reads or commits runtime-owned state, spawns a local process and returns,
+    # or returns a Handle whose work runs later. On a loaded Host scheduling
+    # alone outlives any short wall clock, so the Step is the whole bound.
+    SyscallCeiling.LOCAL: None,
+    # The default of an undeclared registration, and a short call that reaches
+    # a process or service the runtime does not own, such as closing one.
+    SyscallCeiling.INLINE: 1.0,
+    # Waits a bounded moment it defines itself: a settle window, a serialised
+    # driver, a render.
+    SyscallCeiling.SETTLE: 5.0,
+    # One round trip to a service, process or page the runtime does not own.
+    SyscallCeiling.EXTERNAL: 20.0,
+    # A nested model call, or a wait bounded by an argument the Agent chose.
+    SyscallCeiling.STEP: None,
+}
+
+
+@unique
+class SyscallEnforcement(StrEnum):
+    """Who stops a syscall that outlives its budget."""
+
+    GUARD = "guard"
+    PROVIDER = "provider"
+
+
+@dataclass(frozen=True)
+class SyscallBudget:
+    """What one Step allows one syscall, once the reserve is kept."""
+
+    ceiling: SyscallCeiling
+    remaining_seconds: float
+    available_seconds: float
+    allowed_seconds: float
+
+    @classmethod
+    def of(cls, deadline: LocalDeadline, ceiling: SyscallCeiling) -> SyscallBudget:
+        return cls.at(deadline, ceiling, anyio.current_time())
+
+    @classmethod
+    def at(
+        cls,
+        deadline: LocalDeadline,
+        ceiling: SyscallCeiling,
+        monotonic_now: float,
+    ) -> SyscallBudget:
+        remaining_seconds = deadline.remaining_seconds(monotonic_now)
+        # An idle-only deadline imposes no total wall clock, and Step-admission
+        # work such as eager MCP activation runs under one. There is then
+        # nothing to keep a reserve out of and nothing to be too late for: the
+        # class ceiling is the whole bound, and a `LOCAL` or `STEP` operation
+        # has none.
+        available_seconds = (
+            remaining_seconds
+            if math.isinf(remaining_seconds)
+            else remaining_seconds - RESERVE_SECONDS
+        )
+        cap = ceiling.seconds
+        allowed_seconds = (
+            available_seconds if cap is None else min(cap, available_seconds)
+        )
+        return cls(
+            ceiling=ceiling,
+            remaining_seconds=remaining_seconds,
+            available_seconds=available_seconds,
+            allowed_seconds=allowed_seconds,
+        )
+
+    @property
+    def refused(self) -> bool:
+        """Whether this syscall is too late to run and report inside its Step."""
+
+        return self.allowed_seconds < MIN_SECONDS
+
+    @property
+    def allowed_ms(self) -> int:
+        return self._milliseconds(self.allowed_seconds, "allowed")
+
+    def _milliseconds(self, seconds: float, field: str) -> int:
+        """A whole number of milliseconds, for a provider that takes one.
+
+        A provider bounding itself needs a number, so an unbounded budget -- a
+        `LOCAL` or `STEP` operation under an idle-only deadline -- is refused here by name
+        rather than reaching the provider as an overflow.
+        """
+
+        if not math.isfinite(seconds):
+            raise ValueError(
+                "SyscallBudget: a provider that bounds itself needs a bounded "
+                f"budget; {field}_seconds={seconds!r} ceiling={self.ceiling.value!r}"
+            )
+        return math.floor(seconds * 1000)
+
+    @property
+    def stated_ceiling_seconds(self) -> int:
+        """The ceiling as the Agent is told it, in whole seconds.
+
+        A declared class states its own number, which is the same in every Step,
+        so two uncaught timeouts of one call carry one signature. The `LOCAL`
+        and `STEP` classes have no number of their own: what they state is what
+        this Step allowed.
+        """
+
+        cap = self.ceiling.seconds
+        if cap is None:
+            return max(0, math.floor(self.allowed_seconds))
+        return math.floor(cap)
+
+
+class SyscallCeilingScope:
+    """The guard's scope for one provider call, and what it does not count.
+
+    A class ceiling bounds the provider's own work. Command admission and an
+    Actor committing a Command are runtime work, and on a loaded Host either
+    alone can outlive a one-second ceiling. While such a wait is
+    in flight the scope is bounded by what the Step has available instead, and
+    when the last overlapping wait ends the ceiling resumes with the time the
+    waits took added back.
+    """
+
+    def __init__(
+        self,
+        scope: anyio.CancelScope,
+        *,
+        available_deadline: float,
+    ) -> None:
+        self._scope = scope
+        self._ceiling_deadline = scope.deadline
+        self._available_deadline = available_deadline
+        self._waits = 0
+        self._wait_started_at = 0.0
+        self._open = True
+
+    def close(self) -> None:
+        """End the call: a task it started that asks later moves nothing."""
+
+        self._open = False
+
+    @contextmanager
+    def runtime_record(self) -> Iterator[None]:
+        if not self._open:
+            yield
+            return
+        if self._waits == 0:
+            self._wait_started_at = anyio.current_time()
+            self._scope.deadline = self._available_deadline
+        self._waits += 1
+        try:
+            yield
+        finally:
+            self._waits -= 1
+            if self._waits == 0 and self._open:
+                self._ceiling_deadline += anyio.current_time() - self._wait_started_at
+                self._scope.deadline = min(
+                    self._ceiling_deadline, self._available_deadline
+                )
+
+
+_ACTIVE_CEILING: ContextVar[SyscallCeilingScope | None] = ContextVar(
+    "perdura_active_syscall_ceiling", default=None
+)
+
+
+@contextmanager
+def syscall_ceiling(
+    scope: anyio.CancelScope,
+    budget: SyscallBudget,
+    *,
+    entered_at: float,
+) -> Iterator[SyscallCeilingScope]:
+    """Make `scope` the ceiling a provider call's Actor waits are taken out of.
+
+    `entered_at` is the monotonic instant `budget` was computed at, so the
+    available deadline is the same instant the budget's own figures describe.
+    """
+
+    ceiling = SyscallCeilingScope(
+        scope, available_deadline=entered_at + budget.available_seconds
+    )
+    token = _ACTIVE_CEILING.set(ceiling)
+    try:
+        yield ceiling
+    finally:
+        ceiling.close()
+        _ACTIVE_CEILING.reset(token)
+
+
+@contextmanager
+def outside_the_syscall_ceiling() -> Iterator[None]:
+    """Run a runtime admission or Actor reply wait outside a provider's ceiling."""
+
+    ceiling = _ACTIVE_CEILING.get()
+    if ceiling is None:
+        yield
+        return
+    with ceiling.runtime_record():
+        yield
+
+
+__all__ = [
+    "HOOK_TIMEOUT_SECONDS",
+    "MIN_SECONDS",
+    "RESERVE_SECONDS",
+    "SyscallBudget",
+    "SyscallCeiling",
+    "SyscallCeilingScope",
+    "SyscallEnforcement",
+    "outside_the_syscall_ceiling",
+    "syscall_ceiling",
+]

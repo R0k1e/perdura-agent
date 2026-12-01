@@ -1,0 +1,1 @@
+"""Dashboard boundary contracts."""

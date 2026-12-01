@@ -1,0 +1,1 @@
+{"format_id": "perdura.secret-operation", "format_revision": 1, "bindings": [], "operations": [{"command_id": "remove-current", "kind": "remove", "binding": {"owner_kind": "instance", "owner_id": "local", "name": "CURRENT_KEY"}, "plaintext_digest": null, "revision": null, "previous_revision": null, "state": "finalized", "entries": []}]}

@@ -1,0 +1,1 @@
+"""Immutable configuration contracts."""

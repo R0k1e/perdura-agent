@@ -1,0 +1,21 @@
+<!doctype html>
+<meta http-equiv="refresh" content="0; url=http://127.0.0.1:1/own-page-attempt-meta">
+<link rel="preconnect" href="http://127.0.0.1:1/own-page-attempt-preconnect">
+<link rel="stylesheet" href="http://127.0.0.1:1/own-page-attempt-stylesheet">
+<link rel="stylesheet" href="hostile.css">
+<script src="http://127.0.0.1:1/own-page-attempt-script"></script>
+<script>parent.postMessage({ type: "perdura.open-external", url: "http://127.0.0.1:1/own-page-attempt-inline" }, "*");</script>
+<script src="hostile.js"></script>
+<h1>Confinement checks</h1>
+<img id="package-image" src="pixel.png" alt="Packaged pixel">
+<img id="outside-image" src="http://127.0.0.1:1/own-page-attempt-image" alt="Outside image">
+<form id="outside-form" method="post" action="http://127.0.0.1:1/own-page-attempt-form">
+  <input name="value" value="fixture">
+  <button type="submit">Submit form</button>
+</form>
+<a id="person-link" href="https://example.test/own-page-person-link" ping="http://127.0.0.1:1/own-page-attempt-ping">Open reference</a>
+<iframe src="http://127.0.0.1:1/own-page-attempt-frame"></iframe>
+<pre id="result"></pre>
+<div id="dynamic"></div>
+<button id="request-navigation" type="button">Request navigation from worker</button>
+<output id="navigation-attempt"></output>

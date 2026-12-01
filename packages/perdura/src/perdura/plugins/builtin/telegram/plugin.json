@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "telegram",
+  "version": "0.1.0",
+  "description": "Telegram gateway integration.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Connects Telegram so Agents can chat with you there.",
+        "zh-CN": "连接 Telegram，让 Agent 在那里与你对话。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.telegram.tool_result",
+          "schema_version": 1
+        }
+      ]
+    }
+  }
+}

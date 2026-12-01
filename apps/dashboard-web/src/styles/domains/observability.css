@@ -1,0 +1,813 @@
+.mono {
+  font-family: var(--font-mono);
+}
+
+.ramp-tokens-1 { fill: var(--ramp-tokens-1); background: var(--ramp-tokens-1); }
+.ramp-tokens-2 { fill: var(--ramp-tokens-2); background: var(--ramp-tokens-2); }
+.ramp-tokens-3 { fill: var(--ramp-tokens-3); background: var(--ramp-tokens-3); }
+.ramp-context-1 { fill: var(--ramp-context-1); background: var(--ramp-context-1); }
+.ramp-context-2 { fill: var(--ramp-context-2); background: var(--ramp-context-2); }
+.ramp-context-3 { fill: var(--ramp-context-3); background: var(--ramp-context-3); }
+.ramp-context-4 { fill: var(--ramp-context-4); background: var(--ramp-context-4); }
+.ramp-context-5 { fill: var(--ramp-context-5); background: var(--ramp-context-5); }
+.ramp-duration-1 { fill: var(--ramp-duration-1); background: var(--ramp-duration-1); }
+.ramp-duration-2 { fill: var(--ramp-duration-2); background: var(--ramp-duration-2); }
+.ramp-duration-3 { fill: var(--ramp-duration-3); background: var(--ramp-duration-3); }
+.ramp-duration-4 { fill: var(--ramp-duration-4); background: var(--ramp-duration-4); }
+
+.observability-page {
+  min-height: 0;
+}
+
+.observability-page > .observability-rail-scroll {
+  height: auto;
+  max-height: 320px;
+}
+
+.panel-title h2 {
+  letter-spacing: 0;
+}
+.panel-title h3 {
+  font-size: var(--role-section-title-size);
+  font-weight: var(--weight-semibold);
+}
+
+.panel-title-note {
+  min-width: 0;
+  max-width: 100%;
+  text-align: end;
+}
+.observability-verdict {
+  --leaf-border: 1px solid var(--line);
+  --leaf-padding: var(--space-7) var(--space-9);
+
+  flex: 0 0 auto;
+}
+
+.observability-verdict-content {
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.observability-verdict-mark {
+  place-items: center;
+  flex: 0 0 auto;
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: var(--radius-circle);
+  background: color-mix(in srgb, var(--status-ok) 14%, transparent);
+  color: var(--status-ok);
+}
+
+.observability-verdict .observability-verdict-mark {
+  background: color-mix(in srgb, var(--status-error) 14%, transparent);
+  color: var(--status-error);
+}
+
+.observability-verdict-body {
+  flex: 1 1 320px;
+  min-inline-size: 0;
+}
+
+.observability-verdict-body strong {
+  font-size: var(--role-pane-title-size);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--tracking-tight);
+}
+
+.observability-verdict-targets {
+  flex-wrap: wrap;
+}
+
+.observability-target::before {
+  content: "";
+  inline-size: var(--dot);
+  block-size: var(--dot);
+  border-radius: var(--radius-circle);
+  background: var(--status-warn);
+}
+
+.observability-target.is-error::before {
+  background: var(--status-error);
+}
+
+button.observability-target:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.observability-verdict-aside {
+  justify-items: end;
+  flex: 0 0 auto;
+}
+
+.observability-stream {
+  gap: var(--spacing-tight);
+}
+
+.observability-stream i {
+  inline-size: var(--dot);
+  block-size: var(--dot);
+  border-radius: var(--radius-circle);
+  background: var(--status-ok);
+}
+
+.observability-stream.is-off i {
+  background: var(--status-off);
+}
+
+.observability-sampled {
+  font-family: var(--font-mono);
+}
+.observability-rail-detail {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.observability-rail-pane,
+.observability-detail-pane {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  padding: 0;
+}
+
+.observability-rail-scroll {
+  height: 100%;
+  overflow-y: auto;
+  padding: var(--spacing-normal) var(--spacing-normal);
+}
+
+.observability-rail-heading {
+  padding: 0 var(--spacing-normal);
+  font-weight: var(--weight-semibold);
+}
+
+.observability-rail-row {
+  --leaf-padding: var(--space-4) var(--space-5);
+
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.observability-rail-row-content {
+  justify-content: space-between;
+}
+
+.observability-rail-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--role-list-primary-size);
+}
+
+.observability-rail-flag {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+}
+
+.observability-rail-note {
+  padding: 0 var(--spacing-normal);
+}
+
+.observability-detail-stack {
+  height: 100%;
+  overflow-y: auto;
+  align-content: start;
+  padding: var(--spacing-normal);
+}
+.attention-list {
+  container: attention / inline-size;
+}
+
+.attention-row {
+  --leaf-padding: var(--space-5) 0;
+
+  inline-size: 100%;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  color: inherit;
+  text-align: start;
+}
+
+.attention-row-content {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.attention-row:last-child {
+  border-bottom: 0;
+}
+
+.attention-main,
+.trace-row > span {
+  min-inline-size: 0;
+}
+
+.attention-title {
+  font-size: var(--role-list-primary-size);
+  font-weight: var(--weight-semibold);
+}
+
+.attention-count {
+  font-family: var(--font-mono);
+}
+
+.attention-row.is-warning .attention-count {
+  background: color-mix(in srgb, var(--status-warn) 12%, transparent);
+  color: var(--status-warn);
+}
+
+.attention-where code {
+  color: var(--text-primary);
+  font-size: var(--role-meta-size);
+}
+
+.attention-when {
+  justify-items: end;
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.attention-when b {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+@container attention (width <= 520px) {
+  .attention-row-content { grid-template-columns: minmax(0, 1fr); align-items: start; }
+  .attention-where > * { min-width: 0; overflow-wrap: anywhere; }
+  .attention-title { overflow-wrap: anywhere; }
+  .attention-when { justify-items: start; white-space: normal; }
+}
+.observability-axis {
+  gap: var(--spacing-normal);
+  min-width: 0;
+}
+
+.observability-channel-switch {
+  border-radius: var(--radius-sm);
+  background: var(--sink);
+  padding: var(--spacing-tight);
+}
+
+.observability-channel-switch button {
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  padding: var(--spacing-tight) var(--spacing-normal);
+  font-size: var(--role-control-size);
+  font-weight: var(--weight-semibold);
+}
+
+.observability-channel-switch button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text-primary);
+}
+
+.observability-axis-legend {
+  flex-wrap: wrap;
+}
+
+.observability-axis-legend i {
+  display: inline-block;
+  inline-size: 10px;
+  block-size: 10px;
+  border-radius: 3px;
+}
+
+.observability-axis-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.observability-axis-svg {
+  display: block;
+}
+
+.observability-axis-gridline {
+  stroke: var(--line);
+  stroke-dasharray: 3 5;
+  stroke-width: 1;
+}
+
+.observability-axis-tick,
+.observability-axis-step,
+.observability-axis-gap {
+  fill: var(--text-tertiary);
+  font-size: var(--role-meta-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.observability-axis-step.is-focused {
+  fill: var(--text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.observability-axis-band {
+  fill: transparent;
+  cursor: pointer;
+}
+
+.observability-axis-band:hover,
+.observability-axis-band.is-focused {
+  fill: var(--accent-soft);
+}
+
+.observability-axis-band:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.observability-marker-lane {
+  padding-block-end: var(--spacing-tight);
+}
+
+.observability-marker-cell {
+  align-items: center;
+  padding-block-start: var(--spacing-tight);
+}
+
+.observability-marker {
+  place-items: center;
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+}
+
+.observability-marker.is-warning {
+  background: color-mix(in srgb, var(--status-warn) 12%, transparent);
+  color: var(--status-warn);
+}
+
+.observability-marker.is-error {
+  background: color-mix(in srgb, var(--status-error) 13%, transparent);
+  color: var(--status-error);
+}
+
+.observability-step-diagnostics {
+  gap: var(--spacing-normal);
+  padding-block: var(--spacing-normal);
+  border-top: 1px solid var(--line);
+}
+
+.observability-step-diagnostics-head {
+  align-items: start;
+  justify-content: space-between;
+}
+
+.observability-step-diagnostics-head h3 {
+  font-size: var(--role-section-title-size);
+}
+
+.observability-diagnostic-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.observability-diagnostic-card {
+  min-width: 0;
+  padding-block: var(--spacing-normal);
+  border-bottom: 1px solid var(--line);
+}
+
+.observability-diagnostic-card h4 {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-tight);
+  font-size: var(--role-list-primary-size);
+}
+
+.observability-diagnostic-card.is-attention {
+  border-color: color-mix(in srgb, var(--status-error) 38%, var(--line));
+}
+
+.observability-diagnostic-row {
+  gap: var(--spacing-normal);
+  min-width: 0;
+}
+
+.observability-diagnostic-row > :first-child {
+  min-width: 0;
+}
+
+.observability-diagnostic-size {
+  flex: 0 0 auto;
+  justify-items: end;
+  text-align: end;
+}
+
+.observability-diagnostic-size strong {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--role-meta-size);
+  font-weight: var(--weight-medium);
+}
+
+.observability-diagnostic-size small {
+  color: var(--text-tertiary);
+  font-size: var(--role-meta-size);
+}
+
+.observability-diagnostic-failure strong {
+  color: var(--status-error);
+}
+.observability-disclosure-summary {
+  color: var(--text-secondary);
+}
+
+.observability-disclosure-summary strong {
+  color: var(--text-primary);
+  font-size: var(--role-pane-title-size);
+  font-weight: var(--weight-medium);
+}
+
+.observability-disclosure-summary small {
+  font-size: var(--role-meta-size);
+}
+
+.observability-usage-window {
+  font-weight: var(--weight-regular);
+}
+
+.observability-disclosure-copy strong {
+  font-size: var(--role-section-title-size);
+}
+
+.observability-disclosure-copy small {
+  color: var(--text-secondary);
+  font-size: var(--role-meta-size);
+  line-height: 1.4;
+}
+
+.observability-panel-surface {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+  padding: var(--spacing-loose);
+}
+
+.panel-title {
+  min-width: 0;
+  color: var(--text-tertiary);
+}
+
+.panel-title h2 {
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: var(--role-pane-title-size);
+  font-weight: var(--weight-semibold);
+}
+
+.metric-grid {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.metric {
+  min-width: 0;
+  background: transparent;
+  padding: var(--spacing-normal);
+}
+
+.metric span,
+.metric small,
+.observability-step-table td small,
+.observability-tool-table td small {
+  display: block;
+  color: var(--text-tertiary);
+  font-size: var(--role-meta-size);
+}
+
+.metric strong {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--role-stat-value-size);
+  font-weight: var(--weight-medium);
+}
+
+.metric.is-long strong {
+  font-size: var(--role-stat-value-compact-size);
+}
+.metric-sample {
+  font-family: var(--font-mono);
+}
+
+.quiet-row span {
+  color: var(--text-tertiary);
+  font-size: var(--role-list-primary-size);
+}
+
+.quiet-row code {
+  color: var(--text-tertiary);
+  font-size: var(--role-meta-size);
+  text-align: right;
+  min-width: 0;
+}
+.trace-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  padding: var(--spacing-tight) 0;
+  text-align: left;
+  font: inherit;
+}
+
+.trace-row.is-error span,
+.trace-row.is-error code {
+  color: var(--status-error);
+}
+
+.trace-waterfall {
+  padding: var(--spacing-normal);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  list-style: none;
+  overflow-x: auto;
+}
+
+.trace-span {
+  grid-template-columns: minmax(120px, 1fr) minmax(120px, 2fr) auto;
+}
+
+.trace-span-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  font-size: var(--role-list-primary-size);
+}
+
+.trace-span-track,
+.usage-history-track {
+  display: block;
+  block-size: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+}
+
+.trace-span-bar {
+  display: block;
+  block-size: 100%;
+  min-inline-size: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+}
+
+.trace-span.is-error .trace-span-bar {
+  background: var(--status-error);
+}
+
+.trace-span code,
+.usage-history-row code {
+  color: var(--text-tertiary);
+  font-size: var(--role-meta-size);
+  text-align: right;
+}
+
+.error-state {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--status-error);
+  padding: var(--spacing-loose);
+  background: color-mix(in srgb, var(--status-error) 5.5%, transparent);
+}
+
+.error-state strong {
+  color: var(--text-primary);
+}
+
+.error-state span {
+  font-size: var(--role-meta-size);
+  line-height: 1.4;
+}
+
+@media (max-width: 860px) {
+  .observability-page,
+.observability-verdict {
+    padding: var(--spacing-normal);
+  }
+
+  .observability-verdict-aside {
+    justify-items: start;
+  }
+
+  .observability-diagnostic-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.observability-table-scroll {
+  min-width: 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.observability-step-table,
+.observability-run-table,
+.observability-tool-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: var(--role-meta-size);
+}
+
+.observability-step-table th,
+.observability-run-table th,
+.observability-tool-table th {
+  color: var(--text-tertiary);
+  font-size: var(--role-meta-size);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-wide);
+  text-align: start;
+  text-transform: uppercase;
+  padding: var(--spacing-normal) var(--spacing-normal);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.observability-step-table td,
+.observability-run-table td,
+.observability-tool-table td {
+  padding: var(--spacing-normal) var(--spacing-normal);
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.observability-step-table tbody tr:last-child td,
+.observability-run-table tbody tr:last-child td,
+.observability-tool-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.observability-step-table td.num,
+.observability-step-table th.num,
+.observability-run-table td.num,
+.observability-run-table th.num,
+.observability-tool-table td.num,
+.observability-tool-table th.num {
+  text-align: end;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.observability-step-table td.name,
+.observability-run-table td.name {
+  font-weight: var(--weight-medium);
+}
+
+.observability-step-row,
+.observability-run-row {
+  cursor: pointer;
+}
+
+.observability-step-row:hover td,
+.observability-run-row:hover td {
+  background: var(--surface-muted);
+}
+
+.observability-step-row.is-focused td {
+  background: var(--accent-soft);
+}
+
+.observability-terminal {
+  border-radius: var(--radius-pill);
+  background: var(--sink);
+  padding: 0 var(--spacing-normal);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-wide);
+}
+
+.observability-terminal.is-failed,
+.observability-terminal.is-error {
+  background: color-mix(in srgb, var(--status-error) 13%, transparent);
+  color: var(--status-error);
+}
+
+.observability-terminal.is-running {
+  background: color-mix(in srgb, var(--status-ok) 14%, transparent);
+  color: var(--status-ok);
+}
+
+.is-danger {
+  color: var(--status-error);
+  font-weight: var(--weight-semibold);
+}
+
+.is-absent {
+  color: var(--text-tertiary);
+}
+.context-diagnostics {
+  flex: 1;
+  overflow: hidden;
+}
+
+.context-diagnostics-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.usage-history {
+  padding: 0;
+  list-style: none;
+}
+
+.usage-history-row {
+  grid-template-columns: 4.5rem 1fr auto;
+  align-items: center;
+}
+
+.usage-history-bar {
+  display: block;
+  block-size: 100%;
+  min-inline-size: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--ramp-tokens-3);
+}
+
+.usage-history-cached {
+  display: block;
+  block-size: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--ramp-tokens-1);
+}
+
+.observability-subpanel h3 {
+  font-size: var(--role-section-title-size);
+  font-weight: var(--weight-semibold);
+}
+
+.observability-lifecycle {
+  flex-wrap: wrap;
+}
+
+.observability-lifecycle > .observability-note {
+  flex: 1 1 100%;
+}
+
+.recorded-message-history {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding-block: var(--spacing-loose);
+}
+.recorded-message-history summary {
+  padding-block: var(--spacing-loose);
+  cursor: pointer;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--role-list-primary-size);
+}
+
+.context-diagnostics-toolbar {
+  gap: var(--spacing-loose);
+}
+.panel-title-note {
+  margin-inline-start: auto;
+}
+.observability-verdict-targets {
+  padding-block-start: calc(1.5 * var(--spacing-tight));
+}
+.observability-step-diagnostics {
+  padding-block-start: calc(1.5 * var(--spacing-normal));
+}
+.observability-step-diagnostics-head h3 {
+  margin: 0;
+  padding: var(--spacing-tight) 0 0;
+}
+.metric strong {
+  padding-top: var(--spacing-normal);
+}
+.trace-waterfall {
+  margin: 0;
+  padding: var(--spacing-normal) 0 calc(1.5 * var(--spacing-normal));
+}
+.observability-subpanel {
+  padding-block-start: var(--spacing-normal);
+}
+.observability-note {
+  margin: 0;
+  padding: calc(1.5 * var(--spacing-tight)) 0 0;
+}
+.context-diagnostics-toolbar {
+  padding-bottom: calc(1.25 * var(--spacing-loose));
+}
+.context-diagnostics-toolbar > nav { margin-inline-start: auto; }

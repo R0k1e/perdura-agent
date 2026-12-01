@@ -1,0 +1,16 @@
+{
+  "distribution": "antlr4-python3-runtime",
+  "version": "4.9.3",
+  "platform": "macos-arm64",
+  "source": {
+    "url": "https://codeload.github.com/antlr/antlr4/tar.gz/refs/tags/4.9.3",
+    "sha256": "efe4057d75ab48145d4683100fec7f77d7f87fa258707330cadd1f8e6f7eecae"
+  },
+  "files": [
+    {
+      "name": "LICENSE.txt",
+      "upstream_path": "LICENSE.txt",
+      "sha256": "b1b379fcaf3219593a4c433feb1b35c780bed23fafaae440b1ae2771a9521e3a"
+    }
+  ]
+}

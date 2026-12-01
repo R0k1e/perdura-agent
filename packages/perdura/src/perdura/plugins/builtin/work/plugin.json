@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "tool-work",
+  "version": "0.1.0",
+  "description": "Built-in Work orchestration and Run controls.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Lets Agents plan work and track its progress.",
+        "zh-CN": "让 Agent 规划工作并跟踪进度。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.tool-work.tool_result",
+          "schema_version": 1
+        }
+      ]
+    }
+  }
+}

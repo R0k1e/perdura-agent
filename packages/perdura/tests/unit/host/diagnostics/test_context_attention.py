@@ -1,0 +1,162 @@
+"""Attention navigation preserves canonical diagnostic owner and Step identity."""
+
+import pytest
+from perdura.abi.observability import AttentionKind, ContextUnavailableCause
+from perdura.abi.runtime_diagnostics import (
+    RuntimeDiagnosticCode,
+    RuntimeDiagnosticRecord,
+    RuntimeDiagnosticSeverity,
+)
+from perdura.abi.tool.availability import AgentRole
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.infra.diagnostics.attention import build_attention_view
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId, RunId, StepId
+
+_HOST_RUN = "application-current"
+
+
+class Reads:
+    def context_ids(self):
+        return (ContextId("one"), ContextId("two"))
+
+    async def current(self, context_id):
+        return (await self.snapshot(context_id)).current_view()
+
+    async def snapshot(self, context_id):
+        return ContextState(
+            record=ContextRecord(
+                context_id=context_id,
+                parent_context_id=None,
+                layer=AgentRole.PERSONAL,
+                title="Context",
+                goal="Inspect",
+            ),
+        )
+
+
+@pytest.mark.anyio
+async def test_same_opaque_run_names_remain_separate_and_keep_the_recorded_step():
+    records = tuple(
+        RuntimeDiagnosticRecord(
+            diagnostic_id=f"diagnostic-{owner}",
+            context_id=ContextId(owner),
+            run_id=RunId("same-run"),
+            step_id=StepId("same-step"),
+            severity=RuntimeDiagnosticSeverity.ERROR,
+            code=RuntimeDiagnosticCode.INFERENCE_FAILED,
+            occurred_at=1,
+            summary="Provider refused",
+        )
+        for owner in ("one", "two", "temporarily-unavailable")
+    )
+    view = await build_attention_view(
+        Reads(), host_runtime_id=_HOST_RUN, diagnostics=records, limit=20
+    )
+    assert {
+        (item.context_id, item.run_id, item.latest_step_id, item.latest_step_seq)
+        for item in view
+    } == {
+        (ContextId(owner), RunId("same-run"), StepId("same-step"), None)
+        for owner in ("one", "two", "temporarily-unavailable")
+    }
+    assert all(item.occurrence_count == 1 for item in view)
+    scoped = await build_attention_view(
+        Reads(),
+        host_runtime_id=_HOST_RUN,
+        diagnostics=records,
+        limit=20,
+        context_id=ContextId("one"),
+    )
+    assert tuple(item.context_id for item in scoped) == (ContextId("one"),)
+
+
+class UnavailableReads(Reads):
+    async def current(self, context_id):
+        return (await self.snapshot(context_id)).current_view()
+
+    async def snapshot(self, context_id):
+        if context_id == ContextId("one"):
+            raise ContextRuntimeUnavailableError(context_id)
+        return await super().snapshot(context_id)
+
+
+@pytest.mark.anyio
+async def test_unavailable_owner_retains_recorded_fault_and_sibling_attention():
+    records = tuple(
+        RuntimeDiagnosticRecord(
+            diagnostic_id=key,
+            context_id=owner,
+            run_id=run,
+            severity=RuntimeDiagnosticSeverity.ERROR,
+            code=code,
+            occurred_at=1,
+            summary=key,
+        )
+        for key, owner, run, code in (
+            (
+                "owner-failed",
+                ContextId("one"),
+                None,
+                RuntimeDiagnosticCode.CONTEXT_OWNER_FAILED,
+            ),
+            (
+                "unknown-run-state",
+                ContextId("one"),
+                RunId("old-run"),
+                RuntimeDiagnosticCode.INFERENCE_FAILED,
+            ),
+            (
+                "sibling",
+                ContextId("two"),
+                RunId("same-run"),
+                RuntimeDiagnosticCode.INFERENCE_FAILED,
+            ),
+        )
+    )
+    view = await build_attention_view(
+        UnavailableReads(), host_runtime_id=_HOST_RUN, diagnostics=records, limit=20
+    )
+    assert {(item.context_id, item.run_id, item.subject) for item in view} == {
+        (ContextId("one"), None, RuntimeDiagnosticCode.CONTEXT_OWNER_FAILED.value),
+        (ContextId("one"), None, ContextUnavailableCause.OWNER_FAILED.value),
+        (
+            ContextId("two"),
+            RunId("same-run"),
+            RuntimeDiagnosticCode.INFERENCE_FAILED.value,
+        ),
+    }
+    scoped = await build_attention_view(
+        UnavailableReads(),
+        host_runtime_id=_HOST_RUN,
+        diagnostics=records,
+        limit=20,
+        context_id=ContextId("one"),
+    )
+    assert {(item.kind, item.context_id, item.run_id) for item in scoped} == {
+        (AttentionKind.DIAGNOSTIC, ContextId("one"), None),
+        (AttentionKind.CONTEXT_UNAVAILABLE, ContextId("one"), None),
+    }
+    # A Run of an owner that cannot open has no readable state to report.
+    assert (
+        await build_attention_view(
+            UnavailableReads(),
+            host_runtime_id=_HOST_RUN,
+            diagnostics=records,
+            limit=20,
+            context_id=ContextId("one"),
+            run_id=RunId("old-run"),
+        )
+        == ()
+    )
+    # Without a recorded fault the unavailable owner is still one item, never a
+    # failed query.
+    (only,) = await build_attention_view(
+        UnavailableReads(), host_runtime_id=_HOST_RUN, diagnostics=(), limit=20
+    )
+    assert (only.kind, only.context_id, only.unavailable_context_id) == (
+        AttentionKind.CONTEXT_UNAVAILABLE,
+        ContextId("one"),
+        ContextId("one"),
+    )

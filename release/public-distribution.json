@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "repository": "R0k1e/perdura-agent",
+  "tag_prefix": "v",
+  "python_manifest_asset": "python-release-manifest.json",
+  "bootstrap_script_path": "scripts/install.sh",
+  "release_tool_path": ".github/ci/release/python_release.py",
+  "desktop_platforms": [
+    "macos-arm64"
+  ]
+}

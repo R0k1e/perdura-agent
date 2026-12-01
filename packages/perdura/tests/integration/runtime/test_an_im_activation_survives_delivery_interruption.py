@@ -1,0 +1,790 @@
+"""Real Host IM activation keeps cancellation and crash delivery evidence."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from multiprocessing.connection import Connection
+from pathlib import Path
+
+import anyio
+import pytest
+from helpers.builtin_plugins import builtin_plugin_module
+from helpers.context_completion import wait_for_context_result
+from helpers.conversation_runs import post_directed_message
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    execute_python_turn,
+    scripted_inference,
+    written_report_return,
+)
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.tool_sandbox_lane_support import read_written_json_object
+from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import OperationOutcome, OperationRecord
+from perdura.abi.plugin.delivery import DeliveryPolicy
+from perdura.abi.plugin.gateway import (
+    IMAccountPermissionIdentity,
+    IMChatType,
+    IMConnectivityLevel,
+    IMConnectivityProof,
+    IMDirectConversation,
+    IMEvent,
+    IMMessageRef,
+    IMSendRequest,
+    IMSendResult,
+    IMSendStatus,
+)
+from perdura.abi.plugin.im_presence import IMBotIdentity
+from perdura.abi.plugin.permission import (
+    MessagingCounterpartKind,
+    MessagingCounterpartPermissionObject,
+)
+from perdura.abi.tool.handle_ready import IMActivationIdentity
+from perdura.app.gateway_ingress_use_cases import CommunicationIngressService
+from perdura.app.im_discovery_source import IMDiscoverySource
+from perdura.app.plugin_host.implementation import PluginImplementations
+from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.infra.runtime.context_host import ContextHostRuntime
+from perdura.kernel.communication.models import ImEndpointDescriptor, TextMessageContent
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.delivery.commands import (
+    AcknowledgedDeliveryOutcome,
+    RecordDeliveryOutcome,
+)
+from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.operation.handle_terminal_command import handle_public_identity
+from perdura.primitive.identities import ContextId, MessageId, OperationId
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
+from perdura.sdk import ContextId as SdkContextId
+from pydantic import BaseModel, ConfigDict
+from returns.result import Success
+
+pytestmark = pytest.mark.contract_family("runtime.gateway")
+
+_CHAT = "oc_interrupted"
+
+
+class _SendGate:
+    def __init__(self, counter: Path, *, hold: bool) -> None:
+        self.counter = counter
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        if not hold:
+            self.release.set()
+        self.adapters: list[_Adapter] = []
+        self.requests: list[IMSendRequest] = []
+
+
+class _Adapter:
+    def __init__(self, config: dict[str, object], gate: _SendGate) -> None:
+        self.app_id = str(config["app_id"])
+        self.gate = gate
+        self.inbound: asyncio.Queue[IMEvent] = asyncio.Queue()
+        self.consumed = asyncio.Event()
+
+    @property
+    def permission_identity(self) -> IMAccountPermissionIdentity:
+        return builtin_plugin_module(
+            "feishu", "permission_identity"
+        ).feishu_permission_identity(self.app_id)
+
+    async def connect(self) -> None:
+        return None
+
+    async def disconnect(self) -> None:
+        return None
+
+    async def events(self) -> AsyncIterator[IMEvent]:
+        while True:
+            yield await self.inbound.get()
+            self.consumed.set()
+
+    async def send(self, request: IMSendRequest) -> IMSendResult:
+        self.gate.requests.append(request)
+        with self.gate.counter.open("a", encoding="utf-8") as output:
+            output.write("send\n")
+        self.gate.entered.set()
+        await self.gate.release.wait()
+        return IMSendResult(
+            status=IMSendStatus.SENT,
+            message_ref=IMMessageRef(
+                chat_id=request.chat_id, message_id="om_confirmed"
+            ),
+            raw={},
+        )
+
+    async def greet_setup_person(
+        self, person: str, text: str, *, idempotency_key: str = ""
+    ) -> IMDirectConversation | None:
+        del person, text, idempotency_key
+        raise AssertionError("Explicit discovered activation must use its exact chat")
+
+    def bot_identity(self) -> IMBotIdentity:
+        return IMBotIdentity(name="Test assistant", app_id=self.app_id)
+
+
+class _Provider:
+    def __init__(self, gate: _SendGate) -> None:
+        self.gate = gate
+
+    def build_startup_adapter(self, args, context, *, egress) -> _Adapter:
+        del context, egress
+        adapter = _Adapter(args, self.gate)
+        self.gate.adapters.append(adapter)
+        return adapter
+
+    def build_restored_adapter(self, config, context, *, egress) -> _Adapter:
+        return self.build_startup_adapter(config, context, egress=egress)
+
+    async def verify_connectivity(self, fields):
+        return Success(
+            IMConnectivityProof(
+                authenticated_credential_fields=("app_secret",),
+                level=IMConnectivityLevel.CREDENTIAL_VALID,
+                account_identity=IMAccountPermissionIdentity(
+                    principal=str(fields["app_id"]), service="https://open.feishu.cn"
+                ),
+                summary="The isolated transport accepted its test credentials.",
+            )
+        )
+
+
+def _install_provider(monkeypatch: pytest.MonkeyPatch, gate: _SendGate) -> None:
+    original = PluginImplementations.resolve
+    provider = _Provider(gate)
+
+    def resolve(self, reference):
+        return provider if reference.plugin == "feishu" else original(self, reference)
+
+    monkeypatch.setattr(PluginImplementations, "resolve", resolve)
+
+
+def _hold_sends_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a send held by the test outlive the provider's attempt window.
+
+    The provider declares a short send timeout; a Host busy enough to take longer
+    than that to run the Agent's next turn would time the held send out and settle
+    the activation before the test's cancellation, which is not what is observed.
+    """
+
+    original = PluginRegistry.resolve_delivery_policy
+
+    def resolve(self: PluginRegistry, provider: str) -> DeliveryPolicy:
+        policy = original(self, provider)
+        return policy.model_copy(
+            update={"timeout_seconds": RUNTIME_OBSERVATION_BUDGET_SECONDS * 2}
+        )
+
+    monkeypatch.setattr(PluginRegistry, "resolve_delivery_policy", resolve)
+
+
+_SETUP = execute_python_turn(
+    "Prepare the isolated IM profile.",
+    """setup = await comms.feishu.setup.begin(name="work", scope="context", app_id="cli_interruption", app_secret="test-only")
+item = await work.create("Prepare IM", refs=[me.context], done_when="The IM profile is configured.")
+await item.start()
+await item.wait(setup)
+await suspend()
+""",
+)
+_STAGE = execute_python_turn(
+    "Park before choosing the operator-authorized conversation.",
+    """assert (await setup.get())["status"] == "completed"
+await item.complete()
+await suspend()
+""",
+)
+_ACTIVATE = execute_python_turn(
+    "Activate the explicit conversation and await its confirmation.",
+    """profile = next(p for p in await comms.list_configured() if p.name == "work")
+item = await work.create("Connect IM", refs=[me.context], done_when="The confirmation send has ended.")
+await item.start()
+activation = await profile.activate_for_context(chat_id="oc_interrupted", greeting="You can chat here now.")
+await item.wait(activation)
+await suspend()
+""",
+)
+_RETAINED_INPUT = execute_python_turn(
+    "Accept the preserved discovery message while the confirmation is pending.",
+    "await item.wait(activation)\nawait suspend()\n",
+)
+_REPORT = execute_python_turn(
+    "Read the recovered activation outcome without sending again.",
+    """try:
+    result = await activation.get()
+    assert await activation.get() == result
+    report = {"status": result["status"], "verified": result["verification_delivered"]}
+except Exception:
+    report = {"failed": True}
+await item.complete()
+"""
+    + written_report_return(return_value=None),
+)
+_CANCEL = execute_python_turn(
+    "Cancel the pending activation and read its terminal outcome.",
+    """await activation.cancel()
+await item.withdraw()
+try:
+    await activation.get()
+except Exception:
+    report = {"cancelled_get_failed": True}
+else:
+    report = {"cancelled_get_failed": False}
+await item.complete()
+"""
+    + written_report_return(return_value=None),
+)
+_CLOSE = execute_python_turn(
+    "Finish the Goal after the interruption report has been observed.", "return True"
+)
+_CLOSE_WITH_FOLLOWUP = execute_python_turn(
+    "Finish the report and queue another send through the same delivery observer.",
+    """conversation = next(session for session in await profile.sessions() if session.session_id == "oc_interrupted")
+followup = await conversation.send("Delivery after cancellation.")
+return True
+""",
+)
+
+
+def _activation(state: ContextState) -> OperationRecord | None:
+    return next(
+        (
+            operation
+            for operation in state.operations.operations
+            if operation.request.name == "im.activation"
+        ),
+        None,
+    )
+
+
+async def _start_parked_activation(
+    host: LaneHost, gate: _SendGate, *, source_held: bool = False
+) -> ContextId:
+    created = await host.sdk.contexts.create(
+        ContextCreateRequest(
+            goal="Connect a controlled IM profile across a delivery interruption.",
+            spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
+        ),
+        idempotency_key=IdempotencyKey("im-delivery-interruption"),
+    )
+    assert isinstance(created, Success), created
+    context_id = ContextId(str(created.unwrap().context_id))
+    stage = await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=lambda state: len(state.steps) >= 2
+        and state.steps[-1].terminal is not None
+        and bool(state.runs)
+        and state.runs[-1].phase is RunPhase.WAITING,
+        what="the setup to complete and the Agent to park before activation",
+    )
+    [account] = [
+        admission.account
+        for configuration in stage.record.declarations.plugin_configurations
+        if str(configuration.name) == "feishu"
+        for admission in configuration.credential_admissions
+        if admission.account.profile_name == "work"
+    ]
+    [adapter] = gate.adapters
+    adapter.inbound.put_nowait(
+        IMEvent(
+            chat_id=_CHAT,
+            sender_id="ou_interruption",
+            sender_name="Test person",
+            text="Discover this test conversation.",
+            message_id="om_discovery",
+            chat_type=IMChatType.DIRECT,
+            raw={},
+        )
+    )
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        await adapter.consumed.wait()
+    counterpart = MessagingCounterpartPermissionObject(
+        instance_id=account.instance_id,
+        account=account,
+        counterpart_kind=MessagingCounterpartKind.CHAT,
+        counterpart_id=_CHAT,
+    )
+    path = f"/ui-api/v1/contexts/{context_id}/permissions"
+    before = await host.http.get(path)
+    assert before.status_code == 200, before.text
+    granted = await host.http.patch(
+        path,
+        headers={"Idempotency-Key": "grant-interrupted-confirmation-target"},
+        json={
+            "expected_revision": before.json()["revision"],
+            "permissions": {
+                "rules": [
+                    {
+                        "object": target.model_dump(mode="json"),
+                        "level": "read_write",
+                        "lifetime": "task",
+                    }
+                    for target in (account, counterpart)
+                ]
+            },
+        },
+    )
+    assert granted.status_code == 200, granted.text
+    await post_directed_message(host, context_id, "Start the authorized activation.")
+    if not source_held:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await gate.entered.wait()
+    pending = await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=lambda state: (operation := _activation(state)) is not None
+        and operation.outcome is None
+        and len(state.steps) >= (3 if source_held else 4)
+        and state.steps[-1].terminal is not None
+        and state.runs[-1].phase is RunPhase.WAITING,
+        what="the Agent to accept its preserved first message and park on activation",
+    )
+    operation = _activation(pending)
+    assert operation is not None
+    identity = handle_public_identity(operation)
+    assert isinstance(identity, IMActivationIdentity)
+    assert identity.delivery is not None
+    [delivery] = [
+        record
+        for record in pending.delivery.deliveries
+        if record.message_id == identity.delivery.message_id
+    ]
+    assert delivery.phase is (
+        DeliveryPhase.PENDING if source_held else DeliveryPhase.ATTEMPTING
+    )
+    return context_id
+
+
+class _CrashEvidence(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    operation_id: OperationId
+    message_id: MessageId
+
+
+def _evidence(state: ContextState) -> _CrashEvidence:
+    operation = _activation(state)
+    assert operation is not None and operation.outcome is None
+    identity = handle_public_identity(operation)
+    assert isinstance(identity, IMActivationIdentity) and identity.delivery is not None
+    return _CrashEvidence(
+        context_id=state.record.context_id,
+        operation_id=operation.operation_id,
+        message_id=identity.delivery.message_id,
+    )
+
+
+class _SourceCrashEvidence(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    context_id: ContextId
+    source_key: str
+
+
+def _host_at_delivery_cut(root: Path, connection: Connection, cut: str) -> None:
+    async def run() -> None:
+        monkeypatch = pytest.MonkeyPatch()
+        gate = _SendGate(root.parent / f"{root.name}-send-count", hold=True)
+        _install_provider(monkeypatch, gate)
+        original = ContextHostRuntime.submit
+
+        async def submit(
+            self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+        ) -> AppendReceipt:
+            receipt = await original(self, context_id, command, deadline=deadline)
+            if (
+                cut == "acknowledged"
+                and isinstance(command.data, RecordDeliveryOutcome)
+                and isinstance(command.data.outcome, AcknowledgedDeliveryOutcome)
+            ):
+                snapshot = self.resident_state(context_id)
+                canonical = snapshot.delivery.require(command.data.delivery_id)
+                assert canonical.phase is DeliveryPhase.SUCCEEDED
+                hold_host_at_cut(
+                    connection, _evidence(snapshot).model_dump_json().encode()
+                )
+            return receipt
+
+        if cut == "source_committed":
+
+            async def consume_at_cut(source, record, context_id, command_id, receipt):
+                state = await source.runtime.snapshot(context_id)
+                assert any(
+                    message.message_id in receipt.message_ids
+                    for message in state.communication.messages
+                )
+                assert any(
+                    item.header.source_key == record.header.source_key
+                    for item in source.runtime.state.gateways.im_discoveries
+                )
+                hold_host_at_cut(
+                    connection,
+                    _SourceCrashEvidence(
+                        context_id=context_id, source_key=str(record.header.source_key)
+                    )
+                    .model_dump_json()
+                    .encode(),
+                )
+
+            monkeypatch.setattr(IMDiscoverySource, "consume", consume_at_cut)
+        if cut == "acknowledged":
+            monkeypatch.setattr(ContextHostRuntime, "submit", submit)
+        try:
+            async with open_lane_host(root) as host:
+                context_id = await _start_parked_activation(host, gate)
+                if cut == "attempting":
+                    pending = host_server_state(
+                        host.app
+                    ).services.runtime.resident_state(context_id)
+                    hold_host_at_cut(
+                        connection, _evidence(pending).model_dump_json().encode()
+                    )
+                elif cut == "acknowledged":
+                    gate.release.set()
+                    await asyncio.Event().wait()
+                else:
+                    raise ValueError(f"Unknown delivery cut: {cut}")
+        finally:
+            monkeypatch.undo()
+
+    asyncio.run(run())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cancel_after_ack", [False, True])
+async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_ack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_after_ack: bool
+) -> None:
+    root = tmp_path / "cancel-activation"
+    gate = _SendGate(tmp_path / "cancel-send-count", hold=True)
+    _install_provider(monkeypatch, gate)
+    _hold_sends_open(monkeypatch)
+    completion_entered = asyncio.Event()
+    completion_release = asyncio.Event()
+    completion_finished = asyncio.Event()
+    original = ContextHostRuntime.submit_if_operation_pending
+
+    async def submit_if_pending(
+        self,
+        context_id: ContextId,
+        operation_id: OperationId,
+        command: Command,
+        *,
+        deadline: LocalDeadline,
+    ) -> AppendReceipt | None:
+        completion_entered.set()
+        await completion_release.wait()
+        receipt = await original(
+            self, context_id, operation_id, command, deadline=deadline
+        )
+        assert receipt is None
+        completion_finished.set()
+        return receipt
+
+    if cancel_after_ack:
+        monkeypatch.setattr(
+            ContextHostRuntime, "submit_if_operation_pending", submit_if_pending
+        )
+    async with scripted_inference(
+        root,
+        monkeypatch,
+        (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT, _CANCEL, _CLOSE_WITH_FOLLOWUP),
+    ):
+        async with open_lane_host(root) as host:
+            try:
+                context_id = await _start_parked_activation(host, gate)
+                if cancel_after_ack:
+                    gate.release.set()
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        await completion_entered.wait()
+                    before_cancel = host_server_state(
+                        host.app
+                    ).services.runtime.resident_state(context_id)
+                    pending_activation = _activation(before_cancel)
+                    assert pending_activation is not None
+                    assert pending_activation.outcome is None
+                    [acknowledged] = before_cancel.delivery.deliveries
+                    assert acknowledged.phase is DeliveryPhase.SUCCEEDED
+                await post_directed_message(host, context_id, "Cancel this activation.")
+                cancelled = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context_id,
+                    predicate=lambda state: (operation := _activation(state))
+                    is not None
+                    and operation.outcome is OperationOutcome.CANCELLED,
+                    what="the Agent cancellation to settle its activation",
+                )
+                evidence = _activation(cancelled)
+                assert evidence is not None
+                gate.release.set()
+                if cancel_after_ack:
+                    completion_release.set()
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        await completion_finished.wait()
+                final = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context_id,
+                    predicate=lambda state: len(state.delivery.deliveries) == 2
+                    and all(
+                        record.phase is DeliveryPhase.SUCCEEDED
+                        for record in state.delivery.deliveries
+                    ),
+                    what="the observer to retain the confirmation acknowledgement and deliver the follow-up",
+                )
+                assert (
+                    final.operations.require(evidence.operation_id).outcome
+                    is OperationOutcome.CANCELLED
+                )
+                result = await wait_for_context_result(
+                    host.sdk, SdkContextId(str(context_id))
+                )
+                assert isinstance(result, Success), result
+                report = await read_written_json_object(
+                    root, context_id, context="cancelled IM activation", step_index=4
+                )
+                assert report["cancelled_get_failed"] is True
+                assert gate.counter.read_text().splitlines() == ["send", "send"]
+                assert [request.text for request in gate.requests] == [
+                    "You can chat here now.",
+                    "Delivery after cancellation.",
+                ]
+            finally:
+                gate.release.set()
+                completion_release.set()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("cut", "outcome"),
+    [
+        ("acknowledged", OperationOutcome.SUCCEEDED),
+        ("attempting", OperationOutcome.OUTCOME_UNKNOWN),
+    ],
+)
+async def test_restart_uses_the_committed_delivery_outcome_without_resending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str, outcome: OperationOutcome
+) -> None:
+    root = tmp_path / f"restart-{cut}"
+    async with scripted_inference(
+        root, monkeypatch, (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT, _REPORT, _CLOSE)
+    ):
+        evidence = _CrashEvidence.model_validate_json(
+            await kill_host_at_cut(_host_at_delivery_cut, root, cut)
+        )
+        counter = root.parent / f"{root.name}-send-count"
+        assert counter.read_text().splitlines() == ["send"]
+        gate = _SendGate(counter, hold=False)
+        _install_provider(monkeypatch, gate)
+        async with open_lane_host(root) as host:
+            resumed = await host.http.get(f"/ui-api/v1/contexts/{evidence.context_id}")
+            assert resumed.status_code == 200, resumed.text
+            recovered = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=evidence.context_id,
+                predicate=lambda state: state.operations.require(
+                    evidence.operation_id
+                ).outcome
+                is outcome,
+                what="the delivery observer to recover the pending activation from canonical evidence",
+            )
+            activation = recovered.operations.require(evidence.operation_id)
+            assert activation.outcome is outcome
+            [delivery] = [
+                record
+                for record in recovered.delivery.deliveries
+                if record.message_id == evidence.message_id
+            ]
+            assert delivery.phase is (
+                DeliveryPhase.SUCCEEDED
+                if cut == "acknowledged"
+                else DeliveryPhase.ABANDONED
+            )
+            assert delivery.completed_attempts == 1
+            result = await wait_for_context_result(
+                host.sdk, SdkContextId(str(evidence.context_id))
+            )
+            assert isinstance(result, Success), result
+            report = await read_written_json_object(
+                root,
+                evidence.context_id,
+                context="recovered IM activation",
+                step_index=4,
+            )
+            assert report == (
+                {"status": "connected", "verified": True}
+                if cut == "acknowledged"
+                else {"failed": True}
+            )
+        assert counter.read_text().splitlines() == ["send"]
+
+
+@pytest.mark.anyio
+async def test_restart_consumes_a_discovery_source_after_its_context_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "restart-discovery-receipt"
+    async with scripted_inference(
+        root, monkeypatch, (_SETUP, _STAGE, _ACTIVATE, _CLOSE)
+    ):
+        evidence = _SourceCrashEvidence.model_validate_json(
+            await kill_host_at_cut(_host_at_delivery_cut, root, "source_committed")
+        )
+        gate = _SendGate(root.parent / f"{root.name}-send-count", hold=False)
+        _install_provider(monkeypatch, gate)
+        consumed = asyncio.Event()
+        original = IMDiscoverySource.consume
+
+        async def consume_and_observe(source, record, context_id, command_id, receipt):
+            await original(source, record, context_id, command_id, receipt)
+            if str(record.header.source_key) == evidence.source_key:
+                consumed.set()
+
+        monkeypatch.setattr(IMDiscoverySource, "consume", consume_and_observe)
+        async with open_lane_host(root) as host:
+            resumed = await host.http.get(f"/ui-api/v1/contexts/{evidence.context_id}")
+            assert resumed.status_code == 200, resumed.text
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await consumed.wait()
+            runtime = host_server_state(host.app).services.runtime
+            state = await runtime.snapshot(evidence.context_id)
+            assert (
+                sum(
+                    isinstance(message.content, TextMessageContent)
+                    and message.content.text == "Discover this test conversation."
+                    for message in state.communication.messages
+                )
+                == 1
+            )
+            assert not any(
+                str(record.header.source_key) == evidence.source_key
+                for record in runtime.state.gateways.im_discoveries
+            )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cancel_before_admission", [False, True])
+async def test_discovery_admission_observes_its_pending_activation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel_before_admission: bool
+) -> None:
+    root = tmp_path / "cancel-preserved-discovery"
+    gate = _SendGate(tmp_path / "cancel-discovery-send-count", hold=True)
+    _install_provider(monkeypatch, gate)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original = CommunicationIngressService.catch_up
+    turns = (
+        _SETUP,
+        _STAGE,
+        _ACTIVATE,
+        _CANCEL if cancel_before_admission else _RETAINED_INPUT,
+        _CLOSE,
+    )
+    async with scripted_inference(root, monkeypatch, turns):
+        async with open_lane_host(root) as host:
+            runtime = host_server_state(host.app).services.runtime
+
+            async def catch_up_after_cancel(service, context_id):
+                state = await runtime.snapshot(context_id)
+                if (
+                    not release.is_set()
+                    and any(
+                        isinstance(row.endpoint.descriptor, ImEndpointDescriptor)
+                        and row.endpoint.descriptor.session == _CHAT
+                        for row in state.communication.endpoints
+                    )
+                    and runtime.state.gateways.im_discoveries
+                ):
+                    entered.set()
+                    await release.wait()
+                await original(service, context_id)
+
+            monkeypatch.setattr(
+                CommunicationIngressService, "catch_up", catch_up_after_cancel
+            )
+            try:
+                context_id = await _start_parked_activation(
+                    host, gate, source_held=True
+                )
+                retained_before = runtime.state.gateways.im_discoveries
+                assert len(retained_before) == 1
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await entered.wait()
+                if cancel_before_admission:
+                    await post_directed_message(
+                        host, context_id, "Cancel the pending connection."
+                    )
+                    await wait_for_context_state(
+                        host_server_state(host.app),
+                        context_id=context_id,
+                        predicate=lambda state: (operation := _activation(state))
+                        is not None
+                        and operation.outcome is OperationOutcome.CANCELLED,
+                        what="cancellation before the first-message admission hold",
+                    )
+                release.set()
+                gate.release.set()
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await gate.entered.wait()
+                (adapter,) = gate.adapters
+                adapter.consumed.clear()
+                adapter.inbound.put_nowait(
+                    IMEvent(
+                        chat_id=_CHAT,
+                        sender_id="ou_interruption",
+                        sender_name="Test person",
+                        text="Discover this test conversation.",
+                        message_id="om_discovery",
+                        chat_type=IMChatType.DIRECT,
+                        raw={},
+                    )
+                )
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await adapter.consumed.wait()
+                state = await runtime.snapshot(context_id)
+                assert sum(
+                    isinstance(message.content, TextMessageContent)
+                    and message.content.text == "Discover this test conversation."
+                    for message in state.communication.messages
+                ) == (0 if cancel_before_admission else 1)
+                assert runtime.state.gateways.im_discoveries == (
+                    retained_before if cancel_before_admission else ()
+                )
+                fresh = IMEvent(
+                    chat_id=_CHAT,
+                    sender_id="ou_interruption",
+                    sender_name="Test person",
+                    text="Fresh input after the connection attempt.",
+                    message_id="om_after_attempt",
+                    chat_type=IMChatType.DIRECT,
+                    raw={},
+                )
+                for _ in range(2):
+                    adapter.consumed.clear()
+                    adapter.inbound.put_nowait(fresh)
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        await adapter.consumed.wait()
+                state = await runtime.snapshot(context_id)
+                assert (
+                    sum(
+                        isinstance(message.content, TextMessageContent)
+                        and message.content.text == fresh.text
+                        for message in state.communication.messages
+                    )
+                    == 1
+                )
+                assert runtime.state.gateways.im_discoveries == (
+                    retained_before if cancel_before_admission else ()
+                )
+
+            finally:
+                release.set()
+                gate.release.set()

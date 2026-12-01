@@ -1,0 +1,20 @@
+import { expect, it } from "vitest";
+import { receiverExecution } from "./contextExecutionState";
+import type { DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+const run = (run_id: string, phase: DashboardRunSummaryViewOutput["phase"], settled_at: number | null): DashboardRunSummaryViewOutput => ({ context_id: "owner", run_id, name: "Recorded execution", phase, admitted_at: 1, started_at: 1, settled_at, wait_reason: null, failure: null });
+
+it.each(["waiting", "paused"] as const)("shows the latest recorded execution after an earlier %s stop", (phase) => {
+  const historical = run("old", phase, 2);
+  const latest = run("new", "succeeded", 3);
+  expect(receiverExecution([historical], null)).toBe(historical);
+  expect(receiverExecution([latest, historical], null)).toBe(latest);
+  expect(receiverExecution([latest, historical], "old")).toBe(historical);
+});
+
+it("retains an exact selected execution and handles missing evidence", () => {
+  const latest = run("new", "running", null);
+  expect(receiverExecution([latest], null)).toBe(latest);
+  expect(receiverExecution([latest], "new")).toBe(latest);
+  expect(receiverExecution([latest], "missing")).toBeNull();
+  expect(receiverExecution([], null)).toBeNull();
+});

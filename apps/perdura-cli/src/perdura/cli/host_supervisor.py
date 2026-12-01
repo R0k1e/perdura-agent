@@ -1,0 +1,266 @@
+"""`perdura start`'s supervisor: one Host child, started again when it asks.
+
+The supervisor is single-threaded and holds no Host state: it never opens the
+Instance, starts ZMQ or launches a workload. It starts the Host child, waits
+for it, and starts it again whenever a child that had become ready ended other
+than by an ordinary stop: with the restart status, any other failing status,
+or a signal. A child that ends with status 0 stopped ordinarily. A child that
+ends before it became ready failed to start; a new process cannot fix that, so
+its end is the end of supervision. The child says it is ready by writing one
+byte to a pipe the supervisor hands it (``--host-ready-fd``). A stop asked of the supervisor
+(SIGINT or SIGTERM) is passed to the child as SIGTERM and ends supervision
+whatever the child then reports. The child shares
+the supervisor's process group, so a terminal's Ctrl-C and a service manager's
+group stop reach both; a terminal's SIGINT reaching the child as well as the
+forwarded SIGTERM asks the Host for the same graceful stop twice.
+
+The child's standard input is its lifeline: the Host stops when it reaches end
+of file. A supervisor that was given a lifeline hands its own standard input
+on; otherwise it holds the write end of a fresh pipe, so a supervisor that
+dies, even by SIGKILL, still stops its Host.
+"""
+
+from __future__ import annotations
+
+import os
+import select
+import signal
+import subprocess
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from time import monotonic
+from types import FrameType
+
+from perdura.infra.runtime.host_restart import HOST_RESTART_EXIT_STATUS
+
+_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
+class HostLaunch(StrEnum):
+    """Which start of the supervised Host a child is."""
+
+    INITIAL = "initial"
+    RESTART = "restart"
+
+
+class SupervisionEnd(StrEnum):
+    """Why supervision ended."""
+
+    HOST_STOPPED = "host_stopped"
+    STARTUP_FAILED = "startup_failed"
+    STOPPED = "stopped"
+    RESTART_LOOP = "restart_loop"
+
+
+@dataclass(frozen=True)
+class HostRestartPolicy:
+    """How quickly a Host that keeps ending is started again.
+
+    A Host that ran at least ``quick_run_seconds`` before it ended starts again
+    at once and clears the count. Each quicker end waits twice as long as
+    the one before, from ``first_delay_seconds`` up to ``max_delay_seconds``,
+    and the request after ``quick_restart_limit`` of them ends supervision.
+    """
+
+    quick_run_seconds: float = 300.0
+    quick_restart_limit: int = 5
+    first_delay_seconds: float = 1.0
+    max_delay_seconds: float = 30.0
+
+    def __post_init__(self) -> None:
+        if self.quick_restart_limit < 0:
+            raise ValueError("HostRestartPolicy: quick_restart_limit must be >= 0")
+        if not 0 < self.first_delay_seconds <= self.max_delay_seconds:
+            raise ValueError(
+                "HostRestartPolicy: delays must satisfy 0 < first <= max; "
+                f"first={self.first_delay_seconds!r} max={self.max_delay_seconds!r}"
+            )
+
+    def delay(self, quick_restarts: int) -> float:
+        if quick_restarts == 0:
+            return 0.0
+        return min(
+            self.first_delay_seconds * 2 ** (quick_restarts - 1),
+            self.max_delay_seconds,
+        )
+
+
+DEFAULT_HOST_RESTART_POLICY = HostRestartPolicy()
+
+
+@dataclass(frozen=True)
+class SupervisedHost:
+    """How supervision ended, with the last child's status and the restarts."""
+
+    end: SupervisionEnd
+    exit_status: int
+    restarts: int
+
+
+class _StopRequest:
+    """The one stop asked of the supervisor, and the wake of its pauses."""
+
+    def __init__(self) -> None:
+        self.requested = False
+        self.child: subprocess.Popen[bytes] | None = None
+        self._wake_read, self._wake_write = os.pipe()
+        os.set_blocking(self._wake_write, False)
+
+    def handle(self, _signum: int, _frame: FrameType | None) -> None:
+        self.requested = True
+        child = self.child
+        if child is not None:
+            child.send_signal(signal.SIGTERM)
+        try:
+            os.write(self._wake_write, b"\0")
+        except BlockingIOError:
+            return
+
+    def pause(self, seconds: float) -> bool:
+        """Wait ``seconds`` unless a stop arrives; return whether one did."""
+
+        if not self.requested and seconds > 0:
+            select.select([self._wake_read], [], [], seconds)
+        return self.requested
+
+    def close(self) -> None:
+        os.close(self._wake_read)
+        os.close(self._wake_write)
+
+
+def _exit_status(returncode: int) -> int:
+    return 128 - returncode if returncode < 0 else returncode
+
+
+@dataclass(frozen=True)
+class _HostEnd:
+    returncode: int
+    ran_for: float
+    ready: bool
+
+
+def supervise_host(
+    command: Callable[[HostLaunch, int], Sequence[str]],
+    *,
+    hand_on_stdin: bool,
+    policy: HostRestartPolicy = DEFAULT_HOST_RESTART_POLICY,
+    pause: Callable[[float], bool] | None = None,
+    on_host_died: Callable[[int], None] | None = None,
+) -> SupervisedHost:
+    """Run the Host child ``command`` names until it stops ordinarily.
+
+    ``command`` receives the launch and the descriptor the child writes one
+    byte to once it is ready.
+    ``pause`` waits before a restart and answers whether a stop arrived during
+    it; the default waits on the supervisor's own stop signals.
+    ``on_host_died`` hears the exit status of every end of a ready Host that
+    it did not ask for itself (any failing status but the restart status, or
+    a signal), before supervision decides whether to start it again.
+    """
+
+    stop = _StopRequest()
+    wait_before_restart = stop.pause if pause is None else pause
+    previous = {sig: signal.signal(sig, stop.handle) for sig in _STOP_SIGNALS}
+    try:
+        launch = HostLaunch.INITIAL
+        quick_restarts = 0
+        restarts = 0
+        while True:
+            ended = _run_once(command, launch, stop, hand_on_stdin)
+            returncode = ended.returncode
+            if stop.requested:
+                status = 0 if returncode == HOST_RESTART_EXIT_STATUS else returncode
+                return SupervisedHost(
+                    end=SupervisionEnd.STOPPED,
+                    exit_status=_exit_status(status),
+                    restarts=restarts,
+                )
+            if returncode == 0:
+                return SupervisedHost(
+                    end=SupervisionEnd.HOST_STOPPED, exit_status=0, restarts=restarts
+                )
+            if not ended.ready:
+                return SupervisedHost(
+                    end=SupervisionEnd.STARTUP_FAILED,
+                    exit_status=_exit_status(returncode),
+                    restarts=restarts,
+                )
+            if returncode != HOST_RESTART_EXIT_STATUS and on_host_died is not None:
+                on_host_died(returncode)
+            quick_restarts = (
+                0 if ended.ran_for >= policy.quick_run_seconds else quick_restarts + 1
+            )
+            if quick_restarts > policy.quick_restart_limit:
+                return SupervisedHost(
+                    end=SupervisionEnd.RESTART_LOOP,
+                    exit_status=_exit_status(returncode),
+                    restarts=restarts,
+                )
+            if wait_before_restart(policy.delay(quick_restarts)):
+                return SupervisedHost(
+                    end=SupervisionEnd.STOPPED, exit_status=0, restarts=restarts
+                )
+            restarts += 1
+            launch = HostLaunch.RESTART
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        stop.close()
+
+
+def _run_once(
+    command: Callable[[HostLaunch, int], Sequence[str]],
+    launch: HostLaunch,
+    stop: _StopRequest,
+    hand_on_stdin: bool,
+) -> _HostEnd:
+    """Start one Host child, wait for its end, and say how it went."""
+
+    lifeline_read, lifeline_write = (None, None) if hand_on_stdin else os.pipe()
+    ready_read, ready_write = os.pipe()
+    started_at = monotonic()
+    try:
+        child = subprocess.Popen(
+            command(launch, ready_write),
+            stdin=lifeline_read,
+            pass_fds=(ready_write,),
+        )
+    except BaseException:
+        os.close(ready_read)
+        raise
+    finally:
+        os.close(ready_write)
+        if lifeline_read is not None:
+            os.close(lifeline_read)
+    try:
+        stop.child = child
+        if stop.requested:
+            child.send_signal(signal.SIGTERM)
+        returncode = child.wait()
+    finally:
+        stop.child = None
+        if lifeline_write is not None:
+            os.close(lifeline_write)
+    try:
+        os.set_blocking(ready_read, False)
+        try:
+            ready = os.read(ready_read, 1) != b""
+        except BlockingIOError:
+            # A descendant still holds the write end and nothing was written.
+            ready = False
+    finally:
+        os.close(ready_read)
+    return _HostEnd(
+        returncode=returncode, ran_for=monotonic() - started_at, ready=ready
+    )
+
+
+__all__ = [
+    "DEFAULT_HOST_RESTART_POLICY",
+    "HostLaunch",
+    "HostRestartPolicy",
+    "SupervisedHost",
+    "SupervisionEnd",
+    "supervise_host",
+]

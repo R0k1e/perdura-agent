@@ -1,0 +1,181 @@
+exclude: '(^|/)(\.codex|node_modules|\.venv)(/|$)'
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      # Pinned upstream license texts stay byte-for-byte as published.
+      - id: trailing-whitespace
+        exclude: '^apps/dashboard-(desktop/third-party|web/vendor/plugin-ui)/'
+      - id: end-of-file-fixer
+        exclude: '(^packages/perdura/src/perdura/api/dashboard/(app\.js|style\.css)$|^packages/perdura/tests/fixtures/persisted/|^apps/dashboard-(desktop/third-party|web/vendor/plugin-ui)/)'
+      - id: check-yaml
+      - id: check-added-large-files
+        exclude: '^(uv\.lock|apps/dashboard-desktop/third-party/uv/crates\.json)$'
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.14.6
+    hooks:
+      - id: ruff
+        # Hooks are optional early feedback; acceptance uses check-only owners.
+        args: [ --output-format=concise ]
+        files: '^(apps/perdura-cli/src/.*\.py|packages/(perdura|perdura-abi|perdura-sdk)/src/.*\.py)$'
+      - id: ruff-format
+        files: '^(apps/perdura-cli/src/.*\.py|packages/(perdura|perdura-abi|perdura-sdk)/src/.*\.py)$'
+
+  - repo: https://github.com/crate-ci/typos
+    rev: v1.32.0
+    hooks:
+      - id: typos
+        # Validation must be read-only; apply corrections explicitly in an
+        # authoring command rather than during acceptance.
+        args: [ --force-exclude ]
+        exclude: '(^packages/perdura/src/perdura/api/dashboard/(app\.js|style\.css)$|^packages/perdura/src/perdura/plugins/builtin/dashboard_debug/dashboard/debug\.js$|^apps/dashboard-(desktop/third-party|web/vendor/plugin-ui)/)'
+
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        # Deliberately no `exclude:` here. The patterns live in
+        # .secrets.baseline under `filters_used`, keyed by
+        # detect_secrets.filters.regex.should_exclude_file. A pre-commit
+        # `exclude:` is consulted only by pre-commit, while it builds this
+        # hook's argv; detect-secrets never learns of it. So the command that
+        # regenerates the file --
+        #
+        #     detect-secrets scan --baseline .secrets.baseline --no-verify
+        #
+        # -- would re-admit exactly the entries this hook drops, and a routine
+        # re-scan would turn an unrelated commit red. The baseline's own
+        # patterns are applied by scan_file() on every path that loads it, hook
+        # and manual scan alike, so stating them there binds all callers.
+        #
+        # Re-scan with no --exclude-files: that flag replaces the recorded
+        # pattern list wholesale rather than adding to it, so a partial
+        # re-statement silently drops the patterns it omits. To change what is
+        # excluded, pass the complete list once and commit the rewritten
+        # baseline.
+        #
+        # What is excluded, and why: three kinds of file whose high-entropy
+        # strings are regenerated rather than written, so a baseline entry
+        # would go stale rather than stay audited -- the same reason, three
+        # times.
+        # The generated SDK mirrors contract enum members, one of which is
+        # named for the opaque-secret discriminator; it carries no value,
+        # cannot hold an inline allowlist comment, and is renumbered on every
+        # regeneration. A fixture provenance file records the sha256 of each
+        # frozen artifact and the commit that produced it; both are recomputed
+        # whenever the fixture is rebuilt, and JSON admits no inline comment
+        # either. The pinned desktop license inputs record the sha256 of each
+        # upstream archive and license text in their source.json and
+        # crates.json, recomputed whenever a pin is refreshed; the license
+        # texts themselves stay scanned.
+        # --no-verify keeps the scan local: without it detect-secrets sends
+        # candidates to their providers (iam.cloud.ibm.com for an IBM key) and
+        # writes that network filter back into the baseline it refreshes.
+        # check_secrets.py refuses a baseline carrying it.
+        args:
+          - --baseline
+          - .secrets.baseline
+          - --no-verify
+
+  # Local architecture/naming gates. Run via uv so they use the pinned project
+  # environment (uv-only policy). See docs/architecture/ and .github/ci/checks.
+  - repo: local
+    hooks:
+      # Every backticked perdura.* symbol in the authoritative docs must resolve to
+      # real source (no imports; static AST + filesystem resolution).
+      - id: check-doc-symbols
+        name: check doc symbols resolve
+        entry: uv run python .github/ci/checks/check_doc_symbols.py
+        language: system
+        pass_filenames: false
+        files: '^(docs/.*\.md|apps/perdura-cli/src/.*\.py|packages/(perdura|perdura-abi|perdura-sdk)/src/.*\.py|\.github/ci/checks/check_doc_symbols\.py)$'
+      # Every relative link, heading anchor, and cited test path in the
+      # authoritative docs must resolve (filesystem + heading-slug check, no
+      # imports). Complements check-doc-symbols: symbols guard `perdura.*` tokens,
+      # this guards cross-references between docs and to contract tests.
+      - id: check-doc-links
+        name: check doc and decision links resolve
+        entry: uv run python .github/ci/checks/check_doc_links.py
+        language: system
+        pass_filenames: false
+        files: '^(docs/.*\.md|apps/.*\.(js|json|mjs|py|ts|tsx)|packages/.*\.(json|py|toml)|schemas/.*\.json|pyproject\.toml|\.github/ci/checks/.*\.py|tools/perdura_development/.*)$'
+      # A public ABI declaration must have a production consumer.
+      # Any symbol none reaches fails the check outright; the member gate runs
+      # the same command under ratchet.py, so an excuse is computed from the
+      # workspace's base rather than committed to the tree.
+      - id: check-abi-reachability
+        name: public ABI declarations keep a production consumer
+        entry: >-
+          uv run python
+          tools/perdura_development/scripts/audits/audit_abi_reachability.py
+          --fail-on-findings
+        language: system
+        pass_filenames: false
+        files: '^(packages/(perdura|perdura-abi|perdura-sdk)/src/.*\.py|apps/.*\.py|tools/perdura_development/scripts/.*\.py)$'
+      # Reject NEW modules whose names end in a banned architecture suffix
+      # (runtime/ops). Existing offenders are grandfathered (renamed in W3).
+      - id: check-banned-suffixes
+        name: reject banned name suffixes on new modules
+        entry: uv run python .github/ci/checks/check_banned_suffixes.py
+        language: system
+        pass_filenames: true
+        files: '^packages/perdura/src/.*\.py$'
+      # A test waits for the event it checks; a fixed wall-clock budget in an
+      # integration test, a Dashboard test or a browser flow is refused unless
+      # marked, at the call, as the product's own.
+      - id: check-test-wall-clock-budgets
+        name: refuse fixed wall-clock budgets in tests
+        entry: uv run python .github/ci/checks/check_test_wall_clock_budgets.py
+        language: system
+        pass_filenames: true
+        files: '^((packages/perdura/tests/(integration|helpers)|apps/perdura-cli/tests/integration)/.*\.py|apps/dashboard-web/(src/.*\.test\.tsx?|src/__tests__/.*\.tsx?|tests/support/.*\.tsx?|tests/integration/[^/]*\.mjs|fixtures/verify\.mjs))$'
+      # Case-collision gate: Linux is case-sensitive, so two paths differing only
+      # in case are two modules here and every check passes; on macOS and Windows
+      # they are one filesystem entry and the build fails on an unrelated-looking
+      # missing export. A Linux-only CI cannot observe this, so it is enforced on
+      # the tracked path names themselves.
+      - id: check-case-collisions
+        name: tracked paths do not collide case-insensitively
+        entry: uv run python .github/ci/checks/check_case_collisions.py
+        language: system
+        pass_filenames: false
+      # npm lockfile drift gate: any commit touching a package.json / lock must
+      # keep the lock reconcilable by `npm ci` under the pinned toolchain, so the
+      # authoritative install path (CI + install.sh) never hits a hard failure.
+      - id: check-npm-lockfiles
+        name: npm lockfiles stay in sync (npm ci)
+        entry: uv run python .github/ci/checks/check_npm_lockfiles.py
+        language: system
+        pass_filenames: true
+        files: '(^|/)(package\.json|package-lock\.json)$'
+        exclude: '(^|/)node_modules/'
+      # Strip AI attribution trailers (Co-Authored-By: Claude / Generated with)
+      # from the commit message. includeCoAuthoredBy is off, but that only stops
+      # the harness auto-append; models can still type the trailer into the body.
+      - id: strip-commit-attribution
+        name: strip AI attribution trailers from commit message
+        entry: uv run python .github/ci/checks/strip_commit_attribution.py
+        language: system
+        stages: [commit-msg]
+      # Conventional Commits format gate. Must run *after* strip-commit-attribution
+      # (hook order below is execution order within the commit-msg stage) so it
+      # always checks the already-cleaned message, not raw agent output.
+      - id: check-commit-message-format
+        name: enforce Conventional Commits subject format
+        entry: uv run python .github/ci/checks/check_commit_message_format.py
+        language: system
+        stages: [commit-msg]
+      # Stale-worktree gate. A working directory that has fallen behind its own
+      # branch pointer commits a whole superseded tree back over trunk; the
+      # result is internally consistent, so every other gate passes it and every
+      # later merge transmits it faithfully. Runs at commit-msg, not pre-commit,
+      # because the declarations it enforces (Removes-Path / Restores-Path) live
+      # in the message being written, and because the defect is created at
+      # `git commit` -- a gate at the merge boundary fires three steps too late.
+      - id: check-no-silent-rewind
+        name: reject stale-tree rewinds and undeclared removals
+        entry: uv run python .github/ci/checks/check_no_silent_rewind.py --commit-msg
+        language: system
+        stages: [commit-msg]

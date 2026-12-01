@@ -1,0 +1,108 @@
+{
+  "component": "SPDX License List data",
+  "version": "3.29.0",
+  "retrieved": "2026-10-23",
+  "source": "https://github.com/spdx/license-list-data/tree/v3.29.0/text (commit 76c9a79bb7d2bf851143b76b3935a4d7cbaa644b)",
+  "texts": {
+    "Apache-2.0": {
+      "name": "Apache-2.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/Apache-2.0.txt",
+      "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+    },
+    "BSD-3-Clause": {
+      "name": "BSD-3-Clause.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/BSD-3-Clause.txt",
+      "sha256": "5a93d5831e1297ab10fe643e1a631e83be392896da14ee2951285a79012df69d"
+    },
+    "MIT": {
+      "name": "MIT.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/MIT.txt",
+      "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+    },
+    "MPL-1.1": {
+      "name": "MPL-1.1.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/MPL-1.1.txt",
+      "sha256": "6214f8b1300bb9f37b16ebc146f8f61af0187e0025042ff95c8b3030744a8795"
+    },
+    "MPL-2.0": {
+      "name": "MPL-2.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/MPL-2.0.txt",
+      "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172"
+    },
+    "Zlib": {
+      "name": "Zlib.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/Zlib.txt",
+      "sha256": "bfb1112d49db5b1daecdfef24bd7e2f3ea0bafb33aa67aa0ab51e2bf8407c03d"
+    },
+    "0BSD": {
+      "name": "0BSD.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/0BSD.txt",
+      "sha256": "e3f18c71e10d673590eb9856c1d79dd3b4b0d65404efb5e8584dbede7edd608b"
+    },
+    "BSD-2-Clause": {
+      "name": "BSD-2-Clause.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/BSD-2-Clause.txt",
+      "sha256": "f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df"
+    },
+    "BSL-1.0": {
+      "name": "BSL-1.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/BSL-1.0.txt",
+      "sha256": "84c6ef3ea9e3254a54d0acf5d3e0c61ae011b8fef7dd6940591cf060e6380a8f"
+    },
+    "CC0-1.0": {
+      "name": "CC0-1.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/CC0-1.0.txt",
+      "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+    },
+    "CDLA-Permissive-2.0": {
+      "name": "CDLA-Permissive-2.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/CDLA-Permissive-2.0.txt",
+      "sha256": "4531a67d443284d93ffed0803df5b10634aff21c3d77e381f2d48af01d875868"
+    },
+    "CNRI-Python": {
+      "name": "CNRI-Python.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/CNRI-Python.txt",
+      "sha256": "69b5d7d41a6ece3b20c6a77774f567948766d8643f7646e3f65474692cce5c15"
+    },
+    "ISC": {
+      "name": "ISC.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/ISC.txt",
+      "sha256": "521c6f0ed8e64736684f89843d16a4df6b4b7449acbcfc6ca6630a3037ca8c53"
+    },
+    "LLVM-exception": {
+      "name": "LLVM-exception.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/LLVM-exception.txt",
+      "sha256": "e34c58338bd89d43e709e226610d8f32b3e3c47f4ad9a99a8dc1d4ac7842488e"
+    },
+    "MIT-0": {
+      "name": "MIT-0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/MIT-0.txt",
+      "sha256": "59746d6285ffa44bfc7ecada352aa5d6a20dc8eab418a60ce091cc739012c135"
+    },
+    "MIT-CMU": {
+      "name": "MIT-CMU.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/MIT-CMU.txt",
+      "sha256": "9454a04f14e2a889b3f08bd9973f39889378cb5bbb64008533c36ea685cda936"
+    },
+    "OFL-1.1": {
+      "name": "OFL-1.1.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/OFL-1.1.txt",
+      "sha256": "8eea8287e5876b539670cadb82e99f9a7afddec6f6730811be1daf25d2e9bcfd"
+    },
+    "PSF-2.0": {
+      "name": "PSF-2.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/PSF-2.0.txt",
+      "sha256": "ab745c5061d1dea43a3885e5b4b6befc7e983954954775c5736debeefcdfd89b"
+    },
+    "Unicode-3.0": {
+      "name": "Unicode-3.0.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/Unicode-3.0.txt",
+      "sha256": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
+    },
+    "Unlicense": {
+      "name": "Unlicense.txt",
+      "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/Unlicense.txt",
+      "sha256": "0bdebfeda07d45dada625ae1317c6f833186e798b171d0db640bcf32e92a8240"
+    }
+  }
+}

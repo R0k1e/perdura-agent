@@ -1,0 +1,10 @@
+{
+  "format": "canonical-message-log-v1",
+  "shape": "step_limit_failure",
+  "messages": [
+    {"position": 1, "message_id": "limit-task-created", "name": "task.created", "data": {"task_id": "task-limit"}},
+    {"position": 2, "message_id": "limit-step-prefix", "name": "task.step_committed", "data": {"step_id": "step-1", "namespace": {"x": 1}}},
+    {"position": 3, "message_id": "limit-failed", "name": "task.failed", "data": {"code": "step_limit"}}
+  ],
+  "projection": {"phase": "failed", "failure_code": "step_limit", "namespace": {"x": 1}, "step_count": 1}
+}

@@ -1,0 +1,44 @@
+name: Setup Mise Toolchains
+description: Install repository toolchains from mise.toml and select their Python for uv jobs.
+inputs:
+  python-version:
+    description: Optional expected Python version prefix; must match mise.toml.
+    required: false
+    default: ""
+  dependency-download-cache:
+    description: Restore and save shared dependency downloads for this job.
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Install mise and repository toolchains
+      uses: jdx/mise-action@v4
+      with:
+        install: true
+        cache: true
+
+    - name: Select repository Python for uv
+      shell: bash
+      env:
+        EXPECTED_PYTHON_VERSION: ${{ inputs.python-version }}
+      run: |
+        selected="$(mise which python)"
+        version="$(uv run --no-project --python "$selected" python -c 'import platform; print(platform.python_version())')"
+        requested="$EXPECTED_PYTHON_VERSION"
+        if [[ -n "$requested" && "$version" != "$requested" && "$version" != "$requested".* ]]; then
+          echo "::error::Requested Python $requested does not match the repository toolchain $version" >&2
+          exit 1
+        fi
+        echo "UV_PYTHON=$version" >> "$GITHUB_ENV"
+
+    - name: Restore immutable dependency downloads
+      if: ${{ inputs.dependency-download-cache == 'true' }}
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cache/uv
+          ~/.npm
+          ~/.cache/ms-playwright
+          ~/Library/Caches/ms-playwright
+        key: downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock', 'package-lock.json', 'apps/dashboard-web/package-lock.json') }}

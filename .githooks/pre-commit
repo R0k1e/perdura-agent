@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+hook_directory=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export MISE_AUTO_INSTALL=0
+exec mise exec -- uv run --no-project --no-config --offline \
+  --no-python-downloads python "$hook_directory/staged_checks.py" "$@"

@@ -1,0 +1,457 @@
+{
+  "components": {
+    "schemas": {
+      "ApplicationProblemDetail": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "ApplicationProblemTextDetail": {
+        "type": "string"
+      },
+      "PlaneSaturationDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/RemoteProblemBudget"
+          },
+          "limit": {
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "plane": {
+            "minLength": 1,
+            "title": "Plane",
+            "type": "string"
+          },
+          "refusal": {
+            "const": "plane_saturation",
+            "title": "Refusal",
+            "type": "string"
+          }
+        },
+        "required": [
+          "refusal",
+          "plane",
+          "budget",
+          "limit"
+        ],
+        "title": "PlaneSaturationDetail",
+        "type": "object"
+      },
+      "RemoteProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/RemoteProblemKind"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "application": "#/components/schemas/ApplicationProblemDetail",
+                    "application_text": "#/components/schemas/ApplicationProblemTextDetail",
+                    "plane_saturation": "#/components/schemas/PlaneSaturationDetail",
+                    "request_validation": "#/components/schemas/RequestValidationDetail"
+                  },
+                  "propertyName": "refusal"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PlaneSaturationDetail"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RequestValidationDetail"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ApplicationProblemDetail"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ApplicationProblemTextDetail"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A discriminated transport refusal or application-owned detail.",
+            "title": "Detail"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "request_id": {
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "request_id"
+        ],
+        "title": "RemoteProblem",
+        "type": "object"
+      },
+      "RemoteProblemBudget": {
+        "enum": [
+          "work",
+          "stream"
+        ],
+        "title": "RemoteProblemBudget",
+        "type": "string"
+      },
+      "RemoteProblemEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/RemoteProblem"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "RemoteProblemEnvelope",
+        "type": "object"
+      },
+      "RemoteProblemKind": {
+        "enum": [
+          "validation",
+          "unauthenticated",
+          "forbidden",
+          "not_found",
+          "context_deleted",
+          "conflict",
+          "idempotency_conflict",
+          "rate_limited",
+          "unavailable",
+          "timeout",
+          "internal"
+        ],
+        "title": "RemoteProblemKind",
+        "type": "string"
+      },
+      "RequestValidationDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/RequestValidationIssue"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "refusal": {
+            "const": "request_validation",
+            "default": "request_validation",
+            "title": "Refusal",
+            "type": "string"
+          }
+        },
+        "required": [
+          "issues"
+        ],
+        "title": "RequestValidationDetail",
+        "type": "object"
+      },
+      "RequestValidationIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "minLength": 1,
+            "title": "Category",
+            "type": "string"
+          },
+          "location": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          }
+        },
+        "required": [
+          "location",
+          "category"
+        ],
+        "title": "RequestValidationIssue",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Perdura Ingress HTTP API",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/ingress/v1/webhooks/{endpoint_id}": {
+      "get": {
+        "operationId": "validate_webhook_ingress_v1_webhooks__endpoint_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "endpoint_id",
+            "required": true,
+            "schema": {
+              "title": "Endpoint Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain text response."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Validate Webhook"
+      },
+      "post": {
+        "operationId": "ingest_webhook_ingress_v1_webhooks__endpoint_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "endpoint_id",
+            "required": true,
+            "schema": {
+              "title": "Endpoint Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Plain text response."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Ingest Webhook"
+      }
+    }
+  }
+}

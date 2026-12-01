@@ -1,0 +1,55 @@
+"""Load or save a revisioned App snapshot on the workspace shell."""
+import json
+import sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+SAMPLE = json.loads(__SAMPLE__)
+
+
+def read_state(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"revision": 0, "data": SAMPLE}
+
+
+def write_state(path, snapshot):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
+        pending = Path(stream.name)
+        try:
+            json.dump(snapshot, stream, allow_nan=False)
+            stream.flush()
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+def main():
+    call = json.load(sys.stdin)
+    path = Path(call["data_dir"]) / "state.json"
+    current = read_state(path)
+    request = call["request"]
+    if set(request) - {"save"}:
+        raise ValueError("Unknown snapshot request field.")
+    requested = request.get("save")
+    if requested is None:
+        print(json.dumps(current, allow_nan=False))
+        return
+    if (
+        not isinstance(requested, dict)
+        or set(requested) != {"revision", "data"}
+        or type(requested["revision"]) is not int
+        or not isinstance(requested["data"], dict)
+    ):
+        raise ValueError("Invalid state snapshot.")
+    if requested["revision"] != current["revision"]:
+        raise ValueError("The app state has changed. Reload before saving.")
+    saved = {"revision": current["revision"] + 1, "data": requested["data"]}
+    write_state(path, saved)
+    print(json.dumps(saved, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "tool-browser",
+  "version": "0.1.0",
+  "description": "Built-in browser automation tool module.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Lets Agents open web pages, read them and act on them in a browser.",
+        "zh-CN": "让 Agent 在浏览器中打开网页、阅读内容并进行操作。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.tool-browser.tool_result",
+          "schema_version": 1
+        }
+      ],
+      "config": {}
+    }
+  }
+}

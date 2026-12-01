@@ -1,0 +1,46 @@
+"""Task-lifetime views and expiry over the Context object-rule collection."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.plugin.permission import PermissionRuleLifetime
+
+if TYPE_CHECKING:
+    from perdura.kernel.context.state import ContextState
+
+
+def end_task_rules(state: ContextState) -> ContextState:
+    record = state.record
+    permissions = record.declarations.permissions.model_copy(
+        update={
+            "rules": tuple(
+                rule
+                for rule in record.declarations.permissions.rules
+                if rule.lifetime is PermissionRuleLifetime.CONTINUING
+            )
+        }
+    )
+    # Security edits require an open Context, so only an open one needs the
+    # revision that makes an edit read before expiry stale. While closing, the
+    # closing revision identifies the archive cascade a restore reopens, and
+    # finalize and reopen each advance the revision anyway.
+    revision = (
+        record.revision + 1
+        if record.lifecycle is ContextLifecycle.OPEN
+        else record.revision
+    )
+    return state.model_copy(
+        update={
+            "record": record.model_copy(
+                update={
+                    "permission_goal_epoch": record.permission_goal_epoch + 1,
+                    "revision": revision,
+                    "declarations": record.declarations.model_copy(
+                        update={"permissions": permissions}
+                    ),
+                }
+            )
+        }
+    )

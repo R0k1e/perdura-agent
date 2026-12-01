@@ -1,0 +1,15 @@
+{
+  "contract_owner": "message_log_generation",
+  "fixture_version": 1,
+  "producer_commit": "0000000000000000000000000000000000000000",
+  "artifacts": [
+    {
+      "path": "instance/_instance/db/domain.db",
+      "sha256": "05bdc4e5a032497df4ce15ff981d029a81ade220c41733919021cb7c1ae89321"
+    },
+    {
+      "path": "instance/contexts/2ef6a535e8b5145059a8c07894d0d25059f83ea25aa5fe0fdc39b522bcc75268/domain.db",
+      "sha256": "983599be76d4dbb345a18d71b241667260f5f98c995b8c9ef5de2a4b1343666e"
+    }
+  ]
+}

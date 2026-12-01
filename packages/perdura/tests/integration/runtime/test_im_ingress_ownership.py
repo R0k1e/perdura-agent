@@ -1,0 +1,357 @@
+"""Public IM acquisition and accepted-event ownership under failure/cancellation."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+
+import anyio
+import pytest
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.plugin.gateway import (
+    GatewayProfile,
+    GatewayProfileId,
+    IMEvent,
+    IMMessageRef,
+    IMSendRequest,
+    IMSendResult,
+    IMSendStatus,
+    InboundEventRefusalKind,
+    InboundEventRefused,
+)
+from perdura.abi.plugin.gateway_profile_generation import GatewayProfileRuntimeStatus
+from perdura.abi.plugin.ownership import IMProfileOwner
+from perdura.infra.runtime.gateway import im_adapter_coordinator as coordinator_module
+from perdura.infra.runtime.gateway.im_adapter_coordinator import IMAdapterRuntime
+from perdura.kernel.context.events.source_failure import SourceHandling
+from perdura.primitive.backoff import SourceBackoff
+from perdura.primitive.identities import ContextId
+
+pytestmark = pytest.mark.contract_family("runtime.gateway")
+
+
+_PROFILE = GatewayProfile(
+    profile_id=GatewayProfileId("example:main"),
+    owner=IMProfileOwner.instance(),
+    platform="example",
+    connection_name="main",
+)
+_EVENT = IMEvent(
+    chat_id="chat",
+    sender_id="user",
+    sender_name="User",
+    text="hello",
+    message_id="1",
+    raw={},
+)
+
+
+@dataclass
+class _Adapter:
+    mode: str = "ready"
+    acquired: anyio.Event = field(default_factory=anyio.Event)
+    closed: anyio.Event = field(default_factory=anyio.Event)
+    acknowledged: anyio.Event = field(default_factory=anyio.Event)
+    cleanup_count: int = 0
+
+    async def connect(self) -> None:
+        self.acquired.set()
+        if self.mode == "failure":
+            raise OSError("provider login failed")
+        if self.mode == "cancel":
+            await anyio.Event().wait()
+
+    async def disconnect(self) -> None:
+        # A cancellation checkpoint proves acquisition cleanup is shielded.
+        await anyio.lowlevel.checkpoint()
+        self.cleanup_count += 1
+        self.closed.set()
+
+    async def events(self) -> AsyncIterator[IMEvent]:
+        yield _EVENT
+        await anyio.Event().wait()
+
+    async def acknowledge(self, event: IMEvent) -> None:
+        if event != _EVENT:
+            raise ValueError("Unexpected provider event")
+        self.acknowledged.set()
+
+    async def send(self, request: IMSendRequest) -> IMSendResult:
+        return IMSendResult(
+            status=IMSendStatus.SENT,
+            message_ref=IMMessageRef(platform="example", chat_id=request.chat_id),
+            raw={},
+        )
+
+
+@dataclass
+class _Builder:
+    adapter: _Adapter
+
+    def build(self, profile: GatewayProfile) -> _Adapter:
+        return self.adapter
+
+
+@dataclass
+class _Ingress:
+    failure: bool = False
+    refusal: bool = False
+    entered: anyio.Event = field(default_factory=anyio.Event)
+    release: anyio.Event = field(default_factory=anyio.Event)
+
+    async def ingest_provider_event(
+        self, profile: GatewayProfile, event: IMEvent
+    ) -> None:
+        self.entered.set()
+        await self.release.wait()
+        if self.failure:
+            raise OSError("canonical store unavailable")
+        if self.refusal:
+            raise InboundEventRefused(
+                InboundEventRefusalKind.INGRESS_POLICY, "event is inadmissible"
+            )
+
+
+@dataclass
+class _ReadyReporter:
+    entered: anyio.Event = field(default_factory=anyio.Event)
+
+    async def ready(self, ready: object) -> None:
+        self.entered.set()
+        await anyio.Event().wait()
+
+    async def stopped(self, stopped: object) -> None:
+        pass
+
+    async def report(self, failure: object) -> None:
+        pass
+
+
+@pytest.mark.anyio
+async def test_failed_acquisition_releases_adapter_before_returning() -> None:
+    adapter = _Adapter(mode="failure")
+    async with IMAdapterRuntime(
+        builder=_Builder(adapter), ingress=_Ingress()
+    ) as runtime:
+        with pytest.raises(OSError, match="login"):
+            await runtime.connect(_PROFILE)
+        assert adapter.cleanup_count == 1
+        assert (
+            runtime.profile_status(_PROFILE.profile_id)
+            is GatewayProfileRuntimeStatus.FAILED
+        )
+    assert adapter.cleanup_count == 1
+
+
+@pytest.mark.anyio
+async def test_cancelled_acquisition_joins_shielded_cleanup() -> None:
+    adapter = _Adapter(mode="cancel")
+    cancel_scope = anyio.CancelScope()
+    async with IMAdapterRuntime(
+        builder=_Builder(adapter), ingress=_Ingress()
+    ) as runtime:
+
+        async def connect() -> None:
+            with cancel_scope:
+                await runtime.connect(_PROFILE)
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(connect)
+            await adapter.acquired.wait()
+            cancel_scope.cancel()
+        assert adapter.cleanup_count == 1
+        assert (
+            runtime.profile_status(_PROFILE.profile_id)
+            is GatewayProfileRuntimeStatus.FAILED
+        )
+
+
+@pytest.mark.anyio
+async def test_cancelled_ready_publication_releases_acquired_adapter() -> None:
+    adapter = _Adapter()
+    reporter = _ReadyReporter()
+    cancel_scope = anyio.CancelScope()
+    async with IMAdapterRuntime(
+        builder=_Builder(adapter), ingress=_Ingress(), failure_reporter=reporter
+    ) as runtime:
+
+        async def connect() -> None:
+            with cancel_scope:
+                await runtime.connect(_PROFILE)
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(connect)
+            await reporter.entered.wait()
+            cancel_scope.cancel()
+        assert adapter.cleanup_count == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("refusal", [False, True])
+async def test_provider_ack_waits_for_canonical_ingress_disposition(
+    refusal: bool,
+) -> None:
+    adapter = _Adapter()
+    ingress = _Ingress(refusal=refusal)
+    async with IMAdapterRuntime(builder=_Builder(adapter), ingress=ingress) as runtime:
+        await runtime.connect(_PROFILE)
+        await ingress.entered.wait()
+        assert adapter.acknowledged.is_set() is False
+        ingress.release.set()
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await adapter.acknowledged.wait()
+
+
+@pytest.mark.anyio
+async def test_store_failure_disconnects_without_acknowledging() -> None:
+    adapter = _Adapter()
+    ingress = _Ingress(failure=True)
+    async with IMAdapterRuntime(builder=_Builder(adapter), ingress=ingress) as runtime:
+        await runtime.connect(_PROFILE)
+        await ingress.entered.wait()
+        ingress.release.set()
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            await adapter.closed.wait()
+        assert adapter.acknowledged.is_set() is False
+        assert (
+            runtime.profile_status(_PROFILE.profile_id)
+            is GatewayProfileRuntimeStatus.FAILED
+        )
+
+
+@dataclass
+class _DyingAdapter:
+    """A connection whose inbound stream fails as a whole once it is ready."""
+
+    closed: anyio.Event = field(default_factory=anyio.Event)
+
+    async def connect(self) -> None:
+        pass
+
+    async def disconnect(self) -> None:
+        self.closed.set()
+
+    async def events(self) -> AsyncIterator[IMEvent]:
+        raise ConnectionError("provider websocket closed")
+        yield
+
+    async def send(self, request: IMSendRequest) -> IMSendResult:
+        raise AssertionError("send is not part of this scenario")
+
+
+@dataclass
+class _SequenceBuilder:
+    """Each build hands out the next adapter, or raises the next failure."""
+
+    adapters: list[object]
+    builds: int = 0
+
+    def build(self, profile: GatewayProfile) -> object:
+        adapter = self.adapters[min(self.builds, len(self.adapters) - 1)]
+        self.builds += 1
+        if isinstance(adapter, Exception):
+            raise adapter
+        return adapter
+
+
+@dataclass
+class _SourceFacts:
+    routed: tuple[ContextId, ...]
+    stated: list[tuple[ContextId, SourceHandling, str]] = field(default_factory=list)
+    changed: anyio.Event = field(default_factory=anyio.Event)
+
+    async def source_contexts(self, profile: GatewayProfile) -> tuple[ContextId, ...]:
+        assert profile == _PROFILE
+        return self.routed
+
+    async def state_source(
+        self,
+        profile: GatewayProfile,
+        context_ids: tuple[ContextId, ...],
+        *,
+        handling: SourceHandling,
+        occurrence: str,
+        reason: str = "",
+    ) -> None:
+        self.stated.extend(
+            (context_id, handling, occurrence) for context_id in context_ids
+        )
+        self.changed.set()
+        self.changed = anyio.Event()
+
+    def handlings(self) -> list[SourceHandling]:
+        return [handling for _context, handling, _occurrence in self.stated]
+
+
+async def _until(facts: _SourceFacts, count: int) -> None:
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while len(facts.stated) < count:
+            await facts.changed.wait()
+
+
+@pytest.mark.anyio
+async def test_a_dead_connection_tells_its_contexts_reconnects_and_tells_them_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ready connection whose stream fails is stated, reconnected and restored.
+
+    Every routed Context is told it is unavailable; a background reconnect
+    from the same profile builds a fresh adapter, and once it is ready the
+    same Contexts are told it is restored, under the same episode.
+    """
+
+    monkeypatch.setattr(coordinator_module, "SOURCE_RETRY_BACKOFF", SourceBackoff(0, 0))
+    dying = _DyingAdapter()
+    healthy = _Adapter()
+    builder = _SequenceBuilder([dying, OSError("provider still down"), healthy])
+    facts = _SourceFacts(routed=(ContextId("routed-a"), ContextId("routed-b")))
+    async with IMAdapterRuntime(
+        builder=builder, ingress=_Ingress(), source_failures=facts
+    ) as runtime:
+        await runtime.connect(_PROFILE)
+        await _until(facts, 4)
+        assert (
+            facts.handlings()
+            == [SourceHandling.UNAVAILABLE] * 2 + [SourceHandling.RESTORED] * 2
+        )
+        assert {context for context, _handling, _occurrence in facts.stated} == {
+            ContextId("routed-a"),
+            ContextId("routed-b"),
+        }
+        assert len({occurrence for _c, _h, occurrence in facts.stated}) == 1
+        assert builder.builds == 3
+        assert (
+            runtime.profile_status(_PROFILE.profile_id)
+            is GatewayProfileRuntimeStatus.READY
+        )
+        assert dying.closed.is_set()
+
+
+@pytest.mark.anyio
+async def test_a_disconnect_stops_the_background_reconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person disconnecting a failed connection ends its reconnect."""
+
+    monkeypatch.setattr(
+        coordinator_module, "SOURCE_RETRY_BACKOFF", SourceBackoff(3600, 3600)
+    )
+    builder = _SequenceBuilder([_DyingAdapter(), _Adapter()])
+    facts = _SourceFacts(routed=(ContextId("routed-a"),))
+    async with IMAdapterRuntime(
+        builder=builder, ingress=_Ingress(), source_failures=facts
+    ) as runtime:
+        await runtime.connect(_PROFILE)
+        await _until(facts, 1)
+        assert facts.handlings() == [SourceHandling.UNAVAILABLE]
+        assert runtime.profile_runtime(_PROFILE.profile_id)["status"] == "failed"
+
+        result = await runtime.disconnect(platform="example", name="main")
+
+        assert result["status"] == "disconnected"
+        assert runtime.profile_runtime(_PROFILE.profile_id)["status"] != "failed"
+        # Nothing is left to reconnect: a second disconnect finds no connection.
+        with pytest.raises(ValueError):
+            await runtime.disconnect(platform="example", name="main")
+    assert builder.builds == 1
+    assert facts.handlings() == [SourceHandling.UNAVAILABLE]

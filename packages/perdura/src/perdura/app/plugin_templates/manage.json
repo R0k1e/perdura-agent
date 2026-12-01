@@ -1,0 +1,19 @@
+{
+  "events": [
+    {"id": "lower", "title": "Strength", "start": "2026-11-18", "allDay": true},
+    {"id": "jog", "title": "Easy run", "start": "2026-11-20", "allDay": true},
+    {"id": "stretch", "title": "Stretch", "start": "2026-11-22", "allDay": true}
+  ],
+  "columns": [
+    {"id": "later", "title": "Options", "items": [{"id": "bike", "title": "30 min ride"}, {"id": "core", "title": "Core training"}]},
+    {"id": "planned", "title": "Scheduled", "items": [{"id": "easy", "title": "Friday easy run"}, {"id": "mobility", "title": "15 min stretch"}]},
+    {"id": "done", "title": "Complete", "items": [{"id": "strength", "title": "Leg strength"}]}
+  ],
+  "records": [
+    {"title": "Leg strength", "date": "Nov 18"},
+    {"title": "Easy run", "date": "Nov 17"},
+    {"title": "Upper body", "date": "Nov 16"},
+    {"title": "Bike commute", "date": "Nov 15"}
+  ],
+  "minutes": [98, 124, 108, 132]
+}

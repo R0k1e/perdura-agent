@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeDevCommand": "node ./scripts/dev-frontend-mobile.mjs",
+    "beforeBuildCommand": "node ./scripts/build-frontend-mobile.mjs",
+    "devUrl": "http://127.0.0.1:4174",
+    "frontendDist": "./target/native-frontend"
+  },
+  "bundle": {
+    "active": true
+  }
+}

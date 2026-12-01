@@ -1,0 +1,330 @@
+"""How a stored current-state root and its records are read back and checked.
+
+`SQLiteMessageLog` reads the whole materialization through these builders when
+it opens a log. `read_current_state_record` reads a single record through the
+same root checks, for a reader that needs one record of a store it does not
+open as a log.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from hashlib import sha256
+from pathlib import Path
+
+from perdura.abi.notice.message_definition import MessageScope
+from perdura.kernel.messaging.actor_current_state import (
+    ActorCurrentStateMaterialization,
+    ActorCurrentStateRoot,
+    ActorStateDigest,
+    ActorStateOwnerId,
+    ActorStatePartitionDescriptor,
+    ActorStatePayload,
+    ActorStateRecordKey,
+    ActorStateStoredRecord,
+)
+from perdura.kernel.messaging.actor_state_partitions import (
+    CONTEXT_STATE_PARTITIONS,
+    INSTANCE_STATE_PARTITIONS,
+    ActorStatePartition,
+    accepts_partition_catalog,
+)
+from perdura.kernel.operation.result_storage import HistoryBlob
+from perdura.primitive.identities import LogPosition
+from perdura.primitive.json import canonical_json
+
+from .result_blobs import RESULT_BODY_PARTITIONS, hydrate_result_payload
+from .schema import readonly_uri
+
+CURRENT_STATE_ROOT_QUERY = """
+SELECT scope, owner_id, position, root_sha256
+FROM actor_state_root
+WHERE singleton = 1
+"""
+CURRENT_STATE_DESCRIPTOR_QUERY = """
+SELECT partition, record_count, last_changed_position
+FROM actor_state_partition
+ORDER BY partition
+"""
+CURRENT_STATE_RECORDS_QUERY = """
+SELECT partition, record_key, ordinal, payload_json, payload_sha256,
+       last_changed_position
+FROM actor_state_record
+ORDER BY partition, ordinal
+"""
+CURRENT_STATE_PARTITION_RECORDS_QUERY = """
+SELECT partition, record_key, ordinal, payload_json, payload_sha256,
+       last_changed_position
+FROM actor_state_record
+WHERE partition IN ({partitions})
+ORDER BY partition, ordinal
+"""
+CURRENT_STATE_RECORD_QUERY = """
+SELECT partition, record_key, ordinal, payload_json, payload_sha256,
+       last_changed_position
+FROM actor_state_record
+WHERE partition = ? AND record_key = ?
+"""
+HIGH_WATER_QUERY = "SELECT COALESCE(MAX(seq), 0) FROM message_log"
+
+
+def current_state_root(
+    root_row: tuple[object, ...],
+    descriptor_rows: tuple[tuple[object, ...], ...],
+    *,
+    scope: MessageScope,
+    high_water: LogPosition,
+    path: Path,
+) -> ActorCurrentStateRoot:
+    """Build and check one stored root against its scope and its log.
+
+    Raises `ValueError` when the partition catalog is not the scope's, the root
+    names another scope, its digest does not cover its descriptors, or its
+    position is not the log's high water.
+    """
+
+    descriptors = tuple(
+        ActorStatePartitionDescriptor.model_validate(
+            {
+                "partition": row[0],
+                "record_count": row[1],
+                "last_changed_position": row[2],
+            }
+        )
+        for row in descriptor_rows
+    )
+    expected_partitions = {
+        MessageScope.INSTANCE: INSTANCE_STATE_PARTITIONS,
+        MessageScope.CONTEXT: CONTEXT_STATE_PARTITIONS,
+    }[scope]
+    actual_partitions = tuple(item.partition for item in descriptors)
+    if not accepts_partition_catalog(actual_partitions, expected_partitions):
+        raise ValueError(
+            "current_state_root: partition catalog does not match Actor scope; "
+            f"path={path} scope={scope.value!r} "
+            f"expected={[item.value for item in expected_partitions]!r} "
+            f"actual={[item.value for item in actual_partitions]!r}"
+        )
+    if root_row[0] != scope.value:
+        raise ValueError(
+            "current_state_root: root scope mismatch; "
+            f"path={path} expected={scope.value!r} actual={root_row[0]!r}"
+        )
+    root = ActorCurrentStateRoot.model_validate(
+        {
+            "scope": root_row[0],
+            "owner_id": root_row[1],
+            "position": root_row[2],
+            "partitions": descriptors,
+            "root_sha256": root_row[3],
+        }
+    )
+    if root.position != high_water:
+        raise ValueError(
+            "current_state_root: root position does not equal MessageLog high "
+            f"water; path={path} root_position={root.position} "
+            f"high_water={high_water}"
+        )
+    return root
+
+
+def stored_record(row: tuple[object, ...]) -> ActorStateStoredRecord:
+    """Build one stored record; its payload digest is checked as it is built."""
+
+    return ActorStateStoredRecord.model_validate(
+        {
+            "partition": row[0],
+            "record_key": row[1],
+            "ordinal": row[2],
+            "payload_json": row[3],
+            "payload_sha256": row[4],
+            "last_changed_position": row[5],
+        }
+    )
+
+
+def _hydrate_record(
+    record: ActorStateStoredRecord,
+    *,
+    path: Path,
+    owner_database: Path | None,
+    bodies: dict[HistoryBlob, bytes] | None = None,
+) -> ActorStateStoredRecord:
+    if (
+        record.partition not in RESULT_BODY_PARTITIONS
+        or '"value_ref":' not in record.payload_json
+    ):
+        return record
+    payload: object = json.loads(record.payload_json)
+    hydrated = hydrate_result_payload(
+        payload, database=path, owner_database=owner_database, bodies=bodies
+    )
+    if hydrated is payload:
+        return record
+    encoded = ActorStatePayload(canonical_json(hydrated))
+    return record.model_copy(
+        update={
+            "payload_json": encoded,
+            "payload_sha256": ActorStateDigest(
+                sha256(encoded.encode("utf-8")).hexdigest()
+            ),
+        }
+    )
+
+
+def read_current_state_on(
+    connection: sqlite3.Connection,
+    *,
+    path: Path,
+    scope: MessageScope,
+    owner_database: Path | None = None,
+    omitted_partitions: tuple[ActorStatePartition, ...] = (),
+) -> ActorCurrentStateMaterialization:
+    """Read one materialization on the caller's coherent snapshot.
+
+    The records of `omitted_partitions` are not read; their descriptors are.
+    """
+
+    high_water_row = connection.execute(HIGH_WATER_QUERY).fetchone()
+    if high_water_row is None or not isinstance(high_water_row[0], int):
+        raise ValueError(f"Current-state high water is absent: {path}")
+    high_water = LogPosition(high_water_row[0])
+    root_row = connection.execute(CURRENT_STATE_ROOT_QUERY).fetchone()
+    descriptor_rows = tuple(
+        connection.execute(CURRENT_STATE_DESCRIPTOR_QUERY).fetchall()
+    )
+    if omitted_partitions:
+        read = tuple(
+            partition.value
+            for partition in ActorStatePartition
+            if partition not in omitted_partitions
+        )
+        record_rows = tuple(
+            connection.execute(
+                CURRENT_STATE_PARTITION_RECORDS_QUERY.format(
+                    partitions=", ".join("?" for _ in read)
+                ),
+                read,
+            ).fetchall()
+        )
+    else:
+        record_rows = tuple(connection.execute(CURRENT_STATE_RECORDS_QUERY).fetchall())
+    if root_row is None:
+        if high_water != LogPosition(0) or descriptor_rows or record_rows:
+            raise ValueError(
+                f"Current-state root is absent outside a pristine store: {path}"
+            )
+        return ActorCurrentStateMaterialization(root=None, records=())
+    bodies: dict[HistoryBlob, bytes] = {}
+    return ActorCurrentStateMaterialization(
+        root=current_state_root(
+            tuple(root_row),
+            tuple(tuple(row) for row in descriptor_rows),
+            scope=scope,
+            high_water=high_water,
+            path=path,
+        ),
+        records=tuple(
+            _hydrate_record(
+                stored_record(tuple(row)),
+                path=path,
+                owner_database=owner_database,
+                bodies=bodies,
+            )
+            for row in record_rows
+        ),
+        omitted_partitions=omitted_partitions,
+    )
+
+
+def read_current_state_record(
+    path: Path,
+    *,
+    scope: MessageScope,
+    owner_id: ActorStateOwnerId,
+    partition: ActorStatePartition,
+    record_key: ActorStateRecordKey,
+) -> ActorStateStoredRecord:
+    """Read one record of a current-generation store, under its checked root.
+
+    The root, its descriptors, the log's high water, and the record are read in
+    one snapshot. The root is checked exactly as a full open checks it, the
+    root must name `owner_id`, and the record must be present, within its
+    partition's descriptor, and no newer than the root. The other records of
+    the store are not read.
+    """
+
+    connection = sqlite3.connect(readonly_uri(path), uri=True)
+    try:
+        connection.execute("BEGIN")
+        root_row = connection.execute(CURRENT_STATE_ROOT_QUERY).fetchone()
+        descriptor_rows = tuple(
+            connection.execute(CURRENT_STATE_DESCRIPTOR_QUERY).fetchall()
+        )
+        high_water_row = connection.execute(HIGH_WATER_QUERY).fetchone()
+        record_row = connection.execute(
+            CURRENT_STATE_RECORD_QUERY,
+            (partition.value, str(record_key)),
+        ).fetchone()
+    finally:
+        connection.close()
+    if root_row is None:
+        raise ValueError(
+            "read_current_state_record: store has no current-state root; "
+            f"path={path} partition={partition.value!r}"
+        )
+    if high_water_row is None or not isinstance(high_water_row[0], int):
+        raise ValueError(
+            "read_current_state_record: store returned no integer high water; "
+            f"path={path} row={high_water_row!r}"
+        )
+    root = current_state_root(
+        tuple(root_row),
+        tuple(tuple(row) for row in descriptor_rows),
+        scope=scope,
+        high_water=LogPosition(high_water_row[0]),
+        path=path,
+    )
+    if root.owner_id != owner_id:
+        raise ValueError(
+            "read_current_state_record: root owner does not match requested "
+            f"Actor; path={path} requested_owner={owner_id!r} "
+            f"stored_owner={root.owner_id!r}"
+        )
+    if record_row is None:
+        raise ValueError(
+            "read_current_state_record: record is absent; "
+            f"path={path} partition={partition.value!r} record_key={record_key!r}"
+        )
+    record = stored_record(tuple(record_row))
+    descriptor = next(
+        item for item in root.partitions if item.partition is record.partition
+    )
+    if record.ordinal >= descriptor.record_count:
+        raise ValueError(
+            "read_current_state_record: record ordinal lies outside its "
+            f"partition descriptor; path={path} partition={partition.value!r} "
+            f"ordinal={record.ordinal} record_count={descriptor.record_count}"
+        )
+    if record.last_changed_position > root.position:
+        raise ValueError(
+            "read_current_state_record: record position exceeds root; "
+            f"path={path} partition={partition.value!r} "
+            f"record_position={record.last_changed_position} "
+            f"root_position={root.position}"
+        )
+    return _hydrate_record(record, path=path, owner_database=None)
+
+
+__all__ = [
+    "CURRENT_STATE_DESCRIPTOR_QUERY",
+    "CURRENT_STATE_RECORDS_QUERY",
+    "CURRENT_STATE_RECORD_QUERY",
+    "CURRENT_STATE_ROOT_QUERY",
+    "HIGH_WATER_QUERY",
+    "current_state_root",
+    "read_current_state_on",
+    "read_current_state_record",
+    "stored_record",
+]

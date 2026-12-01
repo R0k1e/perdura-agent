@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>__TITLE__</title>
+  <link rel="stylesheet" href="/dashboard/plugin-ui/webawesome.css">
+  <link rel="stylesheet" href="/dashboard/plugin-ui/theme.css">
+  <link rel="stylesheet" href="accent.css">
+  <script defer src="/dashboard/plugin-ui/webawesome.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<main class="app-page list-page" data-port="__PORT__">
+  <header class="section-head">
+    <div class="list-heading">
+      <h1>__TITLE__</h1>
+      <p class="meta" id="updated" hidden>Updated <time id="updated-at"></time></p>
+      <p class="meta" id="never-updated" hidden>No update yet</p>
+    </div>
+    <div class="flow list-actions" id="actions">
+      __ACTIONS__
+      <wa-button id="retry" hidden>Reload data</wa-button>
+    </div>
+  </header>
+  <p class="app-status" id="status" role="status">Loading…</p>
+  <p class="app-status" id="error" role="alert"></p>
+  <div id="content" hidden>
+    <ul class="rows" id="items" role="list" hidden></ul>
+    <p class="lead" id="empty" hidden>No items to show.</p>
+  </div>
+</main>
+</body>
+</html>

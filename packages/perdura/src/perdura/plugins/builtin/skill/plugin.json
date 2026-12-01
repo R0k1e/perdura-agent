@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "skill",
+  "version": "0.1.0",
+  "description": "Task-owned Skill discovery and two-state context activation module.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Lets Agents find and turn on Skills for their work.",
+        "zh-CN": "让 Agent 查找并启用工作所需的技能。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.skill.tool_result",
+          "schema_version": 1
+        }
+      ]
+    }
+  }
+}

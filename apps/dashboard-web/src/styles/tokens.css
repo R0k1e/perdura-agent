@@ -1,0 +1,385 @@
+:root {
+  color-scheme: light;
+  --color-white: #ffffff;
+  --paper: var(--color-white);
+  --paper-2: #f7f8fa;
+  --shell-surface: #efe8da;
+  --sink: #eef1f5;
+  --wa-color-text-quiet: var(--text-tertiary);
+  --wa-color-text-normal: var(--text-secondary);
+  --wa-color-text-link: var(--accent);
+  --wa-color-mix-hover: 12%;
+  --wa-line-height-normal: 1.5;
+  --wa-line-height-condensed: 1.25;
+  --wa-font-size-smaller: 0.875em;
+  --wa-link-decoration-default: underline;
+  --wa-link-decoration-hover: none;
+  --wa-space-3xs: var(--space-1);
+  --wa-font-size-3xs: var(--type-meta);
+  --wa-space-2xs: var(--spacing-tight);
+  --wa-font-size-2xs: var(--type-meta);
+  --wa-space-xs: var(--space-3);
+  --wa-font-size-xs: var(--type-meta);
+  --wa-space-s: var(--spacing-normal);
+  --wa-font-size-s: var(--type-body);
+  --wa-space-m: var(--spacing-normal);
+  --wa-font-size-m: var(--type-reading);
+  --wa-space-l: var(--spacing-loose);
+  --wa-font-size-l: var(--type-title-sm);
+  --wa-space-xl: var(--space-10);
+  --wa-font-size-xl: var(--type-brand);
+  --wa-space-2xl: var(--spacing-page);
+  --wa-font-size-2xl: var(--type-title-compact);
+  --wa-space-3xl: var(--space-16);
+  --wa-font-size-3xl: var(--type-title);
+  --wa-space-4xl: var(--space-20);
+  --wa-font-size-4xl: var(--type-title-xl);
+  --wa-space-5xl: var(--space-24);
+  --wa-font-size-5xl: var(--type-wordmark);
+  --wa-font-weight-medium: var(--weight-medium);
+  --wa-font-weight-light: var(--weight-regular);
+  --wa-font-weight-normal: var(--weight-regular);
+  --wa-font-weight-semibold: var(--weight-semibold);
+  --wa-font-weight-bold: var(--weight-semibold);
+  --wa-font-weight-body: var(--weight-regular);
+  --wa-font-weight-heading: var(--weight-semibold);
+  --wa-font-weight-longform: var(--weight-regular);
+  --wa-font-family-body: var(--font-ui);
+  --wa-font-family-heading: var(--font-ui);
+  --wa-font-family-longform: var(--font-ui);
+  --wa-form-control-hint-color: var(--wa-color-text-quiet);
+  --wa-form-control-hint-font-weight: var(--wa-font-weight-normal);
+  --wa-form-control-hint-line-height: var(--wa-line-height-normal);
+  --wa-form-control-label-color: var(--wa-color-text-normal);
+  --wa-form-control-label-font-weight: var(--wa-font-weight-normal);
+  --wa-form-control-label-line-height: var(--wa-line-height-normal);
+  --wa-form-control-placeholder-color: var(--wa-color-text-quiet);
+  --wa-form-control-placeholder-font-weight: var(--wa-font-weight-normal);
+  --wa-form-control-placeholder-line-height: var(--wa-line-height-normal);
+  --wa-form-control-value-color: var(--wa-color-text-normal);
+  --wa-form-control-value-font-weight: var(--wa-font-weight-normal);
+  --wa-form-control-value-line-height: var(--wa-line-height-normal);
+
+  --text-primary: #202631;
+  --color-black: #000;
+  --text-secondary: #4c5664;
+  --line-soft: rgba(15, 23, 42, 0.055);
+  --accent: #1f4d3f;
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 28%, transparent);
+  --accent-wash: color-mix(in srgb, var(--accent) 6%, transparent);
+  --accent-wash-strong: color-mix(in srgb, var(--accent) 8%, transparent);
+  --on-accent: var(--color-white);
+  --scrim: rgba(15, 23, 42, 0.28);
+  --scrim-frost: blur(14px) saturate(112%);
+  --moss: #5f6e4a;
+  --rust: #9f5042;
+  --slate: #4f6a82;
+  --amber: #935800;
+  --status-ok: var(--moss);
+  --status-wait: var(--slate);
+  --status-attention: var(--amber);
+  --status-warn: var(--amber);
+  --status-error: var(--rust);
+  --unread-mark: #c8402f;
+  --status-done: #5b6572;
+  --status-off: #9aa4b2;
+  --category-file: var(--slate);
+  --category-network: var(--amber);
+  --delta-changed: var(--slate);
+  --category-tool: var(--moss);
+  --shadow-color: 15, 23, 42;
+  --e1: 0 1px 2px rgba(var(--shadow-color), 0.05);
+  --e2: 0 2px 12px -5px rgba(var(--shadow-color), 0.14);
+  --e3: 0 16px 44px -16px rgba(var(--shadow-color), 0.26);
+  --focus-ring: 0 0 0 3px var(--accent-soft);
+  --new-message-ring: 0 0 0 2px var(--accent);
+  --inset-hairline: inset 0 0 0 1px color-mix(in srgb, var(--text-tertiary) 10%, transparent);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --shell-left-width: 248px;
+  --personal-sidebar-inset: var(--spacing-normal);
+  --personal-sidebar-row-height: 44px;
+  --personal-sidebar-row-padding: var(--space-6);
+  --shell-header-min-height: calc(var(--space-14) * 2);
+  --shell-header-padding-block: var(--space-3);
+  --shell-footer-height: 34px;
+  --page-content-max-width: 1080px;
+  --work-column-width: 860px;
+  --page-content-gutter: var(--space-20);
+  --page-content-padding-start: var(--space-16);
+  --page-content-padding-end: var(--space-16);
+  --personal-space-trigger-block-size: 64px;
+  --personal-sidebar-footer-inset: var(--space-7);
+  --personal-mobile-header-block-size: 56px;
+  --work-region-min-block-size: min(20rem, 100dvh);
+  --settings-nav-width: 144px;
+  --section-gap: var(--spacing-page);
+  --row-height: var(--space-20);
+  --dialog-top-offset: clamp(32px, 12vh, 96px);
+  --loading-region-min-height: 132px;
+  --rail-ico: 30px;
+  --rail-gut: 8px;
+  --rail-row-pl: 7px;
+  --rail-list-row-h: 26px;
+  --rail-row-gap: 2px;
+  --tree-root-inset: calc(var(--rail-gut) + 0.5px);
+  --tree-indent: 24px;
+  --tree-leading-cell: 16px;
+  --tree-row-radius: var(--radius-sm);
+  /* Separate sidebar and file-tree marker widths so changes to one stay local. */
+  --sidebar-marker-cell: 16px;
+  --tree-guide-color: var(--line-strong);
+  --tree-hover-bg: var(--content-hover-bg);
+  --selection-bg: color-mix(in srgb, var(--accent) 8%, var(--paper));
+  --navigation-selected-bg: color-mix(in srgb, var(--accent) 14%, var(--paper));
+  --composer-fill: #f6f7f9;
+  --tree-hover-shadow: var(--e2);
+  --chrome-button-width: 30px;
+  --chrome-button-height: 28px;
+  --button-default-height: 40px;
+  --compact-control-height: 28px;
+  --compact-control-padding-inline: var(--spacing-normal);
+  --chat-composer-editor-height: 44px;
+  --chat-composer-editor-max-height: 150px;
+  --edge-rail-selection-width: 3px;
+  --edge-rail-content-width: 2px;
+  --capsule-padding-block: var(--spacing-tight);
+  --capsule-padding-inline: var(--spacing-normal);
+  --capsule-radius: var(--radius-pill);
+  --page-surface-inset: var(--space-8);
+  --touch-target-min: 44px;
+  --bg: var(--color-white);
+  --surface: var(--paper);
+  --surface-muted: var(--paper-2);
+  --line: #e2e7ef;
+  --line-strong: rgba(15, 23, 42, 0.16);
+  --surface-inverse: #202631;
+  --text-inverse: #f7f8fa;
+  --sheen: rgba(255, 255, 255, 0.6);
+  --neutral-wash: color-mix(in srgb, var(--text-tertiary) 12%, transparent);
+  --text-tertiary: #596371;
+  --content-hover-bg: var(--paper-2);
+  --page-max: 1280px;
+  --font-ui: "Inter Variable", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-wordmark: "Young Serif", Georgia, serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", "SFMono-Regular", "JetBrains Mono", monospace;
+  --type-meta: 13px;
+  --type-code: 13px;
+  --type-control: 15px;
+  --type-body: 15px;
+  --type-reading: 16px;
+  --type-title-sm: 16px;
+  --type-brand: 23px;
+  --type-wordmark: 44px;
+  --type-title-compact: 26px;
+  --type-title: 28px;
+  --type-title-xl: 32px;
+  --role-brand-size: var(--type-brand);
+  --role-wordmark-size: var(--type-wordmark);
+  --role-display-size: var(--type-title-xl);
+  --role-page-title-size: var(--type-title);
+  --role-page-title-compact-size: var(--type-title-compact);
+  --role-stat-value-size: var(--type-title-sm);
+  --role-stat-value-compact-size: var(--type-body);
+  --role-pane-title-size: var(--type-title-sm);
+  --role-prose-size: var(--type-body);
+  --role-reading-size: var(--type-reading);
+  --role-field-size: var(--type-body);
+  --role-section-title-size: var(--type-title-sm);
+  --role-list-primary-size: var(--type-control);
+  --role-control-size: var(--type-control);
+  --role-code-size: var(--type-code);
+  --role-meta-size: var(--type-meta);
+  --role-note-size: var(--role-meta-size);
+  --role-kicker-size: var(--type-meta);
+  --role-tag-size: var(--type-meta);
+  --role-chip-size: var(--type-meta);
+  --role-doc-h1-size: var(--type-title-xl);
+  --role-doc-h2-size: var(--type-title);
+  --role-doc-h3-size: var(--type-title-sm);
+  --role-reader-h1-size: var(--type-brand);
+  --reading-line-height: 1.6;
+  --reading-heading-gap-before: var(--space-8);
+  --reading-heading-gap-after: var(--space-4);
+  --reading-block-gap: var(--space-5);
+  --reading-list-indent: var(--spacing-loose);
+  --reading-list-item-gap: var(--space-2);
+  --reading-measure: 38rem;
+  --peek-inset: var(--spacing-page);
+  --preview-aside-gutter: var(--space-4);
+  --peek-centred-width: 760px;
+  --peek-full-width: 1120px;
+
+  /* Derive the gutter height from the code line height to keep line numbers aligned. */
+  --code-line-height: 1.55;
+  --tracking-tighter: -0.04em;
+  --tracking-tight: -0.02em;
+  --tracking-title: -0.025em;
+  --tracking-wide: 0.04em;
+  --tracking-wider: 0.06em;
+  --tracking-widest: 0.08em;
+  --tracking-caps: 0.12em;
+  --caps-transform: uppercase;
+  --radius-xs: 6px;
+  --radius-sm: 9px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --radius-circle: 50%;
+  --spacing-tight: var(--space-2);
+  --spacing-normal: var(--space-4);
+  --spacing-loose: var(--space-8);
+  --spacing-page: var(--space-12);
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 14px;
+  --space-8: 16px;
+  --space-9: 18px;
+  --space-10: 20px;
+  --space-11: 22px;
+  --space-12: 24px;
+  --space-14: 28px;
+  --space-16: 32px;
+  --space-20: 40px;
+  --space-24: 48px;
+  --space-hairline: 1px;
+  --space-fold-indent: 34px;
+  --space-files-trailing: 80px;
+  --space-first-use-bottom: 100px;
+  --space-inline-code-block: 0.1em;
+  --space-inline-code-inline: 0.35em;
+  --dot: 6px;
+  --rail-dot: 7px;
+  --measure: 720px;
+  --confirm-card-width: 640px;
+  --ring-spread-max: 6px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --dur-fast: 0.12s;
+  --dur-base: 0.18s;
+  --dur-moderate: 0.22s;
+  --dur-slow: 0.44s;
+  --z-base: 0;
+  --z-content: 1;
+  --z-raised: 2;
+  --z-sticky: 5;
+  --z-nav: 6;
+  --z-overlay: 40;
+  --z-modal: 50;
+  /* Keep setup above modal content and below its own dropdowns. */
+  --z-setup-gate: 55;
+  --z-dropdown: 60;
+  --z-popover: 70;
+  --z-toast: 80;
+
+  accent-color: var(--accent);
+  color: var(--text-primary);
+  background: var(--bg);
+  font-family: var(--font-ui);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.personal-product-sidebar {
+  --paper: var(--shell-surface);
+  --paper-2: #e8dfce;
+  --sink: #dccfb8;
+  --bg: var(--paper);
+  --surface: var(--paper);
+  --surface-muted: var(--paper-2);
+  --line: rgba(15, 23, 42, 0.12);
+  --content-hover-bg: var(--paper-2);
+  --tree-hover-bg: var(--content-hover-bg);
+  --selection-bg: color-mix(in srgb, var(--accent) 8%, var(--paper));
+  --navigation-selected-bg: color-mix(in srgb, var(--accent) 14%, var(--paper));
+}
+:root:lang(zh-CN) {
+  --caps-transform: none;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--role-prose-size);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --paper: #202631;
+    --paper-2: #28303c;
+    --shell-surface: #232c36;
+    --sink: #323c49;
+    --bg: var(--paper);
+    --text-primary: #edf1f6;
+    --text-secondary: #bfc8d3;
+    --text-tertiary: #b3bfcc;
+    --line: #495565;
+    --line-soft: #384450;
+    --line-strong: #637183;
+    --accent: #91cab3;
+    --on-accent: #152c23;
+    --moss: #afc794;
+    --slate: #aeccdf;
+    --rust: #f2aa9b;
+    --amber: #f0c47d;
+    --unread-mark: #ff9184;
+    --status-done: #bfc8d3;
+    --status-off: #a7b2be;
+    --composer-fill: var(--paper-2);
+  }
+
+  .personal-product-sidebar {
+    --paper-2: #2b3642;
+    --sink: #344251;
+    --line: var(--line-strong);
+  }
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
+}
+
+@media (max-width: 980px) {
+  :root {
+    --shell-left-width: 248px;
+    --page-content-gutter: var(--space-8);
+  }
+}
+@media (min-width: 701px) and (max-width: 900px) {
+  :root { --shell-left-width: calc(var(--space-24) * 3 + var(--space-12)); }
+}
+@media (max-width: 700px) {
+  :root {
+    --shell-footer-height: 32px;
+    --page-content-gutter: var(--space-9);
+    --page-content-padding-start: var(--space-8);
+  }
+}
+
+/* Order ramp shades within each channel so adjacent stack segments remain distinguishable. */
+.observability-page,
+.context-diagnostics {
+  --ramp-tokens-1: #eed4c0;
+  --ramp-tokens-2: #95513a;
+  --ramp-tokens-3: #5a2e1f;
+  --ramp-context-1: #d9e7f0;
+  --ramp-context-2: #8ab0c9;
+  --ramp-context-3: #4a7695;
+  --ramp-context-4: #22415c;
+  --ramp-context-5: #7b5b8f;
+  --ramp-duration-1: #e0e6d0;
+  --ramp-duration-2: #a7b586;
+  --ramp-duration-3: #6b7f4c;
+  --ramp-duration-4: #3d4a26;
+}

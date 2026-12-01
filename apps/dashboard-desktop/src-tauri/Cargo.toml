@@ -1,0 +1,29 @@
+[package]
+name = "perdura-dashboard-desktop"
+version = "0.1.0"
+edition = "2021"
+repository = "https://github.com/R0k1e/perdura-agent"
+homepage = "https://github.com/R0k1e/perdura-agent"
+license = "Apache-2.0"
+authors = ["R0k1e"]
+description = "Desktop shell for the Perdura dashboard backed by a local sidecar"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+libc = "0.2"
+serde_json = "1"
+tauri = { version = "2", features = ["test"] }
+tauri-plugin-deep-link = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-shell = "2"
+
+[profile.dev]
+incremental = true
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

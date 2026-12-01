@@ -1,0 +1,14 @@
+import { useQuery } from "@tanstack/react-query";
+import type { ApiClient } from "@/infra/platform/apiClient";
+import { requireApiClient } from "@/infra/platform/apiClient";
+import { eventActivityUiApiV1ContextsContextIdEventsActivityGet, listEventsUiApiV1ContextsContextIdEventsGet } from "@/generated/ui/client";
+import type { ContextTarget } from "@/app/contextTarget";
+import { queryKeys } from "@/infra/query/keys";
+
+export function useContextEvents(api: ApiClient | null, target: ContextTarget) {
+  return useQuery({ queryKey: queryKeys.contextEvents(target.connectionId, target.contextId), queryFn: ({ signal }) => listEventsUiApiV1ContextsContextIdEventsGet(target.contextId, { signal }, requireApiClient(api, "Context events").fetch), enabled: api !== null });
+}
+
+export function useContextEventActivity(api: ApiClient | null, target: ContextTarget, eventId: string | null, enabled = true) {
+  return useQuery({ queryKey: [...queryKeys.contextEvents(target.connectionId, target.contextId), "activity", eventId], queryFn: ({ signal }) => eventActivityUiApiV1ContextsContextIdEventsActivityGet(target.contextId, { event_id: eventId }, { signal }, requireApiClient(api, "Context event activity").fetch), enabled: enabled && api !== null });
+}

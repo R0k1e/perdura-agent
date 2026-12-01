@@ -1,0 +1,134 @@
+.setup-first-run {
+  place-items: center;
+  width: 100%;
+  min-height: 100%;
+  padding: var(--spacing-page) var(--spacing-loose);
+  background: var(--paper);
+}
+
+.setup-first-run-box {
+  justify-items: center;
+  width: min(100%, 360px);
+  min-width: 0;
+  text-align: center;
+}
+
+.setup-language {
+  padding-block-end: var(--spacing-page);
+}
+
+.setup-language-switch {
+  display: inline-flex;
+  gap: calc(var(--spacing-tight) / 2);
+  padding: calc(var(--spacing-tight) - var(--space-hairline));
+  border-radius: var(--radius-pill);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.setup-language-option.btn {
+  min-height: 0;
+  padding: calc(var(--spacing-tight) - var(--space-hairline)) var(--spacing-normal);
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font-size: var(--role-meta-size);
+  font-weight: var(--weight-regular);
+}
+
+.setup-language-option.btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: var(--weight-semibold);
+}
+
+.setup-wordmark {
+  gap: var(--spacing-loose);
+  font-size: var(--role-wordmark-size);
+  line-height: 1;
+}
+
+.setup-wordmark .product-brand-mark {
+  width: 0.9em;
+  height: 0.9em;
+}
+
+.setup-first-run-lead {
+  color: var(--text-secondary);
+  font-size: var(--role-section-title-size);
+}
+
+.setup-first-run-choices {
+  gap: var(--spacing-normal);
+  width: 100%;
+}
+
+.setup-first-run-pick {
+  padding: var(--spacing-loose);
+  border-radius: var(--radius-lg);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  text-align: start;
+}
+
+.setup-first-run-pick-field {
+  min-width: 0;
+}
+
+.setup-first-run-button.btn {
+  justify-content: center;
+  width: 100%;
+  min-height: 46px;
+  border-radius: var(--radius-md);
+  font-size: var(--role-section-title-size);
+}
+
+.setup-first-run-quiet.btn,
+.setup-first-run-recheck .btn {
+  color: var(--text-secondary);
+}
+
+.setup-first-run-recheck {
+  justify-items: center;
+  width: 100%;
+}
+
+.model-connect-form {
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  text-align: start;
+}
+
+.model-connect-field {
+  min-width: 0;
+  font-weight: var(--weight-medium);
+}
+
+.model-connect-hint {
+  color: var(--text-secondary);
+  font-size: var(--role-meta-size);
+  font-weight: var(--weight-regular);
+}
+
+.model-connect-failure {
+  color: var(--status-error);
+  font-size: var(--role-meta-size);
+  font-weight: var(--weight-medium);
+}
+
+.model-connect-next-step {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--role-meta-size);
+  overflow-wrap: anywhere;
+}
+
+.model-connect-actions {
+  justify-content: flex-end;
+}
+
+.setup-first-run .model-connect-actions .btn {
+  flex: 1;
+}
+.setup-first-run-lead {
+  margin: 0;
+  padding: calc(1.5 * var(--spacing-normal)) 0 calc(2 * var(--spacing-loose));
+}

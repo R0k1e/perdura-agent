@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "claude-code-provider",
+  "version": "0.1.0",
+  "description": "Built-in Claude Code subscription inference provider.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Runs models through your Claude Code subscription.",
+        "zh-CN": "通过你的 Claude Code 订阅调用模型。"
+      }
+    }
+  }
+}

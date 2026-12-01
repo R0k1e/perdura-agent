@@ -1,0 +1,39 @@
+{
+  "name": "perdura-dashboard-desktop",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18 <23"
+  },
+  "scripts": {
+    "doctor:desktop": "node ./scripts/check-toolchain.mjs desktop",
+    "doctor:android": "node ./scripts/check-toolchain.mjs android",
+    "env:desktop": "node ./scripts/collect-native-env.mjs desktop",
+    "env:android": "node ./scripts/collect-native-env.mjs android",
+    "report:desktop": "node ./scripts/generate-validation-report.mjs desktop",
+    "report:android": "node ./scripts/generate-validation-report.mjs android",
+    "artifacts:desktop": "node ./scripts/check-native-artifacts.mjs desktop",
+    "artifacts:android": "node ./scripts/check-native-artifacts.mjs android",
+    "validate:desktop": "node ./scripts/run-native-validation.mjs desktop",
+    "validate:android": "node ./scripts/run-native-validation.mjs android",
+    "build:frontend": "node ./scripts/build-frontend.mjs",
+    "dev:frontend": "node ./scripts/dev-frontend.mjs",
+    "build:frontend:mobile": "node ./scripts/build-frontend-mobile.mjs",
+    "dev:frontend:mobile": "node ./scripts/dev-frontend-mobile.mjs",
+    "smoke:remote": "node ./scripts/check-remote-instance.mjs",
+    "tauri:dev": "npm run doctor:desktop && node ./scripts/run-tauri-dev.mjs dev",
+    "release:desktop": "npm run doctor:desktop && node ./scripts/build-desktop-release.mjs",
+    "tauri:android:init": "npm run doctor:android && tauri android init",
+    "tauri:android:dev": "npm run doctor:android && tauri android dev",
+    "tauri:android:build": "npm run doctor:android && tauri android build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/R0k1e/perdura-agent.git"
+  },
+  "homepage": "https://github.com/R0k1e/perdura-agent"
+}

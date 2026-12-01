@@ -1,0 +1,405 @@
+"""One sandbox mode and one approval policy.
+
+A run has a filesystem boundary and a policy for the five ways of leaving
+that boundary. Presets are spellings of the pair, not a third control.
+Stored values of the removed controls are rewritten here once, at load.
+"""
+
+from __future__ import annotations
+
+import shlex
+from enum import StrEnum
+from pathlib import PurePath
+
+from perdura.abi.execution.process_boundary import SandboxMode
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+MIGRATION_NOTICE = (
+    "Stored sandbox and permission settings are now one sandbox mode and one "
+    "approval policy. An action outside the sandbox asks when the approval "
+    "policy is on-request."
+)
+
+_PROTECTED_HOME_RELATIVE: tuple[str, ...] = (
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    "Library/Keychains",
+    ".local/share/keyrings",
+    ".local/share/kwalletd",
+)
+_SYSTEM_KEYCHAIN = PurePath("/Library/Keychains")
+# The approved sandbox temporary root, with the macOS spelling beside it.
+_TEMPORARY_ROOTS: tuple[PurePath, ...] = (
+    PurePath("/", "tmp"),
+    PurePath("/", "private", "tmp"),
+)
+
+
+class ApprovalPolicy(StrEnum):
+    """Whether leaving the sandbox asks the person or is refused."""
+
+    ON_REQUEST = "on-request"
+    NEVER = "never"
+
+
+class EscalationKind(StrEnum):
+    """One of the five ways an action leaves the sandbox."""
+
+    WRITE_OUTSIDE = "write-outside"
+    READ_PROTECTED = "read-protected"
+    SHELL_EXTERNAL = "shell-external"
+    PLUGIN_CHANGE = "plugin-change"
+    NETWORK = "network"
+
+
+class SecurityPreset(StrEnum):
+    """A spelling of one sandbox mode and one approval policy."""
+
+    AUTO = "auto"
+    READ_ONLY = "read-only"
+    UNATTENDED = "unattended"
+    FULL_ACCESS = "full-access"
+
+
+_PRESETS: dict[SecurityPreset, tuple[SandboxMode, ApprovalPolicy]] = {
+    SecurityPreset.AUTO: (SandboxMode.WORKSPACE_WRITE, ApprovalPolicy.ON_REQUEST),
+    SecurityPreset.READ_ONLY: (SandboxMode.READ_ONLY, ApprovalPolicy.ON_REQUEST),
+    SecurityPreset.UNATTENDED: (SandboxMode.WORKSPACE_WRITE, ApprovalPolicy.NEVER),
+    SecurityPreset.FULL_ACCESS: (SandboxMode.FULL_ACCESS, ApprovalPolicy.NEVER),
+}
+
+_KIND_BOUNDARY: dict[EscalationKind, str] = {
+    EscalationKind.WRITE_OUTSIDE: "writing outside the writable roots",
+    EscalationKind.READ_PROTECTED: "reading a protected path",
+    EscalationKind.SHELL_EXTERNAL: "shell.external or sudo",
+    EscalationKind.PLUGIN_CHANGE: "installing or enabling a plugin",
+    EscalationKind.NETWORK: "network while network is turned off",
+}
+
+
+class GrantExtent(StrEnum):
+    """How far one grant reaches from what it names.
+
+    ``exact`` is the item itself. ``containing`` also reaches what lies under
+    it: a path's descendants by whole path components, every port of a host,
+    or every command whose argv starts with these whole arguments in the same
+    directory.
+    """
+
+    EXACT = "exact"
+    CONTAINING = "containing"
+
+
+class CommandSelector(BaseModel):
+    """The command one leaving runs: its argv in one directory, as whom.
+
+    ``elevated`` is a command run as root. Nothing but its exact item ever
+    covers an elevated command.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    argv: tuple[str, ...] = Field(min_length=1)
+    cwd: str = Field(min_length=1)
+    elevated: bool = False
+
+    @field_validator("cwd")
+    @classmethod
+    def _absolute_cwd(cls, value: str) -> str:
+        if not PurePath(value).is_absolute():
+            raise ValueError("A command selector names an absolute directory")
+        return value
+
+
+class AlwaysAllowEntry(BaseModel):
+    """One grant of a leaving: a stored Always allow, or a task or once grant.
+
+    ``target`` is the path, ``host:port``, host, package name or command text
+    the grant names. A command grant also carries its typed ``command``; it
+    is what a command is matched against.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: EscalationKind
+    target: str = Field(min_length=1)
+    extent: GrantExtent = GrantExtent.EXACT
+    command: CommandSelector | None = None
+
+    @field_validator("target")
+    @classmethod
+    def _strip_target(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("An always-allow target names a path, host, or *")
+        return stripped
+
+    @model_validator(mode="after")
+    def _keep_root_commands_exact(self) -> AlwaysAllowEntry:
+        if self.command is not None and self.kind is not EscalationKind.SHELL_EXTERNAL:
+            raise ValueError("Only a shell leaving names a command")
+        if (
+            self.command is not None
+            and self.command.elevated
+            and self.extent is not GrantExtent.EXACT
+        ):
+            raise ValueError("A command run as root is granted only exactly")
+        return self
+
+
+class HostSecurity(BaseModel):
+    """The sandbox, approval policy and network switch stated on a lineage."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sandbox: SandboxMode = SandboxMode.WORKSPACE_WRITE
+    approval: ApprovalPolicy = ApprovalPolicy.ON_REQUEST
+    network: bool = True
+    always_allow: tuple[AlwaysAllowEntry, ...] = ()
+    instance_private_root: str | None = None
+    # Host-observed spellings and resolved roots, not an Agent setting.
+    protected_read_roots: tuple[str, ...] = ()
+    migration_notice: str | None = None
+
+
+def preset_for(sandbox: SandboxMode, approval: ApprovalPolicy) -> SecurityPreset | None:
+    """The preset this pair spells, or none when a migration left another pair."""
+
+    for preset, pair in _PRESETS.items():
+        if pair == (sandbox, approval):
+            return preset
+    return None
+
+
+def pair_for(preset: SecurityPreset) -> tuple[SandboxMode, ApprovalPolicy]:
+    return _PRESETS[preset]
+
+
+def kind_boundary(kind: EscalationKind) -> str:
+    """The words an approval card uses for one leaving."""
+
+    return _KIND_BOUNDARY[kind]
+
+
+def boundary_refusal(kind: EscalationKind, *, denied_by: str) -> str:
+    """A refusal that names the boundary, why it refused, and what remains possible.
+
+    ``denied_by`` is ``never`` when the policy refuses without asking, and
+    ``deny`` when the person denied the ask.
+    """
+
+    boundary = kind_boundary(kind)
+    if denied_by == "never":
+        why = "the approval policy is never, so this leaving is refused without asking"
+        possible = "stay inside the sandbox, or choose an approval policy that asks"
+    else:
+        why = "the person denied this leaving"
+        possible = "stay inside the sandbox; a later attempt can ask again"
+    return (
+        f"The sandbox boundary crossed is {boundary}, because {why}. "
+        f"What is still possible: {possible}."
+    )
+
+
+def allow_covers(entry: AlwaysAllowEntry, item: AlwaysAllowEntry) -> bool:
+    """Whether a grant permits one exact item of a leaving.
+
+    A path grant matches by whole path components, a host grant by the host
+    of ``host:port``, and a command grant by whole leading arguments in the
+    same directory. ``*`` is the all-objects grant a migrated rule stated.
+    """
+
+    if entry.kind is not item.kind:
+        return False
+    if entry.target == "*":
+        return True
+    kind = item.kind
+    if kind is EscalationKind.WRITE_OUTSIDE or kind is EscalationKind.READ_PROTECTED:
+        candidate = PurePath(item.target)
+        granted = PurePath(entry.target)
+        if entry.extent is GrantExtent.CONTAINING:
+            return candidate == granted or _is_relative_to(candidate, granted)
+        return candidate == granted
+    if kind is EscalationKind.NETWORK:
+        if entry.extent is GrantExtent.CONTAINING:
+            return item.target.rpartition(":")[0] == entry.target
+        return entry.target == item.target
+    if kind is EscalationKind.SHELL_EXTERNAL:
+        wanted, granted_command = item.command, entry.command
+        if wanted is None or granted_command is None:
+            return (
+                wanted is None
+                and granted_command is None
+                and (entry.target == item.target)
+            )
+        if (wanted.cwd, wanted.elevated) != (
+            granted_command.cwd,
+            granted_command.elevated,
+        ):
+            return False
+        if entry.extent is GrantExtent.CONTAINING:
+            return wanted.argv[: len(granted_command.argv)] == granted_command.argv
+        return wanted.argv == granted_command.argv
+    return entry.target == item.target
+
+
+def command_text(argv: tuple[str, ...]) -> str:
+    """One shell-quoted line for an argv, as a person reads a command."""
+
+    return shlex.join(argv)
+
+
+def path_is_protected(
+    path: PurePath,
+    *,
+    home: PurePath,
+    instance_private_root: PurePath | None,
+) -> bool:
+    """Whether a path is unreadable unless the person allows that leaving.
+
+    Protected paths are the home credential directories, the system keychain,
+    and this instance's ``_instance`` directory.
+    """
+
+    return any(
+        _is_relative_to(path, root)
+        for root in protected_path_roots(home, instance_private_root)
+    )
+
+
+def protected_path_roots(
+    home: PurePath, instance_private_root: PurePath | None
+) -> tuple[PurePath, ...]:
+    roots = (_SYSTEM_KEYCHAIN, *(home / name for name in _PROTECTED_HOME_RELATIVE))
+    return roots if instance_private_root is None else (*roots, instance_private_root)
+
+
+def path_is_temporary(path: PurePath) -> bool:
+    return any(path == root or _is_relative_to(path, root) for root in _TEMPORARY_ROOTS)
+
+
+def _is_relative_to(path: PurePath, root: PurePath) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _token(value: object) -> str | None:
+    if value is None:
+        return None
+    raw = getattr(value, "value", value)
+    if isinstance(raw, bool):
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def map_legacy_controls(
+    *,
+    sandbox_mode: object = None,
+    access_level: object = None,
+    permissions: object = None,
+) -> tuple[SandboxMode, ApprovalPolicy]:
+    """Image of one stored sandbox mode, access level and permissions mode.
+
+    A releasing sandbox mode wins over a narrower access level. When the old
+    mode did not release isolation, the access level selects the sandbox mode.
+    Both permissions modes become on-request, except ``dangerous_skip``, which
+    is the Full access preset.
+    """
+
+    mode = _token(sandbox_mode)
+    level = _token(access_level)
+    if mode == "dangerous_skip":
+        sandbox, approval = pair_for(SecurityPreset.FULL_ACCESS)
+        if preset_for(sandbox, approval) is not SecurityPreset.FULL_ACCESS:
+            raise ValueError(
+                "dangerous_skip is the full-access preset; the preset table disagrees"
+            )
+        return sandbox, approval
+    approval = ApprovalPolicy.ON_REQUEST
+    if _token(permissions) not in {None, "off", "preview", "false"}:
+        raise ValueError(
+            "Stored permissions mode must be off or preview; "
+            f"permissions={permissions!r}"
+        )
+    if mode == "unsandboxed":
+        return SandboxMode.FULL_ACCESS, approval
+    if mode not in {None, "auto", "managed_process"}:
+        raise ValueError(
+            "Stored sandbox mode is not one of the removed controls; "
+            f"sandbox_mode={sandbox_mode!r}"
+        )
+    if level in {"read_only", "read-only"}:
+        return SandboxMode.READ_ONLY, approval
+    if level in {"full", "full-access", "full_access"}:
+        return SandboxMode.FULL_ACCESS, approval
+    if level not in {None, "standard", "workspace-write", "workspace_write"}:
+        raise ValueError(
+            "Stored access level is not one of the removed controls; "
+            f"access_level={access_level!r}"
+        )
+    return SandboxMode.WORKSPACE_WRITE, approval
+
+
+def migrate_persisted_security(data: object) -> object:
+    """Rewrite removed settings keys before a model rejects them.
+
+    This is the load path for records and config written by the removed
+    controls. Callers that already speak the new keys are unchanged.
+    """
+
+    if not isinstance(data, dict):
+        return data
+    payload = dict(data)
+    had_mode = "sandbox_mode" in payload
+    had_level = "access_level" in payload
+    had_permissions = "permissions" in payload
+    if not had_mode and not had_level and not had_permissions:
+        if "explicit_fields" in payload:
+            payload["explicit_fields"] = _remap_explicit(payload.get("explicit_fields"))
+        return payload
+    sandbox, approval = map_legacy_controls(
+        sandbox_mode=payload.get("sandbox_mode"),
+        access_level=payload.get("access_level"),
+        permissions=payload.get("permissions"),
+    )
+    payload.pop("sandbox_mode", None)
+    payload.pop("access_level", None)
+    payload.pop("permissions", None)
+    payload.setdefault("sandbox", sandbox.value)
+    payload["approval"] = approval.value
+    payload.setdefault("network", True)
+    if had_mode or had_level:
+        if payload.get("security_migration_notice") in {None, ""}:
+            payload["security_migration_notice"] = MIGRATION_NOTICE
+    if "explicit_fields" in data:
+        explicit = _remap_explicit(data.get("explicit_fields"))
+        if (had_mode or had_level) and "sandbox" not in explicit:
+            explicit = (*explicit, "sandbox")
+        if (
+            _token(data.get("sandbox_mode")) == "dangerous_skip"
+            and "approval" not in explicit
+        ):
+            explicit = (*explicit, "approval")
+        payload["explicit_fields"] = explicit
+    return payload
+
+
+def _remap_explicit(value: object) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    mapped: list[str] = []
+    for item in value:
+        token = _token(item)
+        if token is None:
+            continue
+        renamed = {"sandbox_mode": "sandbox", "access_level": "sandbox"}.get(
+            token, token
+        )
+        if renamed not in mapped:
+            mapped.append(renamed)
+    return tuple(mapped)

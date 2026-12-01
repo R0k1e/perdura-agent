@@ -1,0 +1,12 @@
+{
+  "next": {"title": "Confirm Friday’s review agenda by 10:30", "description": "Send the agenda to the design team."},
+  "todos": [
+    {"id": "travel", "title": "Submit October travel expenses", "time": "14:00"},
+    {"id": "clinic", "title": "Book a Saturday checkup", "time": "17:30"},
+    {"id": "review", "title": "Organize review materials", "time": "18:00"}
+  ],
+  "schedule": [
+    {"id": "design", "title": "Review materials with Design", "time": "13:00"},
+    {"id": "release", "title": "Read next week’s release plan", "time": "16:00"}
+  ]
+}

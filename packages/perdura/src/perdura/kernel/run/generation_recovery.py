@@ -1,0 +1,72 @@
+"""Select the namespace generations a Context's lineage still reaches."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from perdura.kernel.execution.namespace_generation import (
+    NamespaceGenerationRef,
+    NamespaceLineageEntry,
+)
+from perdura.primitive.identities import RunId
+
+if TYPE_CHECKING:
+    from perdura.kernel.context.state import ContextState
+
+
+def namespace_lineage(
+    state: ContextState,
+    keep: int,
+) -> tuple[NamespaceLineageEntry, ...]:
+    """The head and the generations it replaced, newest first, at most `keep`.
+
+    The head names the newest generation of its owning Run; every link is the
+    head a terminal commit replaced, so the order is execution order across the
+    Context's Runs.
+    """
+    if keep < 1:
+        raise ValueError("Namespace generation retention must keep at least one")
+    head = state.namespace_head
+    if head is None:
+        return ()
+    if head.generation != _newest_terminal_generation(state, head.run_id):
+        raise ValueError(
+            "Context namespace head must equal its owner's newest terminal generation"
+        )
+    lineage = [head]
+    current = head
+    while len(lineage) < keep:
+        predecessor = state.step(current.step_id).namespace_predecessor
+        if predecessor is None:
+            break
+        lineage.append(predecessor)
+        current = predecessor
+    return tuple(lineage)
+
+
+def retained_generation_references(
+    state: ContextState,
+    keep: int,
+) -> tuple[NamespaceGenerationRef, ...]:
+    """The generations among the namespace lineage's newest `keep`.
+
+    The Context's one runtime cache entry keeps exactly what its lineage still
+    reaches, whichever Run wrote it.
+    """
+    return tuple(entry.generation for entry in namespace_lineage(state, keep))
+
+
+def _newest_terminal_generation(
+    state: ContextState, run_id: RunId
+) -> NamespaceGenerationRef | None:
+    for step in reversed(state.steps_of(run_id)):
+        terminal = step.terminal
+        if terminal is None or terminal.namespace_manifest_sha256 is None:
+            continue
+        if step.terminal_message_id is None:
+            raise ValueError("Namespace generation requires its terminal Message")
+        return NamespaceGenerationRef(
+            step_terminal_message_id=step.terminal_message_id,
+            manifest_sha256=terminal.namespace_manifest_sha256,
+        )
+    return None

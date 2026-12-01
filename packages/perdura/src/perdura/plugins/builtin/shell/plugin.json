@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "tool-shell",
+  "version": "0.1.0",
+  "description": "Built-in persistent shell tool module.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Gives Agents a terminal that keeps its state between commands.",
+        "zh-CN": "为 Agent 提供可保持状态的终端。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.tool-shell.tool_result",
+          "schema_version": 1
+        }
+      ]
+    }
+  }
+}

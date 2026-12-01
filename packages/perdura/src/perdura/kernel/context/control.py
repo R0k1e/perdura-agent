@@ -1,0 +1,200 @@
+"""Serialized Context scheduling controls, independent of goal outcomes."""
+
+from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.notice.message import (
+    Message,
+    MessageMeta,
+    MessageSource,
+    require_closed_frozen_model_instance,
+)
+from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
+from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.messaging.command import (
+    ActorScope,
+    CommandDefinition,
+    default_fingerprint_projector,
+)
+from perdura.kernel.run.failure import RunFailureClaimOrigin
+from perdura.kernel.run.final_failure import run_finally_failed
+from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunRecord
+from perdura.primitive.identities import (
+    CommandName,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    RunId,
+    SchemaVersion,
+)
+from pydantic import BaseModel, ConfigDict, Field
+
+CONTROL_CONTEXT = CommandName("context.control")
+CONTEXT_CONTROLLED = parse_message_name("context.controlled")
+
+
+class ControlContext(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    context_id: ContextId
+    expected_revision: int | None = Field(default=None, ge=0)
+    action: ContextControlAction
+    message_id: MessageId
+    occurred_at: OccurredAt
+    source: MessageSource
+
+
+class ContextControlled(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    context_id: ContextId
+    expected_revision: int = Field(ge=0)
+    action: ContextControlAction
+    execution_id: RunId | None
+
+
+def _state(state: BaseModel) -> ContextState:
+    return require_closed_frozen_model_instance(
+        state, model_type=ContextState, location="context.control.state"
+    )
+
+
+def _request(data: BaseModel) -> ControlContext:
+    return require_closed_frozen_model_instance(
+        data, model_type=ControlContext, location="context.control.input"
+    )
+
+
+def _authorize(data: BaseModel, state: BaseModel) -> bool:
+    request, context = _request(data), _state(state)
+    return (
+        request.context_id == context.record.context_id
+        and context.record.lifecycle is ContextLifecycle.OPEN
+    )
+
+
+def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
+    request, context = _request(data), _state(state)
+    if (
+        request.expected_revision is not None
+        and context.record.control_revision != request.expected_revision
+    ):
+        raise ContextCommandRefused("Context control revision is stale")
+    if request.action is ContextControlAction.RESUME and not context.record.paused:
+        raise ContextCommandRefused("Only a paused Context can resume")
+    current = next(
+        (
+            run
+            for run in context.runs
+            if run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
+        ),
+        None,
+    )
+    if request.action is ContextControlAction.RETRY:
+        return (_controlled(request, context, _retried_execution(context, current)),)
+    if request.action is ContextControlAction.RESUME and current is None:
+        previous_id = context.record.control_execution_id
+        if previous_id is not None:
+            previous = context.run(previous_id)
+            if previous.phase is RunPhase.PAUSED:
+                current = previous
+    return (
+        _controlled(
+            request, context, None if current is None else current.invocation.run_id
+        ),
+    )
+
+
+def _retried_execution(context: ContextState, current: RunRecord | None) -> RunId:
+    """The failed execution Try again replaces: the Context's latest one.
+
+    An execution the Agent failed itself settled the goal, so a message, not a
+    retry, reopens it.
+    """
+
+    if context.record.paused:
+        raise ContextCommandRefused("A paused Context resumes instead")
+    if current is not None:
+        raise ContextCommandRefused("The Context is already working")
+    latest = context.runs[-1] if context.runs else None
+    if latest is None or not run_finally_failed(latest):
+        raise ContextCommandRefused("Only a Context whose latest work failed retries")
+    if latest.failure_claim_origin is RunFailureClaimOrigin.AGENT_CLAIMED:
+        raise ContextCommandRefused(
+            "A failure the Agent reported is answered by a message"
+        )
+    return latest.invocation.run_id
+
+
+def _controlled(
+    request: ControlContext, context: ContextState, execution_id: RunId | None
+) -> Message:
+    return Message(
+        meta=MessageMeta(
+            id=request.message_id,
+            name=CONTEXT_CONTROLLED,
+            source=request.source,
+            at=request.occurred_at,
+        ),
+        data=ContextControlled(
+            context_id=request.context_id,
+            expected_revision=context.record.control_revision,
+            action=request.action,
+            execution_id=execution_id,
+        ),
+    )
+
+
+def _reduce(state: BaseModel, message: Message) -> BaseModel:
+    context = _state(state)
+    fact = require_closed_frozen_model_instance(
+        message.data, model_type=ContextControlled, location="context.control.fact"
+    )
+    if (
+        fact.context_id != context.record.context_id
+        or fact.expected_revision != context.record.control_revision
+    ):
+        raise ValueError("Context control requires its exact observed generation")
+    return context.model_copy(
+        update={
+            "record": context.record.model_copy(
+                update={
+                    "control_action": fact.action,
+                    "control_execution_id": fact.execution_id,
+                    "control_message_id": message.meta.id,
+                    "control_occurred_at": message.meta.at,
+                    "control_revision": context.record.control_revision + 1,
+                    "paused": True
+                    if fact.action is ContextControlAction.PAUSE
+                    else False
+                    if fact.action is ContextControlAction.RESUME
+                    else context.record.paused,
+                }
+            )
+        }
+    )
+
+
+def context_control_commands() -> tuple[CommandDefinition, ...]:
+    return (
+        CommandDefinition(
+            name=CONTROL_CONTEXT,
+            actor_scope=ActorScope.CONTEXT,
+            input_model=ControlContext,
+            fingerprint_projector=default_fingerprint_projector(ControlContext),
+            authorizer=_authorize,
+            decision=_decide,
+            emitted_message_names=(CONTEXT_CONTROLLED,),
+        ),
+    )
+
+
+def context_control_messages() -> tuple[MessageDefinition, ...]:
+    return (
+        MessageDefinition(
+            name=CONTEXT_CONTROLLED,
+            scope=MessageScope.CONTEXT,
+            payload=ContextControlled,
+            schema_version=SchemaVersion(1),
+            reducer=_reduce,
+        ),
+    )

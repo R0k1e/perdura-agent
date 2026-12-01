@@ -1,0 +1,338 @@
+"""An approval admits the item shown, or the scope the person chose for it."""
+
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from helpers.conversation_runs import personal_context_id, post_directed_message
+from helpers.host_context_observation import (
+    describe_context_progress,
+    wait_for_context_state,
+)
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import headers, open_lane_host
+from helpers.queued_inference import execute_python_turn, scripted_inference
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, GrantExtent
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.plugin.permission import CommandAction, CommandRunsAs
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    PostedCommunicationMessage,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = pytest.mark.contract_family("runtime.context")
+
+
+@pytest.fixture
+def host_files() -> Iterator[Path]:
+    with tempfile.TemporaryDirectory(
+        prefix="perdura-approval-scope-",
+        # Host files must not live in the Task's private IPC or /tmp views.
+        dir="/var/tmp",
+    ) as directory:
+        yield Path(directory).resolve()
+
+
+def _cards(state: ContextState) -> list[PostedCommunicationMessage]:
+    return [
+        message
+        for message in state.communication.messages
+        if isinstance(message.content, InteractionRequestContent)
+        and isinstance(message.content.request, ApprovalRequest)
+    ]
+
+
+def _request(card: PostedCommunicationMessage) -> ApprovalRequest:
+    assert isinstance(card.content, InteractionRequestContent)
+    request = card.content.request
+    assert isinstance(request, ApprovalRequest)
+    return request
+
+
+def _command(card: PostedCommunicationMessage) -> CommandAction:
+    (action,) = (
+        permission.action
+        for permission in _request(card).permissions
+        if permission.action is not None
+    )
+    assert isinstance(action, CommandAction)
+    return action
+
+
+def _settled(state: ContextState) -> bool:
+    return bool(state.runs) and state.runs[-1].phase in SETTLED_RUN_PHASES
+
+
+async def _respond(
+    host,
+    context_id: str,
+    card: PostedCommunicationMessage,
+    decision: str,
+    scope: AlwaysAllowEntry | None = None,
+) -> None:
+    response: dict[str, object] = {"intent": "approval", "decision": decision}
+    if scope is not None:
+        response["scope"] = scope.model_dump(mode="json")
+    key = f"answer-{card.message_id}"
+    answered = await host.http.post(
+        f"/ui-api/v1/contexts/{context_id}/channels/messages/respond",
+        json={
+            "channel_id": str(card.channel_id),
+            "reply_to_message_id": str(card.message_id),
+            "response": response,
+        },
+        headers=headers(key, key),
+    )
+    assert answered.status_code == 200, answered.text
+
+
+async def _cards_or_settled(host, context_id: str, count: int, what: str):
+    return await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=lambda state: len(_cards(state)) >= count or _settled(state),
+        what=what,
+    )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent runs two /bin/echo commands outside the sandbox; neither installs anything.",
+)
+@pytest.mark.anyio
+async def test_allow_once_admits_that_command_and_the_next_one_asks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
+) -> None:
+    program = f"""first = await shell.external(["/bin/echo", "one"], justification="Print the first word.", cwd={str(host_files)!r})
+one = await first.get()
+second = await shell.external(["/bin/echo", "two"], justification="Print the second word.", cwd={str(host_files)!r})
+two = await second.get()
+assert [one["stdout"], two["stdout"]] == ["one\\n", "two\\n"], (one, two)
+return
+"""
+    async with scripted_inference(
+        tmp_path / "instance",
+        monkeypatch,
+        (execute_python_turn("Run two host commands.", program),),
+    ):
+        async with open_lane_host(tmp_path / "instance") as host:
+            context_id = await personal_context_id(host)
+            await post_directed_message(host, context_id, "Print two words.")
+            asked = await _cards_or_settled(host, context_id, 1, "the first command")
+            [first] = _cards(asked)
+            action = _command(first)
+            assert action.argv == ("/bin/echo", "one")
+            assert action.cwd == str(host_files)
+            assert action.justification == "Print the first word."
+            assert action.runs_as is CommandRunsAs.PERSON
+            (item,) = _request(first).always_allow
+            assert item.command is not None
+            assert item.command.argv == ("/bin/echo", "one")
+            await _respond(host, context_id, first, "approve")
+
+            again = await _cards_or_settled(
+                host, context_id, 2, "the next different command"
+            )
+            assert len(_cards(again)) == 2, describe_context_progress(again)
+            second = _cards(again)[1]
+            assert _command(second).argv == ("/bin/echo", "two")
+            await _respond(host, context_id, second, "approve")
+
+            final = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=_settled,
+                what="both commands to run",
+            )
+            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+                describe_context_progress(final)
+            )
+            assert len(_cards(final)) == 2
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent runs one /bin/echo command outside the sandbox in two Steps; nothing is installed.",
+)
+@pytest.mark.anyio
+async def test_a_command_allowed_once_asks_again_in_a_later_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
+) -> None:
+    program = f"""ran = await shell.external(["/bin/echo", "one"], justification="Print the word.", cwd={str(host_files)!r})
+assert (await ran.get())["stdout"] == "one\\n"
+"""
+    async with scripted_inference(
+        tmp_path / "instance",
+        monkeypatch,
+        (
+            execute_python_turn("Run the host command.", program),
+            execute_python_turn("Run the same host command again.", program),
+            execute_python_turn("Done.", "return"),
+        ),
+    ):
+        async with open_lane_host(tmp_path / "instance") as host:
+            context_id = await personal_context_id(host)
+            await post_directed_message(host, context_id, "Print the word twice.")
+            asked = await _cards_or_settled(host, context_id, 1, "the first run")
+            [first] = _cards(asked)
+            await _respond(host, context_id, first, "approve")
+            again = await _cards_or_settled(
+                host, context_id, 2, "the same command in the next Step"
+            )
+            assert len(_cards(again)) == 2, describe_context_progress(again)
+            second = _cards(again)[1]
+            assert _command(second).argv == _command(first).argv
+            assert _command(second).cwd == _command(first).cwd
+            await _respond(host, context_id, second, "approve")
+            final = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=_settled,
+                what="both runs of the command",
+            )
+            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+                describe_context_progress(final)
+            )
+            assert len(_cards(final)) == 2
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent runs /bin/echo outside the sandbox in two temporary directories; nothing is installed.",
+)
+@pytest.mark.anyio
+async def test_always_allow_with_a_prefix_admits_that_prefix_in_that_directory_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
+) -> None:
+    here = host_files / "here"
+    elsewhere = host_files / "elsewhere"
+    here.mkdir()
+    elsewhere.mkdir()
+    program = f"""first = await shell.external(["/bin/echo", "alpha"], justification="Say alpha.", cwd={str(here)!r})
+await first.get()
+again = await shell.external(["/bin/echo", "beta"], justification="Say beta.", cwd={str(here)!r})
+beta = await again.get()
+try:
+    other = await shell.external(["/bin/echo", "gamma"], justification="Say gamma.", cwd={str(elsewhere)!r})
+    await other.get()
+    gamma = "ran"
+except OperationFailed as error:
+    gamma = error.error.code
+assert beta["stdout"] == "beta\\n", beta
+assert gamma == "object_permission_denied", gamma
+return
+"""
+    async with scripted_inference(
+        tmp_path / "instance",
+        monkeypatch,
+        (execute_python_turn("Run echo in two places.", program),),
+    ):
+        async with open_lane_host(tmp_path / "instance") as host:
+            context_id = await personal_context_id(host)
+            await post_directed_message(host, context_id, "Say three words.")
+            asked = await _cards_or_settled(host, context_id, 1, "the first command")
+            [first] = _cards(asked)
+            (prefix,) = (
+                option
+                for option in _request(first).scope_options
+                if option.command is not None and option.command.argv == ("/bin/echo",)
+            )
+            assert prefix.extent is GrantExtent.CONTAINING
+            assert prefix.command is not None
+            assert prefix.command.cwd == str(here)
+            await _respond(host, context_id, first, "always", prefix)
+
+            outside = await _cards_or_settled(
+                host, context_id, 2, "the same prefix in another directory"
+            )
+            assert len(_cards(outside)) == 2, describe_context_progress(outside)
+            second = _cards(outside)[1]
+            assert _command(second).argv == ("/bin/echo", "gamma")
+            assert _command(second).cwd == str(elsewhere)
+            await _respond(host, context_id, second, "deny")
+
+            final = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=_settled,
+                what="the commands to settle",
+            )
+            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+                describe_context_progress(final)
+            )
+            assert len(_cards(final)) == 2
+            settings = await host.http.get("/ui-api/v1/settings/instance")
+            assert settings.status_code == 200, settings.text
+            [always_allow] = [
+                field["effective_value"]
+                for field in settings.json()["fields"]
+                if field["key"] == "execution.always_allow"
+            ]
+            assert [
+                AlwaysAllowEntry.model_validate(entry) for entry in always_allow
+            ] == [prefix]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent writes four text files in one temporary external folder and launches no commands.",
+)
+@pytest.mark.anyio
+async def test_a_folder_chosen_for_the_task_admits_the_remaining_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
+) -> None:
+    home = host_files / "home"
+    folder = host_files / "journal"
+    home.mkdir()
+    folder.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    names = ("monday.md", "tuesday.md", "wednesday.md", "thursday.md")
+    program = f"""from pathlib import Path
+for name in {names!r}:
+    Path({str(folder)!r}, name).write_text(name)
+return
+"""
+    async with scripted_inference(
+        tmp_path / "instance",
+        monkeypatch,
+        (execute_python_turn("Write the week's notes.", program),),
+    ):
+        async with open_lane_host(tmp_path / "instance") as host:
+            context_id = await personal_context_id(host)
+            await post_directed_message(host, context_id, "Write this week's notes.")
+            asked = await _cards_or_settled(host, context_id, 1, "the first write")
+            [card] = _cards(asked)
+            request = _request(card)
+            (item,) = request.always_allow
+            assert item.target == str(folder / names[0])
+            (chosen,) = (
+                option
+                for option in request.scope_options
+                if option.target == str(folder)
+            )
+            # Home, a root and a folder that holds protected storage are not offered.
+            assert all(
+                option.target not in {str(home), "/", str(host_files)}
+                for option in request.scope_options
+            )
+            await _respond(host, context_id, card, "for_task", chosen)
+            final = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=_settled,
+                what="the remaining writes",
+            )
+            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+                describe_context_progress(final)
+            )
+            assert len(_cards(final)) == 1
+            assert [(folder / name).read_text() for name in names] == list(names)

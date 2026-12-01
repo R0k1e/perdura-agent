@@ -1,0 +1,228 @@
+"""A Host holding more than 1024 open descriptors still runs Steps and shells.
+
+`select()` cannot watch a descriptor numbered 1024 or above. A Host with many
+Contexts open holds that many, so every wait on a Host descriptor must work at
+any descriptor number.
+"""
+
+from __future__ import annotations
+
+import multiprocessing
+import os
+import resource
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import anyio
+import psutil
+import pytest
+from helpers.queued_inference import execute_python_turn, written_report_return
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.tool_sandbox_lane_support import (
+    execute_agent_program,
+    owned_context_permissions,
+    read_written_json_object,
+    scripted_agent_host,
+)
+from perdura.primitive.identities import ContextId
+from perdura.sdk import ContextExecutionStatus
+
+pytestmark = pytest.mark.contract_family("runtime.sandbox")
+
+# Past select()'s FD_SETSIZE, with room for the descriptors the Host opens.
+_HELD_DESCRIPTORS = 1100
+# Preserve the many-Context workload as well as the descriptor boundary.
+_CONTEXTS = 24
+# The cache holds a lease once per process and the module loader once more.
+_LEASE_HOLDS_PER_PROCESS = 2
+# Descriptors settle when the sandboxes finish tearing down, which under load
+# is not a fixed duration: the poll returns as soon as they have, and this is
+# only the backstop for a lease that never settles.
+_LEASE_SETTLE_SECONDS = RUNTIME_OBSERVATION_BUDGET_SECONDS
+_LEASE_POLL_SECONDS = 0.1
+
+_RUN_SHELL = execute_python_turn(
+    "Run one shell command.",
+    """session = await shell.new_session()
+spawned = await session.spawn(["python", "-c", "print('shell ran')"])
+completed = await spawned.get()
+await session.close()
+report = {"stdout": completed["stdout"].strip()}
+"""
+    + written_report_return(),
+)
+
+# Many Contexts start their sandboxes at once, so how long a Step takes is the
+# machine's, and a Step that runs out of time ends before its later calls. The
+# program binds each name once, so the next Step continues where the last one
+# stopped; a get that is not ready parks the Run until the command finishes.
+# Scripted turns are served in request order across Contexts, so every turn is
+# this one program, and the queue holds several for each Context. The ones a
+# Context does not need stay unserved.
+_RUN_SHELL_ACROSS_STEPS = execute_python_turn(
+    "Run one shell command and read it once it has finished.",
+    """try:
+    session
+except NameError:
+    session = await shell.new_session()
+try:
+    spawned
+except NameError:
+    spawned = await session.spawn(["python", "-c", "print('shell ran')"])
+completed = await spawned.get()
+await session.close()
+report = {"stdout": completed["stdout"].strip()}
+"""
+    + written_report_return(),
+)
+_TURNS_PER_CONTEXT = 4
+
+
+@contextmanager
+def _soft_open_file_limit(limit: int) -> Iterator[None]:
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+@contextmanager
+def _descriptors_held(count: int) -> Iterator[None]:
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    wanted = count + 1024
+    if soft != resource.RLIM_INFINITY and soft < wanted:
+        raised = wanted if hard == resource.RLIM_INFINITY else min(wanted, hard)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (raised, hard))
+    held = [os.open(os.devnull, os.O_RDONLY) for _ in range(count)]
+    try:
+        assert max(held) >= 1024
+        yield
+    finally:
+        for descriptor in held:
+            os.close(descriptor)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+@pytest.mark.anyio
+async def test_a_step_and_a_shell_run_past_descriptor_1024(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_root = tmp_path / "instance"
+    store_root.mkdir()
+    with _descriptors_held(_HELD_DESCRIPTORS):
+        async with scripted_agent_host(
+            store_root=store_root,
+            monkeypatch=monkeypatch,
+            responses=(_RUN_SHELL,),
+        ) as (client, _inference):
+            run = await execute_agent_program(
+                client,
+                "run a shell command with many descriptors open",
+                permissions=owned_context_permissions(),
+            )
+            assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+            report = await read_written_json_object(
+                store_root, ContextId(run.context_id), context="shell report"
+            )
+            assert report["stdout"] == "shell ran"
+
+
+@pytest.mark.anyio
+async def test_many_contexts_run_at_once_from_a_launchd_limit(tmp_path: Path) -> None:
+    context = multiprocessing.get_context("spawn")
+    # Earlier tests legitimately retain process-lifetime cache leases. A fresh
+    # launchd process must not inherit that worker's descriptor budget.
+    with _descriptors_held(_HELD_DESCRIPTORS):
+        process = context.Process(target=_run_from_launchd_limit, args=(tmp_path,))
+        process.start()
+        try:
+            await anyio.to_thread.run_sync(
+                process.join, 1.5 * RUNTIME_OBSERVATION_BUDGET_SECONDS
+            )
+            assert process.exitcode == 0
+        finally:
+            if process.is_alive():
+                process.kill()
+            await anyio.to_thread.run_sync(process.join)
+            process.close()
+
+
+def _run_from_launchd_limit(tmp_path: Path) -> None:
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with _soft_open_file_limit(256):
+            anyio.run(_run_many_contexts, tmp_path, monkeypatch)
+
+
+def _open_lock_files() -> Counter[str]:
+    return Counter(
+        opened.path
+        for opened in psutil.Process().open_files()
+        if opened.path.endswith(".lock")
+    )
+
+
+async def _package_lease_holds() -> Counter[str]:
+    """Return the lock-file descriptors once none exceeds a process's own holds.
+
+    A leak of one lease per Context never settles, so the bound still fails it.
+    """
+
+    leases = _open_lock_files()
+    with anyio.move_on_after(_LEASE_SETTLE_SECONDS):
+        while leases and max(leases.values()) > _LEASE_HOLDS_PER_PROCESS:
+            await anyio.sleep(_LEASE_POLL_SECONDS)
+            leases = _open_lock_files()
+    return leases
+
+
+async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] == 256
+    store_root = tmp_path / "instance"
+    store_root.mkdir()
+    reports: dict[int, object] = {}
+    async with scripted_agent_host(
+        store_root=store_root,
+        monkeypatch=monkeypatch,
+        responses=(_RUN_SHELL_ACROSS_STEPS,) * (_TURNS_PER_CONTEXT * _CONTEXTS),
+    ) as (client, _inference):
+        assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] > 256
+
+        async def _run(index: int) -> None:
+            run = await execute_agent_program(
+                client,
+                f"run shell command {index}",
+                permissions=owned_context_permissions(),
+            )
+            # The Context reads idle or waiting after its first Step parks, so
+            # the report exists once the woken Run has read the command.
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                while True:
+                    try:
+                        report = await read_written_json_object(
+                            store_root,
+                            ContextId(run.context_id),
+                            context="shell report",
+                        )
+                    except AssertionError:
+                        await anyio.sleep(_LEASE_POLL_SECONDS)
+                    else:
+                        break
+            reports[index] = report["stdout"]
+
+        async with anyio.create_task_group() as group:
+            for index in range(_CONTEXTS):
+                group.start_soon(_run, index)
+        # Open Contexts share each package lease: a lock file is held by the
+        # cache and at most once more by the module loader, not once per Context.
+        # A sandbox that is still tearing down also holds a read-only descriptor
+        # of every source it was launched with, lock files included, until it
+        # closes; that is not a lease, so wait for the descriptors to settle.
+        leases = await _package_lease_holds()
+        assert leases
+        assert max(leases.values()) <= _LEASE_HOLDS_PER_PROCESS, leases
+    assert reports == dict.fromkeys(range(_CONTEXTS), "shell ran")

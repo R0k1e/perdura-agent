@@ -1,0 +1,49 @@
+# typos (crate-ci/typos) config — see .pre-commit-config.yaml.
+#
+# Nd/Pd/Ll etc. are Python `unicodedata`/Hypothesis Unicode general-category
+# abbreviations (see PEP 3131 / the Unicode Character Database), not
+# misspellings of "And"/etc. Without this, the hook silently "corrects" them
+# in string literals (e.g. `whitelist_categories=("Nd", ...)`), which breaks
+# the code they appear in — a real incident in
+# tests/unit/subsystem/kernel/test_task_event_stream.py, fixed here at the root.
+[default.extend-words]
+Nd = "Nd"
+# French pronoun retained in multilingual conversation evidence.
+toi = "toi"
+
+[default]
+# A hexadecimal run carrying a digit is an identity — a Job id, a Task id, a
+# commit — and never prose. Naming each one as it was discovered took four
+# entries below and still left the next one exposed: a delivery commit SHA
+# recorded in a plan document was rewritten
+# to a SHA that does not exist, in place, by a hook that reported only that it
+# "modified files". Every identity a document cites re-opens the same hole, so
+# the rule is stated once here. The digit is what separates an identity from a
+# word: `defaced` and `facade` are hex letters and stay checked.
+extend-ignore-re = [
+  "\\b[0-9a-f]*[0-9][0-9a-f]*\\b",
+  "\\bresp_[0-9a-f]+\\b",
+]
+
+[default.extend-identifiers]
+# vulture's unused-code item names its kind in this exact attribute.
+typ = "typ"
+# Linux /proc/self/status names the inheritable capability set exactly this.
+CapInh = "CapInh"
+# Exact upstream Cargo crate name in the locked release metadata.
+flate2 = "flate2"
+# Pydantic's serialization config key. typos reads the "ser" prefix as a
+# misspelling of "set" and rewrites it, which silently reverts the setting to an
+# unknown key that pydantic ignores -- the exact defect this repository shipped
+# in the ABI file broker, where validation expected base64 while serialization
+# fell back to utf-8 and arbitrary binary could not round-trip. Any future fix
+# would be undone by the hook without this entry.
+ser_json_bytes = "ser_json_bytes"
+ser_json_inf_nan = "ser_json_inf_nan"
+# Possessive "directory's" in the accepted clause id
+# MDN-BOTH-STORES-ARE-A-DIRECTORYS-MEMORY; the hook splits on hyphens.
+DIRECTORYS = "DIRECTORYS"
+
+[files]
+# ISPDB hostnames and domain names are upstream data.
+extend-exclude = ["packages/perdura/src/perdura/plugins/builtin/email/ispdb_snapshot.json"]

@@ -1,0 +1,326 @@
+"""Perdura reclaims a workspace whose goal is settled and that nothing still uses.
+
+An Agent ends its goal with return or RunFailed; it never closes itself.
+Archiving a finished workspace is Perdura's: the residency reconcile loop asks
+this rule about every open workspace at each log advance and at Host start, and
+a workspace that qualifies closes through the one archive cascade. Nothing is
+deleted and no timer is involved. A reclaim is told apart from a person's
+archive by its close Command identity, so a message can reopen it.
+"""
+
+from collections.abc import Callable
+from typing import Protocol
+
+from loguru import logger
+from perdura.abi.context import ContextGoalStatus, ContextLifecycle
+from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
+from perdura.abi.plugin.events import (
+    EventSubscriptionOrigin,
+    EventSubscriptionStatus,
+)
+from perdura.abi.plugin.ownership import OwnerScopeKind
+from perdura.abi.tool.availability import AgentRole
+from perdura.app.channel_use_cases import reader_endpoints
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_close_completion import ContextCloseCommandPort
+from perdura.app.reclaimed_workspace_reopening import (
+    WORKSPACE_RECLAIM_COMPONENT,
+    reclaim_close_command_id,
+)
+from perdura.kernel.communication.attention_queries import (
+    delivered_messages_for_reader,
+    pending_owned_interaction,
+)
+from perdura.kernel.context.execution_input import (
+    holds_input_to_judge,
+    pending_context_event_origins,
+    pending_context_wake_deliveries,
+)
+from perdura.kernel.context.goal_status import run_needing_attention
+from perdura.kernel.context.lifecycle_commands import (
+    REQUEST_CONTEXT_CLOSE,
+    RequestContextClose,
+)
+from perdura.kernel.context.scheduling.models import SchedulePhase
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.wake_decision import context_input_wakes
+from perdura.kernel.delivery.attention import unread_failed_sends
+from perdura.kernel.delivery.models import DeliveryPhase
+from perdura.kernel.instance.context_provisioning import (
+    ContextDirectory,
+    ContextProvisioningPhase,
+)
+from perdura.kernel.instance.gateways import InstanceGatewayState
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.definition_installation import (
+    EffectiveMessageDefinitionRegistry,
+)
+from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.primitive.identities import (
+    ContextId,
+    OccurredAt,
+    PluginName,
+)
+
+# A failed goal is kept for the person to see and retry; only an Agent's own
+# return or completion settles a workspace Perdura may reclaim.
+_RECLAIMABLE_GOALS = frozenset({ContextGoalStatus.RETURNED})
+_SETTLED_EXECUTIONS = frozenset(
+    {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.WAITING}
+)
+
+
+class ReclaimSnapshots(Protocol):
+    async def current(self, context_id: ContextId) -> ContextState: ...
+    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+
+
+class OwnedApplications(Protocol):
+    async def owned_held(self, state: ContextState) -> tuple[PluginName, ...]:
+        """The apps the Context itself owns, read under the admission hold."""
+        ...
+
+
+_SETTLED_DELIVERIES = frozenset({DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONED})
+
+
+def _reclaimable(state: ContextState) -> bool:
+    outcome = state.record.goal_outcome
+    return outcome is not None and outcome.kind in _RECLAIMABLE_GOALS
+
+
+def _quiet(
+    state: ContextState, definitions: EffectiveMessageDefinitionRegistry
+) -> bool:
+    """Nothing in this Context runs, waits on the person or can wake it."""
+
+    # A parked execution counts as settled here: what could wake it, other
+    # than a new message, is each checked below.
+    if state.record.paused or any(
+        run.phase not in _SETTLED_EXECUTIONS for run in state.runs
+    ):
+        return False
+    # The runtime's own instruction watches live only while an execution does;
+    # what the Agent subscribed is what keeps a workspace going.
+    if any(
+        record.status
+        in {EventSubscriptionStatus.ACTIVE, EventSubscriptionStatus.PAUSED}
+        and record.subscription.origin is EventSubscriptionOrigin.AGENT
+        for record in state.events.subscriptions
+    ):
+        return False
+    if any(
+        schedule.phase is SchedulePhase.PENDING
+        for schedule in state.schedules.schedules
+    ):
+        return False
+    # Every unsettled Operation is current state.
+    if any(
+        operation.phase is not OperationPhase.SETTLED
+        for operation in state.current_operations.operations
+    ):
+        return False
+    # A message still being delivered needs its connection open.
+    if any(
+        delivery.phase not in _SETTLED_DELIVERIES
+        for delivery in state.delivery.deliveries
+    ):
+        return False
+    # Open work, waiting or not, is unfinished: a return is refused for it too.
+    if state.work.open_items(state.record.context_id):
+        return False
+    # Input that will admit an execution, such as an answer committed while the
+    # goal was settling, is still to be worked on.
+    triggered = {run.invocation.wake_message_id for run in state.runs} | {
+        run.invocation.communication_origin.message_id
+        for run in state.runs
+        if run.invocation.communication_origin is not None
+    }
+    consumed = {
+        item.message_id
+        for item in state.inbox.deliveries
+        if item.phase is RunInboxDeliveryPhase.CONSUMED
+    }
+    if (
+        pending_context_event_origins(state, definitions)
+        or any(
+            item.message_id not in triggered
+            for item in pending_context_wake_deliveries(state, definitions)
+        )
+        or any(
+            item.assigned_run_id is None
+            and item.message_id not in triggered | consumed
+            and context_input_wakes(state, item.message_id, definitions)
+            for item in state.conversation_inputs
+        )
+    ):
+        return False
+
+    # Any request still shown to the person keeps the workspace, an approval
+    # its goal outgrew included: answering it needs the workspace open.
+    if (
+        pending_owned_interaction(state.communication, state.record.context_id, None)
+        is not None
+    ):
+        return False
+    # A message an Agent sent the person that they have not seen yet is still
+    # waiting on them, an alert included, and so is a failed send no execution
+    # has read.
+    return not delivered_messages_for_reader(
+        state.communication,
+        reader_endpoints(state),
+        owner=state.record.context_id,
+    ).unread and not unread_failed_sends(state)
+
+
+def _binds_inbound(gateways: InstanceGatewayState, members: frozenset[str]) -> bool:
+    """A Context-owned IM connection or mailbox keeps a workspace listening."""
+
+    return (
+        any(
+            profile.owner.scope is OwnerScopeKind.CONTEXT
+            and profile.owner.owner_id in members
+            and not profile.retired
+            for profile in gateways.profiles
+        )
+        or any(
+            binding.owner_context_id in members for binding in gateways.email_bindings
+        )
+        or any(
+            str(connection.execution.context_id) in members
+            for connection in gateways.email_connections
+        )
+    )
+
+
+class WorkspaceReclaim:
+    def __init__(
+        self,
+        *,
+        contexts: ReclaimSnapshots,
+        definitions: Callable[[ContextId], EffectiveMessageDefinitionRegistry],
+        directory: Callable[[], ContextDirectory],
+        gateways: Callable[[], InstanceGatewayState],
+        applications: OwnedApplications,
+        commands: ContextCloseCommandPort,
+        coordinator: ContextAdmissionCoordinator,
+        deadline: Callable[[], LocalDeadline],
+        clock: Callable[[], OccurredAt],
+        busy: Callable[[ContextId], bool] = lambda _context_id: False,
+    ) -> None:
+        self._busy = busy
+        self._contexts = contexts
+        self._definitions = definitions
+        self._directory = directory
+        self._gateways = gateways
+        self._applications = applications
+        self._commands = commands
+        self._coordinator = coordinator
+        self._deadline = deadline
+        self._clock = clock
+
+    async def __call__(self, context_id: ContextId) -> bool:
+        """Close a settled, unused workspace; return whether a close was requested."""
+
+        entry = self._directory().entry(context_id)
+        if entry is None or entry.intent.layer is not AgentRole.WORKSPACE:
+            return False
+        async with self._coordinator.hold():
+            workspace = await self._contexts.current(context_id)
+            record = workspace.record
+            if record.lifecycle is not ContextLifecycle.OPEN:
+                return False
+            # An empty-goal container holds a worker run from outside; it is
+            # settled once every Agent in it is.
+            container = not record.goal and not workspace.runs
+            if not container and not _reclaimable(workspace):
+                return False
+            directory = self._directory()
+            members = [workspace]
+            try:
+                for descendant_id in directory.descendant_context_ids(context_id):
+                    descendant = directory.entry(descendant_id)
+                    if (
+                        descendant is None
+                        or descendant.phase is not ContextProvisioningPhase.READY
+                    ):
+                        return False
+                    members.append(await self._contexts.current(descendant_id))
+            except ContextRuntimeUnavailableError:
+                return False
+
+            # A Run naming still under way records the workspace's title; the
+            # commit it makes is the log advance that asks again.
+            if any(self._busy(member.record.context_id) for member in members):
+                return False
+            # Whether pending input still wakes a member reads its history,
+            # which a restarted Context has not loaded.
+            try:
+                members = [
+                    await self._contexts.snapshot(member.record.context_id)
+                    if holds_input_to_judge(member)
+                    else member
+                    for member in members
+                ]
+            except ContextRuntimeUnavailableError:
+                return False
+            if not all(
+                _quiet(member, self._definitions(member.record.context_id))
+                for member in members
+            ):
+                return False
+            # Failed work stays for the person to see and retry, a descendant
+            # that failed for a system reason included.
+            if any(run_needing_attention(member) is not None for member in members):
+                return False
+            if container and (
+                len(members) == 1
+                or not all(_reclaimable(member) for member in members[1:])
+            ):
+                return False
+            if _binds_inbound(
+                self._gateways(),
+                frozenset(str(member.record.context_id) for member in members),
+            ):
+                return False
+            for member in members:
+                if member.record.lifecycle is not ContextLifecycle.OPEN:
+                    continue
+                if await self._applications.owned_held(member):
+                    return False
+            command_id = reclaim_close_command_id(context_id, record.revision)
+            logger.info(
+                "WorkspaceReclaim: closing a settled workspace; "
+                "its drivers release their sessions; context_id={} revision={}",
+                context_id,
+                record.revision,
+            )
+            await self._commands.submit_held(
+                context_id,
+                Command(
+                    command_id=command_id,
+                    name=REQUEST_CONTEXT_CLOSE,
+                    data=RequestContextClose(
+                        context_id=context_id,
+                        expected_revision=record.revision,
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=self._clock(),
+                        source=RuntimeMessageSource(
+                            kind=MessageSourceKind.RUNTIME,
+                            content_authority=MessageAuthority.RUNTIME,
+                            component_id=WORKSPACE_RECLAIM_COMPONENT,
+                        ),
+                    ),
+                ),
+                deadline=self._deadline(),
+            )
+            return True

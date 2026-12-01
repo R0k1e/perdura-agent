@@ -1,0 +1,19 @@
+{
+  "contract_owner": "damaged_workspace_backup",
+  "fixture_version": 1,
+  "producer_commit": "0000000000000000000000000000000000000000",
+  "artifacts": [
+    {
+      "path": "_instance/retained-workspace-backups/5b8714b25fd88a59bfb3d1ec68312a4cee66515d7f42b651ddcb6515450528ea/complete-qyukidmv/contents.tar.gz",
+      "sha256": "02766e42cac115999cc5f93f9a155ac26d33fbc0ecf8adbaee01b27302530b81"
+    },
+    {
+      "path": "_instance/retained-workspace-backups/5b8714b25fd88a59bfb3d1ec68312a4cee66515d7f42b651ddcb6515450528ea/complete-qyukidmv/manifest.json",
+      "sha256": "600c22604beaec17c0b5a13c08f931022ad83a3fde3169e13b748c9970972e74"
+    },
+    {
+      "path": "_instance/retained-workspace-backups/5b8714b25fd88a59bfb3d1ec68312a4cee66515d7f42b651ddcb6515450528ea/selection.json",
+      "sha256": "e190fb8465d37bf4738a8d84a270c87381279bdc9854eec4aed9721db4d95670"
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "tool-web",
+  "version": "0.1.0",
+  "description": "Built-in web search and HTTP tool module.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Lets Agents search the web and fetch pages.",
+        "zh-CN": "让 Agent 搜索网络并获取网页。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.tool-web.tool_result",
+          "schema_version": 1
+        }
+      ],
+      "config": {
+        "optional": [
+          {
+            "name": "JINA_API_KEY",
+            "label": {
+              "en": "Jina API key",
+              "zh-CN": "Jina API 密钥"
+            },
+            "format": "password"
+          },
+          {
+            "name": "TAVILY_API_KEY",
+            "label": {
+              "en": "Tavily API key",
+              "zh-CN": "Tavily API 密钥"
+            },
+            "format": "password"
+          },
+          {
+            "name": "BRAVE_API_KEY",
+            "label": {
+              "en": "Brave API key",
+              "zh-CN": "Brave API 密钥"
+            },
+            "format": "password"
+          },
+          {
+            "name": "SERPAPI_API_KEY",
+            "label": {
+              "en": "SerpAPI API key",
+              "zh-CN": "SerpAPI API 密钥"
+            },
+            "format": "password"
+          }
+        ]
+      }
+    }
+  }
+}

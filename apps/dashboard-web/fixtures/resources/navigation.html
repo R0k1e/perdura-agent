@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Linked report</title><style>body{font:16px system-ui;margin:24px;line-height:1.7}nav{display:flex;flex-wrap:wrap;gap:16px}#details{margin-top:1000px}button{font:inherit}</style></head><body>
+<h1 id="page-name">Report overview</h1>
+<nav><a href="#details">Report section</a><a href="page-two.html" id="router">Internal page</a><a href="about:srcdoc#details">Absolute report section</a><a href="missing.html">Missing linked page</a><a href="https://example.invalid/escape" target="_top">Top navigation</a><a href="https://example.invalid/external" target="_blank">External page</a></nav>
+<button id="hash-route">Change report hash</button><button id="own-escape">Handle first Escape in report</button><p id="local-status" role="status"></p>
+<section id="details"><h2>Recorded report section</h2><p>This anchor belongs to the report, not the surrounding product.</p></section>
+<script>
+document.addEventListener("click", event => {
+  if (event.target.closest("#router")) { event.preventDefault(); history.pushState({ page: "two" }, "", "#internal-page"); document.querySelector("#page-name").textContent = "Internal report page"; }
+  if (event.target.closest("#hash-route")) location.hash = "#script-route";
+  if (event.target.closest("#own-escape")) document.body.dataset.escape = "owned";
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && document.body.dataset.escape === "owned") { event.preventDefault(); delete document.body.dataset.escape; document.querySelector("#local-status").textContent = "Handled inside report"; }
+});
+</script></body></html>

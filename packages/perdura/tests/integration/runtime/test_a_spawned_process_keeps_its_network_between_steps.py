@@ -1,0 +1,142 @@
+"""A process a Shell session spawned keeps its network while the Agent is parked.
+
+A real Host runs a scripted Agent that spawns a command polling a local origin
+until the origin tells it to stop, then parks. The command is the session's own
+work: it keeps polling after the Step that spawned it has ended, a later spawn
+that exits does not cut it, and its exit wakes the Agent once.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import anyio
+import pytest
+from helpers.grounded_work_prelude import grounded_programs
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.polling_origin import PollingOrigin
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    execute_python_turn,
+    scripted_inference,
+)
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
+from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = pytest.mark.contract_family("runtime.work")
+
+_COLLECT = execute_python_turn(
+    "Collecting the finished command.",
+    """result = await invocation.get()
+assert result["exit_code"] == 0, result
+await session.close()
+await scenario_work.complete()
+code = result["exit_code"]""",
+)
+_RETURN = execute_python_turn("Returning its exit code.", "return code")
+
+
+def _poll_until_stop(port: int) -> str:
+    # A shell loop: one request per pass, ending once the origin answers `stop`.
+    return (
+        f"until curl --silent --max-time 5 http://0.0.0.0:{port}/poll "
+        "| grep -q stop; do sleep 0.25; done"
+    )
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Builds fixed provider programs that spawn one shell loop against a local fixture origin; no dependency or launch environment is changed.",
+)
+def _spawn_and_park(port: int, *, then_a_short_spawn: bool):
+    short = (
+        "short = await session.spawn(['true'], timeout=30)\n"
+        "await scenario_work.wait(short)\n"
+        if then_a_short_spawn
+        else ""
+    )
+    return execute_python_turn(
+        "Spawning the poller, then waiting.",
+        "session = await shell.new_session()\n"
+        f"invocation = await session.spawn(['sh', '-c', {_poll_until_stop(port)!r}], "
+        "timeout=120)\n"
+        f"{short}"
+        "await scenario_work.wait(invocation)\nawait suspend()",
+    )
+
+
+async def _create(host: LaneHost, key: str) -> str:
+    created = await host.sdk.contexts.create(
+        ContextCreateRequest(
+            goal="Poll until told to stop.",
+            spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
+        ),
+        idempotency_key=IdempotencyKey(key),
+    )
+    assert isinstance(created, Success), created
+    context_id = str(created.unwrap().context_id)
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=lambda state: bool(state.runs)
+        and state.runs[0].phase is RunPhase.WAITING,
+        what="the Agent to park with its command running",
+    )
+    return context_id
+
+
+async def _completion(host: LaneHost, context_id: str) -> dict:
+    response = await host.http.get(
+        f"/api/v1/contexts/{context_id}/completion",
+        params={"wait_for_result": True},
+    )
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert isinstance(report, dict)
+    return report
+
+
+async def _polls_while_parked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, then_a_short_spawn: bool
+) -> dict:
+    with PollingOrigin() as origin:
+        turns = grounded_programs(
+            _spawn_and_park(origin.port, then_a_short_spawn=then_a_short_spawn),
+            _COLLECT,
+            _RETURN,
+        )
+        async with scripted_inference(tmp_path, monkeypatch, turns):
+            async with open_lane_host(tmp_path) as host:
+                context_id = await _create(host, "spawned-poller")
+                before = origin.hits
+                assert await anyio.to_thread.run_sync(
+                    origin.wait_for_hits, before + 4, 60
+                )
+                origin.message = "stop"
+                return await _completion(host, context_id)
+
+
+@pytest.mark.anyio
+async def test_a_spawned_command_keeps_polling_while_the_agent_is_parked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = await _polls_while_parked(tmp_path, monkeypatch, then_a_short_spawn=False)
+
+    assert (report["status"], report["output"]) == ("returned", 0)
+
+
+@pytest.mark.anyio
+async def test_a_spawn_that_exits_does_not_cut_an_earlier_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = await _polls_while_parked(tmp_path, monkeypatch, then_a_short_spawn=True)
+
+    assert (report["status"], report["output"]) == ("returned", 0)

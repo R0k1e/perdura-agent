@@ -1,0 +1,11 @@
+{
+  "format": "canonical-message-log-v1",
+  "shape": "multi_step",
+  "messages": [
+    {"position": 1, "message_id": "multi-task-created", "name": "task.created", "data": {"task_id": "task-multi"}},
+    {"position": 2, "message_id": "multi-step-1", "name": "task.step_committed", "data": {"step_id": "step-1", "namespace": {"x": 1}}},
+    {"position": 3, "message_id": "multi-step-2", "name": "task.step_committed", "data": {"step_id": "step-2", "namespace": {"y": 2}}},
+    {"position": 4, "message_id": "multi-task-completed", "name": "task.completed", "data": {"result": 3}}
+  ],
+  "projection": {"phase": "completed", "result": 3, "namespace": {"x": 1, "y": 2}, "step_count": 2}
+}

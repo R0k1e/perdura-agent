@@ -1,0 +1,574 @@
+{
+  "components": {
+    "schemas": {
+      "ApplicationProblemDetail": {
+        "additionalProperties": true,
+        "type": "object"
+      },
+      "ApplicationProblemTextDetail": {
+        "type": "string"
+      },
+      "McpOAuthCallbackView": {
+        "additionalProperties": false,
+        "properties": {
+          "access_token_present": {
+            "default": false,
+            "title": "Access Token Present",
+            "type": "boolean"
+          },
+          "connect_id": {
+            "title": "Connect Id",
+            "type": "string"
+          },
+          "issuer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issuer"
+          },
+          "scopes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/McpOAuthStatus"
+          }
+        },
+        "required": [
+          "connect_id",
+          "status"
+        ],
+        "title": "McpOAuthCallbackView",
+        "type": "object"
+      },
+      "McpOAuthStatus": {
+        "enum": [
+          "authorized",
+          "needs_authorization",
+          "authorization_denied"
+        ],
+        "title": "McpOAuthStatus",
+        "type": "string"
+      },
+      "PlaneSaturationDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/RemoteProblemBudget"
+          },
+          "limit": {
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "plane": {
+            "minLength": 1,
+            "title": "Plane",
+            "type": "string"
+          },
+          "refusal": {
+            "const": "plane_saturation",
+            "title": "Refusal",
+            "type": "string"
+          }
+        },
+        "required": [
+          "refusal",
+          "plane",
+          "budget",
+          "limit"
+        ],
+        "title": "PlaneSaturationDetail",
+        "type": "object"
+      },
+      "RemoteProblem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/RemoteProblemKind"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "application": "#/components/schemas/ApplicationProblemDetail",
+                    "application_text": "#/components/schemas/ApplicationProblemTextDetail",
+                    "plane_saturation": "#/components/schemas/PlaneSaturationDetail",
+                    "request_validation": "#/components/schemas/RequestValidationDetail"
+                  },
+                  "propertyName": "refusal"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PlaneSaturationDetail"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RequestValidationDetail"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ApplicationProblemDetail"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ApplicationProblemTextDetail"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A discriminated transport refusal or application-owned detail.",
+            "title": "Detail"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "request_id": {
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "request_id"
+        ],
+        "title": "RemoteProblem",
+        "type": "object"
+      },
+      "RemoteProblemBudget": {
+        "enum": [
+          "work",
+          "stream"
+        ],
+        "title": "RemoteProblemBudget",
+        "type": "string"
+      },
+      "RemoteProblemEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/RemoteProblem"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "RemoteProblemEnvelope",
+        "type": "object"
+      },
+      "RemoteProblemKind": {
+        "enum": [
+          "validation",
+          "unauthenticated",
+          "forbidden",
+          "not_found",
+          "context_deleted",
+          "conflict",
+          "idempotency_conflict",
+          "rate_limited",
+          "unavailable",
+          "timeout",
+          "internal"
+        ],
+        "title": "RemoteProblemKind",
+        "type": "string"
+      },
+      "RequestValidationDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/RequestValidationIssue"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "refusal": {
+            "const": "request_validation",
+            "default": "request_validation",
+            "title": "Refusal",
+            "type": "string"
+          }
+        },
+        "required": [
+          "issues"
+        ],
+        "title": "RequestValidationDetail",
+        "type": "object"
+      },
+      "RequestValidationIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "minLength": 1,
+            "title": "Category",
+            "type": "string"
+          },
+          "location": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          }
+        },
+        "required": [
+          "location",
+          "category"
+        ],
+        "title": "RequestValidationIssue",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Perdura Host HTTP API",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "transport_health_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Transport Health Health Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Transport Health",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/mcp/oauth/callback": {
+      "get": {
+        "operationId": "mcp_oauth_callback_mcp_oauth_callback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "iss",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Iss"
+            }
+          },
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error_description",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error Description"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpOAuthCallbackView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Mcp Oauth Callback",
+        "tags": [
+          "mcp-oauth"
+        ]
+      }
+    }
+  }
+}

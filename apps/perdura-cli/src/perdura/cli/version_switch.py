@@ -1,0 +1,405 @@
+"""Switch a source checkout's installed version without losing a way back.
+
+One transaction serves `perdura update` and `perdura update --rollback`: it
+snapshots the selected Instance's stores, moves the checkout, reruns its
+installer and starts the installed version's Host on the Instance with
+`perdura start --check-and-stop`, which opens every Context once and stops.
+That check listens on a port the system assigns, so whatever already listens
+on the configured Dashboard port cannot fail it. A failure restores the
+snapshot and the commit the switch started from.
+A confirmed switch drops the snapshot and records the commit it left as the
+checkout's previous version.
+
+Moving the checkout rewrites the source this process was imported from, so
+everything the transaction runs afterwards is imported at module load.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+from collections import deque
+from dataclasses import dataclass
+from enum import StrEnum, unique
+from functools import partial
+from pathlib import Path
+
+import anyio
+from anyio import CancelScope
+from perdura.infra.persistence.instance.store_layout import (
+    instance_upgrade_snapshot_root,
+)
+from perdura.infra.persistence.instance.upgrade_snapshot import (
+    discard_upgrade_snapshot,
+    read_upgrade_snapshot,
+    restore_upgrade_snapshot,
+    take_upgrade_snapshot,
+)
+from perdura.infra.runtime.instance_lock import InstanceLockUnavailable
+
+PREVIOUS_VERSION_REF = "refs/perdura/previous-version"
+_HOST_CHECK_SECONDS = 600.0
+_HOST_STOP_SECONDS = 120.0
+_LOG_TAIL_LINES = 40
+_INTERRUPTED_EXIT_CODE = 130
+
+
+@unique
+class VersionSwitch(StrEnum):
+    UPDATE = "update"
+    ROLLBACK = "rollback"
+
+
+@dataclass(frozen=True)
+class SourceCheckout:
+    """The tracked checkout an installation runs from, and the tools it needs."""
+
+    root: Path
+    git: str
+    bash: str
+
+    @property
+    def installer(self) -> Path:
+        return self.root / "scripts" / "install.sh"
+
+    @property
+    def launcher(self) -> Path:
+        return self.root / ".venv-production" / "bin" / "perdura"
+
+    def git_command(self, *arguments: str) -> tuple[str, ...]:
+        return (self.git, "-C", self.root.as_posix(), *arguments)
+
+    def pull_command(self) -> tuple[str, ...]:
+        return self.git_command("pull", "--ff-only")
+
+    def install_command(self) -> tuple[str, ...]:
+        return (self.bash, self.installer.as_posix())
+
+
+class StepFailed(Exception):
+    """One step of a version switch failed; nothing after it ran."""
+
+    def __init__(self, summary: str, exit_code: int, detail: str | None = None) -> None:
+        self.summary = summary
+        self.exit_code = exit_code
+        self.detail = detail
+        super().__init__(summary)
+
+
+def _report(message: str) -> None:
+    # Flushed: the installer and Host write to the same streams in between.
+    print(message, file=sys.stderr, flush=True)
+
+
+def _say(message: str) -> None:
+    print(message, flush=True)
+
+
+def _short(revision: str) -> str:
+    return revision[:12]
+
+
+def _read_git(checkout: SourceCheckout, *arguments: str) -> str | None:
+    completed = anyio.run(
+        partial(anyio.run_process, checkout.git_command(*arguments), check=False)
+    )
+    if completed.returncode != 0:
+        return None
+    return completed.stdout.decode().strip()
+
+
+def _revision(checkout: SourceCheckout) -> str:
+    revision = _read_git(checkout, "rev-parse", "HEAD")
+    if revision is None:
+        raise StepFailed(f"reading the commit of {checkout.root} failed", 1)
+    return revision
+
+
+def previous_version(checkout: SourceCheckout) -> str | None:
+    """Return the commit the last confirmed switch left, if one is recorded."""
+
+    return _read_git(
+        checkout,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        f"{PREVIOUS_VERSION_REF}^{{commit}}",
+    )
+
+
+def _run_step(command: tuple[str, ...], step: str) -> None:
+    # Inherited output: a long installer shows its progress as it runs.
+    completed = anyio.run(
+        partial(
+            anyio.run_process,
+            command,
+            check=False,
+            stdin=None,
+            stdout=None,
+            stderr=None,
+        )
+    )
+    if completed.returncode != 0:
+        raise StepFailed(
+            f"{step} exited with code {completed.returncode}",
+            completed.returncode,
+            f"Command: {shlex.join(command)}",
+        )
+
+
+def _log_tail(log_path: Path) -> str:
+    with log_path.open("r", encoding="utf-8", errors="replace") as stream:
+        tail = deque(stream, maxlen=_LOG_TAIL_LINES)
+    return f"Host output ({log_path}):\n" + "".join(tail)
+
+
+async def _start_check_and_stop(
+    launcher: Path, instance_root: Path, log_path: Path
+) -> None:
+    host = f"the Host of {launcher}"
+    with log_path.open("wb") as log:
+        # The stdin pipe is a lifeline: the Host stops if this process ends.
+        process = await anyio.open_process(
+            [
+                launcher.as_posix(),
+                "--instance",
+                instance_root.as_posix(),
+                "start",
+                "--no-open",
+                "--stop-on-stdin-eof",
+                "--check-and-stop",
+                # Port 0: the system assigns a free port, so a listener on the
+                # configured Dashboard port cannot fail the check.
+                "--port",
+                "0",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            with anyio.move_on_after(_HOST_CHECK_SECONDS):
+                await process.wait()
+        finally:
+            with CancelScope(shield=True):
+                if process.returncode is None and process.stdin is not None:
+                    await process.stdin.aclose()
+                    with anyio.move_on_after(_HOST_STOP_SECONDS):
+                        await process.wait()
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+                    raise StepFailed(
+                        f"{host} did not open this Instance within "
+                        f"{_HOST_CHECK_SECONDS:.0f} s",
+                        1,
+                    )
+    exit_code = process.returncode
+    if exit_code is not None and exit_code != 0:
+        raise StepFailed(
+            f"{host} could not start and open every Context of this Instance "
+            f"(exit code {exit_code})",
+            exit_code,
+        )
+
+
+def confirm_installed_host(checkout: SourceCheckout, instance_root: Path) -> None:
+    """Start the installed version's Host on the Instance, open every Context, stop.
+
+    Its readiness follows the whole-Instance inspection, every registered store
+    upgrade and the validation of every store; the check then opens every ready
+    Context owner.
+    """
+
+    launcher = checkout.launcher
+    if not os.access(launcher, os.X_OK):
+        raise StepFailed(f"the installed launcher {launcher} is missing", 1)
+    descriptor, log_name = tempfile.mkstemp(
+        prefix="perdura-update-host-", suffix=".log"
+    )
+    os.close(descriptor)
+    log_path = Path(log_name)
+    try:
+        anyio.run(_start_check_and_stop, launcher, instance_root, log_path)
+    except StepFailed as failure:
+        failure.detail = _log_tail(log_path)
+        raise
+    log_path.unlink()
+
+
+def _describe(failure: StepFailed) -> str:
+    message = f"{failure.summary}."
+    if failure.detail:
+        message += f"\n{failure.detail}"
+    return message
+
+
+def _restore(
+    checkout: SourceCheckout,
+    instance_root: Path,
+    *,
+    reinstall: bool,
+) -> bool:
+    """Return the Instance and checkout to the snapshot's state; True when done."""
+
+    snapshot_root = instance_upgrade_snapshot_root(instance_root)
+    try:
+        manifest = restore_upgrade_snapshot(instance_root)
+        return_revision = manifest.return_revision
+        if reinstall:
+            if _revision(checkout) != return_revision:
+                _run_step(
+                    checkout.git_command("reset", "--keep", return_revision),
+                    f"returning the checkout to {_short(return_revision)}",
+                )
+            _run_step(
+                checkout.install_command(),
+                f"reinstalling {_short(return_revision)}",
+            )
+            confirm_installed_host(checkout, instance_root)
+    except StepFailed as failure:
+        _report(
+            f"Restoring failed: {_describe(failure)}\n"
+            f"The snapshot is kept in {snapshot_root}. Resolve the reported "
+            "problem, then run `perdura update --rollback` to finish restoring."
+        )
+        return False
+    except (InstanceLockUnavailable, OSError) as error:
+        _report(
+            f"Restoring failed: {error}\nThe snapshot is kept in {snapshot_root}. "
+            "Stop any Host on this Instance, then run `perdura update --rollback` "
+            "to finish restoring."
+        )
+        return False
+    discard_upgrade_snapshot(instance_root)
+    if reinstall:
+        _report(
+            "Restored this Instance's stores from the snapshot taken before the "
+            f"switch; {_short(return_revision)} is installed again and started on "
+            "them. Start Perdura with: perdura start"
+        )
+    else:
+        _report(f"Nothing was changed; {_short(return_revision)} remains installed.")
+    return True
+
+
+def _take_snapshot(instance_root: Path, start_revision: str) -> bool:
+    try:
+        anyio.run(
+            partial(
+                take_upgrade_snapshot, instance_root, return_revision=start_revision
+            )
+        )
+    except InstanceLockUnavailable as error:
+        holder = error.diagnostic.current_holder
+        running = "" if holder is None else f" (pid {holder.pid})"
+        _report(
+            f"Perdura is running on {instance_root}{running}. Stop it, then run "
+            "this command again. Nothing was changed."
+        )
+        return False
+    _say(
+        f"Saved a snapshot of this Instance's stores in {instance_upgrade_snapshot_root(instance_root)}."
+    )
+    return True
+
+
+def switch_source_version(
+    checkout: SourceCheckout,
+    *,
+    instance_root: Path,
+    switch: VersionSwitch,
+) -> int:
+    """Run one update or rollback of the checkout for the selected Instance."""
+
+    retained = read_upgrade_snapshot(instance_root)
+    if retained is not None:
+        if switch is VersionSwitch.ROLLBACK:
+            _report(
+                "An earlier update or rollback did not finish. Restoring its "
+                f"snapshot and returning to {_short(retained.return_revision)}."
+            )
+            return 0 if _restore(checkout, instance_root, reinstall=True) else 1
+        _report(
+            "An earlier update or rollback did not finish; its snapshot is kept in "
+            f"{instance_upgrade_snapshot_root(instance_root)}. Run "
+            "`perdura update --rollback` to restore it and return to "
+            f"{_short(retained.return_revision)}."
+        )
+        return 1
+    start_revision = _revision(checkout)
+    target_revision: str | None = None
+    if switch is VersionSwitch.ROLLBACK:
+        target_revision = previous_version(checkout)
+        if target_revision is None:
+            _report(
+                "No previous version is recorded for this checkout; nothing was changed."
+            )
+            return 1
+        if target_revision == start_revision:
+            _say(
+                "The checkout is already at the previous version; nothing was changed."
+            )
+            return 0
+    if not _take_snapshot(instance_root, start_revision):
+        return 1
+    installation_changed = False
+    try:
+        if target_revision is None:
+            _run_step(checkout.pull_command(), "pulling the checkout")
+        else:
+            _run_step(
+                checkout.git_command("reset", "--keep", target_revision),
+                f"moving the checkout to {_short(target_revision)}",
+            )
+        reached_revision = _revision(checkout)
+        if reached_revision == start_revision:
+            discard_upgrade_snapshot(instance_root)
+            _say("The checkout is already current; nothing to reinstall.")
+            return 0
+        installation_changed = True
+        _run_step(checkout.install_command(), f"installing {_short(reached_revision)}")
+        confirm_installed_host(checkout, instance_root)
+    except StepFailed as failure:
+        _report(f"The {switch} failed: {_describe(failure)}")
+        _report(f"Restoring the snapshot and returning to {_short(start_revision)}.")
+        _restore(checkout, instance_root, reinstall=installation_changed)
+        return failure.exit_code
+    except KeyboardInterrupt:
+        _report(
+            f"The {switch} was interrupted. Restoring the snapshot and returning "
+            f"to {_short(start_revision)}."
+        )
+        _restore(
+            checkout,
+            instance_root,
+            reinstall=installation_changed or _revision(checkout) != start_revision,
+        )
+        return _INTERRUPTED_EXIT_CODE
+    discard_upgrade_snapshot(instance_root)
+    _run_step(
+        checkout.git_command("update-ref", PREVIOUS_VERSION_REF, start_revision),
+        "recording the previous version",
+    )
+    verb = "Updated" if switch is VersionSwitch.UPDATE else "Rolled back"
+    _say(
+        f"{verb} from {_short(start_revision)} to {_short(reached_revision)}. "
+        "It started on this Instance and opened every Context; the snapshot was removed."
+    )
+    _say(f"To return to {_short(start_revision)}: perdura update --rollback")
+    _say("Start Perdura with: perdura start")
+    return 0
+
+
+__all__ = [
+    "PREVIOUS_VERSION_REF",
+    "SourceCheckout",
+    "StepFailed",
+    "VersionSwitch",
+    "confirm_installed_host",
+    "previous_version",
+    "switch_source_version",
+]

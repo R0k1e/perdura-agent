@@ -1,0 +1,517 @@
+"""Pure Syscall Command decisions for recording effects around one attempt.
+
+A decider builds the Messages its Command commits. The registered command
+decision validates their transitions through the canonical syscall reducer
+before returning them to the append pipeline. Invalid commands become ordinary
+Context refusals; an unexpected divergence during actual append reduction still
+faults its writer.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from perdura.abi.execution.native_admission import NativeOperationAdmission
+from perdura.abi.execution.syscall import (
+    EventOperationOrigin,
+    OperationAuthorization,
+    OperationOrigin,
+    OperationState,
+    SyscallError,
+    SyscallRequest,
+    SyscallResult,
+    require_run_id,
+    validate_operation_run_owner,
+)
+from perdura.abi.notice.message import (
+    ExternalProtocolData,
+    Message,
+    MessageAuthority,
+    MessageMeta,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
+from perdura.abi.notice.message_name import MessageName
+from perdura.abi.tool.handle_ready import HandleReady
+from perdura.abi.tool.results import ShellExecutionInterval
+from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.operation.handle_ready import HANDLE_READY
+from perdura.kernel.operation.records import validate_native_source
+from perdura.kernel.operation.result_storage import result_value_ref
+from perdura.kernel.syscall.messages import (
+    SYSCALL_AUTHORIZATION_NOTED,
+    SYSCALL_CANCELLED,
+    SYSCALL_EXECUTION_STARTED,
+    SYSCALL_FAILED,
+    SYSCALL_OUTCOME_UNKNOWN,
+    SYSCALL_REQUESTED,
+    SYSCALL_SUCCEEDED,
+    SYSCALL_TIMED_OUT,
+    SyscallAuthorizationNoted,
+    SyscallExecutionStarted,
+    SyscallRequested,
+    SyscallSettledInError,
+    SyscallSucceeded,
+)
+from perdura.primitive.identities import (
+    CommandName,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RunId,
+    RuntimeComponentId,
+    SchemaVersion,
+)
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    field_validator,
+    model_validator,
+)
+
+RECORD_SYSCALL_REQUEST = CommandName("syscall.record_request")
+RECORD_SYSCALL_AUTHORIZATION = CommandName("syscall.record_authorization")
+RECORD_SYSCALL_EXECUTION_STARTED = CommandName("syscall.record_execution_started")
+RECORD_SYSCALL_SUCCESS = CommandName("syscall.record_success")
+RECORD_SYSCALL_FAILURE = CommandName("syscall.record_failure")
+RECORD_SYSCALL_OUTCOME_UNKNOWN = CommandName("syscall.record_outcome_unknown")
+RECORD_SYSCALL_TIMED_OUT = CommandName("syscall.record_timed_out")
+RECORD_SYSCALL_CANCELLED = CommandName("syscall.record_cancelled")
+RESTATE_HANDLE_READY = CommandName("syscall.restate_handle_ready")
+
+
+class RecordSyscallRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    context_id: ContextId
+    run_id: RunId | None
+    origin: OperationOrigin
+    request: SyscallRequest
+    message_id: MessageId
+    occurred_at: OccurredAt
+    deadline_at: OccurredAt | None
+    host_handle_source_operation_id: OperationId | None
+    host_admission: NativeOperationAdmission | None = None
+    host_source_operation_id: OperationId | None = None
+    app_lineage: ContextLineage | None = None
+
+    @field_validator("run_id")
+    @classmethod
+    def _validate_run_id(cls, value: RunId | None) -> RunId | None:
+        return None if value is None else require_run_id(value)
+
+    @model_validator(mode="after")
+    def _validate_owner(self):
+        validate_operation_run_owner(self.origin, self.run_id)
+        validate_native_source(
+            self.request.name,
+            self.host_admission,
+            self.host_source_operation_id,
+            self.operation_id,
+            handle_source_operation_id=self.host_handle_source_operation_id,
+            context_id=self.context_id,
+            run_id=self.run_id,
+            origin=self.origin,
+        )
+        return self
+
+
+class _VisibleSyscallTerminal(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    message_id: MessageId
+    occurred_at: OccurredAt
+    shell_execution: ShellExecutionInterval | None = None
+    visible_name: MessageName | None = None
+    visible_schema_version: SchemaVersion | None = None
+    visible_message_id: MessageId | None = None
+    visible_payload: Annotated[
+        JsonValue,
+        ExternalProtocolData(protocol="syscall.visible-tool-result"),
+    ] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_visible(self) -> _VisibleSyscallTerminal:
+        _validate_visible_fields(self)
+        return self
+
+
+class RecordSyscallSuccess(_VisibleSyscallTerminal):
+    result: SyscallResult
+
+
+class RecordSyscallExecutionStarted(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    message_id: MessageId
+    occurred_at: OccurredAt
+
+
+class RecordSyscallAuthorization(BaseModel):
+    """Record that a person is being asked, or has granted, before any effect."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    authorization: OperationAuthorization
+    message_id: MessageId
+    occurred_at: OccurredAt
+
+
+class _RecordSyscallSettlementError(_VisibleSyscallTerminal):
+    """Shared input shape of every non-success terminal Syscall Command."""
+
+    error: SyscallError
+
+
+class RecordSyscallFailure(_RecordSyscallSettlementError):
+    """Record that the operation ran and refused."""
+
+
+class RecordSyscallOutcomeUnknown(_RecordSyscallSettlementError):
+    """Record that the effect may have run without a terminal result."""
+
+
+class RecordSyscallTimedOut(_RecordSyscallSettlementError):
+    """Record that the deadline expired before any external effect."""
+
+
+class RecordSyscallCancelled(_RecordSyscallSettlementError):
+    """Record that cancellation occurred before any external effect."""
+
+
+class RestateHandleReady(BaseModel):
+    """Tell a settled Operation's owner that what it settled on changed.
+
+    A creator's result Operation settles once, at its child's first goal
+    outcome; each later outcome reaches the creator as this readiness, which
+    records nothing on the Operation.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    ready: HandleReady
+    message_id: MessageId
+    occurred_at: OccurredAt
+
+
+def decide_restate_handle_ready(
+    command: RestateHandleReady,
+    state: OperationState,
+) -> tuple[Message, ...]:
+    """The restated readiness; no Operation terminal causes it."""
+
+    operation = state.require(command.ready.operation_id)
+    if operation.outcome is None:
+        raise ValueError(
+            "syscall.restate_handle_ready: the Operation has not settled; "
+            f"operation_id={operation.operation_id!r}"
+        )
+    return (
+        _message(
+            name=HANDLE_READY,
+            message_id=command.message_id,
+            occurred_at=command.occurred_at,
+            data=command.ready,
+            caused_by=None,
+            content_authority=operation.request.result_authority,
+        ),
+    )
+
+
+def decide_record_request(
+    command: RecordSyscallRequest,
+    *,
+    origin_is_active: bool,
+) -> tuple[Message, ...]:
+    if not origin_is_active:
+        raise ValueError(
+            "syscall.commands.decide_record_request: request requires an active "
+            "Step, Code, or Event origin; "
+            f"run_id={command.run_id!r} origin={command.origin!r}"
+        )
+    message = _message(
+        name=SYSCALL_REQUESTED,
+        message_id=command.message_id,
+        occurred_at=command.occurred_at,
+        data=SyscallRequested(
+            operation_id=command.operation_id,
+            context_id=command.context_id,
+            run_id=command.run_id,
+            origin=command.origin,
+            request=command.request,
+            deadline_at=command.deadline_at,
+            host_admission=command.host_admission,
+            host_source_operation_id=command.host_source_operation_id,
+            host_handle_source_operation_id=command.host_handle_source_operation_id,
+        ),
+        caused_by=(
+            command.origin.fired_message_id
+            if isinstance(command.origin, EventOperationOrigin)
+            and command.request.name == "shell.invocation"
+            else None
+        ),
+        content_authority=MessageAuthority.RUNTIME,
+    )
+    return (message,)
+
+
+def decide_record_success(
+    command: RecordSyscallSuccess,
+    state: OperationState,
+    *,
+    visible_payload: BaseModel | None = None,
+) -> tuple[Message, ...]:
+    operation = state.require(command.operation_id)
+    message = _message(
+        name=SYSCALL_SUCCEEDED,
+        message_id=command.message_id,
+        occurred_at=command.occurred_at,
+        data=SyscallSucceeded(
+            operation_id=command.operation_id,
+            result=command.result,
+            shell_execution=command.shell_execution,
+            value_ref=result_value_ref(operation.request.name, command.result.value),
+        ),
+        caused_by=operation.request_message_id,
+        content_authority=MessageAuthority.RUNTIME,
+    )
+    visible = _visible_message(
+        command, state, internal=message, payload=visible_payload
+    )
+    return (message,) if visible is None else (message, visible)
+
+
+def decide_record_authorization(
+    command: RecordSyscallAuthorization,
+    state: OperationState,
+) -> tuple[Message, ...]:
+    request_message_id = state.require(command.operation_id).request_message_id
+    message = _message(
+        name=SYSCALL_AUTHORIZATION_NOTED,
+        message_id=command.message_id,
+        occurred_at=command.occurred_at,
+        data=SyscallAuthorizationNoted(
+            operation_id=command.operation_id,
+            authorization=command.authorization,
+        ),
+        caused_by=request_message_id,
+        content_authority=MessageAuthority.RUNTIME,
+    )
+    return (message,)
+
+
+def decide_record_execution_started(
+    command: RecordSyscallExecutionStarted,
+    state: OperationState,
+) -> tuple[Message, ...]:
+    request_message_id = state.require(command.operation_id).request_message_id
+    message = _message(
+        name=SYSCALL_EXECUTION_STARTED,
+        message_id=command.message_id,
+        occurred_at=command.occurred_at,
+        data=SyscallExecutionStarted(operation_id=command.operation_id),
+        caused_by=request_message_id,
+        content_authority=MessageAuthority.RUNTIME,
+    )
+    return (message,)
+
+
+def decide_record_failure(
+    command: RecordSyscallFailure,
+    state: OperationState,
+    *,
+    visible_payload: BaseModel | None = None,
+) -> tuple[Message, ...]:
+    return _decide_settlement_error(
+        command,
+        state,
+        name=SYSCALL_FAILED,
+        visible_payload=visible_payload,
+    )
+
+
+def decide_record_outcome_unknown(
+    command: RecordSyscallOutcomeUnknown,
+    state: OperationState,
+    *,
+    visible_payload: BaseModel | None = None,
+) -> tuple[Message, ...]:
+    return _decide_settlement_error(
+        command,
+        state,
+        name=SYSCALL_OUTCOME_UNKNOWN,
+        visible_payload=visible_payload,
+    )
+
+
+def decide_record_timed_out(
+    command: RecordSyscallTimedOut,
+    state: OperationState,
+    *,
+    visible_payload: BaseModel | None = None,
+) -> tuple[Message, ...]:
+    return _decide_settlement_error(
+        command,
+        state,
+        name=SYSCALL_TIMED_OUT,
+        visible_payload=visible_payload,
+    )
+
+
+def decide_record_cancelled(
+    command: RecordSyscallCancelled,
+    state: OperationState,
+    *,
+    visible_payload: BaseModel | None = None,
+) -> tuple[Message, ...]:
+    return _decide_settlement_error(
+        command,
+        state,
+        name=SYSCALL_CANCELLED,
+        visible_payload=visible_payload,
+    )
+
+
+def _decide_settlement_error(
+    command: _RecordSyscallSettlementError,
+    state: OperationState,
+    *,
+    name: MessageName,
+    visible_payload: BaseModel | None,
+) -> tuple[Message, ...]:
+    request_message_id = state.require(command.operation_id).request_message_id
+    message = _message(
+        name=name,
+        message_id=command.message_id,
+        occurred_at=command.occurred_at,
+        data=SyscallSettledInError(
+            operation_id=command.operation_id,
+            error=command.error,
+            shell_execution=command.shell_execution,
+        ),
+        caused_by=request_message_id,
+        content_authority=MessageAuthority.RUNTIME,
+    )
+    visible = _visible_message(
+        command, state, internal=message, payload=visible_payload
+    )
+    return (message,) if visible is None else (message, visible)
+
+
+def _validate_visible_fields(
+    command: _VisibleSyscallTerminal,
+) -> None:
+    identity = (
+        command.visible_name,
+        command.visible_schema_version,
+        command.visible_message_id,
+    )
+    if all(value is None for value in identity):
+        if command.visible_payload != {}:
+            raise ValueError(
+                "internal syscall terminal requires an empty visible payload"
+            )
+        return
+    if any(value is None for value in identity):
+        raise ValueError(
+            "syscall terminal visible emission requires name, schema_version, "
+            "and message_id together"
+        )
+    if not isinstance(command.visible_payload, dict):
+        raise ValueError("syscall terminal visible payload must be a JSON object")
+    visible_name = str(command.visible_name)
+    plugin_result = visible_name.startswith("plugin.") and visible_name.endswith(
+        ".tool_result"
+    )
+    if not plugin_result and visible_name != "handle.ready":
+        raise ValueError(
+            "syscall terminal visible name must be plugin.<name>.tool_result or "
+            "handle.ready; "
+            f"name={command.visible_name!r}"
+        )
+
+
+def _visible_message(
+    command: _VisibleSyscallTerminal,
+    state: OperationState,
+    *,
+    internal: Message,
+    payload: BaseModel | None,
+) -> Message | None:
+    if command.visible_name is None:
+        return None
+    if payload is None or command.visible_message_id is None:
+        raise ValueError(
+            "syscall.commands._visible_message requires a validated visible payload"
+        )
+    return _message(
+        name=command.visible_name,
+        message_id=command.visible_message_id,
+        occurred_at=command.occurred_at,
+        data=payload,
+        caused_by=internal.meta.id,
+        content_authority=state.require(command.operation_id).request.result_authority,
+    )
+
+
+def _message(
+    *,
+    name: MessageName,
+    message_id: MessageId,
+    occurred_at: OccurredAt,
+    data: BaseModel,
+    caused_by: MessageId | None,
+    content_authority: MessageAuthority,
+) -> Message:
+    return Message(
+        meta=MessageMeta(
+            id=message_id,
+            name=name,
+            source=RuntimeMessageSource(
+                kind=MessageSourceKind.RUNTIME,
+                component_id=RuntimeComponentId("actor:syscall"),
+                content_authority=content_authority,
+            ),
+            at=occurred_at,
+            caused_by=caused_by,
+        ),
+        data=data,
+    )
+
+
+__all__ = [
+    "RECORD_SYSCALL_AUTHORIZATION",
+    "RECORD_SYSCALL_CANCELLED",
+    "RECORD_SYSCALL_EXECUTION_STARTED",
+    "RECORD_SYSCALL_FAILURE",
+    "RECORD_SYSCALL_OUTCOME_UNKNOWN",
+    "RECORD_SYSCALL_REQUEST",
+    "RECORD_SYSCALL_SUCCESS",
+    "RECORD_SYSCALL_TIMED_OUT",
+    "RESTATE_HANDLE_READY",
+    "RecordSyscallAuthorization",
+    "RecordSyscallCancelled",
+    "RecordSyscallExecutionStarted",
+    "RecordSyscallFailure",
+    "RecordSyscallOutcomeUnknown",
+    "RecordSyscallRequest",
+    "RecordSyscallSuccess",
+    "RecordSyscallTimedOut",
+    "RestateHandleReady",
+    "decide_record_authorization",
+    "decide_record_cancelled",
+    "decide_record_execution_started",
+    "decide_record_failure",
+    "decide_record_outcome_unknown",
+    "decide_record_request",
+    "decide_record_success",
+    "decide_record_timed_out",
+    "decide_restate_handle_ready",
+]

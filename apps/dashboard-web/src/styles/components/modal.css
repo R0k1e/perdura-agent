@@ -1,0 +1,10 @@
+@media (max-width: 700px) {
+  .modal-surface--peek,
+  .modal-surface.step-dialog {
+    width: 100%;
+    max-height: none;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+}

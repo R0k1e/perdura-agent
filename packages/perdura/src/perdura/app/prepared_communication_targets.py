@@ -1,0 +1,322 @@
+"""Prepare canonical Channel authority and immutable external delivery targets."""
+
+from dataclasses import dataclass
+from typing import Protocol
+
+from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.plugin.endpoint import DASHBOARD_PLATFORM
+from perdura.abi.plugin.gateway import IMOperationPort, gateway_profile_id
+from perdura.abi.plugin.im_profile import IMPluginConfig, resolve_im_profile_owner
+from perdura.abi.plugin.messaging_identity import (
+    owns_setup_counterpart,
+    resolve_bound_im_account,
+)
+from perdura.abi.plugin.permission import (
+    ChannelPermissionObject,
+    MessagingAccountPermissionObject,
+    MessagingCounterpartKind,
+    MessagingCounterpartPermissionObject,
+    PermissionLevel,
+    PermissionRequirement,
+)
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.plugin_host.runtime_config_binding import (
+    project_context_runtime_config,
+)
+from perdura.app.secret_operations import SecretOperationPort
+from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.communication.message_commands import DirectDeliveryTarget
+from perdura.kernel.communication.messages import (
+    DeliveryTargetKind,
+    HostControlDeliveryBinding,
+    ImDeliveryTarget,
+    MessagingDeliveryBinding,
+    PreparedAccountDeliveryBinding,
+)
+from perdura.kernel.communication.models import (
+    CommunicationEndpoint,
+    ImEndpointDescriptor,
+)
+from perdura.kernel.communication.queries import channel_by_id, message_by_id
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import (
+    ChannelId,
+    ContextId,
+    EndpointId,
+    PluginName,
+    RunId,
+)
+
+
+async def channel_target_requirements(
+    ctx: StepKernelCtx,
+    *,
+    channel_owner: ContextId,
+    channel_id: ChannelId,
+    sender_endpoint_id: EndpointId,
+    endpoints: tuple[CommunicationEndpoint, ...],
+    level: PermissionLevel,
+) -> tuple[
+    tuple[PermissionRequirement, ...],
+    tuple[PermissionRequirement, ...],
+    tuple[DirectDeliveryTarget, ...],
+    tuple[EndpointId, ...],
+]:
+    channel = PermissionRequirement(
+        object=ChannelPermissionObject(
+            instance_id=ctx.instance_id, context_id=channel_owner, channel_id=channel_id
+        ),
+        level=level,
+    )
+    requirements = [channel]
+    ownership = [channel]
+    targets = []
+    members = tuple(sorted(endpoint.endpoint_id for endpoint in endpoints))
+    by_id = {endpoint.endpoint_id: endpoint for endpoint in endpoints}
+    for endpoint_id in members:
+        if endpoint_id == sender_endpoint_id:
+            continue
+        descriptor = by_id[endpoint_id].descriptor
+        if not isinstance(descriptor, ImEndpointDescriptor):
+            continue
+        binding: MessagingDeliveryBinding
+        if descriptor.platform == DASHBOARD_PLATFORM:
+            binding = HostControlDeliveryBinding()
+        else:
+            if not descriptor.session:
+                raise ValueError(
+                    "External messaging requires an exact conversation target"
+                )
+            if descriptor.profile_owner is None:
+                raise PermissionError(
+                    "External counterpart has no canonical account owner"
+                )
+            account = resolve_bound_im_account(
+                ctx,
+                owner=descriptor.profile_owner,
+                platform=descriptor.platform,
+                name=descriptor.connection,
+            )
+            if (
+                descriptor.profile_owner != account.owner
+                or descriptor.profile_id
+                != gateway_profile_id(
+                    account.owner, account.platform, account.profile_name
+                )
+            ):
+                raise PermissionError(
+                    "Channel account provenance differs from its canonical profile"
+                )
+            counterpart = PermissionRequirement(
+                object=MessagingCounterpartPermissionObject(
+                    instance_id=ctx.instance_id,
+                    account=account,
+                    counterpart_kind=MessagingCounterpartKind.CHAT,
+                    counterpart_id=descriptor.session,
+                ),
+                level=level,
+            )
+            requirements.append(counterpart)
+            if await owns_setup_counterpart(ctx, account, descriptor.session):
+                ownership.append(counterpart)
+            binding = PreparedAccountDeliveryBinding(account=account)
+        targets.append(
+            DirectDeliveryTarget(
+                endpoint_id=endpoint_id,
+                provider_target=ImDeliveryTarget(
+                    kind=DeliveryTargetKind.IM,
+                    provider=descriptor.platform,
+                    chat_id=descriptor.session or descriptor.connection,
+                    profile_id=descriptor.profile_id,
+                    profile_owner=descriptor.profile_owner,
+                    binding=binding,
+                ),
+            )
+        )
+    return (
+        tuple(dict.fromkeys(requirements)),
+        tuple(dict.fromkeys(ownership)),
+        tuple(targets),
+        members,
+    )
+
+
+@dataclass(frozen=True)
+class PreparedRequesterApprovalRoute:
+    channel_id: ChannelId
+    targets: tuple[DirectDeliveryTarget, ...]
+    members: tuple[EndpointId, ...]
+
+
+class RequesterApprovalTargets(Protocol):
+    async def prepare(
+        self, state: ContextState, run_id: RunId, reader: CommunicationEndpoint
+    ) -> PreparedRequesterApprovalRoute | None: ...
+
+
+def requester_approval_source(
+    state: ContextState, run_id: RunId
+) -> tuple[ChannelId, CommunicationEndpoint] | None:
+    run = state.run(run_id)
+    origin = run.invocation.communication_origin
+    if origin is None or origin.source_context_id != state.record.context_id:
+        return None
+    origins = {
+        (item.source_context_id, item.channel_id)
+        for item in state.conversation_inputs
+        if item.assigned_run_id == run_id
+    }
+    origins.add((origin.source_context_id, origin.channel_id))
+    if len(origins) != 1:
+        return None
+    message = message_by_id(state.communication, origin.message_id)
+    if (
+        message is None
+        or message.channel_id != origin.channel_id
+        or message.origin is not None
+    ):
+        return None
+    communication = state.communication
+    channel = channel_by_id(communication, origin.channel_id)
+    if channel is None or not channel.is_open:
+        return None
+    if not communication.is_member(origin.channel_id, message.sender_endpoint_id):
+        return None
+    sender = communication.endpoint(message.sender_endpoint_id).endpoint
+    descriptor = sender.descriptor
+    if (
+        not isinstance(descriptor, ImEndpointDescriptor)
+        or descriptor.platform == DASHBOARD_PLATFORM
+        or descriptor.owner_context_id != state.record.context_id
+        or descriptor.profile_owner is None
+        or descriptor.profile_id is None
+        or not descriptor.session
+        or descriptor.profile_id
+        != gateway_profile_id(
+            descriptor.profile_owner, descriptor.platform, descriptor.connection
+        )
+    ):
+        return None
+    # A session is routed to exactly one current Channel. Reattachment must
+    # not send a private approval back to the old conversation.
+    if tuple(
+        member.channel_id
+        for member in communication.memberships
+        if member.endpoint_id == sender.endpoint_id
+    ) != (origin.channel_id,):
+        return None
+    if not communication.is_member(origin.channel_id, run.responsible_endpoint_id):
+        return None
+    return origin.channel_id, sender
+
+
+@dataclass(frozen=True)
+class CurrentRequesterApprovalTargets:
+    """Prepare only the authenticated user conversation that admitted this Run."""
+
+    configurations: ContextRuntimeQueries
+    operations: IMOperationPort
+    secret_backend: SecretOperationPort
+
+    async def prepare(
+        self, state: ContextState, run_id: RunId, reader: CommunicationEndpoint
+    ) -> PreparedRequesterApprovalRoute | None:
+        selected = requester_approval_source(state, run_id)
+        if selected is None:
+            return None
+        channel_id, sender = selected
+        descriptor = sender.descriptor
+        if (
+            not isinstance(descriptor, ImEndpointDescriptor)
+            or descriptor.profile_owner is None
+            or descriptor.profile_id is None
+            or descriptor.session is None
+        ):
+            raise ValueError("Canonical requester has no exact IM profile")
+        communication = state.communication
+        configuration = await self.configurations.configuration_for_held(state)
+        view = self.configurations.runtime_for(configuration)
+        config_service = project_context_runtime_config(
+            PluginName(descriptor.platform),
+            configuration=configuration,
+            registry=view.registry,
+            secret_backend=self.secret_backend,
+        )
+        profiles = IMPluginConfig.model_validate(
+            config_service.read_plugin_config_payload(descriptor.platform)
+        )
+        matches = tuple(
+            profile
+            for profile in profiles.profiles
+            if profile.name == descriptor.connection and profile.enabled
+        )
+        if len(matches) != 1 or matches[0].account_identity is None:
+            return None
+        owner = resolve_im_profile_owner(
+            config_service.read_plugin_config_value_sources(),
+            name=descriptor.connection,
+        )
+        if owner != descriptor.profile_owner:
+            return None
+        try:
+            identity = self.operations.bound_account_permission_identity(
+                profile_id=descriptor.profile_id, owner=owner
+            )
+        except (LookupError, PermissionError):
+            return None
+        if identity != matches[0].account_identity:
+            return None
+        account = MessagingAccountPermissionObject(
+            instance_id=LOCAL_INSTANCE_ID,
+            owner=owner,
+            platform=descriptor.platform,
+            profile_name=descriptor.connection,
+            account_identity=identity.principal,
+            service_identity=identity.service,
+        )
+        if (
+            not isinstance(reader.descriptor, ImEndpointDescriptor)
+            or reader.descriptor.platform != DASHBOARD_PLATFORM
+            or reader.descriptor.session is None
+        ):
+            raise ValueError("Approval reader must be its canonical Dashboard endpoint")
+        members = tuple(
+            sorted(
+                {
+                    *(
+                        item.endpoint_id
+                        for item in communication.memberships
+                        if item.channel_id == channel_id
+                    ),
+                    reader.endpoint_id,
+                }
+            )
+        )
+        return PreparedRequesterApprovalRoute(
+            channel_id=channel_id,
+            targets=(
+                DirectDeliveryTarget(
+                    endpoint_id=sender.endpoint_id,
+                    provider_target=ImDeliveryTarget(
+                        kind=DeliveryTargetKind.IM,
+                        provider=descriptor.platform,
+                        chat_id=descriptor.session,
+                        profile_id=descriptor.profile_id,
+                        profile_owner=owner,
+                        binding=PreparedAccountDeliveryBinding(account=account),
+                    ),
+                ),
+                DirectDeliveryTarget(
+                    endpoint_id=reader.endpoint_id,
+                    provider_target=ImDeliveryTarget(
+                        kind=DeliveryTargetKind.IM,
+                        provider=DASHBOARD_PLATFORM,
+                        chat_id=reader.descriptor.session,
+                        profile_id=None,
+                        profile_owner=None,
+                        binding=HostControlDeliveryBinding(),
+                    ),
+                ),
+            ),
+            members=members,
+        )

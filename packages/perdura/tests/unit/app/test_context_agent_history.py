@@ -1,0 +1,207 @@
+"""Native Run Handle history retains bounded recorded evidence and exact ownership.
+
+Only the admission/read transport is isolated. The real Handle, Host operation
+request decoder and ContextAgentReads execute against canonical Context state.
+"""
+
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from helpers.long_context_history import long_context
+from perdura.abi.execution.context import StepKernelCtx
+from perdura.abi.execution.context_operations import (
+    ContextCaller,
+    ContextHostOperation,
+    parse_context_request,
+)
+from perdura.abi.json import JsonObject
+from perdura.abi.plugin.permission import (
+    PermissionDeniedError,
+    PermissionUnavailableError,
+)
+from perdura.abi.tool.agent_handle import AgentHandle
+from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_agent_reads import ContextAgentReads
+from perdura.app.context_execution_port import (
+    ContextExecutionAccess,
+    ContextExecutionMessages,
+)
+from perdura.app.context_host_operations import ContextHostOperations
+from perdura.app.context_live_permissions import ContextLivePermissions
+from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.models import StepTextOutput
+from perdura.kernel.instance.context_provisioning import ContextDirectory
+from perdura.primitive.identities import OperationId
+
+
+def _state() -> ContextState:
+    state = long_context(
+        runs=2,
+        steps_per_run=2,
+        messages_per_run=0,
+    ).state
+    steps = list(state.steps)
+    for index in range(2):
+        step = steps[index]
+        assert step.execution is not None
+        steps[index] = step.model_copy(
+            update={
+                "execution": step.execution.model_copy(
+                    update={
+                        "reasoning_content": f"Considering step {index}.",
+                        "intent_summary": "Finish the step.",
+                        "text_output": StepTextOutput(
+                            display=f"output {index}", total_characters=8
+                        ),
+                    }
+                )
+            }
+        )
+    return ContextState.model_validate(
+        {**state.model_dump(mode="python"), "steps": tuple(steps)}
+    )
+
+
+def _boundary(state: ContextState, monkeypatch: pytest.MonkeyPatch):
+    caller = ContextCaller(
+        context_id=state.record.context_id,
+        run_id=state.runs[-1].invocation.run_id,
+        operation_id=OperationId("history-read"),
+    )
+    coordinator = ContextAdmissionCoordinator()
+    access = MagicMock(spec=ContextExecutionAccess)
+    access.validate_call = AsyncMock(return_value=state)
+    access.validate_preparation = AsyncMock(return_value=state)
+    access.target = AsyncMock(return_value=state)
+    access.preparation_target = AsyncMock(return_value=state)
+    reads = ContextAgentReads(
+        access=access,
+        messages=MagicMock(spec=ContextExecutionMessages),
+        coordinator=coordinator,
+        directory=ContextDirectory,
+    )
+    host = ContextHostOperations(
+        workspaces=MagicMock(),
+        instance=MagicMock(),
+        deliveries=MagicMock(),
+        access=access,
+        coordinator=coordinator,
+        reads=reads,
+        runs=MagicMock(),
+        settings=MagicMock(),
+        secrets=MagicMock(),
+        plugins=MagicMock(),
+        capabilities=MagicMock(),
+        references=MagicMock(),
+        run_control=MagicMock(),
+        lifecycle=MagicMock(),
+        messages=MagicMock(),
+    )
+
+    class CurrentLineage:
+        async def lineage(self, context_id):
+            assert context_id == state.record.context_id
+            return ContextLineage(nodes=(state.record,))
+
+    live = ContextLivePermissions(state.record.context_id, CurrentLineage())
+    context = MagicMock(spec=StepKernelCtx)
+    context.instance_id = LOCAL_INSTANCE_ID
+    context.context_id = caller.context_id
+    context.run_id = caller.run_id
+    context.operation_id = caller.operation_id
+    context.context_operations = host
+
+    async def require_permissions(
+        requirements, *, ownership=(), reason="", disclosure=None, refusal_aliases=()
+    ):
+        decision = await live.resolve(
+            requirements, ownership=ownership, refusal_aliases=refusal_aliases
+        )
+        if decision.denied:
+            raise PermissionDeniedError(decision.denied)
+        if decision.missing:
+            raise PermissionUnavailableError(decision.missing)
+
+    context.require_permissions = require_permissions
+
+    class Wire:
+        async def sys_call(self, name: str, arguments: JsonObject):
+            operation = ContextHostOperation(name)
+            prepared = await host.prepare(
+                operation,
+                parse_context_request(operation, arguments),
+                caller=caller,
+                ctx=context,
+            )
+            try:
+                await require_permissions(
+                    prepared.requirements,
+                    ownership=prepared.ownership,
+                    refusal_aliases=prepared.refusal_aliases,
+                )
+                return await prepared.invoke(context)
+            finally:
+                prepared.close()
+
+    monkeypatch.setattr("perdura.abi.tool.agent_handle.get_sandbox_ctx", Wire)
+    handle = AgentHandle(context_id=state.record.context_id)
+    return handle, access
+
+
+@pytest.mark.anyio
+async def test_context_history_reads_continuous_steps_across_executions(monkeypatch):
+    state = _state()
+    handle, _access = _boundary(state, monkeypatch)
+    result = await handle.history(limit=20)
+    assert result["n"] == 4
+    assert result["items"] == [
+        {
+            "step": int(step.seq),
+            "code": None if step.execution is None else step.execution.canonical_code,
+            "status": None if step.terminal is None else step.terminal.kind.value,
+            "output": None
+            if step.execution is None
+            else step.execution.text_output.display,
+            "result": None
+            if step.terminal is None or step.terminal.output is None
+            else step.terminal.output.value_excerpt,
+            "error": None
+            if step.terminal is None or step.terminal.error is None
+            else step.terminal.error.agent_sentence,
+        }
+        for step in state.steps
+    ]
+
+
+@pytest.mark.anyio
+async def test_context_history_bounds_the_number_of_recorded_steps(monkeypatch):
+    handle, _access = _boundary(_state(), monkeypatch)
+    result = await handle.history(limit=2)
+    assert result["n"] == 2
+    assert [item["step"] for item in result["items"]] == [2, 3]
+
+
+@pytest.mark.anyio
+async def test_context_history_selects_a_continuous_step_number(monkeypatch):
+    handle, _access = _boundary(_state(), monkeypatch)
+    result = await handle.history(step_seq=2)
+    assert result["n"] == 1
+    assert result["items"][0]["step"] == 2
+
+
+@pytest.mark.anyio
+async def test_context_history_at_an_unknown_step_is_refused(monkeypatch):
+    handle, _access = _boundary(_state(), monkeypatch)
+    with pytest.raises(LookupError):
+        await handle.history(step_seq=99)
+
+
+@pytest.mark.anyio
+async def test_context_history_reauthorizes_the_target_context(monkeypatch):
+    handle, access = _boundary(_state(), monkeypatch)
+    access.target.side_effect = ContextAccessDenied("Context is not authorized")
+    with pytest.raises(ContextAccessDenied, match="not authorized"):
+        await handle.history()

@@ -1,0 +1,141 @@
+# Restart-required bootstrap settings only. Runtime-owned settings are Messages.
+strategy_kind: react
+provider_app_config: {}
+public_base_url: ""
+otel:
+  service_name: perdura
+  exporter_type: none
+  endpoint: http://localhost:4317
+runtime:
+  residency:
+    max_resident_tasks: 16
+    namespace_generation_keep: 2
+    task_environment_cache_keep: 2
+    task_environment_uv_cache_max_bytes: 2147483648
+  step_execution:
+    # The compute phase's own fixed wall-clock cap (the sandboxed
+    # exec_step/exec_block call), separate from the decision phase's
+    # deadline: this bounds only sandboxed code execution. Work that cannot
+    # finish inside this budget belongs in a shell.spawn process, not a longer
+    # inline loop.
+    runtime_operation_timeout_seconds: 60
+    # The non-streaming decision phase's total wall clock (the
+    # model-completion call). Stated independently of
+    # runtime_operation_timeout_seconds: streaming completions are idle-
+    # bounded and must not inherit
+    # compute's shorter default. An overlay that omits this key still
+    # resolves it to runtime_operation_timeout_seconds via
+    # StepExecutionConfig's "before" validator.
+    decision_phase_timeout_seconds: 300
+    # The most output tokens one model reply may use. A reply that degenerates
+    # into repetition otherwise writes until the provider's own maximum. A
+    # model that states a smaller maximum is sent that instead, and a model
+    # entry's args.max_tokens replaces it.
+    max_output_tokens: 32000
+    # At the compute deadline the sandbox stops the Step's code by raising
+    # into it. This is how long the Host then waits for the Step's result
+    # before it kills the sandbox process: the bound for code that could not
+    # be stopped.
+    compute_stop_grace_seconds: 5.0
+    # Budget to admit and start the append that records a Step's outcome.
+    # Once the append starts, its caller waits through settlement.
+    step_settlement_timeout_seconds: 5.0
+    # Consecutive Steps without new input, state change or new observation
+    # that end a Run; also consecutive refusals of one continuation.
+    max_steps_without_progress: 5
+    max_kernel_recovery_attempts: 3
+    # How many times a Task may replace an execution attempt its sandbox took
+    # down. Counted across attempts, which is what an attempt change resets.
+    max_system_recovery_restarts: 3
+    # A graceful cancellation whose Step has not settled escalates to hard
+    # past decision_phase_timeout_seconds + runtime_operation_timeout_seconds +
+    # compute_stop_grace_seconds + step_settlement_timeout_seconds
+    # (CANCELLED-STEP-011) -- the CANCELLING
+    # hard-cancel bound, not a healthy-stream total clock -- which is 370.0
+    # at these shipped budgets. It is not stated here on purpose: a stated
+    # value would not follow an overlay that raises either ceiling, and would
+    # then be refused for sitting below its own bound. State
+    # cancellation_escalation_seconds only to hold escalation further out
+    # than that sum.
+  mailbox_queue_maxsize: 512
+  webhook_endpoints_per_job: 8
+  webhook_owned_deliveries_per_minute: 60
+  ingress_queues:
+    feishu:
+      maxsize: 512
+      backpressure_policy: block
+    email:
+      maxsize: 256
+      backpressure_policy: block
+    weixin:
+      maxsize: 512
+      backpressure_policy: block
+  # web_fetch carries no limiter, like its structurally identical siblings
+  # (web_search, web_request, web.download).
+  syscall_limits:
+    shell:
+      max_concurrent: 0
+      rate: 0
+      window_secs: 60.0
+  security:
+    max_var_value_len: 400
+    variable_memory_hard_limit_bytes: 0
+    variable_memory_top_n: 8
+    variable_memory_estimate_max_depth: 3
+    variable_memory_estimate_max_nodes: 1000
+    variable_memory_full_recompute_interval_steps: 20
+    step_timeout: 300.0
+    # The longest a sandbox may be silent before the host acts on the silence.
+    # At boot it bounds the connection; afterwards it is the interval between
+    # readings of whether the subprocess is still alive and still addressable,
+    # and libzmq's own heartbeat is derived from it.
+    sandbox_silence_timeout: 30.0
+    sandbox_zmq_hwm: 1000
+    # Pre-booted sandbox interpreters a macOS Seatbelt launch binds instead of
+    # starting one; 0 starts every sandbox itself. Linux always starts its own.
+    sandbox_spare_processes: 1
+    entropy_pool_bytes: 4096
+    rlimit_fsize_mb: 500.0
+    rlimit_nofile: 512
+    rlimit_as_mb: 0.0
+    rlimit_cpu_seconds: 3600
+    secret_backend: local  # pragma: allowlist secret
+    # How a Task process executes Host commands. `inherit` is core | none;
+    # `core` copies only PATH, HOME, TMPDIR, TEMP, TMP, LANG, every LC_* name,
+    # TZ, USER, LOGNAME and the TLS trust-anchor names, and `none` copies
+    # nothing. Any other Host variable reaches a Task only when a filter
+    # includes it; a secret bound to the Task arrives either way. Filter globs
+    # are case-insensitive, excludes apply before includes, and `set` applies
+    # last. The Host logs the names a Task receives at startup.
+    # `host_filesystem: read_only` exposes the
+    # Host root read-only and presents an empty Task-private home at the Host
+    # home's path; `runtime_minimal` exposes neither. `platform_maximum`
+    # asks for whichever of those two the resolved process boundary can prove,
+    # and is the default because a platform without the namespaces the
+    # copy-on-write view needs must still start; writing `read_only` there is a
+    # demand, and an unsatisfiable demand is refused rather than degraded.
+    host_execution:
+      inherit: core
+      filters: []
+      set: []
+      host_filesystem: platform_maximum
+    # Whole-file write capture: above this size, a captured write
+    # carries a change fact with no content rather than fabricated or
+    # partial text.
+    write_capture_threshold_bytes: 1048576
+    task_egress_proxy: auto
+    # Defaults for the instance sandbox, approval policy and network switch.
+    # A value the Dashboard has stated wins over these.
+    sandbox: workspace-write
+    approval: on-request
+    network: true
+  # Which components of the runtime this run holds. `full` is the complete
+  # runtime; `minus_n`, `minus_l`, `minus_w` and `minus_pi` each withdraw one
+  # component of it: the persistent namespace, the retrievable execution
+  # record, the work lifecycle with its event wakes, and the bound on the
+  # retained-turn window. The component switches are derived from this name
+  # and cannot be stated here. The two non-component sub-ablations are
+  # reachable only through `ablation.research`, which requires a `reason` and
+  # is held at `full`.
+  ablation:
+    level: full

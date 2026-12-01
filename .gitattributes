@@ -1,0 +1,23 @@
+# Normalize line endings for text files; diff/checkout as LF everywhere.
+* text=auto eol=lf
+
+# Lockfiles and generated artifacts: keep out of GitHub language stats and
+# diff review, but do not treat them as anything other than plain text.
+package-lock.json linguist-generated=true
+uv.lock linguist-generated=true
+apps/dashboard-desktop/src-tauri/Cargo.lock linguist-generated=true -diff
+apps/dashboard-desktop/third-party/uv/crates.json linguist-generated=true -diff
+
+# Preserve digest-pinned upstream SPDX bytes, including their whitespace.
+apps/dashboard-desktop/third-party/spdx/*.txt -whitespace
+
+# Binary assets: no line-ending normalization, no text diff.
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.jpeg binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary

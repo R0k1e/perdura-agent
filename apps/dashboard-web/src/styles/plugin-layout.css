@@ -1,0 +1,34 @@
+body {
+  margin: 0;
+  line-height: 1.5;
+}
+
+h1,
+h2,
+h3 {
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+h1 {
+  font-size: var(--role-doc-h1-size);
+}
+
+h2 {
+  font-size: var(--role-doc-h2-size);
+}
+
+h3 {
+  font-size: var(--role-doc-h3-size);
+}
+
+a {
+  color: var(--accent);
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-mono);
+  font-size: var(--role-meta-size);
+}

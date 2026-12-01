@@ -1,0 +1,117 @@
+"""Derive whether a Step is an invocation boundary, and its facts.
+
+Read from committed state alone, so the Step's first rendering and every
+later re-rendering of it agree: the Step before it in the conversation is
+`state.steps[seq - 1]`, and the boundary is a property of that order.
+"""
+
+from __future__ import annotations
+
+from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.events.models import EventFired
+from perdura.kernel.context.metadata_commands import (
+    CONTEXT_METADATA_CHANGED,
+    ContextMetadataChanged,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.invocation_boundary import (
+    InvocationBoundary,
+    InvocationTrigger,
+    InvocationTriggerKind,
+)
+from perdura.kernel.run.models import RunRecord
+from perdura.kernel.run.projections import StepProjection
+
+
+def invocation_boundary(
+    state: ContextState, step: StepProjection, run: RunRecord
+) -> InvocationBoundary | None:
+    """The boundary facts of `step`, or None when the conversation's previous
+    Step belongs to the same Run."""
+
+    position = int(step.seq)
+    previous = state.steps[position - 1] if position > 0 else None
+    if previous is not None and previous.run_id == step.run_id:
+        return None
+    model = run.effective_model_id
+    previous_model = (
+        None if previous is None else state.run(previous.run_id).effective_model_id
+    )
+    changed = (
+        model is not None and previous_model is not None and model != previous_model
+    )
+    return InvocationBoundary(
+        trigger=invocation_trigger(state, run),
+        model=model if changed else None,
+        previous_model=previous_model if changed else None,
+        revised_goal=_revised_goal(state, run),
+    )
+
+
+def _revised_goal(state: ContextState, run: RunRecord) -> str | None:
+    """The revised goal when an operator's goal revision woke `run`."""
+
+    wake = run.invocation.wake_message_id
+    if wake is None:
+        return None
+    frame = next(
+        (frame for frame in state.inbox.frames if frame.message_id == wake), None
+    )
+    if frame is None or frame.meta.name != CONTEXT_METADATA_CHANGED:
+        return None
+    revision = ContextMetadataChanged.model_validate(frame.payload)
+    if revision.previous_goal is None:
+        return None
+    return state.record.goal
+
+
+def invocation_trigger(state: ContextState, run: RunRecord) -> InvocationTrigger:
+    """What admitted `run`: its one admitted origin, else its caller."""
+
+    invocation = run.invocation
+    if invocation.communication_origin is not None:
+        return InvocationTrigger(
+            kind=InvocationTriggerKind.MESSAGE,
+            message_id=invocation.communication_origin.message_id,
+        )
+    if invocation.wake_message_id is not None:
+        frame = next(
+            (
+                frame
+                for frame in state.inbox.frames
+                if frame.message_id == invocation.wake_message_id
+            ),
+            None,
+        )
+        if frame is not None and frame.meta.name == EVENT_FIRED:
+            fired = EventFired.model_validate(frame.payload)
+            return InvocationTrigger(
+                kind=InvocationTriggerKind.EVENT,
+                message_id=invocation.wake_message_id,
+                subscription_id=fired.subscription_id,
+                event_source=fired.source.kind,
+            )
+        creator = state.record.goal_signature.creator
+        if invocation.wake_message_id in {
+            state.record.opened_message_id,
+            state.record.creation_message_id,
+        }:
+            return (
+                InvocationTrigger(
+                    kind=InvocationTriggerKind.CALL,
+                    source_context_id=creator.context_id,
+                    message_id=invocation.wake_message_id,
+                )
+                if creator is not None
+                else InvocationTrigger(
+                    kind=InvocationTriggerKind.CALLER,
+                    message_id=invocation.wake_message_id,
+                )
+            )
+        return InvocationTrigger(
+            kind=InvocationTriggerKind.WAKE, message_id=invocation.wake_message_id
+        )
+    return InvocationTrigger(kind=InvocationTriggerKind.CALLER)
+
+
+__all__ = ["invocation_boundary", "invocation_trigger"]

@@ -1,0 +1,76 @@
+<p><img src="apps/dashboard-desktop/src-tauri/icons/source/icon-macos.svg" width="72" height="72" alt="Perdura"></p>
+
+# Perdura Agent
+
+[English](README.md)
+
+**交代一次，做完有据可查。**
+
+Perdura 是跑在你 Mac 上的开源 Agent。需要等文件、等时间或等你拿主意的工作，可以先交给它。等到条件满足，它会接着做，交回结果和回执。你可以打开回执，查看交代的任务、执行过程和交付物。
+
+<p><img src="docs/assets/receipt-bitcoin.png" width="392" alt="一张 Perdura 回执：目标、折叠成一行记录的九次每分钟等待、活跃时间、Step 数、模型用量与成本，以及结局：已交付"></p>
+
+> 等第二份 CSV 到了，和第一份对一下。碰到重复行先问我怎么处理，最后给我一张差异表。
+
+[试跑一次 CSV 核对](QUICKSTART.md#try-a-job-that-waits)。
+
+## 在 macOS 上安装
+
+```bash
+git clone https://github.com/R0k1e/perdura-agent.git
+cd perdura-agent
+./scripts/install.sh
+```
+
+打开一个新的终端，再运行 `perdura start`。它会在默认浏览器中打开 Dashboard，端口为 8420；加上 `--port 0` 可改用任意空闲端口，加上 `--no-open` 则只打印登录链接。
+
+## 从首页开始
+
+在 Dashboard 中连接模型，再从首页选择一项请求并发送。
+
+- 接下来 10 分钟，每分钟查一次比特币价格，然后告诉我最高和最低，并画一张走势图发给我。
+- 做一个 Hacker News App：页面显示首页前 10 条，每天早上 9 点自动更新，带一个立即刷新的按钮。
+- 整理我的下载文件夹（~/Downloads）：能归类的先归类，删除任何东西之前先问我。
+- 帮我连接飞书。
+
+关掉窗口后，工作区中的任务可以继续。任务等待期间，请让 Host 在未休眠的 Mac 上运行。
+
+## 你会拿回什么
+
+- **该你定的，它来问。** 问完等你，然后接着做。
+- **做完有回执。** 打开「回执」查看任务要求、等待和提问记录、交付物、用时与成本。
+- **每一步都摊开。** 跑了什么代码、输出是什么。
+
+## 评测
+
+同样的成绩，更低的成本：在四个公开 agent 评测上，8 个设置里有 7 个 Perdura 处在分数与成本的前沿上（2026 年 10 月）。
+
+| | Codex | Claude Code | Hermes | OpenClaw | **Perdura** |
+|---|---:|---:|---:|---:|---:|
+| **GLM-5.3-Flash** | | | | | |
+| Sentinel 100 | 41.33% | 67.00% | 60.67% | **67.33%** | 65.33% |
+| ToolMaze 400 | 31.75% | 37.50% | 41.08% | 37.83% | **49.17%** |
+| BEAM 400 | 34.43% | **49.29%** | 39.22% | 47.05% | 48.73% |
+| WildClaw 60 | 43.86% | 47.21% | 51.26% | 53.78% | **55.34%** |
+| Total cost | $12.83 | $11.37 | **$7.22** | $16.58 | $9.31 |
+| **GPT-5.6 Terra** | | | | | |
+| Sentinel 100 | **82.33%** | 80.00% | 70.33% | 67.67% | 76.33% |
+| ToolMaze 400 | 29.25% | 32.25% | 43.50% | 24.75% | **44.00%** |
+| BEAM 400 | 30.25% | 34.15% | 31.62% | 38.32% | **39.73%** |
+| WildClaw 60 | 66.74% | 63.60% | **67.11%** | 62.06% | 63.98% |
+| Total cost | $77.76 | $122.08 | $87.82 | $141.91 | **$64.91** |
+
+## 基本信息
+
+- **支持范围**：macOS。
+- **自主选择模型**：本机已登录的 Claude Code 和 Codex 订阅，以及 Anthropic Messages、OpenAI Chat Completions（包括 OpenRouter 等兼容接口）和 OpenAI Responses。
+- **在你的电脑上运行**：对话、工作、文件、凭据和执行历史保存在本机 `~/.perdura`。
+- **沙箱与审批**：设置 → 权限。沙箱默认是工作区可写（`workspace-write`），审批默认是询问（`on-request`）。一次运行可以用 `perdura run --sandbox` 和 `--approval` 覆盖。详见[权限与沙箱](docs/usage.md#permissions-and-sandbox)。
+
+## 继续了解
+
+[快速上手](QUICKSTART.md) · [使用指南](docs/usage.md) · [SDK](docs/sdk.md)
+
+[参与贡献](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [架构](docs/ARCHITECTURE.md)
+
+Copyright 2025 The Perdura Agent Authors. [Apache-2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

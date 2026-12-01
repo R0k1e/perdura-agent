@@ -1,0 +1,19 @@
+{
+  "contract_owner": "python_value_repository",
+  "fixture_version": 1,
+  "producer_commit": "0000000000000000000000000000000000000000",
+  "artifacts": [
+    {
+      "path": "python-values/53bc0710241d2e6c97ebcbc0a4b3fde2767f323b4b0a3c151e2aee0646958fdb/manifest.json",
+      "sha256": "284368c7374f2aa4d66cde3591ee4df54944ddd1823379d6734fa90ee9bf2f1b"
+    },
+    {
+      "path": "python-values/53bc0710241d2e6c97ebcbc0a4b3fde2767f323b4b0a3c151e2aee0646958fdb/value-graph.cloudpickle",
+      "sha256": "598d07d68ac524920723e125685125b06b136b811d4204e57b2f240e43165770"
+    },
+    {
+      "path": "reference.json",
+      "sha256": "5bb5dfebf2d393ff1fde6069e032c36bb0757b5a03ed08d3aafa063cc9052a80"
+    }
+  ]
+}

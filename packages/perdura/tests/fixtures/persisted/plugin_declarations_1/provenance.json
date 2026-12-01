@@ -1,0 +1,11 @@
+{
+  "artifacts": [
+    {
+      "path": "declarations.json",
+      "sha256": "a4c0fe8802b6d12b36f3f92e59ca80ce20a1c97b5e35b81d8d040c452d289765"
+    }
+  ],
+  "contract_owner": "plugin_declarations",
+  "fixture_version": 1,
+  "producer_commit": "0000000000000000000000000000000000000000"
+}

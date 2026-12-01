@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "tool-mcp",
+  "version": "0.1.0",
+  "description": "Built-in MCP client tool module.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Connects MCP servers so Agents can use their tools.",
+        "zh-CN": "连接 MCP 服务器，让 Agent 使用其中的工具。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.tool-mcp.tool_result",
+          "schema_version": 1
+        }
+      ],
+      "config": {}
+    }
+  }
+}

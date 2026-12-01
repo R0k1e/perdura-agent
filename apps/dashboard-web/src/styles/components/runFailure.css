@@ -1,0 +1,6 @@
+.run-failure-card > .run-failure-cause { color: var(--text-primary); }
+.run-failure-reason { display: -webkit-box; padding-left: var(--spacing-normal); border-left: 2px solid var(--line); color: var(--text-secondary); overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.run-failure-actions { flex-wrap: wrap; }
+.conversation-run-failure { padding: var(--spacing-normal) var(--spacing-loose); }
+.run-failure-card { border-radius: var(--radius-md); background: color-mix(in srgb, var(--status-error) 7%, var(--paper)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--status-error) 26%, transparent); }
+.run-failure-remedy { overflow-wrap: anywhere; }

@@ -1,0 +1,164 @@
+"""A Task installs into its own environment through me.packages."""
+
+from __future__ import annotations
+
+import pytest
+from helpers.context_completion import wait_for_context_completion
+from helpers.http_sdk_lane_app import LaneHost
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    QueuedInferenceServer,
+    execute_python_turn,
+    written_report_return,
+)
+from helpers.tool_sandbox_lane_support import (
+    read_written_json_object,
+)
+from perdura.sdk import (
+    ContextCreateRequest,
+    ContextCreateSpec,
+    ContextExecutionStatus,
+    ContextId,
+    IdempotencyKey,
+)
+from returns.result import Success
+
+pytestmark = pytest.mark.contract_family("runtime.namespace")
+
+_PACKAGE = "taskenvprobe"
+_FIRST = "first"
+_SECOND = "second"
+
+_INSTALL_RELOAD_UNINSTALL = execute_python_turn(
+    "Install a local wheel into this interpreter, reload an edit, then uninstall it.",
+    """import base64
+import hashlib
+import importlib
+import io
+import sys
+import zipfile
+from pathlib import Path
+
+PACKAGE = "taskenvprobe"
+VERSION = "1.0.0"
+FIRST = "VALUE = 'first'\\n"
+SECOND = "VALUE = 'second'\\n"
+
+def digest(data: bytes) -> str:
+    encoded = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode("ascii")
+    return "sha256=" + encoded.rstrip("=")
+
+def wheel_bytes(source: str) -> bytes:
+    dist_info = f"{PACKAGE}-{VERSION}.dist-info"
+    payload = source.encode("utf-8")
+    metadata = (
+        "Metadata-Version: 2.1\\n"
+        f"Name: {PACKAGE}\\n"
+        f"Version: {VERSION}\\n"
+    ).encode("utf-8")
+    wheel_meta = (
+        "Wheel-Version: 1.0\\n"
+        "Generator: taskenvprobe\\n"
+        "Root-Is-Purelib: true\\n"
+        "Tag: py3-none-any\\n"
+    ).encode("utf-8")
+    members = {
+        f"{PACKAGE}/__init__.py": payload,
+        f"{dist_info}/METADATA": metadata,
+        f"{dist_info}/WHEEL": wheel_meta,
+    }
+    record = [f"{name},{digest(data)},{len(data)}" for name, data in members.items()]
+    record.append(f"{dist_info}/RECORD,,")
+    members[f"{dist_info}/RECORD"] = ("\\n".join(record) + "\\n").encode("utf-8")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+async def run(args):
+    session = await shell.new_session()
+    try:
+        spawned = await session.spawn(list(args))
+        completed = await spawned.get()
+    finally:
+        await session.close()
+    return completed
+
+wheel = Path(me.workspace) / f"{PACKAGE}-{VERSION}-py3-none-any.whl"
+wheel.write_bytes(wheel_bytes(FIRST))
+installation = await me.packages.install(str(wheel))
+await installation.get()
+imported = None
+reloaded = None
+import_error = None
+copy_exit = None
+copy_stderr = None
+# get() raises when the install failed, so here the package is installed.
+try:
+    import taskenvprobe
+    imported = taskenvprobe.VALUE
+    draft = Path(me.workspace) / "taskenvprobe_edited.py"
+    draft.write_text(SECOND, encoding="utf-8")
+    copied = await run(["cp", str(draft), taskenvprobe.__file__])
+    copy_exit = copied["exit_code"]
+    copy_stderr = copied["stderr"]
+    importlib.reload(taskenvprobe)
+    reloaded = taskenvprobe.VALUE
+except Exception as error:
+    import_error = f"{type(error).__name__}: {error}"
+removal = await me.packages.remove(PACKAGE)
+await removal.get()
+fresh = await run([sys.executable, "-c", "import taskenvprobe"])
+report = {
+    "imported": imported,
+    "reloaded": reloaded,
+    "import_error": import_error,
+    "copy_exit": copy_exit,
+    "copy_stderr": copy_stderr,
+    "fresh_exit": fresh["exit_code"],
+    "fresh_stderr": fresh["stderr"],
+}
+"""
+    + written_report_return(),
+)
+
+
+def _names_a_missing_module(stderr: str) -> bool:
+    return "ModuleNotFoundError" in stderr or "ImportError" in stderr
+
+
+@pytest.mark.environment_install
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_package_install_lands_in_this_interpreter_and_uninstall_leaves_the_next_process(
+    host: LaneHost,
+    lane_inference: QueuedInferenceServer,
+) -> None:
+    lane_inference.load((_INSTALL_RELOAD_UNINSTALL,))
+    started = await host.sdk.contexts.create(
+        ContextCreateRequest(
+            goal="install into this interpreter",
+            spec=ContextCreateSpec(
+                model_id=SCRIPTED_MODEL_ID,
+                mcp_servers=(),
+            ),
+        ),
+        idempotency_key=IdempotencyKey("run:task-environment"),
+    )
+    assert isinstance(started, Success), started
+    receipt = started.unwrap()
+    result = await wait_for_context_completion(host.sdk, ContextId(receipt.context_id))
+    assert isinstance(result, Success), result
+    run = result.unwrap()
+    assert run.execution_status is ContextExecutionStatus.IDLE, run.execution_error
+    report = await host.read(
+        read_written_json_object,
+        ContextId(run.context_id),
+        context="task environment install",
+    )
+    assert report["imported"] == _FIRST
+    assert report["import_error"] is None
+    assert report["copy_exit"] == 0, report["copy_stderr"]
+    assert report["reloaded"] == _SECOND
+    assert report["fresh_exit"] != 0
+    assert _names_a_missing_module(report["fresh_stderr"])

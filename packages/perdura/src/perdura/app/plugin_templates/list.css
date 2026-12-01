@@ -1,0 +1,33 @@
+.list-page :is(.list-heading, .list-actions, .app-status) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.list-page .app-status:empty {
+  margin: 0;
+}
+
+.list-actions wa-button {
+  max-width: 100%;
+}
+
+.list-actions wa-button::part(label) {
+  white-space: normal;
+}
+
+.list-actions wa-button[aria-disabled="true"] {
+  cursor: progress;
+}
+
+.list-page .rows li {
+  padding-block: var(--space-5);
+}
+
+.list-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-6);
+  margin-top: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--role-meta-size);
+}

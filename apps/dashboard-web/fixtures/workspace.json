@@ -1,0 +1,1394 @@
+{
+  "activity": {
+    "context_id": "supplier",
+    "creation_evidence": "available",
+    "filter": "all",
+    "source_high_water": 25,
+    "ordering": "recorded_time_desc_with_creation_anchor",
+    "projection_version": 3,
+    "items": [
+      {
+        "kind": "creation",
+        "context_id": "supplier",
+        "recorded_at": 1793170320,
+        "message_id": "activity-1",
+        "source_seq": 1,
+        "category": "progress",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "detail": {
+          "kind": "raw_message",
+          "context_id": "supplier",
+          "message_id": "created",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "work_change",
+        "context_id": "supplier",
+        "recorded_at": 1793170380,
+        "message_id": "activity-2",
+        "source_seq": 2,
+        "category": "progress",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "message_name": "work.created",
+        "goal": "计算到货总成本并检查异常项",
+        "work_item_ids": [
+          "supplier-plan-12"
+        ],
+        "detail": {
+          "kind": "raw_message",
+          "context_id": "supplier",
+          "message_id": "work-created",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "step",
+        "context_id": "supplier",
+        "recorded_at": 1793170440,
+        "message_id": "activity-3",
+        "source_seq": 3,
+        "category": "progress",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "step_id": "step-0",
+        "run_id": "supplier-run-1",
+        "step_seq": 0,
+        "intent_summary": "读取 3 份报价文件",
+        "terminal": {
+          "kind": "completed",
+          "message_id": "terminal-14:55",
+          "source_seq": 102,
+          "recorded_at": 1793170500
+        },
+        "work_item_ids": [
+          "supplier-plan-0"
+        ],
+        "detail": {
+          "kind": "step",
+          "context_id": "supplier",
+          "run_id": "supplier-run-1",
+          "step_id": "step-0",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "step",
+        "context_id": "supplier",
+        "recorded_at": 1793170560,
+        "message_id": "activity-4",
+        "source_seq": 4,
+        "category": "progress",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "step_id": "step-1",
+        "run_id": "supplier-run-1",
+        "step_seq": 1,
+        "intent_summary": "核对 12 个品项与交付要求",
+        "terminal": {
+          "kind": "completed",
+          "message_id": "terminal-14:57",
+          "source_seq": 103,
+          "recorded_at": 1793170620
+        },
+        "work_item_ids": [
+          "supplier-plan-3"
+        ],
+        "detail": {
+          "kind": "step",
+          "context_id": "supplier",
+          "run_id": "supplier-run-1",
+          "step_id": "step-1",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "event_fired",
+        "context_id": "supplier",
+        "recorded_at": 1793170680,
+        "message_id": "activity-5",
+        "source_seq": 5,
+        "category": "progress",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "event_id": "event-file",
+        "source_kind": "file",
+        "action_kind": "code",
+        "detail": {
+          "kind": "event_activity",
+          "context_id": "supplier",
+          "event_id": "event-file",
+          "activity_id": "fire-file",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "event_source_rejected",
+        "context_id": "supplier",
+        "recorded_at": 1793170740,
+        "message_id": "activity-6",
+        "source_seq": 6,
+        "category": "progress",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "event_id": "event-mail",
+        "source_kind": "webhook",
+        "detail": {
+          "kind": "event_activity",
+          "context_id": "supplier",
+          "event_id": "event-mail",
+          "activity_id": "mail-rejected",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "step_outcome",
+        "context_id": "supplier",
+        "recorded_at": 1793170800,
+        "message_id": "activity-7",
+        "source_seq": 7,
+        "category": "progress",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "step_id": "step-previous",
+        "step_seq": 0,
+        "run_id": "supplier-run-previous",
+        "terminal": {
+          "kind": "failed",
+          "message_id": "terminal-15:00",
+          "source_seq": 106,
+          "recorded_at": 1793170800
+        },
+        "work_item_ids": [],
+        "detail": {
+          "kind": "step",
+          "context_id": "supplier",
+          "run_id": "supplier-run-previous",
+          "step_id": "step-previous",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_request",
+        "context_id": "supplier",
+        "recorded_at": 1793170860,
+        "message_id": "request-approval",
+        "source_seq": 8,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_kind": "approval",
+        "title": "历史文档访问",
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "request-approval",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_response",
+        "context_id": "supplier",
+        "recorded_at": 1793170860,
+        "message_id": "activity-9",
+        "source_seq": 9,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_message_id": "request-approval",
+        "summary": {
+          "intent": "approval",
+          "decision": "approve"
+        },
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "response-approval",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_request",
+        "context_id": "supplier",
+        "recorded_at": 1793170920,
+        "message_id": "request-confirmation",
+        "source_seq": 10,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_kind": "confirmation",
+        "title": "确认报价口径",
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "request-confirmation",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_response",
+        "context_id": "supplier",
+        "recorded_at": 1793170920,
+        "message_id": "activity-11",
+        "source_seq": 11,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_message_id": "request-confirmation",
+        "summary": {
+          "intent": "confirmation",
+          "confirmed": true
+        },
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "response-confirmation",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_request",
+        "context_id": "supplier",
+        "recorded_at": 1793170980,
+        "message_id": "request-collect_input",
+        "source_seq": 12,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_kind": "collect_input",
+        "title": "补充采购数量",
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "request-collect_input",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_response",
+        "context_id": "supplier",
+        "recorded_at": 1793170980,
+        "message_id": "activity-13",
+        "source_seq": 13,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_message_id": "request-collect_input",
+        "summary": {
+          "intent": "collect_input",
+          "rejected": false
+        },
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "response-collect_input",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_request",
+        "context_id": "supplier",
+        "recorded_at": 1793171040,
+        "message_id": "request-collect_secret",
+        "source_seq": 14,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_kind": "collect_secret",
+        "title": "供应商接口密钥",
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "request-collect_secret",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_response",
+        "context_id": "supplier",
+        "recorded_at": 1793171040,
+        "message_id": "activity-15",
+        "source_seq": 15,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_message_id": "request-collect_secret",
+        "summary": {
+          "intent": "collect_secret",
+          "rejected": false
+        },
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "response-collect_secret",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_request",
+        "context_id": "supplier",
+        "recorded_at": 1793171100,
+        "message_id": "request-choose_one",
+        "source_seq": 16,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_kind": "choose_one",
+        "title": "选择结算币种",
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "request-choose_one",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_response",
+        "context_id": "supplier",
+        "recorded_at": 1793171100,
+        "message_id": "activity-17",
+        "source_seq": 17,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_message_id": "request-choose_one",
+        "summary": {
+          "intent": "choose_one",
+          "selected_label": "Plain text",
+          "custom_text": ""
+        },
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "response-choose_one",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_request",
+        "context_id": "supplier",
+        "recorded_at": 1793171160,
+        "message_id": "request-choose_many",
+        "source_seq": 18,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_kind": "choose_many",
+        "title": "选择交付文件",
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "request-choose_many",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_response",
+        "context_id": "supplier",
+        "recorded_at": 1793171160,
+        "message_id": "activity-19",
+        "source_seq": 19,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_message_id": "request-choose_many",
+        "summary": {
+          "intent": "choose_many",
+          "selected_labels": ["Report", "Summary"],
+          "custom_text": ""
+        },
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "response-choose_many",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "result_submission",
+        "context_id": "supplier",
+        "recorded_at": 1793171400,
+        "message_id": "activity-20",
+        "source_seq": 20,
+        "category": "results",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "title": "供应商报价原始数据",
+        "version": 1,
+        "source_context_id": "supplier",
+        "source_run_id": "supplier-run-1",
+        "work_item_id": "supplier-plan-11",
+        "detail": {
+          "kind": "result",
+          "context_id": "supplier",
+          "result_id": "submission-data",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "step",
+        "context_id": "supplier",
+        "recorded_at": 1793172000,
+        "message_id": "activity-21",
+        "source_seq": 21,
+        "category": "progress",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "step_id": "step-2",
+        "run_id": "supplier-run-1",
+        "step_seq": 2,
+        "intent_summary": "统一含税价和运费口径",
+        "terminal": {
+          "kind": "completed",
+          "message_id": "terminal-15:22",
+          "source_seq": 120,
+          "recorded_at": 1793172120
+        },
+        "work_item_ids": [
+          "supplier-plan-10"
+        ],
+        "detail": {
+          "kind": "step",
+          "context_id": "supplier",
+          "run_id": "supplier-run-1",
+          "step_id": "step-2",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "step",
+        "context_id": "supplier",
+        "recorded_at": 1793172780,
+        "message_id": "activity-22",
+        "source_seq": 22,
+        "category": "progress",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "step_id": "step-3",
+        "run_id": "supplier-run-1",
+        "step_seq": 3,
+        "intent_summary": "计算到货总成本并检查异常项",
+        "terminal": {
+          "kind": "completed",
+          "message_id": "terminal-15:34",
+          "source_seq": 121,
+          "recorded_at": 1793172840
+        },
+        "work_item_ids": [
+          "supplier-plan-12"
+        ],
+        "detail": {
+          "kind": "step",
+          "context_id": "supplier",
+          "run_id": "supplier-run-1",
+          "step_id": "step-3",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "interaction_request",
+        "context_id": "supplier",
+        "recorded_at": 1793172840,
+        "message_id": "activity-23",
+        "source_seq": 23,
+        "category": "decisions",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "channel_id": "supplier-agent",
+        "request_kind": "confirmation",
+        "title": "确认供应商比较的验收标准",
+        "detail": {
+          "kind": "channel_message",
+          "context_id": "supplier",
+          "channel_id": "supplier-agent",
+          "message_id": "pending-confirmation",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "work_change",
+        "context_id": "supplier",
+        "recorded_at": 1793172900,
+        "message_id": "activity-24",
+        "source_seq": 24,
+        "category": "progress",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "message_name": "work.completed",
+        "goal": "整理报价对比初稿",
+        "work_item_ids": [
+          "supplier-plan-10"
+        ],
+        "detail": {
+          "kind": "raw_message",
+          "context_id": "supplier",
+          "message_id": "work-completed",
+          "observation": "current"
+        }
+      },
+      {
+        "kind": "result_submission",
+        "context_id": "supplier",
+        "recorded_at": 1793172960,
+        "message_id": "activity-25",
+        "source_seq": 25,
+        "category": "results",
+        "associations": {
+          "plans": {
+            "availability": "available",
+            "references": []
+          },
+          "results": {
+            "availability": "available",
+            "references": []
+          }
+        },
+        "title": "供应商报价对比与采购建议",
+        "version": 2,
+        "source_context_id": "supplier",
+        "source_run_id": "supplier-run-1",
+        "work_item_id": "supplier-plan-10",
+        "detail": {
+          "kind": "result",
+          "context_id": "supplier",
+          "result_id": "submission-comparison",
+          "observation": "current"
+        }
+      }
+    ]
+  },
+  "details": [
+    {
+      "work_item_id": "supplier-plan-0",
+      "context_id": "supplier",
+      "goal": "读取华成报价",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「读取华成报价」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [
+        {
+          "context_id": "supplier",
+          "run_id": "supplier-run-1",
+          "step_id": "step-0",
+          "step_seq": 0,
+          "transitions": [
+            "completed"
+          ]
+        }
+      ],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-1",
+      "context_id": "supplier",
+      "goal": "读取远达报价",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「读取远达报价」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-2",
+      "context_id": "supplier",
+      "goal": "读取博源报价",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「读取博源报价」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-3",
+      "context_id": "supplier",
+      "goal": "核对采购数量",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「核对采购数量」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [
+        {
+          "context_id": "supplier",
+          "run_id": "supplier-run-1",
+          "step_id": "step-1",
+          "step_seq": 1,
+          "transitions": [
+            "completed"
+          ]
+        }
+      ],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-4",
+      "context_id": "supplier",
+      "goal": "核对含税口径",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「核对含税口径」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-5",
+      "context_id": "supplier",
+      "goal": "统一币种",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「统一币种」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-6",
+      "context_id": "supplier",
+      "goal": "确认最小起订量",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「确认最小起订量」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-7",
+      "context_id": "supplier",
+      "goal": "提取各项运费",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「提取各项运费」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-8",
+      "context_id": "supplier",
+      "goal": "核对交期承诺",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「核对交期承诺」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-9",
+      "context_id": "supplier",
+      "goal": "整理付款条件",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「整理付款条件」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-10",
+      "context_id": "supplier",
+      "goal": "整理报价对比初稿",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "交付包含三家供应商含税价格、运费、交期和采购建议的对比初稿。"
+      ],
+      "result_ids": [
+        "submission-comparison"
+      ],
+      "activity_steps": [
+        {
+          "context_id": "supplier",
+          "run_id": "supplier-run-1",
+          "step_id": "step-2",
+          "step_seq": 2,
+          "transitions": [
+            "completed"
+          ]
+        }
+      ],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-11",
+      "context_id": "supplier",
+      "goal": "校验原始报价数据",
+      "phase": "completed",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「校验原始报价数据」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [
+        "submission-data"
+      ],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-12",
+      "context_id": "supplier",
+      "goal": "计算到货总成本并检查异常项",
+      "phase": "active",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "按 12 个采购品项计算三家供应商的含税到货总成本，并标注异常项。"
+      ],
+      "result_ids": [],
+      "activity_steps": [
+        {
+          "context_id": "supplier",
+          "run_id": "supplier-run-1",
+          "step_id": "step-3",
+          "step_seq": 3,
+          "transitions": [
+            "started"
+          ]
+        }
+      ],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-13",
+      "context_id": "supplier",
+      "goal": "比较华成与远达方案",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「比较华成与远达方案」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-14",
+      "context_id": "supplier",
+      "goal": "核实博源分批交付条件",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「核实博源分批交付条件」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-15",
+      "context_id": "supplier",
+      "goal": "标注超出预算的品项",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「标注超出预算的品项」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-16",
+      "context_id": "supplier",
+      "goal": "计算交期与成本差异",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「计算交期与成本差异」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-17",
+      "context_id": "supplier",
+      "goal": "汇总供应商风险",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「汇总供应商风险」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-18",
+      "context_id": "supplier",
+      "goal": "检查价格有效期",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「检查价格有效期」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-19",
+      "context_id": "supplier",
+      "goal": "补齐付款条件差异",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「补齐付款条件差异」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-20",
+      "context_id": "supplier",
+      "goal": "评估备选供应商",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「评估备选供应商」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-21",
+      "context_id": "supplier",
+      "goal": "生成成本可视化",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「生成成本可视化」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-22",
+      "context_id": "supplier",
+      "goal": "整理对比表",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「整理对比表」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-23",
+      "context_id": "supplier",
+      "goal": "撰写采购建议",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「撰写采购建议」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-24",
+      "context_id": "supplier",
+      "goal": "复核计算公式",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「复核计算公式」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-25",
+      "context_id": "supplier",
+      "goal": "核对引文与来源",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「核对引文与来源」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-26",
+      "context_id": "supplier",
+      "goal": "生成结果页面",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「生成结果页面」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-27",
+      "context_id": "supplier",
+      "goal": "导出原始数据",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「导出原始数据」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-28",
+      "context_id": "supplier",
+      "goal": "检查交付文件",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「检查交付文件」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    },
+    {
+      "work_item_id": "supplier-plan-29",
+      "context_id": "supplier",
+      "goal": "提交最终采购建议",
+      "phase": "ready",
+      "origin": "agent",
+      "created_by_run_id": "supplier-run-1",
+      "created_from_step_id": null,
+      "done_when": [
+        "完成「提交最终采购建议」，保留可复核的来源与处理结果。"
+      ],
+      "result_ids": [],
+      "activity_steps": [],
+      "steps": [],
+      "refs": [],
+      "evidence": [],
+      "wait": null,
+      "cancellation_outcome": null
+    }
+  ]
+}

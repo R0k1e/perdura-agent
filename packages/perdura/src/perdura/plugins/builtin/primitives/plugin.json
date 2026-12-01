@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "primitives",
+  "version": "0.1.0",
+  "description": "Built-in top-level sandbox primitive tool contracts.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "core": true,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "The basic tools every Agent has.",
+        "zh-CN": "每个 Agent 都具备的基础工具。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.primitives.tool_result",
+          "schema_version": 1
+        }
+      ]
+    }
+  }
+}

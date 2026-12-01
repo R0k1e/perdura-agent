@@ -1,0 +1,21 @@
+[tools]
+python = "3.13.14"
+node = "22.18"
+rust = "1.97.1"
+uv = "0.12.2"
+actionlint = "1.7.7"
+# actionlint runs shellcheck on workflow scripts only when it is on PATH.
+shellcheck = "0.11.0"
+just = "1.58.0"
+ripgrep = "15.2.0"
+jq = "1.8.2"
+# Agent tasks use explicit `mise exec`; no watcher or directory-entry
+# environment projection is part of the repository toolchain.
+
+[settings]
+auto_install = false
+exec_auto_install = false
+
+[env]
+# Child processes may invoke Mise from outside this repository.
+MISE_AUTO_INSTALL = "0"

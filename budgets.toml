@@ -1,0 +1,72 @@
+## Dev-loop and runtime performance budgets (plan §W10 — Feedback-loop & performance
+## budgets). Versioned data, not scattered magic numbers: every threshold below is
+## read by a script, never hardcoded inline in a workflow or shell step.
+##
+## Three axes measured (plan §W10 "Definition of performance"):
+##   A. Platform tax        -> [perf_regression] + [swap_in_slo] (golden-trace replay)
+##   B. Concurrency economics -> [concurrency_stress] (N golden traces replayed in parallel)
+##   C. Dev-loop speed      -> [unit_final], [compatibility_final], [final_gate]
+
+[unit_final]
+# The unit, contract, property, benchmark and stress shard (`-n 8`). This is
+# measured by the authoritative final gate; the threshold is deliberately below
+# the complete final critical-path ceiling so shard regressions surface
+# separately.
+budget_seconds = 900.0
+
+[compatibility_final]
+# Fixture-backed upgrade, archive, namespace-generation, and writer-boundary
+# evidence, run once per final tree. Nine independent files with no fixture
+# shared between them, so the shard runs parallel and this ceiling is the one
+# measured while it was serial.
+budget_seconds = 600.0
+
+[final_gate]
+# Combined wall-clock ceiling for the three final shards and one coverage report.
+# The shards run concurrently in CI and, since the local gate stopped reserving
+# the machine for one of them, locally too -- so this ceiling follows the
+# integration shard's critical path in both. The gate is executed only at plan
+# closure, not on every edit.
+budget_seconds = 2700.0
+
+[perf_regression]
+# Nightly golden-trace replay gate (plan §W10 step 2). A run's aggregate wall
+# time is compared against the mean of the trailing `trailing_window` prior
+# runs recorded in the JSONL time series artifact; failing by more than this
+# ratio fails the nightly job.
+regression_threshold_ratio = 1.20
+trailing_window = 10
+
+[swap_in_slo]
+# Read-only reference to the single authoritative swap-in latency SLO
+# (`perdura.kernel.config.SnapshotCadenceConfig.swap_in_latency_slo_ms`, default
+# 300.0). Duplicated here as data (not a second policy) so the perf-replay
+# gate and the concurrency stress harness can both assert against the same
+# number without importing kernel config into CI shell scripts; a test
+# (`test_swap_in_slo_matches_kernel_config`) keeps the two values honest.
+swap_in_latency_slo_ms = 300.0
+
+[concurrency_stress]
+# Golden traces replayed in parallel as synthetic resident agents. `resident_counts` is the sweep used to build the
+# degradation curve; the harness reports the largest count whose measured
+# swap-in latency (p95 restore time) stays under `swap_in_slo`.
+resident_counts = [1, 8, 32, 128, 256, 512]
+
+# These limits preserve the former test thresholds for the same measurements.
+[download_start]
+loaded_to_idle_ratio = 2.0
+allowance_seconds = 0.15
+
+[actor_loop]
+deep_validation_multiple = 3.0
+
+[many_downloads]
+start_seconds = 20.0
+read_seconds = 15.0
+
+[shell_dashboard]
+max_loop_lag_seconds = 3.0
+
+[dashboard_step_filter]
+budget_ms = 50.0
+

@@ -1,0 +1,281 @@
+"""A workspace on an existing Host folder works in it and never owns it."""
+
+import json
+from pathlib import Path
+
+import pytest
+from helpers.conversation_runs import permitted_personal_context
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.queued_inference import execute_python_turn, scripted_inference
+from perdura.abi.context import ContextLifecycle
+from perdura.infra.persistence.context.layout import (
+    context_shared_root,
+    context_store_root,
+)
+from perdura.primitive.identities import ContextId
+
+pytestmark = pytest.mark.contract_family("runtime.context")
+
+_REPORT = "report.json"
+
+
+def _snapshot(folder: Path) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(folder)): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+async def _create(host: LaneHost, key: str, folder: Path) -> str:
+    created = await host.http.post(
+        "/ui-api/v1/contexts",
+        json={"name": key, "goal": f"Work on {key}.", "folder": str(folder)},
+        headers=headers(key, key),
+    )
+    assert created.status_code == 200, created.text
+    return created.json()["context_id"]
+
+
+async def _settled(host: LaneHost, context_id: str, what: str) -> dict[str, object]:
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+        what=what,
+    )
+    return json.loads(
+        (
+            context_shared_root(host.store_root, ContextId(context_id)) / _REPORT
+        ).read_text()
+    )
+
+
+@pytest.mark.anyio
+async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_root = tmp_path / "instance"
+    folder = tmp_path / "project"
+    (folder / "src").mkdir(parents=True)
+    (folder / "notes.txt").write_text("first line\n")
+    (folder / "src" / "app.py").write_text("print('app')\n")
+    report = (
+        f'import json\n(me.agentdir / "{_REPORT}").write_text(json.dumps(report))\n'
+    )
+    turns = (
+        execute_python_turn(
+            "Look at the existing folder.",
+            "import os\n"
+            'listing = sorted(str(p.relative_to(me.workspace)) for p in me.workspace.rglob("*") if p.is_file() and ".perdura" not in p.parts)\n'
+            "cwd = os.getcwd()\n"
+            'await show(path=me.workspace / "notes.txt")',
+        ),
+        execute_python_turn(
+            "Edit the shown file, remember, and delegate.",
+            'before = (me.workspace / "notes.txt").read_text()\n'
+            '(me.workspace / "notes.txt").write_text(before + "second line\\n")\n'
+            'await wiki.write("shared.md", "insight", "Folder note", "folder-marker", description="Folder memory")\n'
+            'child = await agents.create("Look at the folder", returns=dict)\n'
+            "await suspend()",
+        ),
+        execute_python_turn(
+            "Observe the child's directories.",
+            "import os\n"
+            'seen = {"workspace": str(me.workspace), "cwd": os.getcwd(), "agentdir": str(me.agentdir)}',
+        ),
+        execute_python_turn("Return the observation.", "return seen"),
+        execute_python_turn(
+            "Record what the workspace saw.",
+            "seen = await child.result()\n"
+            'report = {"workspace": str(me.workspace), "cwd": cwd, "listing": listing, "child": seen}\n'
+            + report,
+        ),
+        execute_python_turn("Finish.", "return"),
+        execute_python_turn(
+            "Read the memory the other workspace wrote.",
+            'note = await wiki.read(me.workspace / ".perdura" / "memory" / "shared.md")\n'
+            'report = {"memory": note["content"]}\n' + report,
+        ),
+        execute_python_turn("Finish.", "return"),
+    )
+    async with scripted_inference(store_root, monkeypatch, turns):
+        async with open_lane_host(store_root) as host:
+            await permitted_personal_context(host)
+            first_id = await _create(host, "folder-first", folder)
+            first = await _settled(host, first_id, "the first folder workspace")
+            resolved = str(folder.resolve())
+            assert first["workspace"] == resolved
+            assert first["cwd"] == resolved
+            assert first["listing"] == ["notes.txt", "src/app.py"]
+            child = first["child"]
+            assert isinstance(child, dict)
+            assert child["workspace"] == resolved
+            assert child["cwd"] == resolved
+            assert not str(child["agentdir"]).startswith(resolved)
+            assert (folder / "notes.txt").read_text() == "first line\nsecond line\n"
+            assert (folder / ".perdura" / "memory" / "shared.md").is_file()
+            assert {path.name for path in folder.iterdir()} == {
+                "notes.txt",
+                "src",
+                ".perdura",
+            }
+            assert {path.name for path in (folder / ".perdura").iterdir()} == {"memory"}
+
+            second_id = await _create(host, "folder-second", folder)
+            second = await _settled(host, second_id, "the second folder workspace")
+            assert second["memory"] == "folder-marker"
+
+            detail = await host.http.get(f"/ui-api/v1/contexts/{first_id}")
+            assert detail.status_code == 200, detail.text
+            assert detail.json()["workspace_folder"] == {
+                "path": resolved,
+                "git_repository": False,
+            }
+
+            kept = _snapshot(folder)
+            # Its goal returned and nothing uses it, so Perdura archives it.
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=first_id,
+                predicate=lambda current: current.record.lifecycle
+                is ContextLifecycle.CLOSED,
+                what="Perdura reclaimed the first folder workspace",
+            )
+            deleted = await host.http.post(
+                f"/api/v1/workspaces/{first_id}:delete",
+                headers=headers("delete-folder", f"delete:{first_id}"),
+                json={},
+            )
+            assert deleted.status_code == 200, deleted.text
+            assert not context_store_root(store_root, ContextId(first_id)).exists()
+            assert _snapshot(folder) == kept
+
+
+@pytest.mark.anyio
+async def test_creation_refuses_a_guarded_folder_and_provisions_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_root = tmp_path / "instance"
+    link = tmp_path / "into-instance"
+    async with scripted_inference(store_root, monkeypatch, ()):
+        async with open_lane_host(store_root) as host:
+            await permitted_personal_context(host)
+            link.symlink_to(store_root)
+            before = host_server_state(host.app).services.runtime.state.contexts
+            for key, path, reason in (
+                ("instance", store_root, "instance"),
+                ("link", link, "instance"),
+                ("missing", tmp_path / "absent", "missing"),
+                ("root", Path("/"), "system"),
+            ):
+                refused = await host.http.post(
+                    "/ui-api/v1/contexts",
+                    json={"name": key, "folder": str(path)},
+                    headers=headers(key, key),
+                )
+                assert refused.status_code == 400, refused.text
+                assert refused.json()["detail"]["detail"] == {"reason": reason}
+            after = host_server_state(host.app).services.runtime.state.contexts
+            assert after == before
+
+
+def _public_creation(key: str, folder: Path | None) -> dict[str, object]:
+    spec: dict[str, object] = {"model_id": "fake-model", "mcp_servers": []}
+    if folder is not None:
+        spec["folder"] = str(folder)
+    return {"goal": f"Work on {key}.", "spec": spec}
+
+
+@pytest.mark.anyio
+async def test_a_started_context_works_in_its_prepared_folder_from_its_first_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_root = tmp_path / "instance"
+    folder = tmp_path / "prepared"
+    folder.mkdir()
+    (folder / "input.txt").write_text("prepared before the start\n")
+    observe = (
+        "import json, os\n"
+        'inputs = sorted(p.name for p in me.workspace.iterdir() if p.name != ".perdura")\n'
+        'report = {"workspace": str(me.workspace), "cwd": os.getcwd(), "inputs": inputs}\n'
+        'if "input.txt" in inputs:\n'
+        '    report["input"] = (me.workspace / "input.txt").read_text()\n'
+        f'(me.agentdir / "{_REPORT}").write_text(json.dumps(report))'
+    )
+    turns = (
+        execute_python_turn("Look at the prepared folder.", observe),
+        execute_python_turn("Finish.", 'return "done"'),
+        execute_python_turn("Look at the own workspace.", observe),
+        execute_python_turn("Finish.", 'return "done"'),
+    )
+    async with scripted_inference(store_root, monkeypatch, turns):
+        async with open_lane_host(store_root) as host:
+            await permitted_personal_context(host)
+            body = _public_creation("prepared", folder)
+            created = await host.http.post(
+                "/api/v1/contexts", json=body, headers=headers("start", "start")
+            )
+            assert created.status_code == 200, created.text
+            context_id = created.json()["context_id"]
+            report = await _settled(host, context_id, "the started folder Context")
+            resolved = str(folder.resolve())
+            assert report == {
+                "workspace": resolved,
+                "cwd": resolved,
+                "inputs": ["input.txt"],
+                "input": "prepared before the start\n",
+            }
+
+            replayed = await host.http.post(
+                "/api/v1/contexts", json=body, headers=headers("replay", "start")
+            )
+            assert replayed.status_code == 200, replayed.text
+            assert replayed.json()["context_id"] == context_id
+            other = tmp_path / "other"
+            other.mkdir()
+            conflicting = await host.http.post(
+                "/api/v1/contexts",
+                json=_public_creation("prepared", other),
+                headers=headers("conflict", "start"),
+            )
+            assert conflicting.status_code == 409, conflicting.text
+
+            own = await host.http.post(
+                "/api/v1/contexts",
+                json=_public_creation("own", None),
+                headers=headers("own", "own"),
+            )
+            assert own.status_code == 200, own.text
+            own_report = await _settled(
+                host, own.json()["context_id"], "the started Context without a folder"
+            )
+            assert own_report["workspace"] != resolved
+            assert own_report["cwd"] == own_report["workspace"]
+
+
+@pytest.mark.anyio
+async def test_a_start_naming_a_refused_folder_fails_and_provisions_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_root = tmp_path / "instance"
+    async with scripted_inference(store_root, monkeypatch, ()):
+        async with open_lane_host(store_root) as host:
+            await permitted_personal_context(host)
+            before = host_server_state(host.app).services.runtime.state.contexts
+            for key, path, reason in (
+                ("missing", tmp_path / "absent", "missing"),
+                ("tmp", Path("/tmp"), "system"),
+                ("instance", store_root, "instance"),
+            ):
+                refused = await host.http.post(
+                    "/api/v1/contexts",
+                    json=_public_creation(key, path),
+                    headers=headers(key, key),
+                )
+                assert refused.status_code == 400, refused.text
+                assert refused.json()["detail"]["detail"] == {"reason": reason}
+            after = host_server_state(host.app).services.runtime.state.contexts
+            assert after == before

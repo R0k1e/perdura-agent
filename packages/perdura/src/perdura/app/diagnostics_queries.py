@@ -1,0 +1,242 @@
+"""Operator ingress over native diagnostic computations."""
+
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Protocol
+
+from perdura.abi.observability import (
+    AttentionGroupView,
+    ContextObservabilityView,
+    RunObservabilityView,
+    RuntimeStatsView,
+    SpanRecord,
+    TraceSummary,
+    UsageView,
+)
+from perdura.app.application_boundary import (
+    BoundaryCallContext,
+    BoundaryError,
+    BoundaryProblem,
+    BoundarySourcePlane,
+    UnauthenticatedBoundaryError,
+    boundary_result,
+)
+from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.contracts.dashboard.attention import DashboardAttentionListResponse
+from perdura.contracts.dashboard.diagnostics import (
+    DashboardContextObservabilityView,
+    DashboardRunObservabilityView,
+    DashboardSystemDiagnosticsView,
+    DashboardUsageView,
+)
+from perdura.contracts.dashboard.observability import (
+    DashboardTraceSpanListResponse,
+    DashboardTraceSummaryListResponse,
+)
+from perdura.primitive.identities import ContextId, RunId
+from returns.result import Failure, Result
+
+
+class DiagnosticsReadPort(Protocol):
+    async def system_stats(self) -> RuntimeStatsView: ...
+    async def usage(
+        self, *, context_id: ContextId | None, run_id: RunId | None
+    ) -> UsageView: ...
+    async def attention(
+        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+    ) -> tuple[AttentionGroupView, ...]: ...
+    async def traces(
+        self, *, context_id: ContextId | None, run_id: RunId | None, limit: int
+    ) -> tuple[TraceSummary, ...]: ...
+    async def trace_detail(self, trace_id: str) -> tuple[SpanRecord, ...]: ...
+    async def context_summary(
+        self, context_id: ContextId
+    ) -> ContextObservabilityView: ...
+    async def run_series(
+        self, context_id: ContextId, run_id: RunId
+    ) -> RunObservabilityView: ...
+
+
+class DiagnosticsApplicationService(Protocol):
+    async def system(
+        self, call: BoundaryCallContext
+    ) -> Result[DashboardSystemDiagnosticsView, BoundaryError]: ...
+    async def usage(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId | None,
+        run_id: RunId | None,
+    ) -> Result[DashboardUsageView, BoundaryError]: ...
+    async def attention(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId | None,
+        run_id: RunId | None,
+        limit: int,
+    ) -> Result[DashboardAttentionListResponse, BoundaryError]: ...
+    async def traces(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId | None,
+        run_id: RunId | None,
+        limit: int,
+    ) -> Result[DashboardTraceSummaryListResponse, BoundaryError]: ...
+    async def trace(
+        self, call: BoundaryCallContext, trace_id: str
+    ) -> Result[DashboardTraceSpanListResponse, BoundaryError]: ...
+    async def context(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> Result[DashboardContextObservabilityView, BoundaryError]: ...
+    async def run(
+        self, call: BoundaryCallContext, context_id: ContextId, run_id: RunId
+    ) -> Result[DashboardRunObservabilityView, BoundaryError]: ...
+
+    async def export_run(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        run_id: RunId,
+        output: Path,
+    ) -> Result[None, BoundaryError]: ...
+
+
+class DiagnosticsQueries:
+    def __init__(
+        self,
+        reads: DiagnosticsReadPort,
+        *,
+        write_run_archive: Callable[[ContextId, RunId, Path], Awaitable[None]]
+        | None = None,
+    ) -> None:
+        self._reads = reads
+        self._write_run_archive = write_run_archive
+
+    async def _read[T](
+        self, call: BoundaryCallContext, operation: Callable[[], Awaitable[T]]
+    ) -> Result[T, BoundaryError]:
+        if call.principal_id is None:
+            return Failure(
+                UnauthenticatedBoundaryError(
+                    problem=BoundaryProblem(
+                        message="Operator authentication is required"
+                    )
+                )
+            )
+
+        async def authorized() -> T:
+            if (
+                call.source_plane
+                not in {BoundarySourcePlane.DASHBOARD, BoundarySourcePlane.LOCAL_CLI}
+                or call.capabilities
+            ):
+                raise ContextAccessDenied(
+                    "Diagnostics require the authenticated operator ingress"
+                )
+            return await operation()
+
+        return await boundary_result(authorized)
+
+    async def system(
+        self, call: BoundaryCallContext
+    ) -> Result[DashboardSystemDiagnosticsView, BoundaryError]:
+        async def read():
+            return DashboardSystemDiagnosticsView(root=await self._reads.system_stats())
+
+        return await self._read(call, read)
+
+    async def usage(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId | None,
+        run_id: RunId | None,
+    ) -> Result[DashboardUsageView, BoundaryError]:
+        async def read():
+            if run_id is not None and context_id is None:
+                raise ValueError("A Run filter requires its exact Context")
+            return DashboardUsageView(
+                root=await self._reads.usage(context_id=context_id, run_id=run_id)
+            )
+
+        return await self._read(call, read)
+
+    async def attention(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId | None,
+        run_id: RunId | None,
+        limit: int,
+    ) -> Result[DashboardAttentionListResponse, BoundaryError]:
+        async def read():
+            if run_id is not None and context_id is None:
+                raise ValueError("A Run filter requires its exact Context")
+            return DashboardAttentionListResponse(
+                root=await self._reads.attention(
+                    context_id=context_id, run_id=run_id, limit=limit
+                )
+            )
+
+        return await self._read(call, read)
+
+    async def traces(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId | None,
+        run_id: RunId | None,
+        limit: int,
+    ) -> Result[DashboardTraceSummaryListResponse, BoundaryError]:
+        async def read():
+            if run_id is not None and context_id is None:
+                raise ValueError("A Run filter requires its exact Context")
+            return DashboardTraceSummaryListResponse(
+                root=await self._reads.traces(
+                    context_id=context_id, run_id=run_id, limit=limit
+                )
+            )
+
+        return await self._read(call, read)
+
+    async def trace(
+        self, call: BoundaryCallContext, trace_id: str
+    ) -> Result[DashboardTraceSpanListResponse, BoundaryError]:
+        async def read():
+            return DashboardTraceSpanListResponse(
+                root=await self._reads.trace_detail(trace_id)
+            )
+
+        return await self._read(call, read)
+
+    async def context(
+        self, call: BoundaryCallContext, context_id: ContextId
+    ) -> Result[DashboardContextObservabilityView, BoundaryError]:
+        async def read():
+            return DashboardContextObservabilityView(
+                root=await self._reads.context_summary(context_id)
+            )
+
+        return await self._read(call, read)
+
+    async def run(
+        self, call: BoundaryCallContext, context_id: ContextId, run_id: RunId
+    ) -> Result[DashboardRunObservabilityView, BoundaryError]:
+        async def read():
+            return DashboardRunObservabilityView(
+                root=await self._reads.run_series(context_id, run_id)
+            )
+
+        return await self._read(call, read)
+
+    async def export_run(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        run_id: RunId,
+        output: Path,
+    ) -> Result[None, BoundaryError]:
+        async def write() -> None:
+            if self._write_run_archive is None:
+                raise ContextAccessDenied(
+                    "Run diagnosis export requires the resident Host"
+                )
+            await self._write_run_archive(context_id, run_id, output)
+
+        return await self._read(call, write)

@@ -1,0 +1,1 @@
+"""Plugin mechanism implementation package."""

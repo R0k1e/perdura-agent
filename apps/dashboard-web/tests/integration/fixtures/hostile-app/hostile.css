@@ -1,0 +1,13 @@
+@import "http://127.0.0.1:1/own-page-attempt-import";
+@font-face {
+  font-family: OutsideFont;
+  src: url("http://127.0.0.1:1/own-page-attempt-font");
+}
+body {
+  font-family: OutsideFont, sans-serif;
+  background-image: url("http://127.0.0.1:1/own-page-attempt-background");
+}
+#result {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

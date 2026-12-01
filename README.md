@@ -1,0 +1,83 @@
+<p><img src="apps/dashboard-desktop/src-tauri/icons/source/icon-macos.svg" width="72" height="72" alt="Perdura"></p>
+
+# Perdura Agent
+
+[简体中文](README.zh-CN.md)
+
+**Tell it once. See what it did.**
+
+Perdura is an open-source agent that runs on your Mac. Give it a job that
+needs to wait for a file, a time, or your decision. It picks up when it can
+continue and hands back a receipt showing what you asked, what happened, and
+what it delivered.
+
+<p><img src="docs/assets/receipt-bitcoin.png" width="392" alt="A Perdura receipt: the goal, nine one-minute waits folded into one record row, active time, Steps, model usage and cost, and the outcome Delivered."></p>
+
+> When the second CSV arrives, compare it with the first. Ask me how to handle
+> duplicate rows, then give me a table of discrepancies.
+
+[Try the two-CSV job](QUICKSTART.md#try-a-job-that-waits).
+
+## Install on macOS
+
+```bash
+git clone https://github.com/R0k1e/perdura-agent.git
+cd perdura-agent
+./scripts/install.sh
+```
+
+Open a new terminal, then run `perdura start`. It opens the Dashboard in your default browser on port 8420; add `--port 0` to use any free port, or `--no-open` to print the sign-in link instead.
+
+## Start on Home
+
+Connect a model in Dashboard setup, then select a starter on Home and send it.
+
+- For the next 10 minutes, check the Bitcoin price every minute, then tell me the high and the low and send me a chart of the trend.
+- Build me a Hacker News App: a page with the top 10 front-page stories, refreshed every morning at 9, with a Refresh button.
+- Clean up my Downloads folder (~/Downloads). Sort what's obvious and ask me before deleting anything.
+- Connect my Telegram.
+
+A job in a workspace can continue after you close the window. Keep the Host
+running on an awake Mac while the job waits.
+
+## What you get back
+
+- **A question when it's your call.** It asks, waits, then carries on.
+- **A receipt for finished work.** Open Receipts to review the request, wait
+  and decision history, deliverables, time, and cost.
+- **Every step, open.** The code it ran and what came out.
+
+## Benchmarks
+
+Same scores, lower cost: on four public agent benchmarks Perdura is on the
+score–cost frontier in 7 of 8 settings (October 2026).
+
+| | Codex | Claude Code | Hermes | OpenClaw | **Perdura** |
+|---|---:|---:|---:|---:|---:|
+| **GLM-5.3-Flash** | | | | | |
+| Sentinel 100 | 41.33% | 67.00% | 60.67% | **67.33%** | 65.33% |
+| ToolMaze 400 | 31.75% | 37.50% | 41.08% | 37.83% | **49.17%** |
+| BEAM 400 | 34.43% | **49.29%** | 39.22% | 47.05% | 48.73% |
+| WildClaw 60 | 43.86% | 47.21% | 51.26% | 53.78% | **55.34%** |
+| Total cost | $12.83 | $11.37 | **$7.22** | $16.58 | $9.31 |
+| **GPT-5.6 Terra** | | | | | |
+| Sentinel 100 | **82.33%** | 80.00% | 70.33% | 67.67% | 76.33% |
+| ToolMaze 400 | 29.25% | 32.25% | 43.50% | 24.75% | **44.00%** |
+| BEAM 400 | 30.25% | 34.15% | 31.62% | 38.32% | **39.73%** |
+| WildClaw 60 | 66.74% | 63.60% | **67.11%** | 62.06% | 63.98% |
+| Total cost | $77.76 | $122.08 | $87.82 | $141.91 | **$64.91** |
+
+## Details
+
+- **Supported**: macOS.
+- **Bring your own models**: Claude Code and Codex subscription logins already on your computer, Anthropic Messages, OpenAI Chat Completions (including OpenRouter and other compatible endpoints) and OpenAI Responses.
+- **Runs on your computer**: Conversations, work, files, credentials and execution history stay under `~/.perdura`.
+- **Sandbox and approval**: Settings → Permissions. The default sandbox is workspace-write and the default approval is on-request. One run can override them with `perdura run --sandbox` and `--approval`. See [Permissions and sandbox](docs/usage.md#permissions-and-sandbox).
+
+## Learn more
+
+[Quickstart](QUICKSTART.md) · [Usage guide](docs/usage.md) · [SDK](docs/sdk.md)
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Architecture](docs/ARCHITECTURE.md)
+
+Copyright 2025 The Perdura Agent Authors. [Apache-2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

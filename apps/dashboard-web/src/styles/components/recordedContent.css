@@ -1,0 +1,47 @@
+/* Numbered code and identity controls shared by evidence and file previews. */
+
+.identity-chip {
+  user-select: text;
+}
+button.identity-chip {
+  cursor: pointer;
+  transition:
+    border-color var(--dur-base) var(--ease),
+    color var(--dur-base) var(--ease);
+}
+button.identity-chip:hover {
+  border-color: var(--accent-line);
+  color: var(--text-primary);
+}
+button.identity-chip:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+.code-block--numbered code {
+  display: block;
+  min-width: max-content;
+  counter-reset: code-line;
+}
+.code-block--numbered .code-block-line {
+  display: grid;
+  grid-template-columns: var(--space-20) minmax(0, 1fr);
+  column-gap: var(--spacing-loose);
+  padding-inline-end: var(--spacing-loose);
+  counter-increment: code-line;
+}
+.code-block--numbered .code-block-line::before {
+  content: counter(code-line);
+  color: var(--text-tertiary);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.code-block--numbered.is-wrapped code {
+  min-width: 0;
+}
+.code-block--numbered.is-wrapped .code-block-source-line {
+  overflow-wrap: anywhere;
+}
+.code-block--numbered .code-block-line.is-unrun {
+  opacity: 0.45;
+}

@@ -1,0 +1,128 @@
+import type { CatalogShape } from "@/infra/i18n/catalog";
+import { events } from "@/infra/i18n/domains/events";
+
+export const zhCNEvents = {
+  triggers: {createdByAgent: "想加规则，直接在对话里告诉它，比如“每天 8 点提醒我”。", details: "详情", emptyTitle: "还没有自动运行", emptyBody: "在对话里告诉 Perdura，比如“每天 8 点提醒我”，规则就会出现在这里。"},
+  "row": {
+    "cancelConfirmPrompt": "停止此触发器？",
+    "confirmCancel": "停止触发器",
+    "cancelEvent": "取消事件",
+    "viewRecords": "查看执行记录",
+    "stopTrigger": "停止此触发器",
+    "resume": "恢复"
+  },
+  "cancel": {
+    "confirmConsequence": "停止后不会再次触发，且无法恢复此触发器。已有记录会保留。"
+  },
+  "fireTimeline": {
+    "empty": "暂无触发记录。",
+    "outcomeSucceeded": "成功",
+    "outcomeFailed": "失败",
+    "outcomeRejected": "已跳过",
+    "outcomeUnsettled": "结果未确认",
+    "msgDelivered": "消息已投递到信箱",
+    "codeSettled": "程序已完成",
+    "codeFailed": "程序失败：{error}",
+    "codeRunning": "程序执行中",
+    "webhookSummary": "投递到 {endpoint} · {eventName} · {headers} 个请求头 · {characters} 个字符",
+    "fileSummary": "{change} · {path}",
+    "timerSummary": "计划 {schedule} · 第 {ordinal} 次触发"
+  },
+  "payload": {
+    "defaultTitle": "载荷",
+    "truncated": "… 还记录了 {omitted} 个字符，未显示",
+    "unavailable": "这条记录无法以文本呈现。"
+  },
+  interval: {
+    hours: { one: "{count} 小时", other: "{count} 小时" },
+    minutes: { one: "{count} 分钟", other: "{count} 分钟" },
+    seconds: { one: "{count} 秒", other: "{count} 秒" },
+  },
+  "source": {
+    "every": "每 {interval}",
+    "cronNext": "按计划触发 · 下次 {at}",
+    "cronScheduled": "按计划触发",
+    "after": "一次性，注册后延迟 {delay}",
+    "at": "一次性，于 {at}",
+    "unscheduled": "未设置排程",
+    "fileHeadline": "{paths} — {changes}",
+    "morePaths": "另有 {count} 个",
+    "fireAtLabel": "触发时刻",
+    "cronLabel": "cron 表达式",
+    "timezoneLabel": "时区",
+    "intervalLabel": "间隔",
+    "fireLimitLabel": "触发次数上限",
+    "delayLabel": "生效后延迟",
+    "pathsLabel": "监听路径",
+    "changesLabel": "变更类型",
+    "subdirectoriesLabel": "子目录",
+    "subdirectoriesIncluded": "包含",
+    "subdirectoriesExcluded": "不包含",
+    "conditionLabel": "仅当"
+  },
+  "action": {
+    "messageHeadline": "“{text}”",
+    "textLabel": "消息文本",
+    "resourceNameLabel": "资源名称",
+    "programLabel": "程序",
+    "argumentsLabel": "参数",
+  },
+  "sourceKind": {
+    "timer": "定时",
+    "webhook": "Webhook",
+    "file": "文件"
+  },
+  "actionKind": {
+    "msg": "信箱",
+    "code": "代码",
+    "spawn": "Shell 命令"
+  },
+  "subscriptionStatus": {
+    "active": "已启用",
+    "paused": "已暂停",
+    "exhausted": "已达触发上限",
+    "cancelled": "已停止"
+  },
+  "lastRun": {
+    "running": "{at} 起运行中",
+    "exited": "最近一次运行 {at}，退出码 {code}",
+    "ended": "最近一次运行 {at}：{outcome}",
+    "outcome": {
+      "succeeded": "成功",
+      "failed": "失败",
+      "timed_out": "超时",
+      "cancelled": "已取消",
+      "outcome_unknown": "结果未知"
+    }
+  },
+  "pauseReason": {
+    "consecutive_failures": "连续 3 次运行失败后已暂停",
+    "outcome_unknown": "一次运行结果未知，已暂停"
+  },
+  "timeline": {
+    "ruleSummary": "{source}：{sourceDetail} → {action}：{actionDetail}"
+  },
+  "recentRuns": {
+    "title": "最近运行",
+    "empty": "还没有运行记录。",
+    "exited": "退出码 {code}"
+  },
+  "overview": {
+    "nextFireAt": "下次 {at}",
+  },
+  "detail": {
+    "schedule": "执行安排",
+    "action": "执行内容",
+    "execution": "执行记录",
+    "inZone": "时区 {name}",
+    "nextFire": "下次触发",
+    "sourceRecord": "高级信息",
+    "fullAction": "查看完整内容",
+    "collapseAction": "收起",
+    "eventId": "事件标识",
+    "registeredAt": "注册时间",
+    "sourceRuntime": "触发来源状态",
+    "rawInterval": "间隔（秒）",
+    "rawDelay": "延迟（秒）"
+  }
+} as const satisfies CatalogShape<typeof events>;

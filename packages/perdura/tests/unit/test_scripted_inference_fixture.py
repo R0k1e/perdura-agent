@@ -1,0 +1,296 @@
+"""What the scripted inference fixture owes a test that fails against it.
+
+Each behaviour below was learned from a failure that cost hours to read.
+
+Teardown must complete with a client still attached. A sandboxed process killed
+mid-request leaves a connection open with no request written on it. A
+single-threaded `HTTPServer` cannot return to its accept loop while a handler
+blocks on such a client, so `shutdown()` never returns — and because that
+happens in teardown, the whole pytest session stops producing output rather
+than failing. That is how it surfaced: a CI job that emitted nothing for an
+hour and had to be cancelled. The threshold below is deliberately generous; it
+distinguishes "returns" from "never returns", it does not measure speed.
+
+An exhausted queue must say what the agent saw. Running out of scripted turns
+means the agent needed one more than the script allows, which is a defect
+signal about the *previous* turn — and the runtime's own log abbreviates the
+conversation to `<N messages>`, so the observation that drove the extra turn is
+recorded nowhere. The fixture is the only place holding both facts at once.
+
+A test that drives the agent from outside — posting a message and then reading
+what the Run recorded — never awaits a Run, so the script being consumed is the
+only edge it can wait on. That signal must survive a turn being enqueued after
+the wait was already satisfied, or such a test reads a Run that is still going.
+"""
+
+import json
+import socket
+import threading
+
+import httpx
+import pytest
+from helpers import queued_inference
+from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+
+_STEP_TOOL: dict[str, object] = {
+    "type": "function",
+    "function": {"name": "execute_python", "parameters": {"type": "object"}},
+}
+# A turn nothing will ask for. Short because the assertion is that the wait
+# gives up and says so, not how long it is willing to hold.
+_UNREACHED_TURN_CEILING_SECONDS = 0.25
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+def test_the_scripted_server_keeps_ownership_while_the_os_selects_its_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        occupied_port = int(occupied.getsockname()[1])
+        monkeypatch.setattr(
+            queued_inference,
+            "reserve_local_port",
+            lambda: occupied_port,
+        )
+
+        with QueuedInferenceServer(("served",)) as server:
+            assert server.port != occupied_port
+            assert _post_turn(server.port, "start")[0] == 200
+
+
+def test_the_scripted_inference_server_closes_with_a_client_still_attached() -> None:
+    server = QueuedInferenceServer(())
+    server.__enter__()
+    lingering = socket.create_connection(("127.0.0.1", server.port))
+    closed = threading.Event()
+
+    def close() -> None:
+        server.__exit__(None, None, None)
+        closed.set()
+
+    threading.Thread(target=close, daemon=True).start()
+    try:
+        returned = closed.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+    finally:
+        lingering.close()
+
+    assert returned, (
+        "fixture teardown never returned while a client held a connection; "
+        f"ceiling_seconds={RUNTIME_OBSERVATION_BUDGET_SECONDS}"
+    )
+
+
+def _post_turn(
+    port: int, content: str, *, tools: tuple[object, ...] = (_STEP_TOOL,)
+) -> tuple[int, bytes]:
+    """One inference request. A served one is an SSE stream, a refusal is JSON.
+
+    An Agent Step offers its `execute_python` tool; a request that offers none
+    is a naming request.
+    """
+    payload: dict[str, object] = {
+        "messages": [{"role": "user", "content": content}],
+        "model": "fake",
+    }
+    if tools:
+        payload["tools"] = list(tools)
+    response = httpx.post(
+        f"http://127.0.0.1:{port}/v1/chat/completions",
+        json=payload,
+        timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
+    )
+    return response.status_code, response.content
+
+
+def test_a_naming_request_is_answered_from_its_own_queue() -> None:
+    with QueuedInferenceServer(("only turn",)) as server:
+        server.naming_answers.append(
+            queued_inference.NamingAnswer("A name", context_title="A title")
+        )
+        named_status, named = _post_turn(server.port, "name this", tools=())
+        refused_status, _refused = _post_turn(server.port, "name again", tools=())
+        step_status, _served = _post_turn(server.port, "start")
+
+    assert (named_status, refused_status, step_status) == (200, 400, 200)
+    first_chunk = json.loads(named.decode().split("\n", 1)[0].removeprefix("data: "))
+    assert json.loads(first_chunk["choices"][0]["delta"]["content"]) == {
+        "name": "A name",
+        "title": "A title",
+    }
+    assert server.request_count == 1
+    assert len(server.naming_payloads) == 2
+
+
+def test_an_exhausted_queue_names_what_the_agent_last_saw() -> None:
+    """Without this, the failure reports the symptom and buries the cause.
+
+    A batch verification once ended at "request 5 has no enqueued response",
+    which says only that an agent wanted another turn. Why it wanted one — the
+    error its previous step raised, sitting in the very request being refused —
+    took a separate investigation to guess at, and was never established.
+    """
+    # Exhausting the queue is the subject here, so teardown's refusal is
+    # expected rather than incidental.
+    with pytest.raises(AssertionError):
+        with QueuedInferenceServer(("first turn",)) as server:
+            first_status, _served = _post_turn(server.port, "start")
+            assert first_status == 200
+
+            status, body = _post_turn(
+                server.port, "RuntimeError: the UI verification returned '8', not '7'"
+            )
+
+    assert status == 400, body
+    refusal = json.loads(body)
+    error = refusal["error"]
+    assert isinstance(error, dict)
+    message = str(error["message"])
+    assert "queue exhausted" in message
+    assert server.exhausted_requests == 1
+
+
+def test_a_truncated_agent_fails_its_test_at_teardown() -> None:
+    """Running out of turns is a defect signal even when the assertions pass.
+
+    A batch verification recorded an exhausted queue that appeared in no failure
+    at all: some test's agent was cut off mid-run and the test still went green,
+    because its assertions happened to land before the turn that was refused.
+    Such a test is half-run. It reports success today and fails whenever timing
+    shifts, which is one source of the shard's random reds.
+    """
+    with pytest.raises(AssertionError) as refusal:
+        with QueuedInferenceServer(("only turn",)) as server:
+            assert _post_turn(server.port, "start")[0] == 200
+            assert _post_turn(server.port, "one turn too many")[0] == 400
+
+    assert "asked for 1 turn(s) the script does not enqueue" in str(refusal.value)
+    assert "half-run" in str(refusal.value)
+
+
+def test_a_native_execute_python_turn_emits_one_tool_call() -> None:
+    turn = execute_python_turn("Returning the answer.", "return 1")
+    with QueuedInferenceServer((turn,)) as server:
+        status, body = _post_turn(server.port, "start")
+
+    assert status == 200
+    payload = json.loads(body.split(b"\n", 1)[0].removeprefix(b"data: "))
+    delta = payload["choices"][0]["delta"]
+    assert delta["content"] == "Returning the answer."
+    assert delta["tool_calls"][0]["function"]["name"] == "execute_python"
+    assert json.loads(delta["tool_calls"][0]["function"]["arguments"]) == {
+        "code": "return 1"
+    }
+
+
+def test_a_native_turn_replace_rewrites_code_not_the_summary() -> None:
+    turn = execute_python_turn(
+        "Parking until the timer fires.", "await wait(__SECONDS__)"
+    )
+    rewritten = turn.replace("__SECONDS__", "2.0")
+    assert rewritten.summary == turn.summary
+    assert rewritten.code == "await wait(2.0)"
+
+
+def test_a_complete_run_leaves_teardown_silent() -> None:
+    with QueuedInferenceServer(("only turn",)) as server:
+        assert _post_turn(server.port, "start")[0] == 200
+
+    assert server.exhausted_requests == 0
+
+
+def test_a_scripted_status_fails_only_that_turn() -> None:
+    """An enqueued status drives a provider outage the agent must survive."""
+    with QueuedInferenceServer((503, "recovered")) as server:
+        failed_status, _body = _post_turn(server.port, "start")
+        served_status, served = _post_turn(server.port, "retry")
+
+    assert failed_status == 503
+    assert served_status == 200
+    assert b"recovered" in served
+    assert server.exhausted_requests == 0
+
+
+def test_the_script_reports_when_it_has_been_consumed() -> None:
+    with QueuedInferenceServer(("first", "second")) as server:
+        assert not server.first_response_sent.is_set()
+
+        assert _post_turn(server.port, "start")[0] == 200
+        assert server.first_response_sent.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        assert not server.all_scripted_responses_sent.is_set()
+
+        assert _post_turn(server.port, "again")[0] == 200
+        assert server.all_scripted_responses_sent.wait(
+            RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+
+        # A turn enqueued afterwards re-opens the wait, so a reader that was
+        # about to observe a finished Run observes the one still to come.
+        server.enqueue_response("third")
+        assert not server.all_scripted_responses_sent.is_set()
+
+        assert _post_turn(server.port, "once more")[0] == 200
+        assert server.all_scripted_responses_sent.wait(
+            RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+
+    assert server.request_count == 3
+    assert server.exhausted_requests == 0
+
+
+@pytest.mark.anyio
+async def test_awaiting_the_consumed_script_returns_once_the_last_turn_is_served() -> (
+    None
+):
+    """The edge a driver orders its stimulus against.
+
+    An interaction answered before the parking turn is admitted joins that
+    turn's inbox instead of waking the one after it, and the script then runs a
+    program one position early. Waiting on the served turn removes that race,
+    because a Step reserves its inbox before the request that serves it.
+    """
+    with QueuedInferenceServer(("only turn",)) as server:
+        assert _post_turn(server.port, "start")[0] == 200
+
+        await server.await_script_consumed(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+
+    assert server.request_count == 1
+    assert server.exhausted_requests == 0
+
+
+@pytest.mark.anyio
+async def test_awaiting_an_unreached_turn_names_what_is_still_unserved() -> None:
+    with QueuedInferenceServer(("never reached",)) as server:
+        with pytest.raises(AssertionError) as refusal:
+            await server.await_script_consumed(_UNREACHED_TURN_CEILING_SECONDS)
+
+    assert "was not consumed" in str(refusal.value)
+    assert "unserved=1" in str(refusal.value)
+    assert server.request_count == 0
+    assert server.exhausted_requests == 0
+
+
+def test_stalled_server_keeps_ownership_while_the_os_selects_its_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        occupied_port = int(occupied.getsockname()[1])
+        monkeypatch.setattr(
+            queued_inference, "reserve_local_port", lambda: occupied_port
+        )
+        with queued_inference.StalledInferenceServer() as server:
+            assert server.port != occupied_port
+            with socket.create_connection(("127.0.0.1", server.port)) as client:
+                client.sendall(
+                    b"POST /v1/chat/completions HTTP/1.1\r\n"
+                    b"Host: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}"
+                )
+                assert server.request_started.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)

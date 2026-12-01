@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "weixin",
+  "version": "0.1.0",
+  "description": "WeChat (Weixin) gateway integration.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Connects WeChat so Agents can chat with you there.",
+        "zh-CN": "连接微信，让 Agent 在那里与你对话。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.weixin.tool_result",
+          "schema_version": 1
+        }
+      ],
+      "plugin_dependencies": [
+        {
+          "name": "im",
+          "version": "0.1.0"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "example-config",
+  "version": "0.1.0",
+  "description": "Standard config field example; secrets are read via ctx.secrets.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "config": {
+        "optional": [
+          {
+            "name": "EXAMPLE_REGION",
+            "description": "Optional region selector for the example plugin.",
+            "default": "global"
+          }
+        ]
+      }
+    }
+  }
+}

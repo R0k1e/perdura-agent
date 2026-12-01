@@ -1,0 +1,421 @@
+"""A Run whose Steps bring nothing new ends.
+
+The Run goes through the public HTTP plane with the real Context, the real
+sandbox and a scripted inference peer. Repeated successful Steps without
+progress must not keep a Run alive. With the default limit of 3 a Run ends at the third consecutive Step without new input,
+state change or new observation; the report one Step earlier carries the first
+Step of that streak. Which Steps count as progress -- a repeated or alternating
+observation, a refused reply, a wake that delivers new input -- is decided by
+the progress verdict and held by its unit tests. A failed Step is judged by
+what it did: a value it printed or left in the namespace before the same
+failure is not progress, while different code or a file it wrote is.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import httpx
+import pytest
+from helpers.context_completion import wait_for_context_completion
+from helpers.host_state import host_server_state
+from helpers.http_app import (
+    create_test_http_app,
+    http_app_token,
+    read_test_context_steps,
+)
+from helpers.queued_inference import (
+    ScriptedTurn,
+    execute_python_turn,
+    scripted_inference,
+)
+from helpers.sandbox_killing_inference import write_runtime_overlay
+from perdura.abi.execution.run_limit import RunLimit
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.execution_identity import (
+    derive_step_report_message_id,
+)
+from perdura.kernel.execution.step_report import StepReport
+from perdura.primitive.identities import ContextId
+from perdura.sdk import (
+    Client,
+    ContextCompletionReport,
+    ContextCreateRequest,
+    ContextCreateSpec,
+    ContextExecutionStatus,
+    ContextGoalErrorCode,
+    IdempotencyKey,
+)
+from perdura.sdk import ContextId as SDKContextIdentity
+from returns.result import Success
+
+_RETURN = execute_python_turn("Returning.", """return {"done": True}""")
+
+_BUILD_TREE = execute_python_turn(
+    "Building a small tree to inspect.",
+    """import os
+os.makedirs("tree/a", exist_ok=True)
+with open("tree/a/notes.txt", "w") as handle:
+    handle.write("one")
+print("built")""",
+)
+
+# 10M-1-knowledge_update-1: the same walk, the same output, 73 times.
+_WALK = execute_python_turn(
+    "Listing the tree again.",
+    """import os
+for root, dirs, files in os.walk("tree"):
+    print(root, sorted(dirs), sorted(files))""",
+)
+
+
+_WALK_VARIANTS = (
+    execute_python_turn(
+        "Listing the tree sorted by name.",
+        """import os
+for root, dirs, files in os.walk("tree"):
+    print(root, sorted(dirs, key=str), sorted(files, key=str))""",
+    ),
+    execute_python_turn(
+        "Listing the tree sorted by length.",
+        """import os
+for root, dirs, files in os.walk("tree"):
+    print(root, sorted(dirs, key=len), sorted(files, key=len))""",
+    ),
+    execute_python_turn(
+        "Listing the tree sorted in reverse.",
+        """import os
+for root, dirs, files in os.walk("tree"):
+    print(root, sorted(dirs, reverse=False), sorted(files, reverse=False))""",
+    ),
+    execute_python_turn(
+        "Listing the tree sorted by lowercase name.",
+        """import os
+for root, dirs, files in os.walk("tree"):
+    print(root, sorted(dirs, key=str.lower), sorted(files, key=str.lower))""",
+    ),
+)
+
+_WALK_RESPELLED = execute_python_turn(
+    "Listing the tree again.",
+    """# the same walk, respelled
+import os
+
+for root, dirs, files in os.walk( "tree" ):
+    print( root, sorted(dirs), sorted(files) )  # same output""",
+)
+
+
+async def _run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    responses: tuple[ScriptedTurn, ...],
+    task: str,
+) -> tuple[ContextCompletionReport, tuple[str, ...], ContextState]:
+    """One public Run, each Step's status, and the Context's state after it."""
+
+    store_root = tmp_path / "instance"
+    write_runtime_overlay(
+        store_root, {"step_execution": {"max_steps_without_progress": 3}}
+    )
+    async with scripted_inference(store_root, monkeypatch, responses):
+        app = create_test_http_app(store_root)
+        async with app.router.lifespan_context(app):
+            state = host_server_state(app)
+            transport = httpx.ASGITransport(app=app)
+            async with Client.connect(
+                "http://perdura.test",
+                transport=transport,
+                token=http_app_token(app),
+            ) as client:
+                result = await _execute(client, task)
+            steps = await read_test_context_steps(store_root, result.context_id)
+            snapshot = state.services.runtime.resident_state(
+                ContextId(result.context_id)
+            )
+            return result, tuple(step.status for step in steps), snapshot
+
+
+def _streak_starts(
+    snapshot: ContextState, result: ContextCompletionReport
+) -> tuple[int | None, ...]:
+    """Each Step report's `no_progress_since`, or None where it states none."""
+
+    starts: list[int | None] = []
+    for step_id in (step.step_id for step in snapshot.steps):
+        step = snapshot.step(step_id)
+        report_id = (
+            None
+            if step.terminal_message_id is None
+            else derive_step_report_message_id(step.terminal_message_id)
+        )
+        if report_id is None or not snapshot.inbox.has_frame(report_id):
+            starts.append(None)
+            continue
+        report = StepReport.model_validate(snapshot.inbox.frame(report_id).payload)
+        starts.append(
+            None if report.no_progress_since is None else int(report.no_progress_since)
+        )
+    return tuple(starts)
+
+
+async def _execute(client: Client, task: str) -> ContextCompletionReport:
+    result_created = await client.contexts.create(
+        ContextCreateRequest(
+            goal=task,
+            spec=ContextCreateSpec(
+                model_id="fake-model",
+                mcp_servers=(),
+            ),
+        ),
+        idempotency_key=IdempotencyKey(f"run:{task}"),
+    )
+    assert isinstance(result_created, Success), result_created
+    result = await wait_for_context_completion(
+        client, SDKContextIdentity(result_created.unwrap().context_id)
+    )
+    assert isinstance(result, Success), result
+    return result.unwrap()
+
+
+def _assert_limit_killed(result: ContextCompletionReport) -> None:
+    assert result.execution_status is ContextExecutionStatus.FAILED, result
+    assert result.execution_error is not None
+    assert result.execution_error.code is ContextGoalErrorCode.LIMIT_KILLED
+    assert result.execution_error.message
+
+
+@pytest.mark.anyio
+async def test_an_identical_walk_ends_at_the_third_step_without_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """NOPROG-008: the first walk binds names and prints new text; the next
+    three observe the same thing and change nothing, so the third ends the
+    Run, and the report before it names where the streak started."""
+
+    result, statuses, snapshot = await _run(
+        tmp_path,
+        monkeypatch,
+        (_BUILD_TREE, *([_WALK] * 8), _RETURN),
+        "list the tree until you find the notes",
+    )
+
+    _assert_limit_killed(result)
+    assert statuses == ("completed",) * 5
+    assert _streak_starts(snapshot, result)[3] == 2
+    # The Run's failure names the limit that ended it.
+    failure = snapshot.runs[-1].error
+    assert failure is not None
+    assert failure.limit is RunLimit.NO_PROGRESS
+
+
+@pytest.mark.anyio
+async def test_the_same_output_from_different_code_is_not_a_loop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each Step tries a different approach to the same listing, so each
+    observes something its window has not and the Run is not ended."""
+
+    result, statuses, _ = await _run(
+        tmp_path,
+        monkeypatch,
+        (_BUILD_TREE, *_WALK_VARIANTS, _RETURN),
+        "list the tree in different ways",
+    )
+
+    assert result.output == {"done": True}
+    assert statuses == ("completed",) * 6
+
+
+@pytest.mark.anyio
+async def test_a_respelled_walk_with_comments_is_still_no_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, statuses, _ = await _run(
+        tmp_path,
+        monkeypatch,
+        (_BUILD_TREE, _WALK, _WALK_RESPELLED, _WALK, _WALK_RESPELLED, _RETURN),
+        "list the tree until you find the notes",
+    )
+
+    _assert_limit_killed(result)
+    assert statuses == ("completed",) * 5
+
+
+@pytest.mark.anyio
+async def test_repeated_local_handle_state_does_not_count_as_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observe = execute_python_turn("Reading the same local state.", "await item.state()")
+    result, statuses, snapshot = await _run(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Opening a commitment.",
+                "item = await work.create('inspect', done_when='the inspection is complete')\nawait item.start()",
+            ),
+            *([observe] * 8),
+            _RETURN,
+        ),
+        "read local state without changing it",
+    )
+    _assert_limit_killed(result)
+    assert len(statuses) < 9
+    assert any(start is not None for start in _streak_starts(snapshot, result))
+
+
+@pytest.mark.anyio
+async def test_a_real_work_change_breaks_a_local_observation_streak(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observe = execute_python_turn("Reading local state.", "await item.state()")
+    result, statuses, _ = await _run(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Opening a commitment.",
+                "item = await work.create('inspect', done_when='the inspection is complete')\nawait item.start()",
+            ),
+            observe,
+            observe,
+            execute_python_turn("Recording completed work.", "await item.complete()"),
+            observe,
+            _RETURN,
+        ),
+        "complete work after observing it",
+    )
+    assert result.output == {"done": True}
+    assert statuses == ("completed",) * 6
+
+
+# The fresh-install loop: a timestamp is taken, then the same refused line fails.
+_TIMESTAMP_THEN_FAIL = execute_python_turn(
+    "Timing a pause.",
+    """import time
+t0 = time.time()
+time.sleep(5)""",
+)
+
+_PRINT_TIMESTAMP_THEN_FAIL = execute_python_turn(
+    "Timing a pause.",
+    """import time
+print("started", time.time())
+time.sleep(5)""",
+)
+
+_WRITE_THEN_FAIL = execute_python_turn(
+    "Logging a pause.",
+    """import time
+with open("pauses.log", "a") as handle:
+    handle.write(f"{time.time()}\n")
+time.sleep(5)""",
+)
+
+_FAIL_WITH_A_TIMESTAMP_MESSAGE = execute_python_turn(
+    "Checking the clock.",
+    """import time
+raise ValueError(f"not ready at {time.time()}")""",
+)
+
+
+_DIFFERENT_FAILURES = (
+    execute_python_turn("Trying another approach.", 'raise ValueError("not yet")'),
+    execute_python_turn("Trying another approach.", 'raise KeyError("missing")'),
+    execute_python_turn("Trying another approach.", '{}["missing"]'),
+    execute_python_turn("Trying another approach.", "int('not a number')"),
+    execute_python_turn("Trying another approach.", "[][0]"),
+)
+
+
+@pytest.mark.anyio
+async def test_a_timestamp_before_the_same_failure_is_no_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The timestamp changes the namespace on every Step, but a failed Step's
+    values are not progress: the first failure is new, the next three repeat
+    it, and the fourth Step ends the Run."""
+
+    result, statuses, _ = await _run(
+        tmp_path,
+        monkeypatch,
+        (*([_TIMESTAMP_THEN_FAIL] * 8), _RETURN),
+        "pause for five seconds",
+    )
+
+    _assert_limit_killed(result)
+    assert statuses == ("failed",) * 4
+
+
+@pytest.mark.anyio
+async def test_a_printed_timestamp_before_the_same_failure_is_no_progress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, statuses, _ = await _run(
+        tmp_path,
+        monkeypatch,
+        (*([_PRINT_TIMESTAMP_THEN_FAIL] * 8), _RETURN),
+        "pause for five seconds",
+    )
+
+    _assert_limit_killed(result)
+    assert statuses == ("failed",) * 4
+
+
+@pytest.mark.anyio
+async def test_an_exception_message_that_varies_is_the_same_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, statuses, _ = await _run(
+        tmp_path,
+        monkeypatch,
+        (*([_FAIL_WITH_A_TIMESTAMP_MESSAGE] * 8), _RETURN),
+        "wait until the clock is ready",
+    )
+
+    _assert_limit_killed(result)
+    assert statuses == ("failed",) * 4
+
+
+@pytest.mark.anyio
+async def test_different_code_failing_each_step_is_not_ended(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, statuses, _ = await _run(
+        tmp_path,
+        monkeypatch,
+        (*_DIFFERENT_FAILURES, _RETURN),
+        "try approaches until one works",
+    )
+
+    assert result.output == {"done": True}
+    assert statuses == ("failed",) * 5 + ("completed",)
+
+
+@pytest.mark.anyio
+async def test_a_failing_step_that_writes_a_file_each_time_is_not_ended(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, statuses, _ = await _run(
+        tmp_path,
+        monkeypatch,
+        (*([_WRITE_THEN_FAIL] * 5), _RETURN),
+        "log each pause",
+    )
+
+    assert result.output == {"done": True}
+    assert statuses == ("failed",) * 5 + ("completed",)
+
+
+pytestmark = pytest.mark.contract_family("runtime.execution")

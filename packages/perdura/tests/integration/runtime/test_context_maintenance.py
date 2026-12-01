@@ -1,0 +1,240 @@
+"""Maintenance uses the durable history and idle deadline of a Context."""
+
+from pathlib import Path
+from time import time
+
+import anyio
+import pytest
+from helpers.conversation_runs import converse, personal_context_id
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.instance_settings import set_instance_settings
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    execute_python_turn,
+    scripted_inference,
+)
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.step_mode import StepMode
+from perdura.infra.runtime.context_host import ContextHostRuntime
+from perdura.infra.runtime.schedule_service import SystemScheduleClock
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.run.special_requests import RunMaintenanceRequested
+from perdura.primitive.identities import ContextId, OccurredAt
+from perdura.sdk import (
+    ContextCreateRequest,
+    ContextCreateSpec,
+    IdempotencyKey,
+    PublicContextControlRequest,
+)
+from perdura.sdk import ContextId as PublicContextId
+from returns.result import Success
+
+pytestmark = pytest.mark.contract_family("runtime.execution")
+
+_NORMAL = execute_python_turn(
+    "Answering the incoming message.",
+    'await me.mailbox[me.step][0].reply("done")\nreturn',
+)
+_MAINTAIN = execute_python_turn("Maintaining the namespace.", "maintained = True")
+
+
+@pytest.mark.anyio
+async def test_short_executions_share_the_maintenance_round_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turns = (_NORMAL, _NORMAL, _NORMAL, _MAINTAIN, _NORMAL, _NORMAL)
+    async with scripted_inference(tmp_path, monkeypatch, turns):
+        await set_instance_settings(
+            tmp_path, ("--observation-window", "1", "--observation-window-ceiling", "2")
+        )
+        async with open_lane_host(tmp_path) as host:
+            context_id = await personal_context_id(host)
+            for i in range(3):
+                await converse(host, context_id, f"Before maintenance {i}")
+            before = host_server_state(host.app).services.runtime.resident_state(
+                ContextId(context_id)
+            )
+            assert [step.mode for step in before.steps] == [StepMode.NORMAL] * 3
+            assert len({step.run_id for step in before.steps}) == 3
+
+        async with open_lane_host(tmp_path) as host:
+            await converse(host, context_id, "Cross the ceiling")
+            await converse(host, context_id, "After the round reset")
+            after = host_server_state(host.app).services.runtime.resident_state(
+                ContextId(context_id)
+            )
+
+    assert [step.mode for step in after.steps] == [
+        StepMode.NORMAL,
+        StepMode.NORMAL,
+        StepMode.NORMAL,
+        StepMode.MAINTENANCE,
+        StepMode.NORMAL,
+        StepMode.NORMAL,
+    ]
+    frame = after.inbox.frame(after.steps[3].inbox_message_ids[0])
+    request = RunMaintenanceRequested.model_validate(frame.payload)
+    assert request.effective_interval_steps == 3
+    assert tuple(reference.step_id for reference in request.evidence_steps) == tuple(
+        step.step_id for step in before.steps
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("paused", [False, True])
+async def test_idle_schedule_uses_outstanding_steps_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, paused: bool
+) -> None:
+    armed = anyio.Event()
+    advance = anyio.Event()
+    deadline: OccurredAt | None = None
+    clock = SystemScheduleClock.wait_until
+    now: float | None = None
+
+    async def wait_until(self: SystemScheduleClock, due: OccurredAt) -> None:
+        nonlocal deadline, now
+        if due < time() + 1000:
+            await clock(self, due)
+            return
+        deadline = due
+        armed.set()
+        await advance.wait()
+        now = float(due)
+
+    def schedule_time(self: SystemScheduleClock) -> float:
+        return time() if now is None else now
+
+    monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
+    monkeypatch.setattr(SystemScheduleClock, "now", schedule_time)
+    async with scripted_inference(tmp_path, monkeypatch, (_NORMAL,)) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context_id = await personal_context_id(host)
+            state = host_server_state(host.app)
+            runtime = state.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            context = ContextId(context_id)
+            assert (
+                await runtime.conversations.reconcile_idle_maintenance(
+                    context, OccurredAt(time() + 3600), lambda *_: True
+                )
+                is None
+            )
+            assert not runtime.resident_state(context).runs
+            await converse(host, context_id, "Leave some names to maintain")
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await armed.wait()
+            waiting = runtime.resident_state(context)
+            assert [step.mode for step in waiting.steps] == [StepMode.NORMAL]
+            settled_at = waiting.runs[-1].settled_at
+            assert settled_at is not None
+            assert deadline == settled_at + 1800
+            if paused:
+                owner = PublicContextId(context_id)
+                current = (await host.sdk.contexts.state(owner)).unwrap()
+                (
+                    await host.sdk.contexts.pause(
+                        owner,
+                        PublicContextControlRequest(
+                            expected_revision=current.control_revision
+                        ),
+                        idempotency_key=IdempotencyKey("pause-before-idle"),
+                    )
+                ).unwrap()
+                assert (
+                    await runtime.conversations.reconcile_idle_maintenance(
+                        context, OccurredAt(time() + 3600), lambda *_: True
+                    )
+                    is None
+                )
+                assert len(runtime.resident_state(context).runs) == 1
+                return
+
+            assert (
+                await runtime.conversations.reconcile_idle_maintenance(
+                    context, OccurredAt(time() + 3600), lambda *_: False
+                )
+                is None
+            )
+            assert len(runtime.resident_state(context).runs) == 1
+            owner = PublicContextId(context_id)
+            before = (await host.sdk.contexts.state(owner)).unwrap()
+            inference.load((_MAINTAIN,))
+            inference.hold_first_response()
+            try:
+                advance.set()
+                assert await anyio.to_thread.run_sync(
+                    inference.first_response_requested.wait, 10.0
+                )
+                during = (await host.sdk.contexts.state(owner)).unwrap()
+                assert during.status is before.status
+            finally:
+                inference.release_first_response()
+            settled = await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda snapshot: len(snapshot.runs) == 2
+                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
+                what="the idle Maintenance execution to settle",
+            )
+            assert [step.mode for step in settled.steps] == [
+                StepMode.NORMAL,
+                StepMode.MAINTENANCE,
+            ]
+            after = (await host.sdk.contexts.state(owner)).unwrap()
+            assert after.status is before.status
+            assert (
+                await runtime.conversations.reconcile_idle_maintenance(
+                    context, OccurredAt(time() + 3600), lambda *_: True
+                )
+                is None
+            )
+            assert len(runtime.resident_state(context).runs) == 2
+
+
+@pytest.mark.anyio
+async def test_a_settled_goal_runs_no_idle_maintenance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keep_watching = execute_python_turn(
+        "Keep the workspace watching after the goal returned.",
+        'await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn True',
+    )
+    async with scripted_inference(tmp_path, monkeypatch, (keep_watching, _MAINTAIN)):
+        async with open_lane_host(tmp_path) as host:
+            created = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    goal="Return and keep watching",
+                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
+                ),
+                idempotency_key=IdempotencyKey("settled-goal-workspace"),
+            )
+            assert isinstance(created, Success), created
+            context_id = str(created.unwrap().context_id)
+            state = host_server_state(host.app)
+            runtime = state.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            settled = await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda snapshot: snapshot.record.goal_outcome is not None
+                and bool(snapshot.runs)
+                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                what="the workspace goal to return",
+            )
+            assert settled.record.lifecycle is ContextLifecycle.OPEN
+            assert [step.mode for step in settled.steps] == [StepMode.NORMAL]
+            context = ContextId(context_id)
+            assert (
+                await runtime.conversations.reconcile_idle_maintenance(
+                    context, OccurredAt(time() + 3600), lambda *_: True
+                )
+                is None
+            )
+            await anyio.sleep(1)
+            after = runtime.resident_state(context)
+            assert len(after.runs) == len(settled.runs)
+            assert [step.mode for step in after.steps] == [StepMode.NORMAL]

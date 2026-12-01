@@ -1,0 +1,53 @@
+[project]
+name = "perdura-abi"
+version = "0.1.0"
+description = "Immutable plugin ABI and leaf value types for perdura"
+license = "Apache-2.0"
+authors = [{ name = "R0k1e" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+]
+license-files = ["LICENSE"]
+readme = { text = "# perdura-abi\n\nImmutable plugin ABI and leaf value types for perdura. Part of Perdura Agent: https://github.com/R0k1e/perdura-agent\n", content-type = "text/markdown" }
+requires-python = ">=3.13"
+dependencies = [
+    "cel-python>=0.5.0",
+    "packaging>=26.0",
+    "pydantic>=2.12.4",
+    "pyyaml>=6.0",
+    "returns>=0.26.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/R0k1e/perdura-agent"
+Repository = "https://github.com/R0k1e/perdura-agent"
+Issues = "https://github.com/R0k1e/perdura-agent/issues"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/perdura"]
+
+[tool.uv]
+package = true
+cache-keys = [
+    { file = "pyproject.toml" },
+    { env = "PERDURA_TASK_ENVIRONMENT_PERDURA_ABI_BUILD_FINGERPRINT" },
+]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["LICENSE"]
+
+[tool.hatch.build.targets.sdist.force-include]
+"../../LICENSE" = "LICENSE"
+"../perdura/hatch_build.py" = "perdura_hatch_build.py"

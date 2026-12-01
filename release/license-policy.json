@@ -1,0 +1,286 @@
+{
+  "schemaVersion": 1,
+  "review": {
+    "approvedAt": "2026-10-26",
+    "authority": "Repository owner; most-permissive branch policy and all four optional clauses approved.",
+    "amendments": [
+      {
+        "approvedAt": "2026-11-15",
+        "authority": "Repository owner; MPL-1.1 added with the same treatment as MPL-2.0."
+      }
+    ]
+  },
+  "licenses": {
+    "0BSD": {
+      "rank": 0,
+      "sourceAvailability": false
+    },
+    "Unlicense": {
+      "rank": 1,
+      "sourceAvailability": false
+    },
+    "CC0-1.0": {
+      "rank": 2,
+      "sourceAvailability": false
+    },
+    "MIT-0": {
+      "rank": 3,
+      "sourceAvailability": false
+    },
+    "MIT": {
+      "rank": 4,
+      "sourceAvailability": false
+    },
+    "ISC": {
+      "rank": 5,
+      "sourceAvailability": false
+    },
+    "BSD-2-Clause": {
+      "rank": 6,
+      "sourceAvailability": false
+    },
+    "BSD-3-Clause": {
+      "rank": 7,
+      "sourceAvailability": false
+    },
+    "Zlib": {
+      "rank": 8,
+      "sourceAvailability": false
+    },
+    "BSL-1.0": {
+      "rank": 9,
+      "sourceAvailability": false
+    },
+    "Apache-2.0": {
+      "rank": 10,
+      "sourceAvailability": false
+    },
+    "Apache-2.0 WITH LLVM-exception": {
+      "rank": 9.5,
+      "sourceAvailability": false
+    },
+    "Unicode-3.0": {
+      "rank": 12,
+      "sourceAvailability": false
+    },
+    "CDLA-Permissive-2.0": {
+      "rank": 13,
+      "sourceAvailability": false
+    },
+    "PSF-2.0": {
+      "rank": 14,
+      "sourceAvailability": false
+    },
+    "MIT-CMU": {
+      "rank": 15,
+      "sourceAvailability": false
+    },
+    "CNRI-Python": {
+      "rank": 16,
+      "sourceAvailability": false
+    },
+    "OFL-1.1": {
+      "rank": 17,
+      "sourceAvailability": false
+    },
+    "LicenseRef-Public-Domain": {
+      "rank": 0.5,
+      "sourceAvailability": false,
+      "standardText": false
+    },
+    "MPL-2.0": {
+      "rank": 19,
+      "sourceAvailability": true
+    },
+    "MPL-1.1": {
+      "rank": 19.5,
+      "sourceAvailability": true
+    }
+  },
+  "aliases": {
+    "Apache 2.0": "Apache-2.0",
+    "Apache License 2.0": "Apache-2.0",
+    "Apache License, Version 2.0": "Apache-2.0",
+    "MIT License": "MIT",
+    "ISC License": "ISC",
+    "3-Clause BSD License": "BSD-3-Clause",
+    "License :: OSI Approved :: MIT License": "MIT",
+    "License :: OSI Approved :: Apache Software License": "Apache-2.0",
+    "PSF": "PSF-2.0",
+    "MIT license": "MIT",
+    "This software released into the public domain. Anyone is free to copy,": "LicenseRef-Public-Domain"
+  },
+  "components": [
+    {
+      "ecosystem": "python",
+      "name": "antlr4-python3-runtime",
+      "version": "4.9.3",
+      "declared": "BSD",
+      "expression": "BSD-3-Clause",
+      "evidence": "https://files.pythonhosted.org/packages/3e/38/7859ff46355f76f8d19459005ca000b6e7012f2f1ca597746cbcd1fbfe5e/antlr4-python3-runtime-4.9.3.tar.gz",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "cel-python",
+      "version": "0.5.0",
+      "declared": null,
+      "expression": "Apache-2.0",
+      "evidence": "https://files.pythonhosted.org/packages/1e/f8/38812adc3f787c2c2e8ba56f524185ed379656c10b40347a32796ba61c08/cel_python-0.5.0-py3-none-any.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "colorama",
+      "version": "0.4.6",
+      "declared": "License :: OSI Approved :: BSD License",
+      "expression": "BSD-3-Clause",
+      "evidence": "https://files.pythonhosted.org/packages/d1/d6/3965ed04c63042e047cb6a3e6ed1a63a35087b6a609aa3a15ed8ac56c221/colorama-0.4.6-py2.py3-none-any.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "fastuuid",
+      "version": "0.14.0",
+      "declared": "License :: OSI Approved :: BSD License",
+      "expression": "BSD-3-Clause",
+      "evidence": "https://files.pythonhosted.org/packages/df/60/dad662ec9a33b4a5fe44f60699258da64172c39bd041da2994422cdc40fe/fastuuid-0.14.0-cp314-cp314-win32.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "google-re2",
+      "version": "1.1.20251105",
+      "declared": "License :: OSI Approved :: BSD License",
+      "expression": "BSD-3-Clause",
+      "evidence": "https://files.pythonhosted.org/packages/14/ea/144bbc4b9359da89aec07b4c2a91a6bfe7119914885386577c665b07bb01/google_re2-1.1.20251105-1-cp314-cp314-win32.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "jinja2",
+      "version": "3.1.6",
+      "declared": "License :: OSI Approved :: BSD License",
+      "expression": "BSD-3-Clause",
+      "evidence": "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "omegaconf",
+      "version": "2.3.1",
+      "declared": "License :: OSI Approved :: BSD License",
+      "expression": "BSD-3-Clause",
+      "evidence": "https://files.pythonhosted.org/packages/a4/0e/152509871bf30df6fc38569f52a2db9b55dd41aae957adae50a053ac7778/omegaconf-2.3.1-py3-none-any.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "pycryptodome",
+      "version": "3.23.0",
+      "declared": "BSD, Public Domain",
+      "expression": "BSD-2-Clause AND LicenseRef-Public-Domain",
+      "evidence": "https://files.pythonhosted.org/packages/a7/ce/7840250ed4cc0039c433cd41715536f926d6e86ce84e904068eb3244b6a6/pycryptodome-3.23.0-cp313-cp313t-macosx_10_13_x86_64.whl.metadata",
+      "reason": "Upstream LICENSE.rst assigns BSD-2-Clause to new contributions and public-domain terms to original PyCrypto code; both obligations are retained."
+    },
+    {
+      "ecosystem": "python",
+      "name": "pypdfium2",
+      "version": "5.13.0",
+      "declared": "BSD-3-Clause, Apache-2.0, dependency licenses",
+      "expression": "BSD-3-Clause OR Apache-2.0",
+      "evidence": "https://files.pythonhosted.org/packages/50/ad/f23027328843ee2bdd05afe16bb101f5906befd0c70de35fa8c53f60a5ff/pypdfium2-5.13.0-py3-none-android_23_armeabi_v7a.whl.metadata",
+      "reason": "Upstream METADATA licensing section offers Apache-2.0 / BSD-3-Clause for the wrapper; select BSD-3-Clause. Retain separate CC-BY documentation and all native PDFium dependency materials."
+    },
+    {
+      "ecosystem": "python",
+      "name": "python-dateutil",
+      "version": "2.9.0.post0",
+      "declared": "Dual License",
+      "expression": "BSD-3-Clause OR Apache-2.0",
+      "evidence": "https://files.pythonhosted.org/packages/ec/57/56b9bcc3c9c6a792fcbaf139543cee77261f3651ca9da0c93f5c1221264b/python_dateutil-2.9.0.post0-py2.py3-none-any.whl.metadata",
+      "reason": "Upstream LICENSE explicitly applies BSD-3-Clause to all code, including the Apache-covered portions."
+    },
+    {
+      "ecosystem": "python",
+      "name": "pyzmq",
+      "version": "27.1.0",
+      "declared": "License text SHA-256:f110c7b884fa8593c8f5c5dd847dd6861e767a7213cac2733db36c8bbfc3ce79",
+      "expression": "BSD-3-Clause",
+      "evidence": "https://files.pythonhosted.org/packages/78/c2/c012beae5f76b72f007a9e91ee9401cb88c51d0f83c6257a03e785c81cc2/pyzmq-27.1.0-cp312-abi3-win_arm64.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "qrcode",
+      "version": "8.2",
+      "declared": "BSD",
+      "expression": "BSD-3-Clause",
+      "evidence": "https://files.pythonhosted.org/packages/dd/b8/d2d6d731733f51684bbf76bf34dab3b70a9148e8f2cef2bb544fccec681a/qrcode-8.2-py3-none-any.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "tiktoken",
+      "version": "0.13.0",
+      "declared": "License text SHA-256:dfeda065cd5667feb9b89b32c854371e2e4c40844a0407497a38dc55257b2ec0",
+      "expression": "MIT",
+      "evidence": "https://files.pythonhosted.org/packages/b7/4d/bc07d1f1635d4897a202acc0ae11c2886eaa7325c359ba4741b47bf8e225/tiktoken-0.13.0-cp313-cp313t-win_amd64.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "tiktoken",
+      "version": "0.14.0",
+      "declared": "License text SHA-256:dfeda065cd5667feb9b89b32c854371e2e4c40844a0407497a38dc55257b2ec0",
+      "expression": "MIT",
+      "evidence": "https://files.pythonhosted.org/packages/c9/e0/c65603f0c44811def666d3fbf611bf2af3b5e1ef613e06c19411419830b3/tiktoken-0.14.0-cp313-cp313-win_amd64.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "hyperframe",
+      "version": "6.1.0",
+      "declared": "License text SHA-256:cbe05bb62d9b532986e4881617e4f971392d62e278a3c2afe69c5a1a6fd653e2",
+      "expression": "MIT",
+      "evidence": "https://files.pythonhosted.org/packages/48/30/47d0bf6072f7252e6521f3447ccfa40b421b6824517f82854703d0f5a98b/hyperframe-6.1.0-py3-none-any.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "socksio",
+      "version": "1.0.0",
+      "declared": "UNKNOWN",
+      "expression": "MIT",
+      "evidence": "https://files.pythonhosted.org/packages/37/c3/6eeb6034408dac0fa653d126c9204ade96b819c936e136c5e8a6897eee9c/socksio-1.0.0-py3-none-any.whl.metadata",
+      "reason": "The METADATA License field is UNKNOWN; its classifier states the MIT License. Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "justext",
+      "version": "3.0.2",
+      "declared": "The BSD 2-Clause License",
+      "expression": "BSD-2-Clause",
+      "evidence": "https://files.pythonhosted.org/packages/f2/ac/52f4e86d1924a7fc05af3aeb34488570eccc39b4af90530dd6acecdf16b5/justext-3.0.2-py2.py3-none-any.whl.metadata",
+      "reason": "Normalize legacy or omitted metadata from the locked upstream distribution; preserve shipped attribution and native material."
+    },
+    {
+      "ecosystem": "python",
+      "name": "tld",
+      "version": "0.13.2",
+      "declared": "MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later",
+      "expression": "MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later",
+      "evidence": "https://files.pythonhosted.org/packages/5c/5d/76b4383ac4e5b5e254e50c09807b3e13820bed6d6c11cd540264988d6802/tld-0.13.2.tar.gz",
+      "reason": "Upstream offers three licenses; select the most-permissive allowed branch, MPL-1.1, and keep its source location and notices."
+    },
+    {
+      "ecosystem": "python",
+      "name": "greenback",
+      "version": "1.3.0",
+      "declared": "MIT -or- Apache License 2.0",
+      "expression": "MIT OR Apache-2.0",
+      "evidence": "https://files.pythonhosted.org/packages/80/41/a1b338d80775c47f79cd7310d57ad4b98730f0656b15464a57dab821c5bb/greenback-1.3.0-py3-none-any.whl",
+      "reason": "Normalize the upstream dual-license spelling under the owner-approved most-permissive branch policy; retain shipped attribution."
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "feishu",
+  "version": "0.1.0",
+  "description": "Feishu/Lark gateway integration.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Connects Feishu or Lark so Agents can chat with you there.",
+        "zh-CN": "连接飞书或 Lark，让 Agent 在那里与你对话。"
+      },
+      "definitions": [
+        {
+          "name": "plugin.feishu.tool_result",
+          "schema_version": 1
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+.ch-loading-pane {
+  display: grid;
+  min-height: 180px;
+}
+
+.ch-loading-pane--thread {
+  min-height: 240px;
+}
+
+/* Measure the detail card because the conversation's width changes when the slot opens. */

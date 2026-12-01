@@ -1,0 +1,10 @@
+# Perdura Agent
+
+> Tell it once. See what it did. Perdura is an open-source agent for your Mac. It can wait for a file, a time, or your decision, then deliver the result with a receipt.
+
+## Documentation
+
+- [README](README.md): Installation, four Home starters and benchmarks.
+- [Quickstart](QUICKSTART.md): Install on macOS, connect a model, try a two-CSV job that waits, update and uninstall.
+- [Usage guide](docs/usage.md): Models, configuration, local state, continuing work, permissions, remote access and FAQ.
+- [SDK and programmatic runs](docs/sdk.md): Authentication, creating tasks, results, exit codes and messaging.

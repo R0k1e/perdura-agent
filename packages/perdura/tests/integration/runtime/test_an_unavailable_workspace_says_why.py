@@ -1,0 +1,173 @@
+"""A workspace whose owner fails to open says why, and Personal keeps running.
+
+Through a real Host and a scripted Agent: Personal holds a Handle to a
+workspace the person created. In the next Host lifetime that workspace's
+Plugin definition loading fails, with a record validation error or another
+error, so its owner is quarantined while it opens. The Dashboard reads the
+typed failure kind in the 503 problem and in the directory, and a Personal
+turn that addresses the workspace receives a typed unavailability result and
+completes.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from helpers.conversation_runs import converse, personal_context_id
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
+from helpers.queued_inference import execute_python_turn, scripted_inference
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.infra.persistence.context.layout import context_shared_root
+from perdura.infra.plugin.message_definition_package import (
+    PinnedPluginMessageDefinitionPublicationLoader,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.context")]
+
+_HOLD = execute_python_turn(
+    "Keep the notes workspace at hand.",
+    "ws = (await workspace.list())[0]\nreturn",
+)
+_REACH = execute_python_turn(
+    "Check on the notes workspace.",
+    """import json
+outcomes = {"held": (await ws.state())["reference"]}
+try:
+    await ws.send("Are the notes current?")
+    outcomes["send"] = None
+except OperationFailed as failure:
+    outcomes["send"] = {
+        "code": str(failure.error.code),
+        "category": failure.error.category.value,
+        "details": failure.error.details,
+    }
+listed = await workspace.list()
+outcomes["listed"] = [[h.context_id, (await h.state())["reference"]] for h in listed]
+(me.agentdir / "reach.json").write_text(json.dumps(outcomes))
+return""",
+)
+
+
+async def _create_workspace(host: LaneHost) -> str:
+    created = await host.http.post(
+        "/ui-api/v1/contexts",
+        json={"name": "Notes"},
+        headers=headers("notes-workspace", "notes-workspace"),
+    )
+    assert created.status_code == 200, created.text
+    return str(created.json()["context_id"])
+
+
+def _refused_records() -> None:
+    ContextState.model_validate({"corrupt": True})
+
+
+def _plugin_fault() -> None:
+    raise RuntimeError("injected Plugin definition loading failure")
+
+
+def _fail_opening(
+    monkeypatch: pytest.MonkeyPatch, workspace: str, fault: Callable[[], None]
+) -> None:
+    """Make the workspace's owner fail while it loads its Plugin definitions."""
+
+    original = PinnedPluginMessageDefinitionPublicationLoader.load_current
+
+    async def load_current(loader, state):
+        if isinstance(state, ContextState) and str(state.record.context_id) == (
+            workspace
+        ):
+            fault()
+        return await original(loader, state)
+
+    monkeypatch.setattr(
+        PinnedPluginMessageDefinitionPublicationLoader, "load_current", load_current
+    )
+
+
+def _expected_detail(workspace: str, failure: str) -> dict[str, object]:
+    return {
+        "context_id": workspace,
+        "cause": "owner_failed",
+        "failure": failure,
+        "plugins": [],
+    }
+
+
+@pytest.mark.parametrize(
+    ("fault", "failure"),
+    ((_refused_records, "records_invalid"), (_plugin_fault, "plugin_failed")),
+)
+async def test_a_failed_load_states_its_failure_kind(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fault: Callable[[], None],
+    failure: str,
+) -> None:
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, ()):
+        async with open_lane_host(root) as host:
+            workspace = await _create_workspace(host)
+        _fail_opening(monkeypatch, workspace, fault)
+        async with open_lane_host(root) as host:
+            for _ in range(2):
+                read = await host.http.get(f"/ui-api/v1/contexts/{workspace}")
+                assert read.status_code == 503, read.text
+                problem = read.json()["detail"]
+                assert problem["code"] == "unavailable"
+                assert problem["detail"] == _expected_detail(workspace, failure)
+            listed = await host.http.get("/ui-api/v1/workspaces")
+            assert listed.status_code == 200, listed.text
+            (row,) = [
+                item
+                for item in listed.json()["items"]
+                if item["context_id"] == workspace
+            ]
+            assert row["availability"] == "unavailable"
+            assert row["title"] == "Notes"
+            assert row["unavailable_cause"] == "owner_failed"
+            assert row["unavailable_failure"] == failure
+
+
+async def test_personal_keeps_running_past_an_unavailable_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    async with scripted_inference(root, monkeypatch, (_HOLD, _REACH)) as inference:
+        async with open_lane_host(root) as host:
+            personal = await personal_context_id(host)
+            workspace = await _create_workspace(host)
+            await converse(host, personal, "Keep the notes workspace at hand.")
+        _fail_opening(monkeypatch, workspace, _refused_records)
+        async with open_lane_host(root) as host:
+            run_id = await converse(host, personal, "Are the notes current?")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=personal,
+                predicate=lambda snapshot: any(
+                    str(run.invocation.run_id) == run_id for run in snapshot.runs
+                ),
+                what="the Personal Run that addressed the workspace",
+            )
+            assert state.run(run_id).phase is RunPhase.SUCCEEDED, state.run(
+                run_id
+            ).error
+            assert inference.unserved_turns == 0
+            outcomes = json.loads(
+                (
+                    context_shared_root(root, ContextId(personal)) / "reach.json"
+                ).read_text()
+            )
+    assert outcomes["held"] == "unknown"
+    assert outcomes["send"]["code"] == "context_unavailable"
+    stated = outcomes["send"]["details"]
+    expected = _expected_detail(workspace, "records_invalid")
+    assert {key: stated[key] for key in expected} == expected
+    assert outcomes["listed"] == [[workspace, "unknown"]]

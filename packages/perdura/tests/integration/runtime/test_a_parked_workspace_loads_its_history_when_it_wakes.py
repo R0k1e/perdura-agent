@@ -1,0 +1,288 @@
+"""A parked workspace loads its history when it wakes, not when the Host starts.
+
+Personal hands three tasks to three workspaces. Each takes a Step and parks:
+the first and second wait for someone to speak, the third keeps an open Work
+item waiting on a ten-minute timer. After a restart, every workspace is
+supervised from its current state. The timer's next firing wakes the third
+and a message wakes the second; each loads its history once, runs its next
+Step and parks again. The first is never woken and never loads its history.
+
+The schedule clock is held by the test after the restart: the firing happens
+when the test moves the clock to its due time, which comes before an idle
+workspace is due for maintenance.
+
+Personal also holds the handle of a parked workspace across a restart; its
+next Step refreshes the handle without that workspace loading its history.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from time import time
+
+import anyio
+import pytest
+from helpers.conversation_runs import (
+    converse,
+    permitted_personal_context,
+    post_directed_message,
+)
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.queued_inference import (
+    QueuedInferenceServer,
+    ScriptedTurn,
+    execute_python_turn,
+    scripted_inference,
+)
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.infra.runtime.context_host import ContextHostRuntime
+from perdura.infra.runtime.schedule_service import SystemScheduleClock
+from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.execution.models import StepTerminalKind
+from perdura.primitive.identities import ContextId, OccurredAt
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+
+_PARK = execute_python_turn("Waiting for the person.", "await suspend()")
+
+_WAIT_ON_A_TIMER_AND_PARK = execute_python_turn(
+    "Checking the list every ten minutes, then parking.",
+    """reminder = await events.subscribe(
+    source=events.source.timer.every(600.0, max_fires=24),
+    action=events.action.msg(text="Check the reading list."),
+)
+item = await work.create("Keep the reading list", done_when="The list is kept.")
+await item.start()
+await item.wait(reminder)
+await suspend()""",
+)
+
+_PARK_AGAIN = execute_python_turn("Woken; parking again.", "await suspend()")
+
+_OPEN_TWO = execute_python_turn(
+    "Handing them off.",
+    """await workspace.open("Wait for the person")
+await workspace.open("Answer the person")
+return""",
+)
+
+_OPEN_TIMED = execute_python_turn(
+    "Handing it off.", 'await workspace.open("Keep the reading list")\nreturn'
+)
+
+_OPEN_HELD = execute_python_turn(
+    "Handing it off.", 'held = await workspace.open("Wait for the person")\nreturn'
+)
+
+
+def _parked(state: ContextState) -> bool:
+    return (
+        bool(state.runs)
+        and state.runs[-1].phase is RunPhase.WAITING
+        and not state.has_active_step()
+    )
+
+
+def _parked_after(seq: int):
+    return lambda state: state.next_step_seq() > seq and _parked(state)
+
+
+def _children(host: LaneHost, parent_id: str) -> tuple[ContextId, ...]:
+    """Personal's workspaces in provisioning order, the order a Host opens them."""
+
+    directory = host_server_state(host.app).services.runtime.state.contexts
+    return tuple(
+        entry.intent.context_id
+        for entry in directory.entries
+        if entry.intent.parent_context_id == ContextId(parent_id)
+    )
+
+
+async def _hand_off(
+    host: LaneHost,
+    inference: QueuedInferenceServer,
+    personal_id: str,
+    request: str,
+    opening: ScriptedTurn,
+    count: int,
+    turn: ScriptedTurn,
+) -> tuple[ContextId, ...]:
+    """One Personal Step opens `count` workspaces; each takes `turn` and parks.
+
+    Every workspace is given the same turn, so the order the workspaces ask
+    for theirs does not matter.
+    """
+
+    before = _children(host, personal_id)
+    inference.enqueue_response(opening)
+    for _ in range(count):
+        inference.enqueue_response(turn)
+    await converse(host, personal_id, request)
+    opened = tuple(
+        workspace
+        for workspace in _children(host, personal_id)
+        if workspace not in before
+    )
+    assert len(opened) == count
+    for workspace_id in opened:
+        await wait_for_context_state(
+            host_server_state(host.app),
+            context_id=str(workspace_id),
+            predicate=lambda state: inference.unserved_turns == 0 and _parked(state),
+            what="the workspace to take its Step and park",
+        )
+    return opened
+
+
+class _HeldClock:
+    """The schedule clock and command time, moved only by the test."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = OccurredAt(time())
+        self._changed = anyio.Event()
+        clock = self
+
+        async def wait_until(_clock: SystemScheduleClock, due_at: OccurredAt) -> None:
+            while float(due_at) > float(clock.now):
+                await clock._changed.wait()
+
+        monkeypatch.setattr(SystemScheduleClock, "now", lambda _: float(clock.now))
+        monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
+        monkeypatch.setattr(ContextHostRuntime, "command_time", lambda _: clock.now)
+
+    def move_to(self, instant: float) -> None:
+        self.now = OccurredAt(instant)
+        previous, self._changed = self._changed, anyio.Event()
+        previous.set()
+
+
+async def test_parked_workspaces_load_their_history_only_when_they_wake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    with pytest.MonkeyPatch.context() as first_host:
+        async with scripted_inference(root, first_host, ()) as inference:
+            async with open_lane_host(root) as host:
+                personal_id = await permitted_personal_context(host)
+                # Provisioning order is the order a starting Host opens them.
+                idle, spoken_to = await _hand_off(
+                    host, inference, personal_id, "Hand both off.", _OPEN_TWO, 2, _PARK
+                )
+                (timed,) = await _hand_off(
+                    host,
+                    inference,
+                    personal_id,
+                    "Hand the list off.",
+                    _OPEN_TIMED,
+                    1,
+                    _WAIT_ON_A_TIMER_AND_PARK,
+                )
+                runtime = host_server_state(host.app).services.runtime
+                seqs = {
+                    workspace: (await runtime.current(workspace)).next_step_seq()
+                    for workspace in (idle, spoken_to, timed)
+                }
+
+    clock = _HeldClock(monkeypatch)
+    async with scripted_inference(root, monkeypatch, ()) as inference:
+        async with open_lane_host(root) as host:
+            state = host_server_state(host.app)
+            runtime = state.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            contexts = runtime.contexts
+
+            # The timer firing wakes the timed workspace on its Work wait.
+            opened = await runtime.current(timed)
+            assert isinstance(opened, CurrentContextState)
+            (subscription,) = (
+                record
+                for record in opened.events.subscriptions
+                if record.subscription.origin.value == "agent"
+            )
+            (due,) = (
+                schedule.due_at
+                for schedule in opened.schedules.pending()
+                if getattr(schedule.target, "subscription_id", None)
+                == subscription.subscription.subscription_id
+            )
+            inference.enqueue_response(_PARK_AGAIN)
+            clock.move_to(float(due))
+            fired = await wait_for_context_state(
+                state,
+                context_id=str(timed),
+                predicate=_parked_after(seqs[timed]),
+                what="the timer firing to wake the workspace and park it again",
+            )
+            assert (
+                fired.events.require(
+                    subscription.subscription.subscription_id
+                ).fire_count
+                == 1
+            )
+            assert not any(item.active_wait is not None for item in fired.work.items)
+            assert contexts.history_loads(timed) == 1
+
+            # The timed workspace opens last, so the others have started:
+            # neither loaded its history for being parked.
+            for workspace in (idle, spoken_to):
+                assert isinstance(await runtime.current(workspace), CurrentContextState)
+                assert contexts.history_loads(workspace) == 0
+
+            # A message wakes the second workspace, which loads its history once.
+            inference.enqueue_response(_PARK_AGAIN)
+            await post_directed_message(host, str(spoken_to), "Are you there?")
+            await wait_for_context_state(
+                state,
+                context_id=str(spoken_to),
+                predicate=_parked_after(seqs[spoken_to]),
+                what="the message to wake the workspace and park it again",
+            )
+            woken = await runtime.current(spoken_to)
+            assert not isinstance(woken, CurrentContextState)
+            assert contexts.history_loads(spoken_to) == 1
+
+            # The first workspace was never woken and never loaded its history.
+            assert isinstance(await runtime.current(idle), CurrentContextState)
+            assert contexts.history_loads(idle) == 0
+            assert contexts.history_loads(timed) == 1
+            assert inference.unserved_turns == 0
+
+
+async def test_a_held_handle_refreshes_without_loading_its_workspace_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    with pytest.MonkeyPatch.context() as first_host:
+        async with scripted_inference(root, first_host, ()) as inference:
+            async with open_lane_host(root) as host:
+                personal_id = await permitted_personal_context(host)
+                (parked,) = await _hand_off(
+                    host, inference, personal_id, "Hand it off.", _OPEN_HELD, 1, _PARK
+                )
+
+    async with scripted_inference(root, monkeypatch, ()) as inference:
+        async with open_lane_host(root) as host:
+            runtime = host_server_state(host.app).services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            # Personal's next Step starts with the held handle refreshed and
+            # reads it.
+            inference.enqueue_response(
+                execute_python_turn(
+                    "Reading the workspace I opened.",
+                    """await held.state()
+assert held.lifecycle.value == "open"
+assert held.goal_status.value == "pending"
+return""",
+                )
+            )
+            await converse(host, personal_id, "How is the workspace doing?")
+            personal = await runtime.current(ContextId(personal_id))
+            latest = personal.current_steps[-1]
+            assert latest.terminal is not None
+            assert latest.terminal.kind is StepTerminalKind.COMPLETED
+            assert inference.unserved_turns == 0
+
+            assert isinstance(await runtime.current(parked), CurrentContextState)
+            assert runtime.contexts.history_loads(parked) == 0

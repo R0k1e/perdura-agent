@@ -1,0 +1,417 @@
+"""Behavior: `perdura update` and `--rollback` never leave an Instance without a way back.
+
+A temporary source checkout stands in for the product: its installer selects
+the committed launcher, and the old build's launcher runs this test's Perdura.
+Each new build fails differently -- its Host exits before it is ready, its store
+upgrade rewrites the stores and then raises, its Host starts but a Context
+cannot open, or its installer fails -- and the update must restore the stores,
+return to the old commit and start the old build on them. A working new build is confirmed and keeps its predecessor
+recorded, which `--rollback` returns to on the current data.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import socket
+import sqlite3
+import sys
+import time
+from dataclasses import dataclass
+from enum import Enum
+from functools import partial
+from pathlib import Path
+
+import anyio
+import pytest
+from helpers.queued_inference import reserve_local_port
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.subprocess_environment import (
+    host_subprocess_environment,
+    subprocess_environment,
+)
+from perdura import __main__ as cli_entrypoint
+from perdura.abi.execution.process_environment import PERDURA_DASHBOARD_PORT_ENV
+from perdura.app.update_models import GuidedUpgradePlan, ProductUpdateSummary
+from perdura.cli import app as cli
+from perdura.cli.composition import status as cli_status
+from perdura.cli.composition import update as cli_update
+from perdura.cli.version_switch import PREVIOUS_VERSION_REF
+from perdura.contracts.update_surface import ProductUpdateStatus
+from perdura.infra.persistence.instance.store_layout import (
+    instance_message_log_path,
+    instance_upgrade_snapshot_root,
+)
+from perdura.infra.runtime.instance_lock import (
+    InstanceLock,
+    InstanceLockHolder,
+    instance_lock_path,
+)
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = pytest.mark.contract_family("cli.public")
+
+_OBSERVATION_WINDOW_CEILING = 40
+_GIT_IDENTITY = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+
+_INSTALLER = """#!/usr/bin/env bash
+set -euo pipefail
+root="$(cd -- "$(dirname -- "$0")/.." && pwd)"
+if [[ -f "$root/installer-fails" ]]; then
+  echo "fixture installer failed" >&2
+  exit 7
+fi
+mkdir -p "$root/.venv-production/bin"
+install -m 0755 "$root/launcher" "$root/.venv-production/bin/perdura"
+"""
+
+_WORKING_LAUNCHER = f"""#!/usr/bin/env bash
+exec {shlex.quote(sys.executable)} -m perdura "$@"
+"""
+
+_REFUSING_LAUNCHER = """#!/usr/bin/env bash
+echo "fixture build cannot start" >&2
+exit 3
+"""
+
+# A store upgrade that rewrites every store's revision and then raises: an old
+# Runtime refuses the rewritten stores unless the snapshot restores them.
+_FAILING_UPGRADE_LAUNCHER = f"""#!{sys.executable}
+import sqlite3
+from contextlib import closing
+
+from perdura.infra.persistence.instance import store_readiness
+
+
+async def rewrite_then_fail(instance_root, databases, **_options):
+    for database in databases:
+        with closing(sqlite3.connect(database)) as connection:
+            connection.execute("PRAGMA user_version = 2")
+    (instance_root.parent / "stores-rewritten").touch()
+    raise RuntimeError("fixture store upgrade failed after rewriting the stores")
+
+
+store_readiness.run_message_log_generation_upgrades = rewrite_then_fail
+
+from perdura.__main__ import main
+
+raise SystemExit(main())
+"""
+
+# A Host that starts, but whose Context owners cannot open, as when a release
+# no longer ships a definition an existing Context is pinned to.
+_UNOPENABLE_CONTEXT_LAUNCHER = f"""#!{sys.executable}
+from pathlib import Path
+
+from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
+from perdura.abi.notice.message_definition import MessageScope
+
+original_open = SQLiteMessageLog.open
+
+async def refuse_to_open(cls, path, **kwargs):
+    if kwargs.get("scope") is MessageScope.CONTEXT:
+        (Path(path).parents[3] / "context-refused").touch()
+        raise RuntimeError("fixture Context definitions are unavailable")
+    return await original_open(path, **kwargs)
+
+SQLiteMessageLog.open = classmethod(refuse_to_open)
+
+from perdura.__main__ import main
+
+raise SystemExit(main())
+"""
+
+
+class NewBuild(Enum):
+    REFUSES_TO_START = "refuses-to-start"
+    STORE_UPGRADE_FAILS = "store-upgrade-fails"
+    CONTEXT_CANNOT_OPEN = "context-cannot-open"
+    INSTALLER_FAILS = "installer-fails"
+
+
+@dataclass(frozen=True)
+class SourceFixture:
+    checkout: Path
+    publisher: Path
+    instance: Path
+    old_revision: str
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only local synthetic checkout and bare-publisher revisions are manipulated by this upgrade fixture; it invokes no environment or dependency manager.",
+)
+def _git(cwd: Path, *arguments: str) -> str:
+    completed = anyio.run(
+        partial(
+            anyio.run_process,
+            ("git", *_GIT_IDENTITY, *arguments),
+            cwd=cwd,
+            env=subprocess_environment(),
+        )
+    )
+    return completed.stdout.decode().strip()
+
+
+def _commit(work: Path, files: dict[str, str], message: str) -> str:
+    for name, content in files.items():
+        path = work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        path.chmod(0o755)
+    _git(work, "add", "--all")
+    _git(work, "commit", "--quiet", "-m", message)
+    _git(work, "push", "--quiet", "origin", "HEAD:main")
+    return _git(work, "rev-parse", "HEAD")
+
+
+def _run_perdura(
+    instance: Path, *arguments: str, environment: dict[str, str] | None = None
+) -> tuple[int, str, str]:
+    async def run() -> tuple[int, str, str]:
+        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            completed = await anyio.run_process(
+                (
+                    sys.executable,
+                    "-m",
+                    "perdura",
+                    "--instance",
+                    str(instance),
+                    *arguments,
+                ),
+                env=subprocess_environment() if environment is None else environment,
+                check=False,
+            )
+        return (
+            completed.returncode,
+            completed.stdout.decode(),
+            completed.stderr.decode(),
+        )
+
+    return anyio.run(run)
+
+
+def _stored_ceiling(instance: Path) -> int:
+    returncode, stdout, stderr = _run_perdura(instance, "settings", "get")
+    assert returncode == 0, stderr
+    return int(json.loads(stdout)["observation_window_ceiling"])
+
+
+def _store_revision(instance: Path) -> int:
+    with sqlite3.connect(instance_message_log_path(instance)) as connection:
+        return int(connection.execute("PRAGMA user_version").fetchone()[0])
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The command only reads the fixture checkout previous-version Git ref; no repository hook or dependency bootstrap is requested.",
+)
+def _recorded_previous_version(checkout: Path) -> str | None:
+    completed = anyio.run(
+        partial(
+            anyio.run_process,
+            ("git", "rev-parse", "--verify", "--quiet", PREVIOUS_VERSION_REF),
+            cwd=checkout,
+            env=subprocess_environment(),
+            check=False,
+        )
+    )
+    return completed.stdout.decode().strip() or None
+
+
+@pytest.fixture
+def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFixture:
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--quiet", "--bare", "--initial-branch=main", str(origin))
+    publisher = tmp_path / "publisher"
+    _git(tmp_path, "clone", "--quiet", str(origin), str(publisher))
+    old_revision = _commit(
+        publisher,
+        {
+            ".gitignore": ".venv-production/\n",
+            "packages/perdura/pyproject.toml": "[project]\nname = 'fixture'\nversion = '0.0.0'\n",
+            "scripts/install.sh": _INSTALLER,
+            "launcher": _WORKING_LAUNCHER,
+        },
+        "Old build",
+    )
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", "--quiet", str(origin), str(checkout))
+    anyio.run(
+        partial(
+            anyio.run_process,
+            ("bash", str(checkout / "scripts/install.sh")),
+            env=subprocess_environment(),
+        )
+    )
+
+    instance = tmp_path / "instance"
+    returncode, _stdout, stderr = _run_perdura(
+        instance,
+        "settings",
+        "set",
+        "--observation-window-ceiling",
+        str(_OBSERVATION_WINDOW_CEILING),
+    )
+    assert returncode == 0, stderr
+    port = str(reserve_local_port())
+    monkeypatch.setenv(PERDURA_DASHBOARD_PORT_ENV, port)
+    # The first start creates the Personal Context, so every switch below has
+    # a Context to open.
+    returncode, stdout, stderr = _run_perdura(
+        instance,
+        "start",
+        "--no-open",
+        "--check-and-stop",
+        environment=host_subprocess_environment(PERDURA_DASHBOARD_PORT=port),
+    )
+    assert returncode == 0, stderr
+    assert json.loads(stdout.splitlines()[-1])["opened"]
+    monkeypatch.setattr(cli, "__file__", str(checkout / "apps/perdura-cli/app.py"))
+    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    monkeypatch.setattr(
+        cli_update,
+        "build_cli_product_update_summary",
+        lambda **_kwargs: ProductUpdateSummary(
+            current_product_version="1.0.0",
+            current_backend_version="1.0.0",
+            latest_product_version="2.0.0",
+            status=ProductUpdateStatus.AVAILABLE,
+            detail="A test update is available.",
+            guided_upgrade=GuidedUpgradePlan(
+                title="Upgrade manually",
+                summary="Use the documented upgrade path.",
+                steps=("Run the upgrade.",),
+                primary_command=None,
+                primary_url=None,
+            ),
+        ),
+    )
+    return SourceFixture(
+        checkout=checkout,
+        publisher=publisher,
+        instance=instance,
+        old_revision=old_revision,
+    )
+
+
+def _update(fixture: SourceFixture, *options: str) -> int:
+    return cli_entrypoint.main(
+        ["--instance", str(fixture.instance), "update", "--yes", *options]
+    )
+
+
+def _new_build_files(build: NewBuild) -> dict[str, str]:
+    if build is NewBuild.REFUSES_TO_START:
+        return {"launcher": _REFUSING_LAUNCHER}
+    if build is NewBuild.STORE_UPGRADE_FAILS:
+        return {"launcher": _FAILING_UPGRADE_LAUNCHER}
+    if build is NewBuild.CONTEXT_CANNOT_OPEN:
+        return {"launcher": _UNOPENABLE_CONTEXT_LAUNCHER}
+    return {"installer-fails": ""}
+
+
+@pytest.mark.parametrize("build", list(NewBuild), ids=lambda build: build.value)
+def test_a_failed_upgrade_restores_the_stores_and_the_old_build(
+    source_fixture: SourceFixture, build: NewBuild
+) -> None:
+    revision_before = _store_revision(source_fixture.instance)
+    _commit(
+        source_fixture.publisher, _new_build_files(build), f"New build {build.value}"
+    )
+
+    assert _update(source_fixture) != 0
+
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    assert _store_revision(source_fixture.instance) == revision_before
+    assert _stored_ceiling(source_fixture.instance) == _OBSERVATION_WINDOW_CEILING
+    assert _recorded_previous_version(source_fixture.checkout) is None
+    rewrote_stores = (source_fixture.instance.parent / "stores-rewritten").exists()
+    assert rewrote_stores is (build is NewBuild.STORE_UPGRADE_FAILS)
+    refused_context = (source_fixture.instance.parent / "context-refused").exists()
+    assert refused_context is (build is NewBuild.CONTEXT_CANNOT_OPEN)
+
+
+def test_a_confirmed_upgrade_drops_its_snapshot_and_rollback_returns(
+    source_fixture: SourceFixture,
+) -> None:
+    new_revision = _commit(
+        source_fixture.publisher,
+        {"launcher": _WORKING_LAUNCHER + "# new build\n"},
+        "New build",
+    )
+
+    assert _update(source_fixture) == 0
+
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == new_revision
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    assert (
+        _recorded_previous_version(source_fixture.checkout)
+        == source_fixture.old_revision
+    )
+    assert _stored_ceiling(source_fixture.instance) == _OBSERVATION_WINDOW_CEILING
+
+    assert _update(source_fixture, "--rollback") == 0
+
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    assert _recorded_previous_version(source_fixture.checkout) == new_revision
+    assert _stored_ceiling(source_fixture.instance) == _OBSERVATION_WINDOW_CEILING
+
+
+def test_a_listener_on_the_configured_port_does_not_fail_the_update_check(
+    source_fixture: SourceFixture,
+) -> None:
+    new_revision = _commit(
+        source_fixture.publisher,
+        {"launcher": _WORKING_LAUNCHER + "# new build\n"},
+        "New build",
+    )
+    configured_port = int(os.environ[PERDURA_DASHBOARD_PORT_ENV])
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", configured_port))
+        listener.listen()
+        assert _update(source_fixture) == 0
+
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == new_revision
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+    assert (
+        _recorded_previous_version(source_fixture.checkout)
+        == source_fixture.old_revision
+    )
+
+
+def test_an_update_waits_for_a_stopped_host_and_a_rollback_for_a_record(
+    source_fixture: SourceFixture,
+) -> None:
+    _commit(source_fixture.publisher, {"launcher": _REFUSING_LAUNCHER}, "New build")
+    holder = InstanceLockHolder(
+        pid=os.getpid(), started_at=time.time(), runtime_id="running-host"
+    )
+    with InstanceLock(path=instance_lock_path(source_fixture.instance), holder=holder):
+        assert _update(source_fixture) != 0
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+    assert _update(source_fixture, "--rollback") != 0
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()

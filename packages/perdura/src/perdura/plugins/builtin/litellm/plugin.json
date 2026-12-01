@@ -1,0 +1,16 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "litellm",
+  "version": "0.1.0",
+  "description": "Built-in LiteLLM auxiliary provider backend.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Runs helper model calls through LiteLLM.",
+        "zh-CN": "通过 LiteLLM 调用辅助模型。"
+      }
+    }
+  }
+}

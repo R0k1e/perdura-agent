@@ -1,0 +1,518 @@
+# Installation, release, upgrade, and rollback
+
+## Responsibility boundary
+
+This boundary owns source and wheel builds, distribution isolation,
+installation, installed-artifact identity, release gates, and the handoff to
+storage-generation upgrade. It does not own Message migration semantics or
+invent a compatibility fallback.
+
+## Public contracts and authoritative state
+
+The release graph contains `perdura-abi`, `perdura`, `perdura-sdk`, and `perdura-cli`.
+Checked-in package metadata, `uv.lock`, generated schemas/clients, the
+packaged Dashboard resource, and the source-keyed Builtin declaration
+documents define the artifact inputs. The declaration documents are a
+gitignored build output of checkout preparation, source install, and Runtime
+packaging, force-included into the Runtime wheel and sdist. A validation receipt is
+evidence for one exact tree and toolchain, not a release artifact authority.
+The tracked root `uv.lock` is the exact Python dependency-resolution authority.
+Playwright package metadata declares compatibility, while the lock selects the
+installed package version; the repository does not own a separate Chromium
+revision.
+
+## Composition and implementation entrypoints
+
+- [`scripts/install.sh`](../../scripts/install.sh) is the repository source
+  install entrypoint. It synchronizes the locked production CLI closure with
+  `uv sync --locked --package perdura-cli --no-default-groups` into the ignored
+  checkout `.venv-production`, explicitly selecting it through
+  `UV_PROJECT_ENVIRONMENT` for synchronization and subsequent `uv run --no-sync`
+  operations. CLI validation, launcher selection and diagnostics use that same
+  environment. Developer dependencies remain in `.venv` and belong to repository
+  preparation. The CLI dependency synchronization runs independently of the Dashboard build, so `--skip-dashboard` leaves the CLI
+  and its source Task execution path installable. A Dashboard build is still
+  required for Host UI serving. There is no automated artifact installer.
+  It provisions Python and uv at the versions declared in `mise.toml`, plus
+  Node when the Dashboard build is enabled. `--skip-dashboard` requires no
+  Node declaration. A failed toolchain download ends in the hosts it needs and
+  the slow-network and proxy settings. Selected executables are resolved through `mise which`
+  with the exact tool version; the installer runs those paths with a local
+  PATH containing their executable directories and the selected Python as
+  UV_PYTHON. The developer toolchain remains the full `mise.toml` selection.
+  The existing managed shell PATH block also persists the selected uv directory
+  for a new terminal. Reinstallation replaces that block in place, preserving
+  unrelated text, dotfile symbolic links and file modes through atomic updates.
+  Existing Bash login precedence is retained: the same block updates the first
+  existing .bash_profile or .bash_login, without creating a priority file or
+  changing user-owned sourcing relationships.
+  `perdura status` observes the selected Instance lock and inspects store
+  compatibility without creating or repairing the Instance. It reports the
+  observed holder and listening origin independently of a requested display port.
+  By default it prints a short labelled summary: version, Host, Dashboard,
+  Instance, sandbox, Instance store and remote access, one line each;
+  `perdura status --json` prints the same facts in full as one JSON object.
+  The lock alone says who holds the Instance; the Host's health is then that
+  holder's own `/health` answer, `running` or `not_answering`, and
+  `not_running` when no Host holds the lock. Dashboard Recheck runs fresh
+  runtime checks. There is no CLI `status --diagnose` option. Both the
+  runtime checks and `perdura status` also run the read-only Instance store
+  generation inspection now: a store this build refuses is an
+  `instance-store` failure naming the refused paths and reasons, and the
+  installer self-check then fails.
+  A failed post-install diagnostic exits 1, names its diagnostic log, prints the
+  log's last 40 lines to stderr as `[install] diagnostics:` lines and retains
+  the selected usable CLI. Only a successful diagnostic operation permits the
+  installation-completed message; optional capability absence retains its
+  existing reported status.
+  Missing or empty selected tool declarations fail before launcher replacement.
+  Default installation is user-owned: it never requests sudo or installs OS
+  packages, Tailscale or Chromium. Explicit `--prepare-system` provisions supported
+  OS and native-build prerequisites before dependent synchronization/build,
+  including system Python, bubblewrap and util-linux on Linux;
+  preparation also installs the root-owned isolated namespace constructor and,
+  where the user-namespace restriction is enforced, its repository-owned
+  AppArmor profile. Only preparation elevates, and failure preserves the old launcher.
+  After core validation and atomic launcher selection, `--with-browser` asks the
+  installed Playwright CLI to install Chromium and runs its bounded launch
+  probe. Browser failure exits 1 with usable core retained. Omitted optional
+  capabilities do not fail installation and are reported independently from
+  core success. The installer prints `sandbox=available` or
+  `sandbox=unavailable reason=<typed-code>` from the ordinary-user check.
+  When it is unavailable, a confined sandbox mode continues as a managed
+  process under Perdura's own write-scope checks.
+  The recorded runtime status carries one `sandbox` summary of its state,
+  statement and next action. The install check writes it, and each Host start
+  replaces it with the boundary that Host resolved, keeping the recorded checks.
+  The install summary projects it; `perdura status` does not treat a retained
+  diagnostic file as a current capability observation. A Host whose sandbox is
+  inactive still starts and logs one `[sandbox] mode=inactive backend=…
+  reason=…` warning. It records its resolved mode beside the Instance lock,
+  stamped with its lock runtime identity, and `perdura status` reports that mode
+  (`active` or `inactive`, backend and reason) only while that same Host holds
+  the Instance, else `unknown`.
+  Preparation is offered only for a reason it repairs; a probe the kernel or
+  container refuses after preparation names that refusal instead.
+  The constructor runs on the system `python3`, so it stays loadable on 3.10.
+  Rendered bwrap arguments stay valid on Ubuntu 22.04's bubblewrap 0.6, which
+  refuses a `--symlink` where a mounted Host tree already shows the entry.
+  The Host verifies the installed constructor bytes and ownership before
+  probing. Construction binds gateway sockets and configures the fresh private
+  network namespace before an incapable gateway exec. Its low-port threshold
+  alone is set to zero; Host sysctls remain unchanged. The profile attaches only
+  to the installed constructor, retains bwrap construction privileges and stacks
+  ordinary payloads under capability and user-namespace denial. The elevated
+  credential keeps UID 0 and installation capabilities under a separate payload
+  profile. It drops DAC override, DAC read/search and mount-administration
+  capabilities from every capability set: bwrap clears four sets and the system
+  `setpriv` from util-linux, which system preparation installs, clears the
+  bounding set before exec. File denial masks remain read-only, including directories
+  containing restored permitted children.
+  Missing build dependencies without system preparation fail with
+  the dependency error and explicit preparation guidance. For a source
+  checkout it validates the uv-generated `perdura-cli` console script and exact
+  installed entry-point metadata before atomically selecting that executable at
+  the user-visible launcher path. A missing or invalid generated command leaves
+  the previously selected launcher unchanged. A source-backed launcher points
+  into that checkout: synchronization and builds may already have changed its
+  source, environment or assets on failure. Selection preservation is not a
+  rollback; repair the reported failure and rerun the source installer.
+  Printed next-step commands shell-escape the selected Instance path.
+  `perdura update` switches the tracked source checkout through the version-switch
+  transaction described under [Upgrade and rollback](#upgrade-and-rollback),
+  relaying subprocess diagnostics and the failed step's exit code. Outside a
+  checkout it prints the guided source upgrade path.
+- `perdura.infra.setup.playwright_runtime_probe` starts and closes headless
+  Chromium through the installed Python package. Installer verification,
+  runtime readiness, and serial final CI reuse this probe; package
+  importability or a browser cache hit alone is not readiness.
+  Host composition runs the same bounded launch probe off the event loop;
+  missing or broken Chromium withdraws the browser tool module while Host
+  administration remains available. The executable-presence check remains the
+  first stage inside the launch probe, not the final readiness authority.
+  Runtime diagnosis also brackets the existing ProcessBoundaryResolver with
+  ProcessRegistry cleanup and reports only the actual proven guarantees.
+  CLI and Dashboard health project these shared checks. Setup completion and
+  Instance execution settings show the same timestamped report, copy terminal
+  preparation commands and explicitly recheck through the existing health API.
+  Optional capabilities do not extend the working-model setup gate. There is
+  no browser-install HTTP endpoint, background downloader or web sudo action.
+- [`.github/ci/release/python_release.py`](../../.github/ci/release/python_release.py) builds Python
+  distributions and the Dashboard resource, and owns distribution-isolation:
+  each built wheel/sdist's metadata must identify exactly one workspace
+  distribution, and the final artifact directory must match the manifest
+  exactly, with no stray files. Every workspace wheel and sdist declares
+  Apache-2.0 and License-File: LICENSE and carries the canonical root LICENSE
+  bytes. Package-local LICENSE links point to that single source in a checkout;
+  sdists materialize regular local LICENSE files for isolated wheel rebuilds.
+  Archive verification is shared with installed-release verification.
+  One shared packaging hook, `packages/perdura/hatch_build.py`, serves every
+  workspace package; the other packages' `hatch_build.py` files are regular
+  loaders, and their sdists carry the hook as `perdura_hatch_build.py` beside
+  the loader. The hook materializes checkout license links as regular sdist
+  inputs and converges automatic metadata inclusions with their configured
+  destinations. The Runtime uses that same hook to recognize an
+  extracted source distribution through its PKG-INFO and resolves checkout-external forced inclusions from their
+  declared archived destinations. Those resources remain mandatory; wheel
+  rebuilding never falls back to the original checkout.
+  The Dashboard build (`npm --workspace perdura-dashboard-web run build`) ends
+  with `scripts/emit-notices.mjs`, which writes `THIRD_PARTY_NOTICES.txt` for
+  the Dashboard's npm production packages through the desktop notices
+  generator; the Runtime wheel and sdist without
+  `perdura/assets/dashboard/THIRD_PARTY_NOTICES.txt` are refused.
+  The CLI wheel always reads its package-local installer resource path. In a
+  checkout that path is a relative link to the canonical `scripts/install.sh`;
+  the sdist force-includes the canonical file as regular bytes at the same
+  package-local source path. The installed resource remains
+  `perdura/resources/install.sh`; neither build context needs a CLI hook or
+  alternate source lookup.
+- [`.github/ci/release/verify_installed_release.py`](../../.github/ci/release/verify_installed_release.py)
+  verifies installed identity and public behavior, including canonical regular
+  LICENSE bytes for every first-party wheel in the isolated tool environment.
+- [`apps/dashboard-desktop/scripts/build-desktop-release.mjs`](../../apps/dashboard-desktop/scripts/build-desktop-release.mjs)
+  is the one desktop release build. It refuses a dirty tree or disagreeing
+  versions (through `desktop_release.py verify-version`), reuses the Python
+  release tool for the wheels, and emits one unsigned macOS arm64 `.dmg` whose
+  app carries a uv-managed CPython, the installed `perdura-cli` graph, and
+  `uv`. `release/public-distribution.json` `desktop_platforms` names the
+  platforms; `desktop_release.py expected-artifacts` names each one's asset.
+  The macOS arm64 asset is `Perdura_<version>_aarch64.dmg`; shell
+  commands must quote its space-containing path.
+  The build writes `Contents/Resources/THIRD_PARTY_NOTICES.txt` into the app,
+  generated by the desktop package script `third-party-notices.mjs`, and copies
+  the root LICENSE into the same Resources directory. Every bundled Python
+  distribution resolves nonempty declared and RECORD-owned license material,
+  retaining native notices and nested paths. Missing declarations fail rather
+  than falling back. A distribution whose artifact has no material requires an
+  exact-version, platform-bound upstream supplement with source and text
+  SHA-256 pins under the existing third-party source.json contract; notice
+  generation performs no network fetch. The notices record installed METADATA
+  and RECORD digests and reference the material inside the app.
+  The collector retains all six component inventories and expected notice and
+  material digests before imaging. One content verifier checks the prepared
+  app and the final recompressed DMG, mounted read-only at a unique temporary
+  mountpoint. It checks canonical product LICENSE, exact generated notices and
+  every referenced file and installed distribution identity, and always detaches
+  the identified image. A failed
+  mount, content check or detach prevents successful release output and hashes.
+  `release/license-policy.json` owns the reviewed license ranking, legacy
+  metadata normalizations and exact-version component choices. The shared
+  `license-policy.mjs` expression evaluator retains AND obligations and WITH
+  exceptions and chooses the most permissive allowed OR branch. Notices state
+  the original and selected expressions, include complete selected-license
+  texts beside upstream attribution, and name exact-version source locations
+  for source-availability components. Crates use crates.io download URLs;
+  bundled uv names its pinned source archive; Python uses locked PyPI sdists.
+  Every first-party package.json, including private packages, declares
+  Apache-2.0.
+- [`.github/ci/checks/check_dependency_licenses.mjs`](../../.github/ci/checks/check_dependency_licenses.mjs)
+  runs inside the existing static gate for member, batch and final scopes.
+  It checks every non-dev Python workspace closure in uv.lock, including
+  marker alternatives and optional extras, npm production dependency closures
+  (including peer and optional edges), the complete desktop Cargo.lock graph
+  and the pinned bundled uv graph. GPL, AGPL, LGPL-only, SSPL, BUSL,
+  non-commercial and unknown terms fail unless the reviewed shared table
+  selects an allowed branch. Dev-only Python/npm groups are excluded.
+  Python metadata records bind exact versions to locked artifact URLs/hashes
+  and upstream metadata digests; Cargo records bind the complete registry
+  package set to the Cargo.lock digest. Missing or stale records fail offline,
+  including on a CI host without a Cargo registry cache. The check and notices
+  consume one selection authority; there is no second license classifier.
+  To prepare metadata after a lock upgrade, run
+  `mise exec -- node .github/ci/checks/check_dependency_licenses.mjs --refresh-metadata`
+  after fetching the locked Cargo sources. This explicit preparation fetches
+  upstream Python wheel metadata or source PKG-INFO, checks source archive
+  digests, and writes reviewable version-bound records under `release/`.
+  Review the inputs and any legacy normalization before committing; the static
+  check never refreshes inputs or performs network fetches.
+- CI under [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) owns
+  validation orchestration. Release delivery is a manual tag and GitHub Release
+  operation for the source checkout and its validated Python package inputs.
+
+## Dependencies and downstream consumers
+
+Release builds consume generated OpenAPI clients, the Dashboard build, package
+metadata, and the pinned Python/Node toolchains. Installation feeds the CLI,
+Runtime, SDK, and external Plugin authors. Storage upgrade is delegated to
+[Event log and storage](event-log-and-storage.md).
+
+Linux and macOS are supported Runtime hosts and serve the packaged Web UI
+through `perdura start`. The source checkout, package metadata, and CI receipt
+are the release inputs consumed by the manual source-release procedure. The
+desktop app is a second install path on macOS Apple Silicon: an operator builds
+its `.dmg` from the tagged tree and uploads it by hand to the tag's GitHub
+Release, with its SHA-256 in the notes; no workflow builds, signs, or uploads
+it, and it has no updater.
+The app's Runtime uses the same default instance, `~/.perdura`, as a source
+install; the instance lock admits one Runtime at a time. A second desktop
+window or `perdura start` attaches to that Host when the Host holds the lock
+and is the same product version; the held lock alone decides, with no health
+probe. A starter that cannot reach the Host it attached to names the holder's
+pid and origin and exits; it never starts a second Host. `perdura start`
+without `--port` listens on `PERDURA_DASHBOARD_PORT`, else 8420.
+
+## Uninstall
+
+`perdura uninstall`
+([`perdura.cli.composition.uninstall`](../../apps/perdura-cli/src/perdura/cli/composition/uninstall.py))
+derives every footprint from the user's home and the selected Instance and
+removes nothing else. It refuses while a live holder has the Instance lock. It
+removes, after confirmation or `--yes`: the keyring entries the Instance's
+`keyring_index.json` names, the Instance and its lock sidecar (both kept with
+`--keep-data`), the installer's marked PATH block in each shell profile the
+installer writes, `~/.local/bin/perdura` only when it links to a checkout's
+`.venv-production/bin/perdura`. It never removes that checkout, whatever Git
+reports: ignored files, stashes and tool state are the person's own, so the
+checkout is listed as kept with the `rm -rf` command a person can run. An Instance path
+that is or contains the home directory or the checkout is kept, not deleted.
+It also removes the Host sandbox
+and restart records beside the Instance (`<instance>.sandbox.json` and
+`<instance>.restart.json`, kept with `--keep-data` like the lock), the installer's cache directory `~/.cache/perdura-install`
+(the installer points the uv and npm caches of its own commands there, so a
+shared cache is neither filled nor removed), the user-level Plugin declaration
+cache `~/.local/share/perdura/plugin-declarations` that every Host of the user
+shares (with its `perdura` directory once empty) and the install record
+`~/.perdura.install`. The installer writes into that key=value record what it
+creates outside the checkout and the Instance, each fact before it creates
+what the fact names: the home directories it creates (the launcher directory,
+`~/.cache`, `~/.local/share` and, with mise, the parents of mise's
+directories), the shell profiles its PATH block creates, and, only when it
+installs mise itself, the mise executable, its data directory, the state,
+cache and sigstore trust cache directories that did not exist before, and the
+install path of each tool version it installed for Perdura. When the record
+names mise, uninstall removes that executable, its cache and sigstore cache,
+and its data and state directories with the tool versions, their backend
+records, version links, installs index and shims; when the data directory
+also holds a tool version Perdura did not install, only Perdura's versions and
+mise's downloads leave, and the data and state directories are kept with that
+version. A profile the installer created goes when it holds nothing but the
+PATH block, and a created directory goes once it is empty, deepest first.
+Without the record, mise, its tools and its caches are left alone, and a later
+installer run never turns a recorded installation into a pre-existing one.
+Recorded paths outside the home are ignored. It prints the whole plan, the
+`Remove:` and `Keep:` lines with paths, before removing anything, even with
+`--yes`, then a `Removing:` line before each removal starts and a `Removed:`
+line after it. The Instance holds read-only runtime trees, so it is removed
+through this command, or after `chmod -R u+w`, never a plain `rm -rf`. It never elevates: the root-owned
+Linux constructor and AppArmor profile, and the desktop app, are printed with
+the commands that remove them.
+
+## Public-tree privacy and pinned upstream content
+
+`public_tree_violations()` in
+[`.github/ci/checks/check_publish_facing_identity.py`](../../.github/ci/checks/check_publish_facing_identity.py)
+is the one definition of the public-tree privacy rules: no developer home path,
+no personal email address, and no private repository identity outside the
+migration-only files. It reads a binary file (a SQLite database, an image or
+any file that is not UTF-8 text) byte for byte for home paths and the private
+repository identity, so a path a fixture recorded is judged like one in text.
+The quality gate runs it over a member's changed paths
+and over every tracked file in final scope; the one-time public export runs the
+same function over the exported tree. The same module's `MIGRATION_ONLY_PATHS`
+names the maintainer-only files the export omits, including the Signetum
+bindings, Worktrunk configuration and Agent command hooks. `MAINTAINER_POINTERS`
+names the exact lines of public files that point at them; the export removes
+each pointer and refuses when its text has changed. A public Markdown link to
+an omitted file outside those lines is a finding. `RESEARCH_PATHS` names the
+research tooling and the tests that import it; both leave with the export, and
+a public Python file that imports the research tooling is a finding.
+`just static` and `just targeted` need neither.
+
+Vendored third-party content is judged like any other file, except where a pin
+record fixes its exact bytes by SHA-256. The function reads only this record
+contract:
+
+- The pin record is the file named `source.json` in the same directory as the
+  content. It is a JSON object; it is itself judged in full.
+- A file reference is any object in `source.json` with a string `name` and a
+  string `sha256` of 64 lowercase hexadecimal digits. A file of that `name`
+  in the record's directory whose exact bytes have that SHA-256 is exempt
+  from every privacy finding. The reference exempts no file of another name
+  or directory, and a file whose record lists it without a `sha256` is judged.
+- When `source.json` has a string `listing`, the file of that name in the same
+  directory is an embedded-text listing. Each member of its top-level `texts`
+  object whose key is the SHA-256 of the member's UTF-8 string value is exempt
+  from every privacy finding.
+- In that listing, a string in `crates[i].authors` of a crate whose `files` is
+  an empty array is exempt from the personal-address finding only, and only
+  while `source.json` has a `sources` entry with a `sha256`. Those strings are
+  the crate's published Cargo `authors`, recorded as attribution when the
+  crate ships no license file.
+- Everything else in a listing is judged, including `texts` members under a
+  key that is not their digest, crate names, versions, licenses, file
+  references and copyright lines.
+
+The desktop notices build writes and reads records in this shape; a record that
+names a vendored file must give that file's `sha256` for the file to be exempt.
+
+## Decisions, specifications, and active plans
+
+Release plans may change gates or artifact policy only after approval. They do
+not replace the checked-in scripts and workflows before delivery.
+
+## Validation entrypoints
+
+- `packages/perdura/tests/integration/test_source_install_cli_entrypoint.py`
+- `apps/perdura-cli/tests/integration/test_an_upgrade_keeps_a_way_back.py`
+- `uv run python .github/ci/release/verify_installed_release.py --help`
+
+## Operations
+
+### Manual source and desktop release
+
+Releases use a reviewed source tag in `R0k1e/perdura-agent` and manually
+published GitHub Release notes. There is no package-index publication or
+automated release upload. The first release starts as a draft; the unreleased
+changelog describes its candidate contents until publication.
+
+The first public commit is the parentless export of one delivered product
+commit. Private product development continues after that export. Tags and
+Releases use the accepted public commit.
+
+1. In the public repository, prepare the release on `main`. Update
+   [CHANGELOG.md](../../CHANGELOG.md), including the intended publication date
+   before the final candidate is validated. Confirm the four Python
+   distribution versions, Cargo version, Tauri version, and intended tag agree:
+
+   ```bash
+   mise install
+   mise exec -- uv sync --all-packages --locked
+   mise exec -- npm ci
+   mise exec -- uv run python apps/dashboard-desktop/scripts/desktop_release.py verify-version --tag vX.Y.Z
+   ```
+
+2. Require successful public CI on the exact candidate commit, including
+   static, unit, integration, compatibility, and source-install checks. Retain
+   that commit and its CI URL and validation artifacts. Review the release
+   notes and complete any additional maintainer records before publication.
+3. With approval to publish, create the annotated tag on that accepted public
+   commit and push that tag explicitly:
+
+   ```bash
+   git tag -a vX.Y.Z <accepted-public-commit> -m "Release vX.Y.Z"
+   git push origin refs/tags/vX.Y.Z
+   ```
+
+4. On an Apple Silicon Mac with the declared toolchain and native build
+   prerequisites, use a clean checkout of that exact tag, install dependencies
+   as above, and build:
+
+   ```bash
+   mise exec -- npm --workspace perdura-dashboard-desktop run doctor:desktop
+   mise exec -- npm --workspace perdura-dashboard-desktop run release:desktop -- --tag vX.Y.Z
+   ```
+
+   The JSON build result names the commit, asset, SHA-256, and Runtime smoke
+   result. Only `tagged: true` is suitable for release; an untagged build is a
+   rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
+   and carries verified license material and notices.
+5. Create a **draft** GitHub Release for the tag. Use the changelog entry as
+   its description, attach `Perdura_X.Y.Z_aarch64.dmg`, and include
+   its SHA-256, exact commit, CI URL, supported platforms, unsigned-app status,
+   and links to the [installation instructions](../../README.md).
+6. Before announcement, validate the candidate on a macOS account without a
+   prior Perdura installation or development toolchain: compare the disk
+   image's checksum, copy the app to Applications, follow the README's
+   quarantine step, configure a real model, and complete a first Task. Quit
+   the app and confirm its Runtime releases the port and instance lock.
+   Rehearse the source path by cloning the tag, running `./scripts/install.sh`,
+   starting the Host, and completing a Task. Retain OS/hardware, checksum,
+   startup time, Task/result, and setup/completion evidence with the release
+   records; the build smoke alone does not establish installation acceptance.
+7. Review and publish the Release, then download the published asset, compare
+   its checksum, and repeat the installation acceptance against those actual
+   uploaded bytes. Confirm the repository, tag, installation links, and asset
+   are publicly accessible before announcing the release.
+
+### Upgrade and rollback
+
+Source installation and Dashboard builds explicitly remind the operator to
+restart any running Host, then reload or update its Dashboard clients. Updating
+source or packaged assets does not replace a resident process's loaded contracts.
+The Dashboard OpenAPI identity admission described in
+[Dashboard build and delivery](dashboard-build-and-delivery.md) refuses mixed
+contracts without changing stored data or process liveness.
+
+
+Upgrade first verifies artifact identity, then applies only the storage
+generation path documented by the persistence authority. Rollback is allowed
+only when the target artifact can safely read the existing store; otherwise it
+must refuse without mutation. Tags and publication are irreversible external
+actions and require the repository's explicit approval flow.
+
+[`perdura.cli.version_switch`](../../apps/perdura-cli/src/perdura/cli/version_switch.py)
+runs one transaction for `perdura update` and `perdura update --rollback` on a
+source checkout and the selected Instance:
+
+1. It begins only while no Host holds the Instance. Under the Instance lock it
+   takes the upgrade snapshot owned by
+   [`upgrade_snapshot`](../../packages/perdura/src/perdura/infra/persistence/instance/upgrade_snapshot.py):
+   every canonical Instance and Context store and the observation database,
+   copied through the SQLite backup API, with the commit to return to.
+2. It moves the checkout, a fast-forward pull for an update or a keeping reset
+   to the recorded previous commit for a rollback, and reruns the source
+   installer. When the pull leaves the commit unchanged it drops the snapshot
+   and stops.
+3. It runs the installed `.venv-production` launcher's
+   `perdura start --check-and-stop --port 0` on the Instance, holding its
+   standard-input lifeline. Port 0 lets the system assign a free port, so a
+   Host of another Instance, or anything else listening on
+   `PERDURA_DASHBOARD_PORT` or 8420, cannot fail the check. That start never
+   attaches to another Host. Once its Host is ready, which follows the
+   whole-Instance inspection, every registered store upgrade and the
+   validation of every Instance and Context store, it opens every ready
+   Context owner, prints the opened and refused Contexts as one JSON object
+   and stops; it exits 1 when a Context cannot open. The switch is confirmed
+   only when it exits 0. Every later version keeps this option, because the
+   version that runs a switch confirms the version it installs through it.
+4. When a step fails or the person interrupts it, the snapshot is restored
+   (journal sidecars removed, each store atomically replaced), the checkout
+   returns to the snapshot's commit, its installer runs again and that
+   version is confirmed the same way. Then the snapshot is removed and the
+   failed step's exit code is returned. A restore that cannot finish keeps the
+   snapshot; `perdura update` refuses to begin until
+   `perdura update --rollback` finishes that restore.
+5. A confirmed switch removes the snapshot and records the commit it left as
+   `refs/perdura/previous-version` in the checkout, replacing any earlier
+   record. `--rollback` returns to that commit on the current data and needs no
+   release lookup; when that version cannot open the current stores, its start
+   fails and the transaction restores and stays.
+
+The installer itself does not roll back; the transaction around it does.
+
+A desktop app upgrades only by replacement with the next release's app. Its
+Runtime upgrades `~/.perdura` forward like any other Runtime, so after a newer
+app or source checkout has opened the store, an older app is refused by the
+storage generation gate rather than rolled back.
+
+The Runtime answers product update-summary queries from its last successful
+GitHub release lookup or its last failure for the respective intervals
+declared in `infra/update_surface.py`. `perdura update` runs in its own process and looks up GitHub directly
+once per run.
+
+The Runtime applies the same identity-first rule when handing a Host release to
+a recovered Context: the source-checkout or installed-release seed records the
+exact `perdura`/`perdura-abi` content identity on the sealed runtime it built,
+and a new identity builds a new runtime the next sandbox starts on. The
+Context venv holds only the Agent's own installs and is kept across releases
+of the same Python minor version; a sandbox never starts on a stale runtime.
+
+Storage formats carry revisions owned by their code declarations. A release
+ships the format of its exported tree. The first release uses fresh Instances
+for operators who ran pre-release builds. After publication, an incompatible
+change requires an explicit decision with a migration. Storage admission and
+registered adjacent upgrades belong to
+[Event log and storage](event-log-and-storage.md#release-format-and-migrations).
+Unsupported revisions are refused unchanged.
+
+For source-install browser-runtime repair, run
+`./scripts/install.sh --with-browser` to synchronize dependencies from `uv.lock`,
+install Chromium and launch the runtime probe in `.venv-production`.
+A probe failure reports the resolved
+Playwright package and launch context and leaves runtime readiness unsatisfied.
+
+## External prerequisites
+
+GitHub Release publication requires write access to `R0k1e/perdura-agent`. Installed
+verification uses an isolated environment and must not rely on editable source
+paths or local untracked assets.

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>__TITLE__</title>
+  <link rel="stylesheet" href="/dashboard/plugin-ui/webawesome.css">
+  <link rel="stylesheet" href="/dashboard/plugin-ui/theme.css">
+  <link rel="stylesheet" href="accent.css">
+  <script defer src="/dashboard/plugin-ui/webawesome.js"></script>
+  <script defer src="/dashboard/plugin-ui/sortable.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<main class="app-page" data-port="__PORT__">
+  <h1>__TITLE__</h1>
+  <p class="app-status" id="status" role="status">Loading…</p>
+  <wa-button id="retry" hidden>Reload data</wa-button>
+  <div id="content" hidden>
+    <section class="lead">
+      <h2 id="next"></h2>
+      <p id="description"></p>
+      <wa-button variant="brand" id="complete">Mark complete</wa-button>
+    </section>
+    <section class="section">
+      <div class="section-head"><h2>To-do order</h2><time class="meta" datetime="2026-11-18">Wed, Nov 18</time></div>
+      <ul class="rows" data-sort-list="todos" id="todos" aria-label="To-do order"></ul>
+      <p class="meta" id="todo-hint">Drag a handle or use the up and down arrow keys.</p>
+      <p class="meta" id="empty" hidden>No to-dos left.</p>
+      <div class="app-undo flow" id="recovery" hidden><span id="removed" role="status"></span><wa-button size="s" id="undo">Undo</wa-button></div>
+    </section>
+    <section class="section">
+      <div class="section-head"><h2>Schedule and reading</h2><a href="#schedule" id="show-all"></a></div>
+      <ul class="rows" id="schedule-preview"></ul>
+      <wa-drawer id="schedule" label="Schedule and reading"><ul class="rows" id="schedule-items"></ul></wa-drawer>
+    </section>
+  </div>
+</main>
+</body>
+</html>

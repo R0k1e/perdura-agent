@@ -1,0 +1,953 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      linux_only:
+        description: "Run Linux jobs only"
+        required: false
+        default: false
+        type: boolean
+      im_provider:
+        description: "Manual IM live providers to require (for example: qqbot,yuanbao)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Contributions are accepted under the Developer Certificate of Origin. Only
+  # a pull request's own commits are judged, so maintainer history and local
+  # hooks are unaffected.
+  dco-sign-off:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          # The pull request's head is a parent of the merge commit checked out.
+          fetch-depth: 0
+
+      - name: Require a Signed-off-by trailer from each commit's author
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          python3 .github/ci/checks/check_commit_message_format.py
+          --range="${BASE_SHA}..${HEAD_SHA}" --require-signoff
+
+  # The OpenAPI documents and the Remote SDK are generated from the contracts,
+  # so a contract change that skips regeneration leaves clients coding against a
+  # stale schema, and a generator that no longer runs fails silently until
+  # someone happens to invoke it. Regenerating here and refusing a diff makes
+  # both visible on the change that caused them.
+  generated-artifacts-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Regenerate boundary OpenAPI documents
+        run: uv run python tools/perdura_development/scripts/generation/generate_boundary_openapi.py
+
+      - name: Regenerate the Remote SDK
+        run: uv run python tools/perdura_development/scripts/generation/generate_remote_sdk.py
+
+      - name: Reject stale generated artifacts
+        run: |
+          if ! git diff --exit-code -- schemas/openapi packages/perdura-sdk/src/perdura/sdk/_generated; then
+            echo "::error::Generated artifacts are out of date. Run both generation scripts and commit the result." >&2
+            exit 1
+          fi
+
+  # The Dashboard's own test suite and production build. Its API regression
+  # tests run in the unit final shard.
+  test-dashboard-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+
+      # API client generation delegates to the Python release-input authority.
+      - name: Install Python dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Install Dashboard dependencies
+        run: mise exec node@22.18.0 -- npm ci
+
+      - name: Install matching Chromium
+        run: npm exec --workspace perdura-dashboard-web -- playwright install chromium
+
+      - name: Run Dashboard tests
+        run: npm --workspace perdura-dashboard-web test
+
+      - name: Build Dashboard
+        run: npm --workspace perdura-dashboard-web run build
+
+  test-final-slices:
+    runs-on: ubuntu-latest
+    outputs:
+      unit: ${{ steps.matrix.outputs.unit }}
+      integration: ${{ steps.matrix.outputs.integration }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+      - name: Prepare exact-tree validation inputs
+        run: mise exec -- just prepare
+
+      - name: Resolve deterministic final slices
+        id: matrix
+        run: |
+          echo "unit=$(uv run python tools/perdura_development/scripts/validation/test_gate.py slice-matrix --shard unit --slices 6)" >> "$GITHUB_OUTPUT"
+          echo "integration=$(uv run python tools/perdura_development/scripts/validation/test_gate.py slice-matrix --shard integration --slices 8)" >> "$GITHUB_OUTPUT"
+
+  test-final-unit:
+    runs-on: ubuntu-latest
+    needs: test-final-slices
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.test-final-slices.outputs.unit) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+
+      - name: Install sandbox runtime through the source installer
+        run: ./scripts/install.sh --prepare-system --skip-dashboard
+
+      - name: Verify sandbox executable presence
+        run: command -v bwrap; bwrap --version
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Install Dashboard dependencies
+        run: mise exec node@22.18.0 -- npm ci
+
+      - name: Build dashboard release input
+        run: >-
+          uv run --no-sync python -c
+          "from pathlib import Path; from tools.perdura_development.scripts.validation.dashboard_release_input import DashboardReleaseInput; DashboardReleaseInput(checkout_root=Path.cwd()).ensure_current()"
+
+      - name: Prepare locked resolver metadata for offline delivery fixtures
+        run: |
+          uv export --frozen --all-packages --all-extras --all-groups --no-emit-workspace --no-hashes --format requirements-txt --output-file "$RUNNER_TEMP/perdura-locked-requirements.txt"
+          uv pip compile --quiet --universal --output-file "$RUNNER_TEMP/perdura-resolver-metadata.txt" "$RUNNER_TEMP/perdura-locked-requirements.txt"
+
+      - name: Install and probe matching Chromium
+        run: |
+          npm exec --workspace perdura-dashboard-web -- playwright install chromium
+          uv run playwright install chromium
+          uv run python -m perdura.infra.setup.playwright_runtime_probe --launch
+
+      - name: Configure Git identity for delivery tests
+        run: |
+          git config --global user.name "Perdura CI"
+          git config --global user.email "ci@perdura.invalid"
+
+      - name: Prepare exact-tree validation inputs
+        run: mise exec -- just prepare
+
+      - name: Run unit final shard
+        run: >-
+          uv run python tools/perdura_development/scripts/validation/test_gate.py final
+          --shard unit
+          --slice-index ${{ matrix.slice }} --slices ${{ matrix.slices }}
+          --coverage-dir /tmp/perdura-coverage
+          --metrics /tmp/perdura-coverage/unit-${{ matrix.slice }}-metrics.json
+          --receipt-output /tmp/perdura-coverage/unit-${{ matrix.slice }}-receipt.json
+        env:
+          HYPOTHESIS_PROFILE: ci
+          COLUMNS: "120"
+          TERM: dumb
+
+      - name: Check unit shard budget
+        run: uv run python .github/ci/checks/check_budgets.py /tmp/perdura-coverage/unit-${{ matrix.slice }}-metrics.json
+
+      - name: Upload unit coverage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: perdura-coverage-unit-${{ matrix.slice }}
+          path: |
+            /tmp/perdura-coverage/.coverage*
+            /tmp/perdura-coverage/unit-${{ matrix.slice }}-metrics.json
+            /tmp/perdura-coverage/unit-${{ matrix.slice }}-receipt.json
+          include-hidden-files: true
+          retention-days: 7
+
+      - name: Bound failure diagnostics
+        if: failure()
+        run: >-
+          uv run python tools/perdura_development/scripts/validation/test_gate.py diagnostics
+          --source /tmp/perdura-coverage/diagnostics --output /tmp/perdura-diagnostics.zip
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perdura-diagnostics-unit-${{ matrix.slice }}
+          path: /tmp/perdura-diagnostics.zip
+          retention-days: 3
+
+  test-final-integration:
+    runs-on: ubuntu-latest
+    needs: test-final-slices
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.test-final-slices.outputs.integration) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+
+      - name: Install sandbox runtime through the source installer
+        run: ./scripts/install.sh --prepare-system --skip-dashboard
+
+      - name: Verify sandbox executable presence
+        run: command -v bwrap; bwrap --version
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Install Dashboard dependencies
+        run: mise exec node@22.18.0 -- npm ci
+
+      - name: Install and probe matching Chromium
+        run: |
+          npm exec --workspace perdura-dashboard-web -- playwright install chromium
+          uv run playwright install chromium
+          uv run python -m perdura.infra.setup.playwright_runtime_probe --launch
+
+      # No Dashboard build step: `DashboardReleaseInput` owns freshness, the
+      # build command and the lock that keeps concurrent callers from emptying
+      # each other's output, and the gate invokes it before this shard runs.
+      # `npm ci` stays -- the dependency tree it installs cannot be derived.
+      - name: Prepare exact-tree validation inputs
+        run: mise exec -- just prepare
+
+      - name: Run integration final shard
+        run: >-
+          uv run python tools/perdura_development/scripts/validation/test_gate.py final
+          --shard integration
+          --slice-index ${{ matrix.slice }} --slices ${{ matrix.slices }}
+          --coverage-dir /tmp/perdura-coverage
+          --metrics /tmp/perdura-coverage/integration-${{ matrix.slice }}-metrics.json
+          --receipt-output /tmp/perdura-coverage/integration-${{ matrix.slice }}-receipt.json
+        env:
+          HYPOTHESIS_PROFILE: ci
+
+      - name: Upload integration coverage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: perdura-coverage-integration-${{ matrix.slice }}
+          path: |
+            /tmp/perdura-coverage/.coverage*
+            /tmp/perdura-coverage/integration-${{ matrix.slice }}-metrics.json
+            /tmp/perdura-coverage/integration-${{ matrix.slice }}-receipt.json
+          include-hidden-files: true
+          retention-days: 7
+
+      - name: Bound failure diagnostics
+        if: failure()
+        run: >-
+          uv run python tools/perdura_development/scripts/validation/test_gate.py diagnostics
+          --source /tmp/perdura-coverage/diagnostics --output /tmp/perdura-diagnostics.zip
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perdura-diagnostics-integration-${{ matrix.slice }}
+          path: /tmp/perdura-diagnostics.zip
+          retention-days: 3
+
+  test-final-compatibility:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Install Dashboard dependencies
+        run: mise exec node@22.18.0 -- npm ci
+
+      - name: Prepare exact-tree validation inputs
+        run: mise exec -- just prepare
+
+      - name: Run persisted compatibility final shard
+        run: >-
+          uv run python tools/perdura_development/scripts/validation/test_gate.py final
+          --shard compatibility
+          --coverage-dir /tmp/perdura-coverage
+          --metrics /tmp/perdura-coverage/compatibility-metrics.json
+          --receipt-output /tmp/perdura-coverage/compatibility-receipt.json
+        env:
+          HYPOTHESIS_PROFILE: ci
+
+      - name: Check compatibility shard budget
+        run: uv run python .github/ci/checks/check_budgets.py /tmp/perdura-coverage/compatibility-metrics.json
+
+      - name: Upload compatibility evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: perdura-coverage-compatibility
+          path: |
+            /tmp/perdura-coverage/.coverage*
+            /tmp/perdura-coverage/compatibility-metrics.json
+            /tmp/perdura-coverage/compatibility-receipt.json
+          include-hidden-files: true
+          retention-days: 7
+
+      - name: Bound failure diagnostics
+        if: failure()
+        run: >-
+          uv run python tools/perdura_development/scripts/validation/test_gate.py diagnostics
+          --source /tmp/perdura-coverage/diagnostics --output /tmp/perdura-diagnostics.zip
+
+      - name: Upload failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perdura-diagnostics-compatibility
+          path: /tmp/perdura-diagnostics.zip
+          retention-days: 3
+
+  test-environment-install-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout exact tree
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+      - name: Prepare Linux sandbox system dependencies
+        run: ./scripts/install.sh --prepare-system --skip-dashboard
+      - name: Prepare installation acceptance environment
+        run: mise exec -- just prepare
+      - name: Run manifest-owned real installation coverage
+        run: >-
+          uv run --no-sync python tools/perdura_development/scripts/validation/test_gate.py ci-environment
+          --marker environment_install
+
+  test-environment-install-macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout exact tree
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+      - name: Prepare installation acceptance environment
+        run: mise exec -- just prepare
+      - name: Run manifest-owned real installation coverage
+        run: >-
+          uv run --no-sync python tools/perdura_development/scripts/validation/test_gate.py ci-environment
+          --marker environment_install
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact tree
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+      - name: Install audit dependencies
+        run: uv sync --all-extras --dev
+      - name: Audit Python and complete npm lock
+        run: uv run --no-sync python .github/ci/checks/run_pip_audit.py
+
+  test-final-coverage:
+    permissions:
+      contents: read
+      actions: read
+    if: always()
+    runs-on: ubuntu-latest
+    needs:
+      - test-final-unit
+      - test-final-integration
+      - test-final-compatibility
+      - quality-check
+      - dead-style
+      - test-environment-install-linux
+      - test-environment-install-macos
+      - dependency-audit
+      - test-platform-package-manager-linux
+    steps:
+      - name: Require every final job to pass
+        env:
+          UNIT_RESULT: ${{ needs.test-final-unit.result }}
+          INTEGRATION_RESULT: ${{ needs.test-final-integration.result }}
+          COMPATIBILITY_RESULT: ${{ needs.test-final-compatibility.result }}
+          STATIC_RESULT: ${{ needs.quality-check.result }}
+          DEAD_STYLE_RESULT: ${{ needs.dead-style.result }}
+          INSTALL_LINUX_RESULT: ${{ needs.test-environment-install-linux.result }}
+          INSTALL_MACOS_RESULT: ${{ needs.test-environment-install-macos.result }}
+          AUDIT_RESULT: ${{ needs.dependency-audit.result }}
+          PLATFORM_LINUX_RESULT: ${{ needs.test-platform-package-manager-linux.result }}
+        run: |
+          test "$UNIT_RESULT" = success
+          test "$INTEGRATION_RESULT" = success
+          test "$COMPATIBILITY_RESULT" = success
+          test "$STATIC_RESULT" = success
+          test "$DEAD_STYLE_RESULT" = success
+          test "$INSTALL_LINUX_RESULT" = success
+          test "$INSTALL_MACOS_RESULT" = success
+          test "$AUDIT_RESULT" = success
+          test "$PLATFORM_LINUX_RESULT" = success
+
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Download unit coverage
+        uses: actions/download-artifact@v4
+        with:
+          pattern: perdura-coverage-unit-*
+          path: /tmp/perdura-coverage/unit
+
+      - name: Download integration coverage
+        uses: actions/download-artifact@v4
+        with:
+          pattern: perdura-coverage-integration-*
+          path: /tmp/perdura-coverage/integration
+
+      - name: Download compatibility evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: perdura-coverage-compatibility
+          path: /tmp/perdura-coverage/compatibility
+
+      - name: Download static gate evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: perdura-static-receipt
+          path: /tmp/perdura-coverage/static
+
+      - name: Prepare exact-tree validation inputs
+        run: mise exec -- just prepare
+
+      - name: Combine coverage and enforce final budget
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          uv run python tools/perdura_development/scripts/validation/test_gate.py combine-slices --shard unit --slices 6 --receipts /tmp/perdura-coverage/unit --output /tmp/unit-receipt.json --metrics /tmp/unit-metrics.json
+          uv run python tools/perdura_development/scripts/validation/test_gate.py combine-slices --shard integration --slices 8 --receipts /tmp/perdura-coverage/integration --output /tmp/integration-receipt.json --metrics /tmp/integration-metrics.json
+          uv run python .github/ci/checks/check_budgets.py /tmp/unit-metrics.json
+          uv run python .github/ci/checks/check_budgets.py /tmp/integration-metrics.json
+          uv run python - <<'PYCODE'
+          from pathlib import Path
+          import coverage
+          directories = sorted({str(path.parent) for path in Path("/tmp/perdura-coverage").rglob(".coverage*") if path.is_file()})
+          coverage.Coverage().combine(data_paths=directories, strict=True)
+          PYCODE
+          uv run coverage report
+          uv run python tools/perdura_development/scripts/validation/validation_receipt.py combine-final \
+            --unit-receipt /tmp/unit-receipt.json \
+            --integration-receipt /tmp/integration-receipt.json \
+            --compatibility-receipt /tmp/perdura-coverage/compatibility/compatibility-receipt.json \
+            --static-receipt /tmp/perdura-coverage/static/perdura-static-receipt.json \
+            --ci-run-id "$GITHUB_RUN_ID" \
+            --output /tmp/perdura-final-receipt.json
+
+      - name: Upload final validation receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: perdura-final-validation-receipt
+          path: /tmp/perdura-final-receipt.json
+
+  # Run on manual dispatch only: the Homebrew contract is occasional evidence,
+  # not a per-push obligation.
+  test-platform-package-manager-macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      PYTEST_ADDOPTS: --capture=tee-sys
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+          dependency-download-cache: "false"
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Install Dashboard dependencies
+        run: mise exec node@22.18.0 -- npm ci
+      - name: Prepare exact-tree validation inputs
+        run: mise exec -- just prepare
+
+      - name: Run controlled Homebrew contract with explicit external installation
+        run: >-
+          uv run python tools/perdura_development/scripts/validation/test_gate.py ci-environment --marker platform_package_manager
+          packages/perdura/tests/integration/runtime/test_tool_shell_lifecycle.py::test_controlled_brew_uses_endpoint_grants_and_explicit_external_install
+
+  test-platform-package-manager-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      PYTEST_ADDOPTS: --capture=tee-sys
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Prepare isolated package-manager execution inputs
+        run: |
+          fixture_root=$(mktemp -d /tmp/perdura-apt.XXXXXXXX)
+          chmod 0755 "$fixture_root"
+          source_root="$fixture_root/source"
+          git clone --no-hardlinks --no-checkout "$GITHUB_WORKSPACE" "$source_root"
+          git -C "$source_root" checkout --detach "$GITHUB_SHA"
+          test "$(git -C "$source_root" rev-parse HEAD)" = "$GITHUB_SHA"
+          {
+            echo "PERDURA_APT_ROOT=$fixture_root"
+            echo "PERDURA_APT_SOURCE=$source_root"
+            echo "PERDURA_INSTANCE_DIR=$fixture_root/instance"
+            echo "UV_PYTHON_INSTALL_DIR=$fixture_root/python"
+            echo "UV_MANAGED_PYTHON=1"
+          } >> "$GITHUB_ENV"
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+      - name: Install core without system preparation
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: ./scripts/install.sh --skip-dashboard
+
+      - name: Install Dashboard dependencies for public Host tests
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: mise exec node@22.18.0 -- npm ci
+
+      - name: Prepare exact-tree validation inputs
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: mise exec -- just prepare
+
+      - name: Prove unprepared Linux execution
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: >-
+          uv run --no-sync python tools/perdura_development/scripts/validation/test_gate.py targeted
+          packages/perdura/tests/integration/runtime/test_unprepared_linux_runs_unsandboxed.py
+
+      - name: Install sandbox runtime through the source installer
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: ./scripts/install.sh --prepare-system --skip-dashboard
+
+      - name: Install dependencies
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: uv sync --all-extras --dev
+
+      - name: Build dashboard release input
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: >-
+          uv run --no-sync python -c
+          "from pathlib import Path; from tools.perdura_development.scripts.validation.dashboard_release_input import DashboardReleaseInput; DashboardReleaseInput(checkout_root=Path.cwd()).ensure_current()"
+
+      - name: Resolve uv executable for privileged test
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: |
+          fixture_uv="$PERDURA_APT_ROOT/tools/uv"
+          mkdir -p "$(dirname "$fixture_uv")"
+          install -m 0755 "$(readlink -f "$(command -v uv)")" "$fixture_uv"
+          {
+            echo "UV_EXECUTABLE=$fixture_uv"
+            echo "PERDURA_APT_PATH=$PERDURA_APT_ROOT/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            echo "UV_CACHE_DIR=$(uv cache dir)"
+            echo "TEST_NODE_EXECUTABLE=$(mise which node)"
+          } >> "$GITHUB_ENV"
+          printf 'runner uv cache: '
+          uv cache dir
+          printf 'runner interpreter: '
+          uv run --no-sync python -c 'import sys; print(sys.executable)'
+      - name: Verify privileged uv cache authority
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: |
+          sudo --preserve-env=PATH,UV_CACHE_DIR,UV_PYTHON_INSTALL_DIR,UV_MANAGED_PYTHON "${UV_EXECUTABLE}" cache dir
+          sudo --preserve-env=PATH,UV_CACHE_DIR,UV_PYTHON_INSTALL_DIR,UV_MANAGED_PYTHON "${UV_EXECUTABLE}" run --no-sync python -c 'import sys; print(sys.executable)'
+      - name: Inspect privileged sandbox source ancestry
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: |
+          sudo --preserve-env=PATH,UV_CACHE_DIR,UV_PYTHON_INSTALL_DIR,UV_MANAGED_PYTHON,PERDURA_APT_ROOT "${UV_EXECUTABLE}" run --no-sync python - <<'PY'
+          import os
+          from pathlib import Path
+          import stat
+          import subprocess
+          import sys
+
+          import perdura
+
+          fixture_root = Path(os.environ["PERDURA_APT_ROOT"]).resolve(strict=True)
+          print("sandbox source identity:", os.getuid(), os.geteuid(), os.getgid(), os.getegid(), os.getgroups(), flush=True)
+          print("sandbox interpreter:", sys.executable, sys.prefix, sys.base_prefix, flush=True)
+          sources = (Path.cwd(), Path(sys.prefix), Path(sys.executable), Path(sys.base_prefix), *(Path(root) for root in perdura.__path__))
+          inspected = set()
+          for source in sources:
+              resolved = source.resolve(strict=True)
+              if not resolved.is_relative_to(fixture_root):
+                  raise RuntimeError(f"sandbox execution input escaped CI fixture: {source} -> {resolved}")
+              subprocess.run(["namei", "-l", str(source)], check=False)
+              directory = resolved if resolved.is_dir() else resolved.parent
+              for ancestor in (directory, *directory.parents):
+                  if ancestor in inspected:
+                      continue
+                  inspected.add(ancestor)
+                  metadata = ancestor.stat()
+                  print("sandbox source mode:", ancestor, oct(stat.S_IMODE(metadata.st_mode)), metadata.st_uid, metadata.st_gid, flush=True)
+                  if not metadata.st_mode & stat.S_IXOTH:
+                      raise RuntimeError(f"sandbox execution input has private ancestry: {ancestor}")
+          for filename in ("uid_map", "gid_map"):
+              print(filename, Path("/proc/self", filename).read_text(), flush=True)
+          for line in Path("/proc/self/status").read_text().splitlines():
+              if line.startswith(("Uid:", "Gid:", "Groups:", "CapEff:", "NoNewPrivs:")):
+                  print(line, flush=True)
+          PY
+      - name: Verify recorded prepared capability
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: |
+          uv run --no-sync perdura status --json > "$PERDURA_APT_ROOT/prepared-status.json"
+          uv run --no-sync python .github/ci/checks/check_recorded_sandbox.py "$PERDURA_APT_ROOT/prepared-status.json"
+
+      - name: Prove the prepared sandbox as the ordinary user
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: >-
+          uv run --no-sync python tools/perdura_development/scripts/validation/test_gate.py targeted
+          packages/perdura/tests/integration/runtime/test_a_consumed_handle_result_is_not_echoed.py::test_a_result_read_in_its_step_is_not_echoed_and_an_unread_one_wakes
+          packages/perdura/tests/integration/runtime/test_a_consumed_handle_result_is_not_echoed.py::test_a_step_parked_on_a_not_ready_handle_says_which
+          packages/perdura/tests/integration/runtime/test_a_readiness_delivers_its_result.py::test_a_shell_result_is_delivered_once_as_its_readiness
+          packages/perdura/tests/integration/runtime/test_handle_operation_id_is_one_id_everywhere.py::test_a_handles_id_is_the_same_in_agent_code_its_row_and_its_ready_item
+          packages/perdura/tests/integration/runtime/test_tool_shell_lifecycle.py::test_public_shell_session_and_job_lifecycle_is_observable
+          packages/perdura/tests/integration/runtime/test_host_cli_process_home.py
+          packages/perdura/tests/integration/runtime/test_task_network_gateway.py
+          packages/perdura/tests/integration/runtime/test_a_writable_mount_keeps_protected_storage_read_only.py::test_bwrap_keeps_protected_storage_read_only_under_a_writable_mount
+          packages/perdura/tests/integration/runtime/test_linux_native_refusal_masks.py
+
+      - name: Prove project installation in the prepared sandbox
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        run: >-
+          uv run --no-sync python tools/perdura_development/scripts/validation/test_gate.py ci-environment --marker environment_install
+          packages/perdura/tests/integration/runtime/test_a_step_does_not_wait.py::test_a_workdir_project_environment_survives_a_new_residency
+
+      - name: Run controlled apt package-manager contract
+        working-directory: ${{ env.PERDURA_APT_SOURCE }}
+        env:
+          PATH: ${{ env.PERDURA_APT_PATH }}
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,PATH,PERDURA_TEST_RAMDISK,UV_CACHE_DIR,UV_PYTHON_INSTALL_DIR,UV_MANAGED_PYTHON,PYTEST_ADDOPTS,TEST_NODE_EXECUTABLE \
+            "${UV_EXECUTABLE}" run --no-sync python tools/perdura_development/scripts/validation/test_gate.py targeted \
+            packages/perdura/tests/integration/runtime/test_task_network_gateway.py::test_udp_preserves_exact_tuples_without_gateway_capabilities \
+            packages/perdura/tests/integration/runtime/test_linux_native_source_leases.py \
+            packages/perdura/tests/integration/runtime/test_linux_native_refusal_masks.py
+          sudo --preserve-env=GITHUB_ACTIONS,PATH,PERDURA_TEST_RAMDISK,UV_CACHE_DIR,UV_PYTHON_INSTALL_DIR,UV_MANAGED_PYTHON,PYTEST_ADDOPTS,TEST_NODE_EXECUTABLE \
+            "${UV_EXECUTABLE}" run --no-sync python tools/perdura_development/scripts/validation/test_gate.py ci-environment --marker platform_package_manager \
+            packages/perdura/tests/integration/runtime/test_tool_shell_lifecycle.py::test_controlled_apt_uses_endpoint_grants_and_sessionless_sudo \
+            packages/perdura/tests/integration/runtime/test_everyday_programs_run_in_the_linux_sandbox.py
+
+  # Run on manual dispatch only: live mail is occasional evidence.
+  test-mail-live:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    services:
+      greenmail:
+        image: greenmail/standalone:2.1.8
+        ports:
+          - 3025:3025
+          - 3143:3143
+        env:
+          GREENMAIL_OPTS: >-
+            -Dgreenmail.setup.test.smtp
+            -Dgreenmail.setup.test.imap
+            -Dgreenmail.hostname=0.0.0.0
+            -Dgreenmail.users=bot-user:bot-pass@localhost
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Install Dashboard dependencies
+        run: mise exec node@22.18.0 -- npm ci
+
+      - name: Wait for GreenMail
+        run: |
+          uv run python - <<'PY'
+          import socket
+          import sys
+          import time
+
+          targets = [("127.0.0.1", 3025), ("127.0.0.1", 3143)]
+          deadline = time.time() + 60.0
+          while time.time() < deadline:
+              ready = True
+              for host, port in targets:
+                  try:
+                      with socket.create_connection((host, port), timeout=1.0):
+                          pass
+                  except OSError:
+                      ready = False
+                      break
+              if ready:
+                  sys.exit(0)
+              time.sleep(1.0)
+          raise SystemExit("GreenMail did not become ready within 60 seconds")
+          PY
+
+      - name: Prepare exact-tree validation inputs
+        run: mise exec -- just prepare
+
+      - name: Run StandardMailAdapter live integration
+        run: >-
+          uv run python tools/perdura_development/scripts/validation/test_gate.py ci-environment --marker email_live
+          packages/perdura/tests/integration/test_email_standard_adapter_live.py
+        env:
+          PERDURA_EMAIL_TEST_ENABLED: "1"
+          PERDURA_EMAIL_TEST_SMTP_HOST: "127.0.0.1"
+          PERDURA_EMAIL_TEST_SMTP_PORT: "3025"
+          PERDURA_EMAIL_TEST_IMAP_HOST: "127.0.0.1"
+          PERDURA_EMAIL_TEST_IMAP_PORT: "3143"
+          PERDURA_EMAIL_TEST_USERNAME: "bot-user"
+          PERDURA_EMAIL_TEST_PASSWORD: "bot-pass" # pragma: allowlist secret
+          PERDURA_EMAIL_TEST_ADDRESS: "bot-user@localhost"
+          PERDURA_EMAIL_TEST_ARCHIVE_FOLDER: "Archive"
+
+  concurrency-stress-replay:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      STRESS_REPORT_DIR: ${{ github.workspace }}/artifacts/stress/manual
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+
+      - name: Install sandbox runtime through the source installer
+        run: ./scripts/install.sh --prepare-system --skip-dashboard
+
+      - name: Verify sandbox executable presence
+        run: command -v bwrap; bwrap --version
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Install Dashboard dependencies
+        run: mise exec node@22.18.0 -- npm ci
+
+      - name: Prepare exact-tree validation inputs
+        run: mise exec -- just prepare
+
+      - name: Run concurrent Public HTTP and resumable SDK SSE stress
+        run: >-
+          uv run python tools/perdura_development/scripts/validation/test_gate.py ci-environment --marker stress_replay
+          'packages/perdura/tests/integration/runtime/test_stress_and_trace_operations.py::test_concurrent_public_delivery_and_resumable_sse_produce_stress_reports[manual]'
+
+      - name: Show stress reports
+        if: always()
+        run: cat "$STRESS_REPORT_DIR"/*.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload stress reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: concurrency-stress-report
+          path: ${{ env.STRESS_REPORT_DIR }}/*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  # Shared local/CI quality and security authority.
+  quality-check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13"]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          # The secret scan admits a change record's commit and blob digests
+          # only when they name objects in this history.
+          fetch-depth: 0
+
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Install dashboard frontend dependencies
+        run: mise exec node@22.18.0 -- npm ci
+
+      - name: Prepare exact-tree validation inputs
+        run: mise exec -- just prepare
+
+      # The prompt reference check samples a Host with its browser module.
+      - name: Install and probe matching Chromium
+        run: |
+          uv run playwright install chromium
+          uv run python -m perdura.infra.setup.playwright_runtime_probe --launch
+
+      # dead-style runs in its own job below.
+      - name: Run shared quality and security gate
+        run: >-
+          uv run python tools/perdura_development/scripts/validation/test_gate.py static
+          --without dead-style
+          --receipt-output /tmp/perdura-static-receipt.json
+
+      - name: Upload static gate evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: perdura-static-receipt
+          path: /tmp/perdura-static-receipt.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # dead-style renders the whole Dashboard suite to judge style reachability,
+  # longer than the static shard's bound on a hosted runner when its corpus is
+  # not cached. Its corpus is keyed on the Dashboard sources, so only a push
+  # that changes them renders again.
+  dead-style:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      # Keyed before dependencies are installed, so it hashes sources only. The
+      # check reads only a corpus stored under its own exact input key.
+      - name: Restore the style reachability corpus
+        uses: actions/cache@v4
+        with:
+          path: .git/perdura/validation/cache/dead-style
+          key: dead-style-${{ runner.os }}-${{ hashFiles('apps/dashboard-web/**', 'package.json', 'package-lock.json', 'schemas/openapi/*.json', 'mise.toml') }}
+          restore-keys: dead-style-${{ runner.os }}-
+
+      - name: Set up repository toolchains
+        uses: ./.github/actions/setup-mise
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: Install dashboard frontend dependencies
+        run: mise exec node@22.18.0 -- npm ci
+
+      - name: Prepare exact-tree validation inputs
+        run: mise exec -- just prepare
+
+      # The job runs this one check, so its render uses every CPU.
+      - name: Check Dashboard style reachability
+        run: VITEST_MAX_WORKERS="$(nproc)" mise exec -- npm --prefix apps/dashboard-web run check:dead-style

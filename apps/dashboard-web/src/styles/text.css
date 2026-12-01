@@ -1,0 +1,74 @@
+@layer roles, wa-utilities;
+@import "../vendor/web-awesome/text.css";
+
+@layer roles {
+  .perdura-text-metadata {
+    color: var(--text-tertiary);
+    font-size: var(--role-meta-size);
+  }
+
+  .perdura-text-supporting {
+    color: var(--text-secondary);
+    font-size: var(--role-meta-size);
+  }
+}
+
+.perdura-text-loud {
+  color: var(--text-primary);
+}
+
+.perdura-text-secondary { color: var(--text-secondary); }
+.perdura-text-tertiary { color: var(--text-tertiary); }
+.perdura-text-prose { font-size: var(--role-prose-size); }
+.perdura-text-label { font-size: var(--role-meta-size); }
+.perdura-text-tag { font-size: var(--role-tag-size); }
+.perdura-text-regular { font-weight: var(--weight-regular); }
+.perdura-text-medium { font-weight: var(--weight-medium); }
+.perdura-text-semibold { font-weight: var(--weight-semibold); }
+
+/* Dashboard component selectors */
+.field-block span,
+.perdura-update-dialog-command span,
+.agent-form-reply-item dt,
+.detail-definition-row span,
+.plugin-im-presence-activity dt,
+.settings-connection-section > h2,
+.personal-search-group > h3,
+.chat-starters > h2 {
+  color: var(--text-tertiary);
+  font-size: var(--role-meta-size);
+  font-weight: var(--weight-semibold);
+}
+.perdura-update-dialog-meta span,
+.step-detail-tabs small,
+.personal-daily-change-group .records-row-text {
+  color: var(--text-tertiary);
+  font-size: var(--role-meta-size);
+  font-weight: var(--weight-regular);
+}
+.fold,
+.plugin-config-key-values > span,
+.settings-mini-field > span,
+.settings-model-detail-title > small {
+  color: var(--text-tertiary);
+  font-size: var(--role-meta-size);
+}
+.observability-verdict-body > span,
+.subject-row-copy > span,
+.activity-technical-summary,
+.plugin-catalog-row-content > .plugin-row-desc,
+.plugin-config-field > small,
+.settings-remote-guide-copy > small,
+.settings-model-list-copy > small,
+.settings-model-local-copy > small {
+  color: var(--text-secondary);
+  font-size: var(--role-meta-size);
+}
+.product-section-body > p {
+  color: var(--text-secondary);
+  font-size: var(--role-prose-size);
+}
+.fgo {
+  font-size: var(--role-meta-size);
+  font-weight: var(--weight-semibold);
+}

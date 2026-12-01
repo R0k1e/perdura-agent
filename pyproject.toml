@@ -1,0 +1,1020 @@
+[tool.uv]
+# A floor on a package Perdura does not import but its dependencies require:
+# aiohttp 3.14.4 is the first release past the advisories litellm's own floor admits.
+constraint-dependencies = ["aiohttp>=3.14.4"]
+dev-dependencies = [
+    # Pin ruff to the version committed as the pre-commit authority
+    # (.pre-commit-config.yaml ruff-pre-commit rev). Without this pin the dev-dependency
+    # floats to a newer ruff whose formatter disagrees with the pinned hook, so
+    # `uv run ruff format --check` in the local gate diverges from `pre-commit run
+    # ruff-format`. Keeping both on one version makes formatting single-authority.
+    "ruff==0.14.6",
+    "pre-commit",
+    "pytest",
+    "pytest-asyncio",
+    "pytest-xdist",
+    "pytest-cov",
+    "pytest-timeout",
+    # `--report-log` was removed from pytest core; this restores the identical
+    # flag, writing one flushed JSON line per test-phase event, incrementally
+    # and safely readable after a SIGKILL. The solo retry parses it to find
+    # which node ids failed in a shard's parallel run and which passed alone.
+    "pytest-reportlog",
+    "ty",
+    "vulture",
+    "pip-audit>=2.10.1",
+    # Pinned to the detect-secrets pre-commit hook's `rev` for the same reason
+    # ruff is: the final gate's check-only secret scan
+    # (.github/ci/checks/check_secrets.py) and the commit-stage hook must read
+    # one baseline with one version's plugins and filters.
+    "detect-secrets==1.5.0",
+    "bandit",
+    "pip>=26.2",
+    "msgpack>=1.2.3",
+]
+
+[tool.uv.workspace]
+members = [
+    "apps/perdura-cli",
+    "packages/perdura",
+    "packages/perdura-abi",
+    "packages/perdura-sdk",
+]
+
+[tool.uv.sources]
+perdura = { workspace = true }
+perdura-abi = { workspace = true }
+perdura-cli = { workspace = true }
+perdura-sdk = { workspace = true }
+
+[tool.perdura.python-paths]
+# The sole declaration of which Python paths this repository judges. Every
+# reader resolves it from the tree it is judging, so a branch that renames or
+# adds a package changes this table once and the gate follows. Before this
+# table there were five copies of the same shape -- the gate script's three
+# arrays, `[tool.ty.src] include`, `[tool.vulture] paths`, the bandit
+# invocation's arguments, and `check_validation_authority.py`'s own constant --
+# and a rename had to find all five or the gate failed with `E902 No such file
+# or directory` before judging anything.
+#
+# `source` is production code: linted, type-checked, scanned for dead code, and
+# scanned by bandit. `test` is the test corpus: linted and type-checked, never
+# dead-code scanned. `tooling` is the development, CI, and generation commands:
+# linted and type-checked, but not dead-code scanned, because a command's entry
+# point is reached by a shell line rather than by an import and vulture reads
+# that as unreachable.
+source = [
+    "packages/perdura/src",
+    "packages/perdura-abi/src",
+    "packages/perdura-sdk/src",
+    "apps/perdura-cli/src",
+]
+test = [
+    "apps/perdura-cli/tests",
+    "packages/perdura/tests",
+]
+tooling = [
+    "tools",
+    ".github",
+    "scripts",
+    "conftest.py",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "RUF", "ANN401", "PLC0415"]
+ignore = ["E501"]
+fixable = ["ALL"]
+
+# The built-in provider package is named after the library it wraps, so import
+# sorting inside it would otherwise read `import litellm` as a sibling module.
+[tool.ruff.lint.isort]
+known-third-party = ["litellm"]
+# S101: allow assert in tests; S104/S105/S106/S107/S108/S110/S301/S311: test-only
+# security rules. S104 covers the local origin fixtures, which bind the
+# unspecified address deliberately: it is the one address a test can bind on
+# this machine that a Task does not read as its own network environment, so it
+# is what makes a fixture an external endpoint without leaving the host.
+# B017: pytest.raises(Exception) is acceptable in tests
+# RUF059: unpacked-but-unused variables common in test tuple unpacking
+[tool.ruff.lint.per-file-ignores]
+# CEL compilation/evaluation owns the optional parser import at first use.
+"packages/perdura-abi/src/perdura/abi/execution/done_when.py" = ["PLC0415"]
+# local_file_opener.py: fixed system opener argv, no shell; only absolute paths
+# classified by the Host reach this explicit authenticated local UI operation.
+"packages/perdura/src/perdura/infra/runtime/local_file_opener.py" = ["S603"]
+
+# The external daemon launcher uses only fixed tailscaled/sudo argv and a private
+# pre-opened log descriptor; no Agent/request text is executed and shell=False.
+"packages/perdura/src/perdura/infra/transport/remote_access/access.py" = ["S603"]
+# The Host supervisor starts only this interpreter's own `perdura start` Host
+# child with argv the start command built; no request or Agent text, no shell.
+"apps/perdura-cli/src/perdura/cli/host_supervisor.py" = ["S603"]
+# Secret-store concurrency tests spawn only a fixed internal script with pytest
+# temporary paths and role arguments; no shell or external command is admitted.
+"packages/perdura/tests/integration/runtime/test_secret_file_security.py" = ["S603"]
+# The native refusal probe executes fixed Python code through the real bubblewrap
+# boundary with temporary fixture paths and explicit held descriptors; no shell
+# or Agent-provided command is executed.
+"packages/perdura/tests/integration/runtime/test_linux_native_refusal_masks.py" = ["S603"]
+# S105: the generated SDK mirrors the discriminator enum whose member names the
+# contracts own; a generated file cannot carry an inline exception, and the
+# values are wire discriminators rather than credentials.
+"packages/perdura-sdk/src/perdura/sdk/_generated/*.py" = ["S105"]
+# S608: the `IN (...)` placeholder count comes from the fixed-size
+# `_JOB_GENERATION_14_PARTITIONS` enum tuple at every call, never from request
+# or row data; every bound value still crosses the boundary through `?`.
+"tests/**/*.py" = [
+    "S101",
+    "S104",
+    "S105",
+    "S106",
+    "S107",
+    "S108",
+    "S110",
+    "S301",
+    "S311",
+    "B017",
+    "RUF059",
+]
+"**/tests/**/*.py" = [
+    "S101",
+    "S104",
+    "S105",
+    "S106",
+    "S107",
+    "S108",
+    "S110",
+    "S301",
+    "S311",
+    "B017",
+    "RUF059",
+]
+# test_external_run_contract.py: exercises the public CLI in a child Python
+# process with fixed argv shapes and test-owned temp paths/env.
+"apps/perdura-cli/tests/integration/test_external_run_contract.py" = ["S603"]
+# test_a_killed_command_leaves_no_package_root.py: starts and SIGKILLs the public
+# CLI in child Python processes with fixed argv shapes and test-owned temp paths;
+# the kill must be synchronous with a filesystem observation.
+"apps/perdura-cli/tests/integration/test_a_killed_command_leaves_no_package_root.py" = ["S603"]
+# test_uninstall_command.py: builds a test-owned checkout and origin with the
+# fixed literal "git"; every argument is test-owned.
+"apps/perdura-cli/tests/unit/test_uninstall_command.py" = ["S603", "S607"]
+# test_instance_lock.py: invokes the fixed native inspection module with this
+# interpreter and test-owned temporary Instance paths; no argv is user-derived.
+"packages/perdura/tests/integration/runtime/test_instance_lock.py" = ["S603"]
+# The port-owner fixture starts only this interpreter's fixed local socket
+# program with test-owned bind addresses and no shell or external input.
+"packages/perdura/tests/unit/infra/diagnostics/test_net_port.py" = ["S603"]
+"packages/perdura/tests/integration/test_source_install_cli_entrypoint.py" = ["S603", "S607"]
+# The sdist rebuild test runs only uv build on a fixed workspace package or the
+# source distribution it just built in a test-owned directory.
+"packages/perdura/tests/integration/test_a_dependent_package_rebuilds_from_its_sdist.py" = ["S603"]
+# test_public_context_clients.py: runs a fixed child Python SDK consumer against a
+# test-owned local HTTP server; the command and script are not user-derived.
+"packages/perdura/tests/unit/api/test_public_context_clients.py" = ["S603"]
+# test_a_fingerprint_is_the_same_in_every_process.py: a hash seed is fixed per
+# process, so the test runs a fixed, test-owned fingerprint script in children
+# started under chosen PYTHONHASHSEED values; nothing is user-derived.
+"packages/perdura/tests/unit/kernel/messaging/test_a_fingerprint_is_the_same_in_every_process.py" = ["S603"]
+# test_an_import_never_sees_a_borrowed_path.py: the contested search path is the
+# process's, so a fixed, test-owned scenario script runs in a child interpreter
+# with test-owned temp paths; nothing is user-derived.
+"packages/perdura/tests/integration/runtime/test_an_import_never_sees_a_borrowed_path.py" = ["S603"]
+# Fixed uv argv naming a constant interpreter version and the source file it loads.
+"packages/perdura/tests/integration/runtime/test_the_constructor_runs_on_an_older_system_python.py" = ["S603"]
+# sandbox subprocess tests execute fixed local Python probes to validate process
+# boundary behavior; probe source is test-owned, not user-supplied.
+"packages/perdura/tests/unit/host/sandbox/test_shm_codec.py" = ["S603"]
+# The codec import boundary is process-global; this scenario uses a fixed
+# interpreter, fixed test-owned script, and enumerated test parameters.
+"packages/perdura/tests/integration/runtime/test_blob_codec_import_overlap.py" = ["S603"]
+# test_seccomp_metadata_syscalls.py: a seccomp filter is irreversible and
+# process-wide for the same reason, so each metadata probe runs in its own
+# throwaway child spawned with a fixed, test-owned probe script.
+"packages/perdura/tests/unit/host/sandbox/test_seccomp_metadata_syscalls.py" = ["S603"]
+# test_seccomp_own_memory_syscalls.py: the same irreversible filter, one
+# throwaway child per probe, spawned with a fixed, test-owned probe script.
+"packages/perdura/tests/unit/host/sandbox/test_seccomp_own_memory_syscalls.py" = ["S603"]
+# test_os_system_raises_on_a_refused_process.py: `os.system` is the function
+# under test, and every command it is given is a fixed, test-owned literal.
+"packages/perdura/tests/unit/host/sandbox/test_os_system_raises_on_a_refused_process.py" = ["S605", "S607"]
+# test_native_shell_session_under_seccomp.py: the filter cannot be installed in
+# the pytest process, so the real native handoff runs as a fixed, test-owned
+# bash child.
+"packages/perdura/tests/unit/host/sandbox/test_native_shell_session_under_seccomp.py" = ["S603"]
+# test_inference_module_boundary.py: fixed child Python import probe for module
+# boundary isolation.
+"packages/perdura/tests/unit/subsystem/execution/test_inference_module_boundary.py" = ["S603"]
+# test_store_connection_release.py: whether a process exits is only observable
+# from outside it, so a fixed, test-owned script runs in a child interpreter.
+"packages/perdura/tests/unit/tooling/test_store_connection_release.py" = ["S603"]
+# Host module-execution evidence runs a fixed script in the current interpreter;
+# its sole argument is the test-owned temporary Instance directory.
+"packages/perdura/tests/integration/runtime/test_host_metadata_executes_no_plugin_modules.py" = ["S603"]
+# SDK bootstrap probes run fixed scripts with host_subprocess_environment and
+# test-owned Instance directories through the current interpreter.
+"packages/perdura/tests/integration/runtime/test_the_host_fixes_sdk_environment.py" = ["S603"]
+# Declaration regeneration uses fixed test-owned scripts in fresh interpreters
+# so process-wide digest reuse cannot mask a missing persisted document.
+"packages/perdura/tests/integration/runtime/test_declaration_dependency_environment.py" = ["S603"]
+# test_namespace_history_views.py: exec() against a test-owned literal source
+# string and namespace object, exercising the exact LOAD_NAME semantics ordinary
+# Agent code compiles to; neither the source nor the namespace is user-derived.
+"packages/perdura/tests/unit/kernel/execution/test_namespace_history_views.py" = ["S102"]
+# test_sandbox_traceback_projection.py: exec() of a test-owned literal source
+# string compiled as "<agent>", which is the only way to give the failure
+# reason the Agent frame it reads its failing line from.
+"packages/perdura/tests/unit/host/sandbox/test_sandbox_traceback_projection.py" = [
+    "S102",
+]
+# desktop_release_contract.py: fixed `uv run python <repo script>` invocations
+# against an in-repo release script; argv is test-owned.
+"packages/perdura/tests/unit/ui/dashboard/test_desktop_release_contract.py" = ["S603", "S607"]
+# test_gate.py's interface tests invoke the fixed repository gate through uv;
+# the executable and script path are test-owned, not user-provided commands.
+"packages/perdura/tests/unit/tooling/test_test_gate.py" = ["S603", "S607"]
+# test_test_distribution.py runs a real sharded pytest over a generated suite to
+# observe worker placement; argv and every path in it are test-owned.
+"packages/perdura/tests/unit/tooling/test_test_distribution.py" = ["S603", "S607"]
+# test_check_case_collisions.py: same shape — `git` against a test-owned temp
+# repo and the case-collision gate through uv; no argv comes from a user.
+"packages/perdura/tests/unit/tooling/test_check_case_collisions.py" = ["S603", "S607"]
+# check_npm_lockfiles.py's interface tests build real npm project fixtures and run
+# the gate through uv; the executable and script path are test-owned.
+"packages/perdura/tests/unit/tooling/test_check_npm_lockfiles.py" = ["S603", "S607"]
+# the static gate scope tests drive declared_paths.py and ratchet.py as the gate
+# runs them, against Git fixtures they build themselves; every argv is
+# test-owned and none is evaluated by a shell.
+"packages/perdura/tests/unit/tooling/test_static_gate_scope.py" = ["S603", "S607"]
+# the workspace base tests build Git fixtures with test-owned argv only.
+"packages/perdura/tests/unit/tooling/test_workspace_base.py" = ["S603", "S607"]
+# check_no_silent_rewind.py reads history through fixed `git` argv built from
+# validated revisions and repo-relative paths; no argument is user-derived.
+".github/ci/checks/check_no_silent_rewind.py" = ["S603", "S607"]
+# its interface tests build real git fixtures and run the gate as a subprocess
+# with test-owned argv.
+"packages/perdura/tests/unit/tooling/test_check_no_silent_rewind.py" = ["S603", "S607"]
+# validation_receipt.py tests invoke fixed repository validation commands and
+# test-owned temporary receipt paths; no command component is user-derived.
+"packages/perdura/tests/unit/tooling/test_validation_receipt.py" = ["S603", "S607"]
+# Release authority tooling tests invoke fixed repository scripts through uv;
+# repository and fixture paths are test-owned CLI inputs, never user commands.
+"packages/perdura/tests/unit/tooling/test_ci_validation_authority.py" = ["S603"]
+"packages/perdura/tests/unit/tooling/test_publish_facing_identity.py" = ["S603"]
+# test_check_python_reachability.py: runs the repository's own reachability gate
+# under the current interpreter against a synthetic repository the test builds.
+"packages/perdura/tests/unit/tooling/test_check_python_reachability.py" = ["S603"]
+# test_check_banned_suffixes.py: runs the repository's own naming gate under the
+# current interpreter with fixed, test-owned repo-relative argv.
+"packages/perdura/tests/unit/tooling/test_check_banned_suffixes.py" = ["S603"]
+"packages/perdura/tests/integration/test_generated_artifacts_freshness.py" = [
+    "S603",
+]
+# test_check_test_subprocess_environment.py: same shape — the repository's own
+# subprocess-environment gate under the current interpreter against a synthetic
+# repository the test builds.
+"packages/perdura/tests/unit/tooling/test_check_test_subprocess_environment.py" = [
+    "S603",
+]
+# test_abi_reachability_gate.py: same shape — drives the repository's own ABI
+# reachability gate under the current interpreter; argv is the fixed script path
+# plus test-owned baseline paths.
+"packages/perdura/tests/unit/abi/test_abi_reachability_gate.py" = ["S603"]
+# responses.py: S105 false-positive on FormResponseKind.SECRET StrEnum member (tag value "secret");
+# the value is a form-field-kind discriminator tag, not a hardcoded credential.
+"packages/perdura/src/perdura/contracts/public/interaction/responses.py" = ["S105"]
+# descriptor_tokens.py: S105 false-positive on DESCRIPTOR_TOKEN_PREFIX ("@fd:"); the
+# value is the wire prefix that marks a descriptor-slot reference token, not a credential.
+"packages/perdura/src/perdura/infra/process/descriptor_tokens.py" = ["S105"]
+# workload_entry.py: S606 — exec replaces the ownership-gated launcher with
+# the broker-admitted argv, preserving its process identity and environment.
+"packages/perdura/src/perdura/infra/process/workload_entry.py" = ["S606"]
+# weixin/adapter.py: S305 — the iLink CDN media protocol mandates AES-128-ECB with a
+# per-upload ephemeral key; the cipher mode is fixed by the external WeChat protocol, not a choice.
+"packages/perdura/src/perdura/plugins/builtin/weixin/adapter.py" = ["S305"]
+# credentials.py: subprocess.run executes a fixed `security find-generic-password`
+# probe; the only variables are a hardcoded service name and derived account — no untrusted input.
+"packages/perdura/src/perdura/plugins/builtin/claude_code_provider/credentials.py" = ["S603"]
+# workspace recovery executes only the resolved Git executable with fixed internal
+# subcommands; workdir contents never become an executable or shell fragment.
+"packages/perdura/src/perdura/infra/persistence/job/workdir/recovery.py" = ["S603"]
+# The readiness probe executes the active interpreter with one fixed in-repo
+# module entrypoint; no command or argument is derived from external input.
+"packages/perdura/src/perdura/infra/setup/playwright_runtime_probe.py" = ["S603"]
+# directory_clone.py: S603 — the argv is the `cp` executable resolved through
+# `shutil.which` plus two module-constant flags and two Host-derived paths; no
+# shell, and nothing in it is derived from Agent or request input.
+"packages/perdura/src/perdura/infra/runtime/execution/directory_clone.py" = ["S603"]
+# task_namespace_entry.py: S606 — replacing this process with the already-isolated
+# command is the point. Entering a Task's namespaces requires a single-threaded
+# caller, so the join happens here and then hands the same process over to the
+# argv the sandbox renderer produced; a shell would add an interpreter between
+# the namespace and the command. S603 — the two network-namespace configuration
+# commands are module constants with no external input; they run before the
+# gateway exists, so no other process can observe or influence them.
+"packages/perdura/src/perdura/infra/runtime/sandbox/task_namespace_entry.py" = ["S603", "S606"]
+# network_gateway_server.py: S603 — the ruleset loader is a module constant argv
+# and its stdin is rendered from the gateway's own listening port.
+"packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway_server.py" = ["S603"]
+# task_egress_proxy.py: S603 — argv is the module-constant `/usr/sbin/scutil --proxy`;
+# no argument is derived from Agent or request input.
+"packages/perdura/src/perdura/infra/config/task_egress_proxy.py" = ["S603"]
+# rollback behavior tests invoke the resolved Git executable against test-owned temp
+# repositories and fixed subcommands.
+"packages/perdura/tests/unit/host/job/workdir/test_workdir_rollback_behavior.py" = ["S603"]
+# check_npm_lockfiles.py: subprocess.run drives a fixed `mise exec -- npm ci --dry-run`
+# command built from REPO_ROOT and resolved in-repo lock dirs — no untrusted input.
+".github/ci/checks/check_npm_lockfiles.py" = ["S603"]
+# check_case_collisions.py executes the resolved repository's fixed Git and uv
+# inspection commands; it never interpolates tracked paths into argv.
+".github/ci/checks/check_case_collisions.py" = ["S603", "S607"]
+# check_test_module_names.py runs the fixed uv repository inventory command;
+# no tracked path enters argv.
+".github/ci/checks/check_test_module_names.py" = ["S603", "S607"]
+# check_generated_artifacts.py runs the two in-repo generators and a fixed
+# `git diff` over module-level constant paths; nothing enters argv from outside.
+".github/ci/checks/check_generated_artifacts.py" = ["S603"]
+# check_secrets.py lists the tracked files with one fixed `git ls-files`
+# command; `--files` names are intersected with that list in process and never
+# interpolated into the git argv.
+".github/ci/checks/check_secrets.py" = ["S603", "S607"]
+# check_publish_facing_identity.py lists the tracked files with one fixed
+# `git ls-files` command; no path enters the git argv.
+".github/ci/checks/check_publish_facing_identity.py" = ["S603", "S607"]
+# check_doc_links.py lists the tracked files with one fixed `git ls-files`
+# command against the repository root it resolves itself.
+".github/ci/checks/check_doc_links.py" = ["S603", "S607"]
+# run_pip_audit.py runs pip-audit through this interpreter with fixed
+# arguments and a scratch report path it created itself.
+".github/ci/checks/run_pip_audit.py" = ["S603"]
+# The secret check's tests run the real `detect-secrets scan` and the check
+# itself through this interpreter against test-owned repositories.
+"packages/perdura/tests/unit/tooling/test_check_secrets.py" = ["S603"]
+# Development-workflow scope tests execute fixed Git and Bash hook commands
+# against test-owned repositories and the checked-out project hook.
+"packages/perdura/tests/integration/test_development_workflow_scope.py" = ["S603"]
+# repository_inventory.py tests execute fixed Git and uv commands against
+# test-owned repositories and paths; no command component is user-derived.
+"packages/perdura/tests/unit/tooling/test_repository_inventory.py" = ["S603"]
+# test_gate.py executes only the fixed `uv run pytest` / `uv run coverage`
+# commands projected from the validated in-repo manifest; user input is limited
+# to path-confined targets and cannot become a shell command.
+# The isolated validation Host invokes fixed uv/CLI argument lists without a shell.
+"tools/perdura_development/scripts/validation/temporary_host.py" = ["S603"]
+"tools/perdura_development/scripts/validation/test_gate.py" = ["S603", "S607"]
+# The ratchet invokes the check the gate named, against the member tree and an
+# extracted copy of the workspace's base; every argument is a list element and
+# none is evaluated by a shell.
+"tools/perdura_development/scripts/validation/ratchet.py" = ["S603", "S607"]
+# The commit hook's staged checks run fixed Git, uv, ruff and npm commands from
+# the committing tree; staged paths are list elements, never shell text.
+"tools/perdura_development/scripts/validation/staged_checks.py" = ["S603", "S607"]
+# The cache executes only this interpreter's Bandit module with the gate's
+# validated source roots and policy; no argument is evaluated by a shell.
+"tools/perdura_development/scripts/validation/validation_cache.py" = ["S603"]
+# static_schedule.py starts the commands quality_gate.sh already listed. Each
+# argv is a list, never a shell. The width helper and the status publisher are
+# imported in the parent so the environment audit does not follow them from a
+# top-level import.
+"tools/perdura_development/scripts/validation/static_schedule.py" = [
+    "PLC0415",
+    "S603",
+    "S607",
+]
+# The prompt checker imports the allocator and the success cache inside the
+# functions that need them, so the environment audit does not follow those
+# modules from the checker entry.
+"tools/perdura_development/scripts/validation/check_prompt_references.py" = [
+    "PLC0415",
+]
+# validation receipts invoke the fixed `uv --version` against the repository
+# root; the subprocess boundary is intentional and has no shell interpolation.
+"tools/perdura_development/scripts/validation/validation_receipt.py" = ["S603", "S607"]
+# Commit-message deletion detection invokes one literal read-only Git command;
+# the --ref gate mode interpolates only the caller-supplied ref into a fixed
+# git diff argv, never a shell.
+".github/ci/checks/check_commit_message_format.py" = ["S603", "S607"]
+# Agent-commit tests execute fixed Git and repository-owned uv commands only
+# inside test-owned repositories; no argument is evaluated by a shell.
+"packages/perdura/tests/unit/tooling/test_agent_commit.py" = ["S603", "S607"]
+# Commit-message-format tests execute fixed Git and repository-owned uv
+# commands only inside test-owned repositories; no argument is shell text.
+"packages/perdura/tests/unit/tooling/test_check_commit_message_format.py" = [
+    "S603",
+    "S607",
+]
+# check_agent_command.py's pre-commit dirty-tree check runs a fixed `git diff`
+# argv against the Hook payload's own `cwd`; list-form argv, no shell -- the
+# guard classifies a caller-supplied command string, it does not sanitize a
+# path.
+"tools/perdura_development/scripts/check_agent_command.py" = ["S603", "S607"]
+# dashboard_release_input.py runs one fixed `mise exec -- npm run build`; the
+# only interpolated argument is a checkout path the caller already owns, and
+# there is no shell. The release-state report imports the shared cache root
+# inside that function so the environment audit does not follow Git from it.
+"tools/perdura_development/scripts/validation/dashboard_release_input.py" = [
+    "PLC0415",
+    "S603",
+    "S607",
+]
+# The local-gate checker inserts the repository root before importing its
+# launch contract, so that import cannot sit in the sorted import block. It
+# reads `node --version` as cache identity, and imports the width helper and
+# the worker inside the parent audit. The node command is a fixed list and
+# does not install Node.
+".github/ci/checks/check_local_gate_environment.py" = [
+    "E402",
+    "I001",
+    "PLC0415",
+    "S603",
+    "S607",
+]
+# Maintenance and live-smoke scripts execute fixed tool subcommands after resolving
+# the executable from PATH; their subprocess boundary is intentional and has no shell
+# interpolation.
+"scripts/task_api_live_smoke.py" = ["S603"]
+".github/ci/release/_release/distribution_isolation.py" = ["S603"]
+# Release tooling executes only fixed npm/uv commands and manifest-verified
+# absolute wheel paths; subprocesses are the public artifact proof boundary.
+".github/ci/release/python_release.py" = ["S603", "S607"]
+".github/ci/release/verify_installed_release.py" = ["S603", "S607"]
+"packages/perdura/tests/unit/tooling/test_release_workflow_authority.py" = ["S603", "S607"]
+"packages/perdura/tests/unit/tooling/test_python_release.py" = ["S603", "S607"]
+"packages/perdura/tests/unit/tooling/test_installed_release.py" = ["S603", "S607"]
+
+# >>> importlinter (exact direct dependency contracts) >>>
+[tool.importlinter]
+root_packages = [
+    "perdura",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: primitive imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.primitive",
+]
+forbidden_modules = [
+    "perdura.abi",
+    "perdura.contracts",
+    "perdura.kernel",
+    "perdura.app",
+    "perdura.sdk",
+    "perdura.api.http",
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+    "perdura.__main__",
+    "perdura.cli.composition",
+    "perdura.infra",
+    "perdura.plugins",
+    "perdura.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: abi imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.abi",
+]
+forbidden_modules = [
+    "perdura.contracts",
+    "perdura.kernel",
+    "perdura.app",
+    "perdura.sdk",
+    "perdura.api.http",
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+    "perdura.__main__",
+    "perdura.cli.composition",
+    "perdura.infra",
+    "perdura.plugins",
+    "perdura.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: contracts imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.contracts",
+]
+forbidden_modules = [
+    "perdura.kernel",
+    "perdura.app",
+    "perdura.sdk",
+    "perdura.api.http",
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+    "perdura.__main__",
+    "perdura.cli.composition",
+    "perdura.infra",
+    "perdura.plugins",
+    "perdura.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: kernel imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.kernel",
+]
+forbidden_modules = [
+    "perdura.contracts",
+    "perdura.app",
+    "perdura.sdk",
+    "perdura.api.http",
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+    "perdura.__main__",
+    "perdura.cli.composition",
+    "perdura.infra",
+    "perdura.plugins",
+    "perdura.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: app imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.app",
+]
+forbidden_modules = [
+    "perdura.sdk",
+    "perdura.api.http",
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+    "perdura.__main__",
+    "perdura.cli.composition",
+    "perdura.infra",
+    "perdura.plugins",
+    "perdura.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: sdk imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.sdk",
+]
+forbidden_modules = [
+    "perdura.primitive",
+    "perdura.abi",
+    "perdura.contracts",
+    "perdura.kernel",
+    "perdura.app",
+    "perdura.api.http",
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+    "perdura.__main__",
+    "perdura.cli.composition",
+    "perdura.infra",
+    "perdura.plugins",
+    "perdura.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: api.http imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.api.http",
+]
+forbidden_modules = [
+    "perdura.kernel",
+    "perdura.sdk",
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+    "perdura.__main__",
+    "perdura.cli.composition",
+    "perdura.infra",
+    "perdura.plugins",
+    "perdura.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: cli imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+]
+forbidden_modules = [
+    "perdura.kernel",
+    "perdura.api.http",
+    "perdura.__main__",
+    "perdura.cli.composition",
+    "perdura.infra",
+    "perdura.plugins",
+    "perdura.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: cli.composition imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.__main__",
+    "perdura.cli.composition",
+]
+forbidden_modules = [
+    "perdura.api.http",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: infra imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.infra",
+]
+forbidden_modules = [
+    "perdura.sdk",
+    "perdura.api.http",
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+    "perdura.__main__",
+    "perdura.cli.composition",
+    "perdura.plugins",
+    "perdura.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: plugins imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.plugins",
+]
+forbidden_modules = [
+    "perdura.contracts",
+    "perdura.kernel",
+    "perdura.app",
+    "perdura.sdk",
+    "perdura.api.http",
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+    "perdura.__main__",
+    "perdura.cli.composition",
+    "perdura.infra",
+    "perdura.bootstrap",
+]
+
+[[tool.importlinter.contracts]]
+name = "Exact DAG: bootstrap imports only approved owners"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.bootstrap",
+]
+forbidden_modules = [
+    "perdura.contracts",
+    "perdura.sdk",
+    "perdura.cli.app",
+    "perdura.cli.browser_launch",
+    "perdura.cli.commands",
+    "perdura.cli.context",
+    "perdura.cli.process_logging",
+    "perdura.cli.session_adapter",
+    "perdura.cli.session_protocol",
+    "perdura.__main__",
+    "perdura.cli.composition",
+]
+# <<< importlinter (exact direct dependency contracts) <<<
+
+# The modules that assemble what an Agent reads state an error through its
+# agent sentence alone; developer text is never imported into them. The
+# architecture rule agent-text-reads-no-developer-diagnostic covers attribute
+# reads, which need no import, and also covers parked_waker, which builds the
+# diagnostic of the refusal it makes and so must import its type.
+[[tool.importlinter.contracts]]
+name = "Agent text reads no developer diagnostic"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "perdura.kernel.execution.agent_prompt_cache",
+    "perdura.kernel.execution.agent_prompt_dashboard_assembly",
+    "perdura.kernel.execution.agent_prompt_data_plane_rendering",
+    "perdura.kernel.execution.agent_prompt_instruction_entries",
+    "perdura.kernel.execution.agent_prompt_mailbox_fold",
+    "perdura.kernel.execution.agent_prompt_mailbox_protection",
+    "perdura.kernel.execution.agent_prompt_media",
+    "perdura.kernel.execution.agent_prompt_namespace_rendering",
+    "perdura.kernel.execution.agent_prompt_rendering",
+    "perdura.kernel.execution.agent_prompt_segments",
+    "perdura.kernel.execution.agent_prompt_state_form",
+    "perdura.kernel.execution.agent_prompt_support",
+    "perdura.kernel.execution.agent_prompt_turn_visibility",
+    "perdura.kernel.execution.step_report_transform",
+    "perdura.kernel.execution.code_history_entry",
+    "perdura.kernel.execution.code_history_state",
+    "perdura.kernel.execution.step_failure_guide",
+    "perdura.kernel.execution.return_not_taken",
+    "perdura.kernel.run.boundary_refusal_guide",
+    "perdura.abi.plugin.tool_result",
+]
+forbidden_modules = [
+    "perdura.abi.execution.developer_diagnostic",
+    "perdura.kernel.run.boundary_refusal_summary",
+]
+[tool.vulture]
+min_confidence = 80
+# No `paths` key: `[tool.perdura.python-paths] source` is the sole declaration and
+# the gate passes it on the command line. A second copy here would drift the
+# moment a package is renamed.
+exclude = [
+    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_flow.py",
+    "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py",
+    "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway_server.py",
+    "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py",
+    "packages/perdura/src/perdura/kernel/vfs/port.py",
+    "packages/perdura-abi/src/perdura/abi/plugin/configuration.py",
+    "packages/perdura-abi/src/perdura/abi/plugin/gateway.py",
+    "packages/perdura-abi/src/perdura/abi/plugin/security.py",
+]
+
+[tool.ruff.format]
+quote-style = "double"
+
+# bandit: ruff's flake8-bandit ("S") rule group is the single, granular, per-file
+# security-lint authority for this repo (see [tool.ruff.lint] select = [..., "S", ...]
+# and the per-file-ignores above). bandit runs in the gate as a coarse second pass, but
+# every test id it currently reports has an ACTIVE ruff "S" equivalent that already
+# governs the same code with file-level justifications, so re-flagging them here would be
+# a duplicate authority (a DRY / single-source violation). These overlapping ids are
+# therefore deferred to ruff; bandit still enforces every non-overlapping check.
+#   B105->S105 (StrEnum discriminant tags, not credentials)
+#   B608->S608 (trusted schema-column SQL, values bound via "?" placeholders)
+#   B610->S610 (anyio listener.extra(), not Django QuerySet.extra())
+#   B301->S301 / B307->S307 / B102->S102 (framework-owned de/serialization + sandbox exec)
+#   B603->S603 / B604->S604 / B606->S606 / B607->S607 (fixed, non-user-derived
+#     subprocess commands; S606 is exempted per-file where replacing this process
+#     with the already-isolated command is the point)
+#   B305->S305 (external WeChat/iLink protocol mandates the fixed cipher mode)
+#   B110->S110 (intentional concurrency guard, documented at the call site)
+#   B101->S101 (assert; ruff owns it and exempts tests/**, where assert is the
+#     idiom pytest is built on)
+# B403/B404 flag the mere import of pickle/subprocess (not a call); they are import-only
+# noise whose real risk surface is already covered by B301/B603 above.
+[tool.bandit]
+skips = [
+    "B101",
+    "B102",
+    "B105",
+    "B110",
+    # B311: `random` is used only for non-cryptographic purposes — deterministic,
+    # seeded fixture/demo data generation (e.g. the reproducible vendor_onboarding
+    # demo mailbox in plugins/builtin/demo_onboarding/scenario.py) — never for
+    # secrets, tokens, or security decisions, which go through `secrets`/the
+    # SecretCatalog. Project-wide policy, the single authority for this category
+    # (no per-line `# nosec` suppressions).
+    "B311",
+    "B301",
+    "B305",
+    "B307",
+    "B403",
+    "B404",
+    "B603",
+    "B604",
+    "B606",
+    "B607",
+    "B608",
+    "B610",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["apps/perdura-cli/tests", "packages/perdura/tests"]
+# `helpers` is shared by both test roots, so it is on the path for both. Without
+# this entry it resolves only while a `packages/perdura/tests` module is collected
+# in the same run, which makes a CLI test file pass in a full run and fail when
+# run alone.
+pythonpath = [".", "packages/perdura/tests"]
+python_files = ["test_*.py"]
+# The order a `--dist loadgroup` run hands xdist its scheduling units: the
+# heaviest first, by this table (`schedule_weights.py`).
+schedule_weights = "test-schedule-weights.toml"
+asyncio_mode = "auto"
+# The per-test bound is `test_seconds` in test-gates.toml, which the gate passes
+# to every pytest job as `--timeout`. thread because the suite is asyncio/anyio;
+# signal would interrupt the loop. The thread method dumps every thread of the
+# timed-out test before it ends the worker.
+timeout_method = "thread"
+filterwarnings = [
+    "ignore::pydantic.warnings.PydanticDeprecatedSince20:litellm.*",
+    # BaseSubprocessTransport.__del__ fires during GC after the event loop
+    # closes when sandbox subprocess pipes still have live references in
+    # CPython's exception-chain machinery.  This is a well-known asyncio /
+    # CPython limitation; the transport IS properly closed by kernel.shutdown().
+    "ignore:Exception ignored in.*BaseSubprocessTransport:pytest.PytestUnraisableExceptionWarning",
+]
+markers = [
+    "contract_family(name): names the one public contract family owning an integration test module",
+    "no_dashboard_release_input: integration module does not launch the product or need its bundle",
+    "host_default_permissions: the test's harness Hosts run the Host's default permissions instead of the preview",
+    "network: marks tests that require real network access (deselect with -m 'not network')",
+    "email_live: marks tests that require a live local SMTP/IMAP test service",
+    "stress_replay: concurrency stress harness replaying golden traces in parallel (plan W10 step 4, heavy/slow); excluded from the default push/PR test job, run explicitly by the concurrency-stress-replay CI job",
+    "performance: measured regression budgets run by the performance workflow",
+    "platform_package_manager: real controlled package-manager proofs owned by dedicated platform CI legs",
+    "environment_install: real dependency or interpreter installations owned by required hosted CI and release validation",
+]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+[tool.coverage.run]
+source = [
+    "apps/perdura-cli/src",
+    "packages/perdura/src",
+    "packages/perdura-abi/src",
+    "packages/perdura-sdk/src",
+]
+parallel = true
+concurrency = ["thread", "multiprocessing"]
+omit = [
+    "*/tests/*",
+    "*/test_*.py",
+    "*/__pycache__/*",
+    "*/.*",
+]
+
+[tool.coverage.report]
+precision = 2
+show_missing = true
+skip_covered = false
+fail_under = 80
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+    "@abstractmethod",
+]
+
+[tool.ty.src]
+# Keep bare `uv run ty check` aligned with the pre-commit type gate.
+# Tests are checked too: a test that calls a symbol that cannot exist is a test
+# that proves nothing, and leaving them out meant the checker never read the
+# code that reads the contracts.
+#
+# The development tooling is in scope for the same reason, arrived at the same
+# way. Every Python file outside these packages -- the delivery, gate, audit,
+# generation and benchmark scripts, the CI checks, and the root conftest -- was
+# unread by any checker, so a contract it called could change underneath it and
+# nothing said so until someone ran it. Two had already rotted that way: a
+# fixture generator constructing a model without a field that had become
+# required, and a benchmark passing an argument the model no longer declares.
+# `test-gates.toml` already treats `.github` and `tools/perdura_development/scripts`
+# as global paths, so a change to either demands the complete gate; a path worth
+# that is worth type-checking.
+#
+# ty reads its scope from this key alone and accepts no path argument, so this
+# list cannot be replaced by a reference. `check_validation_authority.py`
+# instead requires it to equal the union of `[tool.perdura.python-paths]`, which
+# keeps the declaration single-authored and this key a checked projection of it.
+include = [
+    ".github",
+    "apps/perdura-cli/src",
+    "apps/perdura-cli/tests",
+    "conftest.py",
+    "packages/perdura-abi/src",
+    "packages/perdura-sdk/src",
+    "packages/perdura/src",
+    "packages/perdura/tests",
+    "scripts",
+    "tools",
+]
+
+[tool.ty.environment]
+extra-paths = [
+    "apps/perdura-cli/tests",
+    "packages/perdura/tests",
+    "tools/perdura_development/scripts",
+    "tools/perdura_development/scripts/validation",
+]
+
+# Type-boundary rationale: patches.py performs intentional monkey-patching of stdlib builtins
+# (time, os, random, uuid, builtins.open, builtins.print) for sandbox isolation.
+# These assignments are structurally incompatible with the overloaded signatures
+# of the patched targets; suppression is the only viable option here.
+[[tool.ty.overrides]]
+include = ["packages/perdura/src/perdura/sandbox/patches.py"]
+
+[tool.ty.overrides.rules]
+invalid-assignment = "ignore"
+no-matching-overload = "ignore"
+unresolved-attribute = "ignore"
+
+# Type-boundary rationale: the Feishu adapter loads a private copy of lark_oapi.ws.client per
+# connection (importlib) so each WS thread drives its own event loop without
+# mutating lark's shared module-global. The copy is typed as a plain ModuleType,
+# so assigning its `loop` attribute is unresolvable to the checker; suppression
+# of this one dynamic-module assignment is the only viable option here.
+[[tool.ty.overrides]]
+include = ["packages/perdura/src/perdura/plugins/builtin/feishu/adapter.py"]
+
+[tool.ty.overrides.rules]
+unresolved-attribute = "ignore"
+
+# Type-boundary rationale: a test double implements the half of a Protocol its
+# test exercises, and a test asserting on a JSON payload indexes a value whose
+# shape is the payload's, not the checker's. Requiring either to satisfy the
+# checker would make the tests worse to make a number smaller. These three
+# rules are the ones that fire on that shape and nothing else; every other rule
+# stays on, because a test that calls a symbol which cannot exist proves
+# nothing and is exactly what checking the tests is for.
+[[tool.ty.overrides]]
+include = [
+    "apps/perdura-cli/tests/**",
+    "packages/perdura/tests/**",
+]
+
+[tool.ty.overrides.rules]
+invalid-argument-type = "ignore"
+not-subscriptable = "ignore"
+unresolved-attribute = "ignore"
+
+# These are not intentional: each is a call, override, or annotation in a test
+# that cannot be right, and 139 of them were invisible while the test tree was
+# out of scope. They warn rather than error so that bringing the tree into
+# scope does not turn every commit red at once; each is promoted to an error as
+# its cluster is cleared. Warnings are printed on every run, so none of this is
+# hidden — `uv run ty check --error-on-warning` is the whole remaining list.
+call-non-callable = "warn"
+invalid-assignment = "warn"
+invalid-context-manager = "warn"
+invalid-key = "warn"
+invalid-method-override = "warn"
+invalid-return-type = "warn"
+invalid-type-form = "warn"
+missing-argument = "warn"
+no-matching-overload = "warn"
+not-iterable = "warn"
+pydantic-discarded-extra-argument = "warn"
+unknown-argument = "warn"
+unsupported-operator = "warn"
+
+[dependency-groups]
+dev = [
+    "datamodel-code-generator>=0.81.0",
+    "pytest-reportlog>=1.0.0",
+]

@@ -1,0 +1,366 @@
+"""A killed namespace writer restores only the Context's committed values."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from multiprocessing.connection import Connection
+from pathlib import Path
+
+import httpx
+import perdura.infra.runtime.sandbox.namespace_generation_store as namespace_store
+import pytest
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
+from helpers.host_state import host_server_state
+from helpers.http_app import create_test_http_app, http_app_token
+from helpers.http_sdk_lane_app import headers
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    execute_python_turn,
+    scripted_inference,
+    written_report_return,
+)
+from helpers.tool_sandbox_lane_support import (
+    read_written_json_object,
+)
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.infra.runtime.context_supervisor import ContextSupervisor
+from perdura.infra.runtime.sandbox.namespace_generation_store import (
+    FilesystemNamespaceGenerationStore,
+    namespace_generation_dir,
+)
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.execution.namespace_generation import (
+    NamespaceGenerationManifest,
+    NamespaceGenerationRef,
+)
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.run.commands import RecordStepExit
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.primitive.identities import ContextId, MessageId, RunId
+from perdura.sdk import (
+    Client,
+    ContextCreateRequest,
+    ContextCreateSpec,
+    ContextGoalStatus,
+    IdempotencyKey,
+)
+from perdura.sdk import ContextId as SdkContextId
+from pydantic import BaseModel, ConfigDict
+from returns.result import Success
+
+pytestmark = pytest.mark.contract_family("runtime.namespace")
+
+_SEED = execute_python_turn(
+    "Binding the committed namespace.",
+    """import os
+import sys
+from pathlib import Path
+# A restored namespace never carries the binder's interpreter state, so the
+# reader seeing no marker shows it is a fresh process. PIDs cannot: inside the
+# sandbox's private PID namespace every sandbox process has the same one.
+sys.namespace_binder_marker = True
+reconstruction_log = str(Path(me.agentdir) / "reconstruction-pids.txt")
+def restore_reduction():
+    with Path(reconstruction_log).open("a") as reconstruction:
+        reconstruction.write(f"{os.getpid()}\\n")
+    restored = Reduction()
+    restored.decoded_pid = os.getpid()
+    return restored
+class Reduction:
+    def __reduce__(self):
+        return (restore_reduction, ())
+value = Reduction()
+bound_pid = os.getpid()
+marker = "committed"
+shared = [7]
+alias = shared
+cycle = []
+cycle.append(cycle)
+report = {"seeded": True}
+return report""",
+)
+_MUTATE = execute_python_turn(
+    "Changing the marker before the Host dies.", 'marker = "new"'
+)
+_READ = execute_python_turn(
+    "Reading the namespace after the Host restarted.",
+    """report = {
+    "marker": marker,
+    "shared": alias is shared,
+    "cycle": cycle[0] is cycle,
+    "values": shared,
+    "decoded_pid": value.decoded_pid,
+    "pid": os.getpid(),
+    "bound_pid": bound_pid,
+    "fresh_process": not hasattr(__import__("sys"), "namespace_binder_marker"),
+    "decoded_pids": [int(pid) for pid in Path(reconstruction_log).read_text().splitlines()],
+}
+"""
+    + written_report_return(),
+)
+
+
+class _NamespaceCut(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    host_pid: int
+    seed_run_id: RunId
+    run_id: RunId
+    terminal_message_id: MessageId
+    staging_name: str | None = None
+
+
+def _namespace_host_at_cut(root: Path, connection: Connection, cut: str) -> None:
+    async def run() -> None:
+        app = create_test_http_app(root)
+        async with app.router.lifespan_context(app):
+            transport = httpx.ASGITransport(app=app)
+            async with (
+                Client.connect(
+                    "http://perdura.test",
+                    token=http_app_token(app),
+                    transport=transport,
+                ) as client,
+                httpx.AsyncClient(
+                    headers={"Authorization": f"Bearer {http_app_token(app)}"},
+                    base_url="http://perdura.test",
+                    transport=transport,
+                ) as http,
+            ):
+                seeded = await client.contexts.create(
+                    ContextCreateRequest(
+                        goal="seed a namespace before writer death",
+                        spec=ContextCreateSpec(
+                            model_id=SCRIPTED_MODEL_ID,
+                            mcp_servers=(),
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("namespace-crash-seed"),
+                )
+                assert isinstance(seeded, Success), seeded
+                created = seeded.unwrap()
+                context_id = ContextId(created.context_id)
+                snapshot = await wait_for_context_state(
+                    host_server_state(app),
+                    context_id=str(context_id),
+                    predicate=lambda state: state.record.goal_outcome is not None
+                    and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                    what="the seeded Context goal and execution to settle",
+                )
+                first = await client.contexts.completion(SdkContextId(str(context_id)))
+                assert isinstance(first, Success), first
+                assert first.unwrap().status is ContextGoalStatus.RETURNED
+                assert first.unwrap().output == {"seeded": True}
+                seed_run_id = snapshot.runs[0].invocation.run_id
+                active: _NamespaceCut | None = None
+                original_write = namespace_store.write_new_file
+                original_generation = (
+                    FilesystemNamespaceGenerationStore.write_generation
+                )
+                original_submit = ContextSupervisor.submit
+
+                def hold(evidence: _NamespaceCut) -> None:
+                    hold_host_at_cut(connection, evidence.model_dump_json().encode())
+
+                def write_lane(path: Path, payload: bytes, *, permissions: int) -> None:
+                    original_write(path, payload, permissions=permissions)
+                    if (
+                        cut == "lane-writing"
+                        and active is not None
+                        and path.name == "observation.json"
+                    ):
+                        hold(
+                            _NamespaceCut(
+                                context_id=active.context_id,
+                                host_pid=os.getpid(),
+                                seed_run_id=seed_run_id,
+                                run_id=active.run_id,
+                                terminal_message_id=active.terminal_message_id,
+                                staging_name=path.parent.name,
+                            )
+                        )
+
+                def write_generation(
+                    self: FilesystemNamespaceGenerationStore,
+                    context: ContextId,
+                    run_id: RunId,
+                    manifest: NamespaceGenerationManifest,
+                    *,
+                    base: NamespaceGenerationRef | None = None,
+                ) -> NamespaceGenerationRef:
+                    nonlocal active
+                    selected = context == context_id and run_id != seed_run_id
+                    if selected:
+                        active = _NamespaceCut(
+                            context_id=context,
+                            host_pid=os.getpid(),
+                            seed_run_id=seed_run_id,
+                            run_id=run_id,
+                            terminal_message_id=manifest.step_terminal_message_id,
+                        )
+                    reference = original_generation(
+                        self, context, run_id, manifest, base=base
+                    )
+                    if selected and cut == "published-before-terminal":
+                        assert active is not None
+                        hold(active)
+                    active = None
+                    return reference
+
+                async def submit(
+                    self: ContextSupervisor,
+                    context: ContextId,
+                    command: Command,
+                    **arguments,
+                ) -> AppendReceipt:
+                    receipt = await original_submit(self, context, command, **arguments)
+                    data = command.data
+                    if (
+                        cut == "after-terminal"
+                        and isinstance(data, RecordStepExit)
+                        and data.context_id == context_id
+                        and data.run_id != seed_run_id
+                        and data.terminal.namespace_manifest_sha256 is not None
+                    ):
+                        hold(
+                            _NamespaceCut(
+                                context_id=context_id,
+                                host_pid=os.getpid(),
+                                seed_run_id=seed_run_id,
+                                run_id=data.run_id,
+                                terminal_message_id=data.message_id,
+                            )
+                        )
+                    return receipt
+
+                with pytest.MonkeyPatch.context() as patch:
+                    patch.setattr(namespace_store, "write_new_file", write_lane)
+                    patch.setattr(
+                        FilesystemNamespaceGenerationStore,
+                        "write_generation",
+                        write_generation,
+                    )
+                    patch.setattr(ContextSupervisor, "submit", submit)
+                    channel_id = operator_channel_id(context_id)
+                    response = await http.post(
+                        f"/api/v1/contexts/{context_id}/channels/{channel_id}/messages",
+                        json={"message": "Change the marker and then report it."},
+                        headers=headers(
+                            "namespace-crash-follow-up", "namespace-crash-follow-up"
+                        ),
+                    )
+                    assert response.status_code == 200, response.text
+                    await asyncio.Event().wait()
+
+    asyncio.run(run())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "cut", ["lane-writing", "published-before-terminal", "after-terminal"]
+)
+async def test_a_killed_namespace_writer_restores_only_committed_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    root = tmp_path / "instance"
+    async with scripted_inference(
+        root, monkeypatch, (_SEED, _MUTATE, _READ)
+    ) as inference:
+        evidence = _NamespaceCut.model_validate_json(
+            await kill_host_at_cut(_namespace_host_at_cut, root, cut)
+        )
+        published = namespace_generation_dir(
+            root, evidence.context_id, evidence.terminal_message_id
+        )
+        assert published.is_dir() == (cut != "lane-writing")
+        staging = (
+            None
+            if evidence.staging_name is None
+            else published.parent / evidence.staging_name
+        )
+        if staging is not None:
+            assert staging.is_dir()
+        app = create_test_http_app(root)
+        async with app.router.lifespan_context(app):
+            async with (
+                Client.connect(
+                    "http://perdura.test",
+                    token=http_app_token(app),
+                    transport=httpx.ASGITransport(app=app),
+                ) as client,
+                httpx.AsyncClient(
+                    headers={"Authorization": f"Bearer {http_app_token(app)}"},
+                    base_url="http://perdura.test",
+                    transport=httpx.ASGITransport(app=app),
+                ) as http,
+            ):
+                reopened = await http.get(f"/ui-api/v1/contexts/{evidence.context_id}")
+                assert reopened.status_code == 200, reopened.text
+                snapshot = await wait_for_context_state(
+                    host_server_state(app),
+                    context_id=evidence.context_id,
+                    predicate=lambda state: state.run(evidence.run_id).phase
+                    in SETTLED_RUN_PHASES
+                    and any(
+                        run.invocation.run_id != evidence.seed_run_id
+                        and (run.invocation.run_id == evidence.run_id)
+                        == (cut == "after-terminal")
+                        and run.phase is RunPhase.SUCCEEDED
+                        for run in state.runs
+                    ),
+                    what="a fresh namespace recovery execution to settle",
+                )
+                # A kill after the terminal caught the Run between Steps, so
+                # the same Run read the namespace in its next Step. A kill
+                # inside the Step's code failed the Run for a successor.
+                between_steps = cut == "after-terminal"
+                result = await client.contexts.completion(
+                    SdkContextId(str(evidence.context_id))
+                )
+                assert isinstance(result, Success), result
+                assert result.unwrap().status is ContextGoalStatus.RETURNED
+                assert result.unwrap().output is True
+                report = await read_written_json_object(
+                    root, evidence.context_id, context="the recovered namespace report"
+                )
+                assert report == {
+                    "marker": "new" if cut == "after-terminal" else "committed",
+                    "shared": True,
+                    "cycle": True,
+                    "values": [7],
+                    "decoded_pid": report["pid"],
+                    "pid": report["pid"],
+                    "bound_pid": report["bound_pid"],
+                    "fresh_process": True,
+                    "decoded_pids": report["decoded_pids"],
+                }
+                decoded_pids = report["decoded_pids"]
+                assert isinstance(decoded_pids, list)
+                assert decoded_pids
+                assert all(
+                    pid not in {os.getpid(), evidence.host_pid} for pid in decoded_pids
+                )
+                assert report["pid"] != os.getpid()
+                assert len(snapshot.steps_of(evidence.run_id)) == (
+                    2 if between_steps else 1
+                )
+                if between_steps:
+                    assert {run.invocation.run_id for run in snapshot.runs} == {
+                        evidence.seed_run_id,
+                        evidence.run_id,
+                    }
+                interrupted = snapshot.steps_of(evidence.run_id)[0]
+                assert interrupted.terminal is not None
+                assert (interrupted.terminal.namespace_manifest_sha256 is not None) == (
+                    cut == "after-terminal"
+                )
+                if cut != "after-terminal":
+                    assert not published.exists()
+                if staging is not None:
+                    assert not staging.exists()
+        assert inference.request_count == 3
+        assert inference.exhausted_requests == 0

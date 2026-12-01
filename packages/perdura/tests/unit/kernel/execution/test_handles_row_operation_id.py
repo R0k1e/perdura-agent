@@ -1,0 +1,105 @@
+"""What one [Handles] row states, read as the pairs of its comment.
+
+WAIT-VIEW-009: a row shows the id its later handle.ready carries.
+HRO-ROW-STATES-THE-OPERATION, HRO-RUNNING-ROW-SAYS-HOW-FAR,
+HRO-SETTLED-ROW-SAYS-HOW-IT-ENDED and HRO-A-FINISHED-ROW-IS-SHORT: a row states the
+Operation its Handle names, and a finished Handle's row states one fact. The
+pairs are the contract; how a row spells them is the renderer's.
+"""
+
+from __future__ import annotations
+
+import re
+
+from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneHandleObservation,
+    AgentDataPlaneHandleOperation,
+)
+from perdura.abi.tool.handle_status import (
+    ReferenceState,
+    ResultState,
+    SessionState,
+)
+from perdura.abi.tool.specification import HandleLifecycleKind, HandleStateResult
+from perdura.kernel.execution.agent_prompt_namespace_rendering import (
+    render_handles_section,
+)
+from pydantic import JsonValue
+
+_PAIR = re.compile(r'(?P<key>\w+)=(?P<value>"(?:[^"\\]|\\.)*"|\S+)')
+_PROJECTION = {"query": "tides"}
+
+
+def _row(
+    identity: dict[str, JsonValue],
+    *,
+    reference: ReferenceState = ReferenceState.PRESENT,
+    session: SessionState | None = None,
+    result: ResultState | None = ResultState.PENDING,
+    details: dict[str, JsonValue] | None = None,
+    operation: AgentDataPlaneHandleOperation | None = None,
+    lifecycle_kind: HandleLifecycleKind = HandleLifecycleKind.DURABLE_CONTROL,
+) -> AgentDataPlaneHandleObservation:
+    return AgentDataPlaneHandleObservation(
+        public_path="handle",
+        handle_type="ShellInvocationHandle",
+        lifecycle_kind=lifecycle_kind,
+        state=HandleStateResult(
+            kind="ShellInvocationHandle",
+            identity=identity,
+            reference=reference,
+            session=session,
+            result=result,
+            summary="",
+            details=details or {},
+        ),
+        operation=operation,
+    )
+
+
+def _stated(observation: AgentDataPlaneHandleObservation) -> dict[str, str]:
+    """The comment of the one row *observation* renders, as its raw pairs."""
+
+    rendered = render_handles_section((observation,))
+    declaration, _, comment = rendered.partition("  # ")
+    assert declaration == f"{observation.public_path}: {observation.handle_type}"
+    return {match["key"]: match["value"] for match in _PAIR.finditer(comment)}
+
+
+def test_a_handle_keeps_its_state_fields_when_the_result_is_read() -> None:
+    running = _stated(
+        _row(
+            {"operation_id": "op-7"},
+            details=_PROJECTION,
+            operation=AgentDataPlaneHandleOperation(
+                outcome=None, elapsed_seconds=2, deadline_seconds=30, read=False
+            ),
+        )
+    )
+    settled = _stated(
+        _row(
+            {"operation_id": "op-7"},
+            details=_PROJECTION,
+            operation=AgentDataPlaneHandleOperation(
+                outcome=OperationOutcome.SUCCEEDED,
+                elapsed_seconds=3,
+                deadline_seconds=30,
+                read=True,
+            ),
+        )
+    )
+    assert running.keys() == settled.keys()
+    assert running["elapsed"] == "2s"
+    assert settled["elapsed"] == "3s"
+    assert running["read"] == "false"
+    assert settled["read"] == "true"
+    assert settled["status"] == OperationOutcome.SUCCEEDED.value
+    assert settled["query"] == running["query"]
+
+
+def test_an_agent_row_states_pause_only_while_paused() -> None:
+    active = _stated(_row({}, details={"goal": "Collect", "paused": False}))
+    paused = _stated(_row({}, details={"goal": "Collect", "paused": True}))
+    assert active.keys() == paused.keys() - {"paused"}
+    assert paused["paused"] == "True"

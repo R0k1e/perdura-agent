@@ -1,0 +1,10 @@
+{
+  "format": "canonical-message-log-v1",
+  "shape": "simple_return",
+  "messages": [
+    {"position": 1, "message_id": "simple-task-created", "name": "task.created", "data": {"task_id": "task-simple"}},
+    {"position": 2, "message_id": "simple-step-committed", "name": "task.step_committed", "data": {"step_id": "step-1", "result": 42}},
+    {"position": 3, "message_id": "simple-task-completed", "name": "task.completed", "data": {"result": 42}}
+  ],
+  "projection": {"phase": "completed", "result": 42, "step_count": 1}
+}

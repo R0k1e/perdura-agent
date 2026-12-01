@@ -1,0 +1,270 @@
+.select-popover-plain {
+  width: max-content;
+  max-width: calc(100vw - 24px);
+}
+.select-popover-plain .select-option__label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.select-popover-plain .btn--option.select-option {
+  height: auto;
+  padding-block: var(--spacing-tight);
+}
+
+.select-popover-described { width: min(320px, calc(100vw - 32px)); }
+.select-popover-described .btn--option.select-option { flex-direction: column; align-items: flex-start; gap: var(--spacing-tight); height: auto; padding-block: var(--spacing-normal); white-space: normal; }
+.select-popover-described .select-option__label, .select-popover-described .select-option__description { flex: none; max-width: 100%; white-space: normal; text-align: start; }
+
+.select {
+  position: relative;
+  display: inline-grid;
+  gap: var(--spacing-tight);
+  min-width: 0;
+}
+
+.select.is-block {
+  width: 100%;
+}
+.select__control {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  box-shadow: none;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+/* The registry's select button uses field typography because it displays a value. */
+.select__control.btn {
+  padding: var(--spacing-normal) var(--spacing-page) var(--spacing-normal) var(--spacing-normal);
+  font-size: var(--role-field-size);
+  font-weight: var(--weight-regular);
+}
+.labeled-select-field .select__control {
+  font-size: var(--role-control-size);
+  font-weight: var(--weight-semibold);
+}
+
+.select__control:hover {
+  border-color: var(--accent-line);
+}
+
+.select__control:disabled {
+  cursor: not-allowed;
+  color: var(--text-tertiary);
+  background: var(--paper-2);
+  box-shadow: none;
+}
+
+.select__control.is-compact {
+  padding: var(--spacing-normal) var(--spacing-page) var(--spacing-normal) var(--spacing-normal);
+}
+
+.select__control.is-block {
+  width: 100%;
+}
+.select__caret {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  color: var(--text-tertiary);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.select-control-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Overlay the labels so the widest option sets the trigger width without adding height. */
+.select-trigger__value,
+.select-trigger__measure {
+  grid-area: 1 / 1;
+}
+.select-trigger__measure {
+  display: grid;
+  visibility: hidden;
+  white-space: nowrap;
+}
+.select-trigger__measure > span { grid-area: 1 / 1; }
+.select-trigger__measure > span::before { content: attr(data-label); }
+.select-trigger__value { contain: inline-size; }
+
+.select-trigger__value,
+.select-option__label,
+.workbench-ledger-primary > *,
+.data-plane-variable-meta > *,
+.plugin-external-candidate-description,
+.backend-directory-picker__suggestion span,
+.backend-directory-picker__directory span,
+.context-files-folder-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.select-empty-reason,
+.text-field__hint {
+  display: block;
+  color: var(--text-secondary);
+  font-size: var(--role-meta-size);
+}
+
+.select-search {
+  position: relative;
+}
+
+.select-search__icon {
+  position: absolute;
+  left: var(--space-5);
+  top: 50%;
+  color: var(--text-tertiary);
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.select-search__input {
+  padding-left: calc(var(--spacing-normal) + var(--spacing-loose));
+}
+
+.select-option-group-label {
+  padding: var(--spacing-tight) var(--spacing-normal);
+  text-transform: var(--caps-transform);
+}
+
+.btn--option.select-option {
+  justify-content: space-between;
+  gap: var(--spacing-normal);
+}
+
+.select-option__description {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: var(--role-meta-size);
+}
+
+.text-field__control-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-tight);
+}
+
+.text-field__control-row .text-field__control {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.text-field__control-row.has-icon .text-field__control {
+  padding-left: calc(var(--spacing-normal) + var(--spacing-loose));
+}
+
+.text-field__control-row.has-clear .text-field__control {
+  padding-right: calc(var(--spacing-normal) + var(--spacing-page));
+}
+
+.text-field__icon {
+  position: absolute;
+  left: var(--space-5);
+  top: var(--space-5);
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.text-field__control-row .text-field__clear {
+  position: absolute;
+  right: var(--space-3);
+}
+
+.text-field__counter,
+.observability-rail-state {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: var(--role-meta-size);
+}
+
+.text-field--monospace .text-field__control {
+  font-family: var(--font-mono);
+}
+
+.text-field__error {
+  display: block;
+  color: var(--status-error);
+  font-size: var(--role-meta-size);
+}
+.field.is-error,
+.field.is-error:focus,
+.field.is-error:focus-visible {
+  border-color: var(--status-error);
+  outline-color: var(--status-error);
+  box-shadow: none;
+}
+.text-field-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-tight);
+  width: 100%;
+  min-height: var(--button-default-height);
+}
+
+.text-field-inline.is-static {
+  color: var(--text-primary);
+}
+
+.text-field-inline.is-empty .text-field-inline__text {
+  color: var(--text-secondary);
+}
+
+.text-field-inline__text {
+  flex: 1 1 auto;
+  text-align: left;
+}
+
+.text-field-inline__edit-icon {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  opacity: 0;
+  transition: opacity var(--dur-base) var(--ease);
+}
+
+/* Use focus-within because the nested trigger receives keyboard focus. */
+.text-field-inline:hover .text-field-inline__edit-icon,
+.text-field-inline:focus-within .text-field-inline__edit-icon {
+  opacity: 0.72;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .text-field-inline__edit-icon {
+    transition: none;
+  }
+}
+
+/* Size the editor independently of its anchor because a short title can be the trigger. */
+.text-field-inline-editor-popover {
+  width: min(360px, 90vw);
+}
+
+/* One line per option, the name and the provider's id beside it; the list is as
+   wide as its widest option, up to the window. */
+.combobox-popover { width: max-content; min-width: min(320px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
+.combobox-popover .combobox-option { justify-content: space-between; align-items: baseline; gap: var(--spacing-loose); height: auto; padding-block: var(--spacing-normal); white-space: nowrap; }
+.combobox-option__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: start; }
+.combobox-option__description { flex: none; color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--role-meta-size); }
+.combobox-option.is-current .combobox-option__label { font-weight: var(--weight-regular); }
+.combobox-option.is-current:not([aria-selected="true"]) { background: var(--selection-bg); }
+.combobox-option.is-custom .combobox-option__label { color: var(--accent); }
+.select-popover-described .select-option__label, .select-popover-described .select-option__description { margin-left: 0; }
+.select-option__description {
+  margin-left: auto;
+}
+
+.select-popover:has(> .select-search) {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  row-gap: var(--spacing-tight);
+}

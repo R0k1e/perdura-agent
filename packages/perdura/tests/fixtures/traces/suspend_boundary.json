@@ -1,0 +1,10 @@
+{
+  "format": "canonical-message-log-v1",
+  "shape": "suspend_boundary",
+  "messages": [
+    {"position": 1, "message_id": "suspend-task-created", "name": "task.created", "data": {"task_id": "task-suspend"}},
+    {"position": 2, "message_id": "suspend-step-committed", "name": "task.step_committed", "data": {"step_id": "step-1", "namespace": {"x": 1}}},
+    {"position": 3, "message_id": "suspend-waiting", "name": "task.waiting", "data": {"reason": "input"}}
+  ],
+  "projection": {"phase": "waiting", "result": null, "namespace": {"x": 1}, "step_count": 1}
+}

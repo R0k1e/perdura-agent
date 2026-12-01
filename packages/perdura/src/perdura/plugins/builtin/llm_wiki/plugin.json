@@ -1,0 +1,176 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "llm-wiki",
+  "version": "0.1.0",
+  "description": "Built-in LLM-Wiki plugin for the memory, skill, and data-plane surfaces.",
+  "extensions": {
+    "dev.perdura": {
+      "abi": 1,
+      "entrypoint": "dev.perdura/plugin.py:register",
+      "description": {
+        "en": "Keeps Agents' memory and Skills as a searchable wiki and recalls relevant notes into messages.",
+        "zh-CN": "以可搜索的知识库保存 Agent 的记忆和技能，并把相关笔记带入消息。"
+      },
+      "python_dependencies": [
+        {
+          "package": "jieba",
+          "import": "jieba",
+          "version": ">=0.42.1"
+        }
+      ],
+      "definitions": [
+        {
+          "name": "plugin.llm-wiki.tool_result",
+          "schema_version": 1
+        }
+      ],
+      "config": {
+        "optional": [
+          {
+            "name": "recall_score_threshold",
+            "label": {
+              "en": "Recall score threshold",
+              "zh-CN": "召回分数阈值"
+            },
+            "description": {
+              "en": "Lowest relevance, from 0 to 1, a note must reach to be recalled onto a message.",
+              "zh-CN": "笔记被带入消息所需的最低相关度，范围 0 到 1。"
+            },
+            "format": "number",
+            "default": "0.5"
+          },
+          {
+            "name": "recall_hit_limit",
+            "label": {
+              "en": "Recalled notes per message",
+              "zh-CN": "每条消息召回的笔记数"
+            },
+            "description": {
+              "en": "How many of the most relevant notes reach one message.",
+              "zh-CN": "每条消息最多带入多少条最相关的笔记。"
+            },
+            "format": "integer",
+            "default": "3"
+          },
+          {
+            "name": "recall_search_fanout",
+            "label": {
+              "en": "Recall search breadth",
+              "zh-CN": "召回搜索范围"
+            },
+            "description": {
+              "en": "How many candidates each search looks at before the threshold applies.",
+              "zh-CN": "每次搜索在应用阈值前查看多少条候选。"
+            },
+            "format": "integer",
+            "default": "10"
+          },
+          {
+            "name": "recall_query_char_limit",
+            "label": {
+              "en": "Recall query length",
+              "zh-CN": "召回查询长度"
+            },
+            "description": {
+              "en": "How many characters of a message are used to search.",
+              "zh-CN": "用消息中的多少个字符进行搜索。"
+            },
+            "format": "integer",
+            "default": "360"
+          },
+          {
+            "name": "weight_title",
+            "label": {
+              "en": "Title weight",
+              "zh-CN": "标题权重"
+            },
+            "description": {
+              "en": "How much a match in a note's title counts.",
+              "zh-CN": "在笔记标题中匹配时的权重。"
+            },
+            "format": "number",
+            "default": "1.0"
+          },
+          {
+            "name": "weight_tags",
+            "label": {
+              "en": "Tags weight",
+              "zh-CN": "标签权重"
+            },
+            "description": {
+              "en": "How much a match in a note's tags counts.",
+              "zh-CN": "在笔记标签中匹配时的权重。"
+            },
+            "format": "number",
+            "default": "0.8"
+          },
+          {
+            "name": "weight_path",
+            "label": {
+              "en": "Path weight",
+              "zh-CN": "路径权重"
+            },
+            "description": {
+              "en": "How much a match in a note's path counts.",
+              "zh-CN": "在笔记路径中匹配时的权重。"
+            },
+            "format": "number",
+            "default": "0.7"
+          },
+          {
+            "name": "weight_description",
+            "label": {
+              "en": "Summary weight",
+              "zh-CN": "摘要权重"
+            },
+            "description": {
+              "en": "How much a match in a note's one-line summary counts.",
+              "zh-CN": "在笔记一句话摘要中匹配时的权重。"
+            },
+            "format": "number",
+            "default": "0.7"
+          },
+          {
+            "name": "weight_body",
+            "label": {
+              "en": "Body weight",
+              "zh-CN": "正文权重"
+            },
+            "description": {
+              "en": "How much a match in a note's body counts.",
+              "zh-CN": "在笔记正文中匹配时的权重。"
+            },
+            "format": "number",
+            "default": "0.5"
+          },
+          {
+            "name": "weight_type",
+            "label": {
+              "en": "Type weight",
+              "zh-CN": "类型权重"
+            },
+            "description": {
+              "en": "How much a match in a note's type counts.",
+              "zh-CN": "在笔记类型中匹配时的权重。"
+            },
+            "format": "number",
+            "default": "0.2"
+          },
+          {
+            "name": "weight_resource",
+            "label": {
+              "en": "Source weight",
+              "zh-CN": "来源权重"
+            },
+            "description": {
+              "en": "How much a match in a note's recorded source counts.",
+              "zh-CN": "在笔记记录的来源中匹配时的权重。"
+            },
+            "format": "number",
+            "default": "0.2"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,115 @@
+"""A Context read observation, never an authorization or routing authority.
+
+It carries no Context title and no Run name: those are labels for people,
+and recording one changes nothing the Agent reads. A subscription may carry
+the short name recorded when it was registered. That name is not a Context
+title or a Run name, and it does not change when the subscription fires.
+"""
+
+from perdura.abi.context import ContextGoalStatus, ContextLifecycle, ResultRef
+from perdura.abi.deferred_model import DeferredBoundaryModel
+from perdura.abi.plugin.events import (
+    EventActionSpec,
+    EventSubscriptionOrigin,
+    FileEventSource,
+    FilesystemWatchSource,
+    RuntimeEventSourceSpec,
+    SubscriptionId,
+    SubscriptionName,
+    TimerAtSource,
+    TimerCronSource,
+    TimerEverySource,
+)
+from perdura.abi.resource_attachment import ResourceAttachment
+from perdura.abi.result_reference import ResultVersionRef
+from perdura.abi.temporal import render_iso_timestamp
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    WorkItemId,
+)
+from pydantic import ConfigDict, Field
+
+
+class ContextWorkObservation(DeferredBoundaryModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    work_item_id: WorkItemId
+    goal: str
+    done_when: tuple[str, ...]
+    phase: str
+    references: tuple[MessageId, ...]
+
+
+class ContextSubscriptionObservation(DeferredBoundaryModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    subscription_id: SubscriptionId
+    source: RuntimeEventSourceSpec
+    action: EventActionSpec
+    origin: EventSubscriptionOrigin
+    fire_count: int = Field(ge=0)
+    next_fire_at: OccurredAt | None
+    name: SubscriptionName = None
+
+
+class ContextResultObservation(DeferredBoundaryModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    ref: ResultVersionRef | ResultRef
+    at: OccurredAt
+    title: str
+    resources: tuple[ResourceAttachment, ...]
+
+
+class ContextReadObservation(DeferredBoundaryModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    context_id: ContextId
+    parent_context_id: ContextId | None
+    goal: str
+    lifecycle: ContextLifecycle
+    revision: int = Field(ge=0)
+    position: LogPosition
+    goal_status: ContextGoalStatus
+    control_revision: int = Field(ge=0)
+    paused: bool
+    plan: tuple[ContextWorkObservation, ...]
+    active_subscriptions: tuple[ContextSubscriptionObservation, ...]
+    latest_result: ContextResultObservation | None
+
+
+def subscription_line(
+    row: ContextSubscriptionObservation,
+    *,
+    file_location: str = "",
+    timezone_name: str | None = None,
+) -> str:
+    """State the source, firing count and next scheduled fire without routing IDs.
+
+    A recorded name leads the line. An unnamed subscription keeps the source
+    line it had before names existed.
+    """
+
+    source = row.source
+    if isinstance(source, TimerEverySource):
+        line = f"timer every {source.seconds:g}s; {row.fire_count}/{source.max_fires} fired"
+    elif isinstance(source, TimerCronSource):
+        line = f"timer {source.cron_expr!r}; {row.fire_count}/{source.max_fires} fired"
+    elif isinstance(source, TimerAtSource):
+        line = "timer once"
+    elif isinstance(source, FileEventSource):
+        line = (
+            "watch files "
+            + ", ".join(source.paths)
+            + (f" in {file_location}" if file_location else "")
+        )
+    elif isinstance(source, FilesystemWatchSource):
+        line = "watch " + (file_location or "instructions")
+    else:
+        line = "webhook"
+    if row.next_fire_at is not None:
+        line += "; next " + render_iso_timestamp(
+            float(row.next_fire_at), timezone_name=timezone_name
+        )
+    if row.name is not None:
+        line = f"{row.name}; {line}"
+    return line

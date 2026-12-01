@@ -1,0 +1,16 @@
+{
+  "distribution": "jieba",
+  "version": "0.42.1",
+  "platform": "macos-arm64",
+  "source": {
+    "url": "https://codeload.github.com/fxsjy/jieba/tar.gz/refs/tags/v0.42.1",
+    "sha256": "607dd88ab9ac78b09d475cf19a3729539beaaecdf42fd5e46f933ffaedaa428e"
+  },
+  "files": [
+    {
+      "name": "LICENSE",
+      "upstream_path": "LICENSE",
+      "sha256": "18ba0984839f85853b29fadaf992f7dba8fd0ca0fbeae34de2b8735222dc7a37"
+    }
+  ]
+}

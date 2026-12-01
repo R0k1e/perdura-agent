@@ -1,0 +1,172 @@
+@layer controls, wa-utilities;
+@import "../vendor/web-awesome/layout.css";
+@import "../vendor/web-awesome/gap.css";
+@import "../vendor/web-awesome/align-items.css";
+@import "../vendor/web-awesome/justify-content.css";
+@import "../vendor/web-awesome/flex-wrap.css";
+
+.layout-grid-single {
+  grid-template-columns: auto;
+}
+
+.layout-row { display: flex; }
+.layout-inline { display: inline-flex; }
+.layout-grid { display: grid; }
+.layout-gap-tight-normal { gap: var(--spacing-tight) var(--spacing-normal); }
+.layout-gap-tight-loose { gap: var(--spacing-tight) var(--spacing-loose); }
+
+@layer controls {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-tight);
+  }
+
+  .btn--row {
+    justify-content: initial;
+  }
+
+  .btn--option {
+    justify-content: flex-start;
+  }
+}
+
+/* Dashboard component selectors */
+.fold,
+.files-breadcrumb > span,
+.observability-rail-row-content,
+.personal-agent-window > header > span,
+.personal-agent-window > header > div {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-normal);
+}
+.agent-next-pending-button,
+.step-work-item-context,
+.data-plane-entry-provenance-item,
+.observability-axis-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-tight);
+}
+.settings-model-fields > .settings-mini-field {
+  display: grid;
+  align-items: center;
+  gap: var(--spacing-normal);
+}
+.step-group-head,
+.approval-decision,
+.environment-status-row > .environment-status-name,
+.data-plane-section-fold-head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-tight);
+}
+.setting-row--field,
+.settings-flat-rows .setting-row--flat {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-loose);
+}
+.workbench-ledger-row-content {
+  display: grid;
+  align-items: baseline;
+  gap: var(--spacing-normal);
+}
+.observability-verdict-content {
+  display: flex;
+  gap: var(--spacing-loose);
+}
+.agent-form-options,
+.ev-fire-payload,
+.plugin-external-result-row-content,
+.plugin-mcp-authorization-link,
+.settings-nav-item,
+.setting-row--field > .setting-control,
+.settings-model-detail-notice,
+.settings-mini-field,
+.settings-scope-option,
+.detail-section-block,
+.data-plane-entry,
+.data-plane-variable-row-content {
+  display: grid;
+  gap: var(--spacing-tight);
+}
+.personal-work-canvas {
+  display: flex;
+  gap: var(--spacing-normal);
+}
+.agent-form-option,
+.fs,
+.error-state,
+.personal-space-settings,
+.triggers,
+.plugin-detail-pane > .plugin-package-details,
+.plugin-external-search-view,
+.plugin-external-detail,
+.settings-disclosure,
+.settings-update-summary,
+.step-primary-summary,
+.step-identity,
+.step-tool-call-list {
+  display: grid;
+  gap: var(--spacing-normal);
+}
+.step-run-meta-facts {
+  display: flex;
+  gap: var(--spacing-tight) var(--spacing-normal);
+}
+.step-summary-metadata > span {
+  display: inline-flex;
+  gap: var(--spacing-tight);
+}
+.attention-row-content,
+.observability-panel-surface,
+.records,
+.setting-row:where(:not(.setting-row--field)),
+.settings-model-editor {
+  display: grid;
+  gap: var(--spacing-loose);
+}
+.plugin-catalog-row-content {
+  display: grid;
+  gap: var(--spacing-tight) var(--spacing-normal);
+}
+.aside-dismiss,
+.chat-bubble-avatar,
+.chat-bubble-nav,
+.chat-bubble-copy,
+.agent-scroll-bottom-button,
+.chat-composer-attachment-preview,
+.chat-composer-attachment-remove,
+.task-chat-tool,
+.task-chat-send,
+.readonly-text-panel-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.reply-thread-panel,
+.agent-thread-viewport,
+.context-diagnostics,
+.personal-product-sidebar,
+.personal-product-main,
+.personal-product-content,
+.product-page,
+.personal-application-document,
+.personal-product-workarea,
+.personal-agent-window,
+.personal-agent-conversation,
+.context-files,
+.personal-conversation-chat,
+.personal-conversation-history,
+.personal-work-loading,
+.app-page,
+.app-page-body,
+.plugins-shell,
+.settings-shell,
+.settings-panel {
+  min-width: 0;
+  min-height: 0;
+}

@@ -1,0 +1,11 @@
+{
+  "artifacts": [
+    {
+      "path": "document.json",
+      "sha256": "843da59617c565c1a7115f2063142d4360bf8d62bc79542bfbe4cc2e348ffecf"
+    }
+  ],
+  "contract_owner": "secret_operation_backend",
+  "fixture_version": 1,
+  "producer_commit": "0000000000000000000000000000000000000000"
+}

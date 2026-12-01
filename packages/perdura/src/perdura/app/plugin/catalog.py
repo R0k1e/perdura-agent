@@ -1,0 +1,364 @@
+"""Plugin catalog application authority."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol
+
+from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
+from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
+from perdura.abi.notice.message import Message
+from perdura.abi.plugin.activation_diagnostics import (
+    PluginActivationDiagnostic,
+    PluginActivationLoadPhase,
+)
+from perdura.abi.plugin.catalog import (
+    PluginArtifactLocation,
+    PluginBindingLoadState,
+    PluginBindingView,
+    PluginComponent,
+)
+from perdura.abi.plugin.configuration import PluginConfigState
+from perdura.abi.plugin.manifest import PluginManifest
+from perdura.abi.plugin.ownership import PluginBinding
+from perdura.abi.plugin.surfaces import (
+    PluginSurface,
+    PluginSurfaceSet,
+    ordered_plugin_surfaces,
+    plugin_surfaces_from_manifest,
+)
+from perdura.app.plugin.package import PortablePluginPackage
+from perdura.app.plugin_host.registry_contracts import (
+    PluginNotFoundError,
+    PluginPackageRegistration,
+)
+from perdura.app.plugin_host.validation.model import RuleSeverity, Violation
+from perdura.app.resource_use_cases import ResourceApplicationService
+from perdura.kernel.actor.state import InstanceState
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
+from perdura.kernel.plugin_activation import (
+    PluginActivationPhase,
+    PluginActivationRecord,
+    PluginActivationTarget,
+)
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    PluginContentDigest,
+    PluginName,
+    PluginVersion,
+)
+
+if TYPE_CHECKING:
+    from perdura.app.plugin.use_cases import PluginUseCases
+
+
+class PluginCatalogRuntime(Protocol):
+    @property
+    def state(self) -> InstanceState: ...
+
+    def command_time(self) -> OccurredAt: ...
+
+    async def submit_instance(self, command: Command) -> AppendReceipt: ...
+
+    def instance_resource_service(self) -> ResourceApplicationService: ...
+
+
+class PluginInstanceRuntime(PluginCatalogRuntime, Protocol):
+    async def read_instance_command_receipt(
+        self, command_id: CommandId
+    ) -> CommandCommitReceipt | None: ...
+
+    async def read_instance_message(self, message_id: MessageId) -> Message | None: ...
+
+
+class PluginLibraryRuntime(PluginInstanceRuntime, Protocol):
+    async def context_snapshot(self, context_id: ContextId) -> ContextState: ...
+
+
+def _binding_load_report(
+    activation: PluginActivationRecord | None,
+    target: PluginActivationTarget | None,
+) -> tuple[PluginBindingLoadState, PluginActivationDiagnostic | None]:
+    """Report the held binding's load state and, when it failed, the loader fact."""
+
+    if activation is None or activation.target != target:
+        return PluginBindingLoadState.NOT_LOADED, None
+    if activation.phase is PluginActivationPhase.ACTIVE:
+        return PluginBindingLoadState.LOADED, None
+    return PluginBindingLoadState.FAILED, activation.diagnostic
+
+
+@dataclass(frozen=True)
+class ResolvedCatalogPackage:
+    name: PluginName
+    version: PluginVersion
+    content_digest: PluginContentDigest
+    artifact_location: PluginArtifactLocation
+    manifest: PluginManifest
+    content: bytes
+    admission_warnings: tuple[Violation, ...] = ()
+
+
+def _unresolvable_binding_view(binding: PluginBinding) -> PluginBindingView:
+    """Report one held binding whose package no version of this Host can resolve.
+
+    The loader records the same phase for the same condition, so the row states
+    the failure in the loader's own vocabulary rather than inventing a second
+    one. Surfaces and configuration requirement are properties of a manifest
+    that is not present, so neither is claimed here.
+    """
+
+    return PluginBindingView(
+        name=binding.name,
+        version=binding.version,
+        content_digest=binding.content_digest,
+        load_state=PluginBindingLoadState.FAILED,
+        load_diagnostic=PluginActivationDiagnostic(
+            phase=PluginActivationLoadPhase.PACKAGE,
+            exception_type=PluginNotFoundError.__name__,
+            developer=DeveloperDiagnostic(
+                summary=(
+                    "Plugin Catalog package is absent; "
+                    f"name={binding.name!r} version={binding.version!r}"
+                )
+            ),
+            agent_sentence=stated_text_sentence(
+                None,
+                "Plugin Catalog package is absent; "
+                f"name={binding.name!r} version={binding.version!r}",
+                FailureClause.DID_NOT_COMPLETE,
+                subject="This Plugin",
+            ),
+        ),
+        config_state=PluginConfigState.NOT_REQUIRED,
+        enabled_surfaces=(),
+    )
+
+
+def _retired_builtin_binding_names(
+    runtime: PluginCatalogRuntime,
+    catalog: tuple[ResolvedCatalogPackage, ...],
+) -> tuple[PluginName, ...]:
+    """Instance-held binding names that no package in the running Host answers.
+
+    A Catalog package cannot be removed while a binding references it
+    (``PluginRemovalBoundRefusal``), so a bound name the whole Catalog lacks was
+    contributed by the Built-in registry that no longer ships it. Convergence is
+    therefore scoped to Built-in names without reading a provenance field the
+    binding does not carry.
+    """
+
+    resolvable = frozenset(package.name for package in catalog)
+    return tuple(
+        sorted(
+            binding.name
+            for binding in runtime.state.plugins.bindings
+            if binding.name not in resolvable
+        )
+    )
+
+
+def _in_catalog(
+    catalog: tuple[ResolvedCatalogPackage, ...],
+    name: PluginName,
+    version: PluginVersion,
+) -> ResolvedCatalogPackage | None:
+    return next(
+        (item for item in catalog if item.name == name and item.version == version),
+        None,
+    )
+
+
+def require_catalog_package_in(
+    catalog: tuple[ResolvedCatalogPackage, ...],
+    name: PluginName,
+    version: PluginVersion,
+) -> ResolvedCatalogPackage:
+    package = _in_catalog(catalog, name, version)
+    if package is None:
+        raise PluginNotFoundError(
+            f"Plugin Catalog package is absent; name={name!r} version={version!r}"
+        )
+    return package
+
+
+def catalog_packages(
+    self: PluginUseCases, runtime: PluginCatalogRuntime
+) -> tuple[ResolvedCatalogPackage, ...]:
+    admitted = tuple(
+        ResolvedCatalogPackage(
+            name=package.name,
+            version=package.version,
+            content_digest=package.content_digest,
+            artifact_location=PluginArtifactLocation.CATALOG,
+            manifest=package.manifest,
+            content=runtime.instance_resource_service().read(package.package_id),
+        )
+        for package in runtime.state.plugins.packages
+    )
+    builtins: list[ResolvedCatalogPackage] = []
+    for registration in self._registry.list_plugin_packages():
+        builtins.append(
+            ResolvedCatalogPackage(
+                name=registration.manifest.name,
+                version=registration.manifest.version,
+                content_digest=registration.content_digest,
+                artifact_location=PluginArtifactLocation.BUILTIN,
+                manifest=registration.manifest,
+                content=registration.content,
+            )
+        )
+    keys = tuple((package.name, package.version) for package in (*builtins, *admitted))
+    if len(keys) != len(frozenset(keys)):
+        raise ValueError(
+            "Plugin Catalog contains a Built-in/admitted identity collision; "
+            f"keys={keys!r}"
+        )
+    return (*builtins, *admitted)
+
+
+def _catalog_package(
+    self: PluginUseCases,
+    runtime: PluginCatalogRuntime,
+    name: PluginName,
+    version: PluginVersion,
+) -> ResolvedCatalogPackage | None:
+    return _in_catalog(self.catalog_packages(runtime), name, version)
+
+
+def require_catalog_package(
+    self: PluginUseCases,
+    runtime: PluginCatalogRuntime,
+    name: PluginName,
+    version: PluginVersion,
+) -> ResolvedCatalogPackage:
+    return require_catalog_package_in(self.catalog_packages(runtime), name, version)
+
+
+def require_satisfied_dependencies(
+    self: PluginUseCases,
+    catalog: tuple[ResolvedCatalogPackage, ...],
+    manifest: PluginManifest,
+    *,
+    operation: str,
+) -> None:
+    available = frozenset((package.name, package.version) for package in catalog)
+    violations = self._dependency_validator(manifest, available)
+    blocking = tuple(
+        violation
+        for violation in violations
+        if violation.severity is RuleSeverity.ERROR
+    )
+    if not blocking:
+        return
+    problems = tuple(violation.remediation.problem for violation in blocking)
+    raise ValueError(
+        f"{operation} dependency validation failed; "
+        f"name={manifest.name!r} version={manifest.version!r} "
+        f"problems={problems!r}"
+    )
+
+
+def _supported_surfaces(
+    self: PluginUseCases, package: ResolvedCatalogPackage
+) -> tuple[PluginSurface, ...]:
+    return ordered_plugin_surfaces(_provided_surfaces(self, package))
+
+
+def _components(
+    self: PluginUseCases, package: PortablePluginPackage
+) -> tuple[PluginComponent, ...]:
+    components: list[PluginComponent] = []
+    try:
+        skills = self._package_archive.discover_skills(package)
+    except ValueError:
+        skills = ()
+    if skills:
+        components.append(PluginComponent.SKILLS)
+    try:
+        mcp_servers = self._package_archive.discover_mcp_servers(package)
+    except ValueError:
+        mcp_servers = ()
+    if mcp_servers:
+        components.append(PluginComponent.MCP)
+    return tuple(components)
+
+
+def _provided_surfaces(
+    self: PluginUseCases, package: ResolvedCatalogPackage
+) -> PluginSurfaceSet:
+    registration = self._registry.plugin_package(
+        str(package.name), str(package.version)
+    )
+    if registration is not None:
+        return registration.provided_surfaces
+    declared = set(plugin_surfaces_from_manifest(package.manifest))
+    try:
+        skills = self._package_archive.discover_skills(package)
+    except ValueError:
+        skills = ()
+    if skills:
+        declared.add(PluginSurface.SKILL)
+    try:
+        filesystem = self._package_archive.discover_skill_filesystem(package)
+    except ValueError:
+        filesystem = ()
+    if filesystem:
+        declared.add(PluginSurface.FILESYSTEM_PLANE)
+    return frozenset(declared)
+
+
+def _binding_projection(
+    self: PluginUseCases,
+    runtime: PluginCatalogRuntime,
+    binding: PluginBinding,
+    *,
+    activation: PluginActivationRecord | None,
+    target: PluginActivationTarget | None,
+    configured: bool,
+    catalog: tuple[ResolvedCatalogPackage, ...],
+) -> PluginBindingView:
+    package = _in_catalog(catalog, binding.name, binding.version)
+    if package is None:
+        return _unresolvable_binding_view(binding)
+    load_state, load_diagnostic = _binding_load_report(activation, target)
+    return PluginBindingView(
+        name=binding.name,
+        version=binding.version,
+        content_digest=binding.content_digest,
+        load_state=load_state,
+        load_diagnostic=load_diagnostic,
+        config_state=(
+            PluginConfigState.NOT_REQUIRED
+            if not package.manifest.config.required
+            else PluginConfigState.READY
+            if configured
+            else PluginConfigState.REQUIRED
+        ),
+        enabled_surfaces=_supported_surfaces(self, package),
+    )
+
+
+def _require_package(
+    self: PluginUseCases, plugin_name: str
+) -> PluginPackageRegistration:
+    normalized = plugin_name.strip()
+    packages = tuple(
+        package
+        for package in self._registry.list_plugin_packages()
+        if package.manifest.name == normalized
+    )
+    if not packages:
+        raise PluginNotFoundError(f"Plugin {normalized!r} not found")
+    if len(packages) != 1:
+        raise ValueError(
+            "Plugin runtime package lookup requires an exact version; "
+            f"name={normalized!r} "
+            f"versions={tuple(item.manifest.version for item in packages)!r}"
+        )
+    return packages[0]

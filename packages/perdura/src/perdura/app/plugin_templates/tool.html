@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>__TITLE__</title>
+  <link rel="stylesheet" href="/dashboard/plugin-ui/webawesome.css">
+  <link rel="stylesheet" href="/dashboard/plugin-ui/theme.css">
+  <link rel="stylesheet" href="accent.css">
+  <script defer src="/dashboard/plugin-ui/webawesome.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<main class="app-page" data-port="__PORT__">
+  <h1>__TITLE__</h1>
+  <p class="app-status" id="status" role="status">Loading…</p>
+  <wa-button id="retry" hidden>Reload data</wa-button>
+  <div class="converter" id="content" hidden>
+    <div class="lead result">
+      <output id="result" for="amount from-unit to-unit" role="status"></output>
+      <div class="section-head"><span class="meta" id="source-value"></span><wa-button size="s" id="copy">Copy result</wa-button></div>
+    </div>
+    <div class="tool-fields">
+      <wa-input id="amount" label="Value" inputmode="decimal"></wa-input>
+      <div class="unit-grid">
+        <wa-select id="from-unit" label="From"></wa-select>
+        <wa-button id="swap" aria-label="Swap units">⇄</wa-button>
+        <wa-select id="to-unit" label="To"></wa-select>
+      </div>
+    </div>
+  </div>
+</main>
+</body>
+</html>

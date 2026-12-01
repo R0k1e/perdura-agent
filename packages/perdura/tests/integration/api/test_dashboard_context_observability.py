@@ -1,0 +1,72 @@
+"""Native Context observability uses the authorized shared computation."""
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_context
+from helpers.long_context_reads import LongContextObservabilityReads
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.api.http.dashboard.observability import router
+from perdura.api.http.deps import get_application_services
+from perdura.app.diagnostics_queries import DiagnosticsQueries
+from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
+
+pytestmark = pytest.mark.contract_family("public.api")
+
+
+def _client() -> TestClient:
+    fixture = long_context(
+        runs=2,
+        steps_per_run=4,
+        messages_per_run=3,
+    )
+    first, second = fixture.state.runs
+    state = fixture.state.model_copy(
+        update={"runs": (first.model_copy(update={"phase": RunPhase.FAILED}), second)}
+    )
+
+    class Services:
+        diagnostics = DiagnosticsQueries(
+            ObservabilityQueryProvider(
+                LongContextObservabilityReads(LongContext(state, fixture.log))
+            )
+        )
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_application_services] = Services
+
+    @app.middleware("http")
+    async def identity(request: Request, call_next):
+        request.state.principal_id = "local:operator"
+        request.state.capabilities = frozenset()
+        return await call_next(request)
+
+    return TestClient(app, headers={"X-Request-ID": "context-observability"})
+
+
+def test_route_answers_the_unwrapped_native_owner_view() -> None:
+    with _client() as client:
+        response = client.get(f"/ui-api/v1/contexts/{LONG_CONTEXT_ID}/observability")
+    assert response.status_code == 200, response.text
+    assert response.json()["context_id"] == str(LONG_CONTEXT_ID)
+
+
+def test_context_summary_aggregates_all_and_only_its_runs() -> None:
+    with _client() as client:
+        response = client.get(f"/ui-api/v1/contexts/{LONG_CONTEXT_ID}/observability")
+    assert response.status_code == 200
+    result = response.json()
+    assert (result["run_count"], result["step_count"], result["failed_run_count"]) == (
+        2,
+        8,
+        1,
+    )
+    assert [run["run_id"] for run in result["runs"]] == ["run-0", "run-1"]
+    assert [run["status"] for run in result["runs"]] == ["failed", "running"]
+
+
+def test_unknown_context_answers_not_found() -> None:
+    with _client() as client:
+        response = client.get("/ui-api/v1/contexts/does-not-exist/observability")
+    assert response.status_code == 404

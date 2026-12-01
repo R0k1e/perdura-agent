@@ -1,0 +1,427 @@
+"""Non-privileged Tailscale login orchestration for the host dashboard.
+
+The dashboard "Setup remote access" flow must never block an HTTP request on an interactive
+`sudo` prompt or a browser-authorization wait. This module runs `tailscale up` WITHOUT sudo
+(privileged daemon setup is an install-time concern; the operator is set there so runtime login
+needs no root), captures the login URL within a bounded window so the request returns promptly,
+and finalizes the session (probe the private IP, enable the remote listener) in a background task
+once the user authorizes in their browser.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from collections import deque
+from collections.abc import Awaitable, Callable, Mapping
+from enum import StrEnum
+from typing import Protocol
+
+import anyio
+from anyio.abc import Process, TaskGroup
+from anyio.streams.text import TextReceiveStream
+from loguru import logger
+from perdura.contracts.dashboard.backend import (
+    RemoteAccessReason,
+    RemoteAccessReasonKind,
+    RemoteLoginPhase,
+)
+from pydantic import BaseModel, ConfigDict
+
+from .command import (
+    extract_tailscale_authorization_url,
+    run_tailscale_command,
+)
+from .tailscale_funnel import TailscaleFunnelController, TailscaleFunnelTarget
+
+TAILSCALE_UP_ARGV: tuple[str, ...] = ("tailscale", "up")
+
+LOGIN_CAPTURE_TIMEOUT_SECONDS = 15.0
+_ERROR_TAIL_LINES = 10
+
+
+class TailscaleAuthenticationState(StrEnum):
+    AUTHENTICATED = "authenticated"
+    NEEDS_LOGIN = "needs-login"
+    UNAVAILABLE = "unavailable"
+
+
+class RemoteLoginState(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    phase: RemoteLoginPhase = RemoteLoginPhase.IDLE
+    login_url: str | None = None
+    failure: RemoteAccessReason | None = None
+    login_name: str | None = None
+
+
+class TailscaleAuthenticationObservation(BaseModel):
+    """One `tailscale status --json` read: authentication state plus the
+    signed-in account, when authenticated. `login_name` is always the account
+    for the current authentication state, not a leftover from a prior read.
+
+    `detail` carries the CLI's own output for an UNAVAILABLE read, unchanged,
+    because that text is the evidence an operator needs and translating or
+    summarizing it destroys it. It is empty for every other state, whose
+    conclusion needs no evidence beyond itself.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    state: TailscaleAuthenticationState
+    login_name: str | None = None
+    detail: str | None = None
+
+
+class LoginProcess(Protocol):
+    """A running `tailscale up` whose merged stdout/stderr is read line by line."""
+
+    async def readline(self) -> str | None:
+        """Next output line, or None at end of stream."""
+        ...
+
+    async def wait(self) -> int:
+        """Block until the process exits; return its exit code."""
+        ...
+
+    async def aclose(self) -> None:
+        """Release process resources, terminating it if still running."""
+        ...
+
+
+LoginProcessFactory = Callable[[], Awaitable[LoginProcess]]
+AuthenticationStateReader = Callable[[], Awaitable[TailscaleAuthenticationObservation]]
+
+
+def parse_tailscale_authentication_state(
+    payload: Mapping[str, object],
+) -> TailscaleAuthenticationState:
+    backend_state = payload.get("BackendState")
+    if backend_state in {"NeedsLogin", "NeedsMachineAuth"}:
+        return TailscaleAuthenticationState.NEEDS_LOGIN
+    if backend_state != "Running":
+        return TailscaleAuthenticationState.UNAVAILABLE
+    ips = payload.get("TailscaleIPs")
+    if (
+        not isinstance(ips, list)
+        or not ips
+        or not all(isinstance(address, str) and bool(address) for address in ips)
+    ):
+        return TailscaleAuthenticationState.NEEDS_LOGIN
+    return TailscaleAuthenticationState.AUTHENTICATED
+
+
+def parse_tailscale_login_name(payload: Mapping[str, object]) -> str | None:
+    """The host's own signed-in account, from the same `tailscale status
+    --json` payload `parse_tailscale_authentication_state` reads. Tailscale
+    reports it at `User[str(Self.UserID)].LoginName`; `Self.LoginName` does
+    not exist in the CLI's JSON shape. Any malformed step returns None rather
+    than raising — this is display-only, best-effort data.
+    """
+
+    self_info = payload.get("Self")
+    if not isinstance(self_info, Mapping):
+        return None
+    user_id = self_info.get("UserID")
+    if not isinstance(user_id, int):
+        return None
+    users = payload.get("User")
+    if not isinstance(users, Mapping):
+        return None
+    entry = users.get(str(user_id))
+    if not isinstance(entry, Mapping):
+        return None
+    login_name = entry.get("LoginName")
+    if not isinstance(login_name, str) or not login_name:
+        return None
+    return login_name
+
+
+async def read_tailscale_authentication_state() -> TailscaleAuthenticationObservation:
+    """The single authority on whether the Tailscale daemon is answering.
+
+    A command that does not exit zero, does not emit JSON, or emits JSON that
+    is not an object all mean the same thing — nothing on this host can be
+    concluded about Tailscale — so all three return UNAVAILABLE carrying the
+    evidence that produced it.
+    """
+
+    returncode, stdout, stderr = await run_tailscale_command(
+        ("tailscale", "status", "--json")
+    )
+    if returncode != 0:
+        return TailscaleAuthenticationObservation(
+            state=TailscaleAuthenticationState.UNAVAILABLE,
+            detail=stderr.strip() or None,
+        )
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        return TailscaleAuthenticationObservation(
+            state=TailscaleAuthenticationState.UNAVAILABLE,
+            detail=str(exc),
+        )
+    if not isinstance(payload, Mapping):
+        return TailscaleAuthenticationObservation(
+            state=TailscaleAuthenticationState.UNAVAILABLE,
+            detail=f"tailscale status --json returned {type(payload).__name__}",
+        )
+    state = parse_tailscale_authentication_state(payload)
+    login_name = (
+        parse_tailscale_login_name(payload)
+        if state is TailscaleAuthenticationState.AUTHENTICATED
+        else None
+    )
+    return TailscaleAuthenticationObservation(state=state, login_name=login_name)
+
+
+def login_state_from_observation(
+    observation: TailscaleAuthenticationObservation,
+    current: RemoteLoginState,
+) -> RemoteLoginState:
+    """Translate one external observation into this host's session state.
+
+    The only place the Tailscale CLI's vocabulary becomes Perdura's. A WAITING
+    session survives every non-authenticated observation: the `tailscale up`
+    process it waits on is still running and owns the outcome. Every other
+    session takes the observation's verdict, so an account never outlives the
+    daemon that reported it.
+    """
+
+    if observation.state is TailscaleAuthenticationState.AUTHENTICATED:
+        return RemoteLoginState(
+            phase=RemoteLoginPhase.READY,
+            login_name=observation.login_name,
+        )
+    if current.phase is RemoteLoginPhase.WAITING:
+        return current
+    if observation.state is TailscaleAuthenticationState.UNAVAILABLE:
+        return RemoteLoginState(
+            phase=RemoteLoginPhase.UNAVAILABLE,
+            failure=RemoteAccessReason(
+                kind=RemoteAccessReasonKind.DAEMON_NOT_RUNNING,
+                detail=observation.detail,
+            ),
+        )
+    return RemoteLoginState()
+
+
+class _AnyioLoginProcess:
+    """Adapts an anyio subprocess to the LoginProcess line-reader protocol."""
+
+    def __init__(self, process: Process) -> None:
+        if process.stdout is None:
+            raise ValueError(
+                "perdura.infra.transport.remote_access.login._AnyioLoginProcess: process has no stdout pipe; "
+                "expected open_process(stdout=PIPE)"
+            )
+        self._process = process
+        self._text = TextReceiveStream(process.stdout)
+        self._buffer = ""
+
+    async def readline(self) -> str | None:
+        while "\n" not in self._buffer:
+            try:
+                chunk = await self._text.receive()
+            except anyio.EndOfStream:
+                if self._buffer:
+                    line = self._buffer
+                    self._buffer = ""
+                    return line
+                return None
+            self._buffer += chunk
+        line, _, self._buffer = self._buffer.partition("\n")
+        return line
+
+    async def wait(self) -> int:
+        return await self._process.wait()
+
+    async def aclose(self) -> None:
+        with anyio.CancelScope(shield=True):
+            if self._process.returncode is None:
+                with anyio.move_on_after(2):
+                    self._process.terminate()
+                    await self._process.wait()
+            await self._process.aclose()
+
+
+async def _spawn_tailscale_up() -> LoginProcess:
+    return await _spawn_tailscale_up_with_policy(no_sudo=True)
+
+
+async def _spawn_tailscale_up_with_policy(*, no_sudo: bool) -> LoginProcess:
+    command = TAILSCALE_UP_ARGV if no_sudo else ("sudo", *TAILSCALE_UP_ARGV)
+    process = await anyio.open_process(
+        list(command),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    return _AnyioLoginProcess(process)
+
+
+def build_tailscale_login_process_factory(*, no_sudo: bool) -> LoginProcessFactory:
+    async def spawn() -> LoginProcess:
+        return await _spawn_tailscale_up_with_policy(no_sudo=no_sudo)
+
+    return spawn
+
+
+def build_remote_access_runtime(
+    *,
+    task_group: TaskGroup,
+    port: int,
+) -> tuple[TailscaleFunnelController, RemoteLoginController]:
+    """Compose the Funnel controller and bounded Tailscale login session."""
+
+    remote_listener = TailscaleFunnelController(
+        target=TailscaleFunnelTarget(port=port),
+    )
+    remote_login = RemoteLoginController(task_group=task_group)
+    return remote_listener, remote_login
+
+
+class RemoteLoginController:
+    """Drives a single non-blocking `tailscale up` login session.
+
+    start_login() returns within `timeout_seconds` carrying the captured login URL (phase=waiting),
+    or the terminal result if the process already finished (phase=ready/failed). When it returns
+    waiting, a background task on the lifespan task group awaits authorization, then enables the
+    remote listener exactly once on success.
+    """
+
+    def __init__(
+        self,
+        *,
+        task_group: TaskGroup,
+        process_factory: LoginProcessFactory = _spawn_tailscale_up,
+        status_reader: AuthenticationStateReader = read_tailscale_authentication_state,
+        timeout_seconds: float = LOGIN_CAPTURE_TIMEOUT_SECONDS,
+    ) -> None:
+        self._task_group = task_group
+        self._process_factory = process_factory
+        self._status_reader = status_reader
+        self._timeout_seconds = timeout_seconds
+        self._lock = anyio.Lock()
+        self._state = RemoteLoginState()
+        self._completion_event = anyio.Event()
+
+    def state(self) -> RemoteLoginState:
+        return self._state
+
+    async def refresh(self) -> RemoteLoginState:
+        """Reconstruct the session from one bounded observation."""
+
+        async with self._lock:
+            observation = await self._status_reader()
+            was_waiting = self._state.phase is RemoteLoginPhase.WAITING
+            self._state = login_state_from_observation(observation, self._state)
+            if was_waiting and self._state.phase is RemoteLoginPhase.READY:
+                self._completion_event.set()
+            return self._state
+
+    async def start_login(self) -> RemoteLoginState:
+        async with self._lock:
+            if self._state.phase == RemoteLoginPhase.WAITING:
+                return self._state
+            self._completion_event = anyio.Event()
+            try:
+                process = await self._process_factory()
+            except OSError as exc:
+                self._state = RemoteLoginState(
+                    phase=RemoteLoginPhase.FAILED,
+                    failure=RemoteAccessReason(
+                        kind=RemoteAccessReasonKind.LOGIN_START_FAILED,
+                        detail=str(exc),
+                    ),
+                )
+                self._completion_event.set()
+                return self._state
+            tail: deque[str] = deque(maxlen=_ERROR_TAIL_LINES)
+            captured_url: str | None = None
+            returncode: int | None = None
+            with anyio.move_on_after(self._timeout_seconds):
+                while True:
+                    line = await process.readline()
+                    if line is None:
+                        returncode = await process.wait()
+                        break
+                    tail.append(line)
+                    captured_url = extract_tailscale_authorization_url(line)
+                    if captured_url is not None:
+                        break
+            if returncode is not None:
+                state = await self._finalize(returncode, captured_url, tail)
+                self._state = state
+                self._completion_event.set()
+                return state
+            self._state = RemoteLoginState(
+                phase=RemoteLoginPhase.WAITING, login_url=captured_url
+            )
+            self._task_group.start_soon(
+                self._run_to_completion, process, captured_url, tail
+            )
+            return self._state
+
+    async def wait_for_completion(self) -> RemoteLoginState:
+        if self._state.phase in (RemoteLoginPhase.READY, RemoteLoginPhase.FAILED):
+            return self._state
+        completion_event = self._completion_event
+        await completion_event.wait()
+        return self._state
+
+    async def _run_to_completion(
+        self, process: LoginProcess, login_url: str | None, tail: deque[str]
+    ) -> None:
+        url = login_url
+        try:
+            while True:
+                line = await process.readline()
+                if line is None:
+                    break
+                tail.append(line)
+                if url is None:
+                    found = extract_tailscale_authorization_url(line)
+                    if found is not None:
+                        url = found
+                        self._state = self._state.model_copy(update={"login_url": url})
+            returncode = await process.wait()
+        finally:
+            await process.aclose()
+        self._state = await self._finalize(returncode, url, tail)
+        self._completion_event.set()
+
+    async def _finalize(
+        self, returncode: int, login_url: str | None, tail: deque[str]
+    ) -> RemoteLoginState:
+        if returncode != 0:
+            detail = " ".join(tail).strip()
+            logger.warning(
+                f"[remote-login] tailscale up failed (rc={returncode}): {detail}"
+            )
+            return RemoteLoginState(
+                phase=RemoteLoginPhase.FAILED,
+                login_url=login_url,
+                failure=RemoteAccessReason(
+                    kind=RemoteAccessReasonKind.LOGIN_FAILED,
+                    detail=detail or None,
+                ),
+            )
+        return RemoteLoginState(phase=RemoteLoginPhase.READY)
+
+
+__all__ = [
+    "LOGIN_CAPTURE_TIMEOUT_SECONDS",
+    "TAILSCALE_UP_ARGV",
+    "AuthenticationStateReader",
+    "LoginProcess",
+    "RemoteLoginController",
+    "RemoteLoginState",
+    "TailscaleAuthenticationObservation",
+    "TailscaleAuthenticationState",
+    "build_tailscale_login_process_factory",
+    "extract_tailscale_authorization_url",
+    "login_state_from_observation",
+    "parse_tailscale_authentication_state",
+    "parse_tailscale_login_name",
+    "read_tailscale_authentication_state",
+]

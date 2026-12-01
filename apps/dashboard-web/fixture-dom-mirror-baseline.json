@@ -1,0 +1,152 @@
+{
+  "debt": {
+    "src/domains/plugins/PluginCapabilityLayout.test.ts": {
+      "component-produced": [
+        "chip",
+        "chip--mono",
+        "plugin-detail-region"
+      ]
+    },
+    "src/domains/plugins/PluginViewportLayout.test.ts": {
+      "component-produced": [
+        "field",
+        "is-active",
+        "plugin-detail-region",
+        "plugin-external-import-surface"
+      ],
+      "primitive-composition": [
+        "dialog-actions",
+        "dialog-body",
+        "dialog-head",
+        "is-block",
+        "is-compact",
+        "modal-surface",
+        "search-field",
+        "select",
+        "select__caret",
+        "select__control",
+        "select-control-wrap",
+        "select-trigger",
+        "select-trigger__value"
+      ]
+    },
+    "src/primitives/MarkdownBlock.layout.test.ts": {
+      "component-produced": [
+        "data-plane-markdown"
+      ],
+      "primitive-composition": [
+        "code-block",
+        "code-block-pre",
+        "markdown-block"
+      ]
+    },
+    "src/primitives/PromptCompositionBarLayout.test.ts": {
+      "component-produced": [
+        "is-drillable",
+        "prompt-composition-seg"
+      ],
+      "primitive-composition": [
+        "is-blocks",
+        "is-sections",
+        "prompt-composition",
+        "prompt-composition-drill",
+        "prompt-composition-drill-head",
+        "prompt-composition-key",
+        "prompt-composition-label",
+        "prompt-composition-row",
+        "prompt-composition-row-bar",
+        "prompt-composition-row-name",
+        "prompt-composition-size"
+      ]
+    },
+    "src/primitives/tree/TreeRowAlignment.layout.test.ts": {
+      "absent-from-production": [
+        "fixture-glyph"
+      ],
+      "component-produced": [
+        "tree-node-row"
+      ],
+      "primitive-composition": [
+        "tree-node",
+        "tree-node-row-shell",
+        "tree-root"
+      ]
+    },
+    "src/styles/contentContainment.test.ts": {
+      "component-produced": [
+        "chat-bubble-avatar",
+        "plugin-catalog-pane",
+        "plugin-detail-region",
+        "plugin-rail-detail",
+        "plugin-skill-file-tree",
+        "setting-row",
+        "tree-node-row"
+      ],
+      "primitive-composition": [
+        "btn--row",
+        "pane-section",
+        "rail-detail-surface",
+        "readonly-text-panel",
+        "readonly-text-panel-copy",
+        "setting-control",
+        "setting-row-label",
+        "settings-group",
+        "settings-group-head",
+        "settings-group-head-copy",
+        "settings-json-block",
+        "settings-row-stack",
+        "settings-section",
+        "settings-section-body",
+        "tree-node",
+        "tree-node-row-shell",
+        "tree-root"
+      ]
+    },
+    "src/styles/formFieldResize.layout.test.ts": {
+      "component-produced": [
+        "field"
+      ]
+    },
+    "src/styles/settingsAccessActionSize.test.ts": {
+      "absent-from-production": [
+        "settings-unrelated-action"
+      ],
+      "component-produced": [
+        "settings-access-action"
+      ]
+    },
+    "src/styles/surfaceSkinAuthority.test.ts": {
+      "component-produced": [
+        "perdura-notice-dismiss"
+      ],
+      "primitive-composition": [
+        "btn--row"
+      ]
+    },
+    "src/styles/touchReach.test.ts": {
+      "component-produced": [
+        "chat-bubble-nav"
+      ],
+      "primitive-composition": [
+        "btn--row"
+      ]
+    },
+    "src/styles/typeScale.test.ts": {
+      "component-produced": [
+        "chip",
+        "sidebar-row"
+      ],
+      "primitive-composition": [
+        "perdura-disclosure-caret"
+      ]
+    },
+    "src/styles/visualAuthorityConvergence.test.ts": {
+      "primitive-composition": [
+        "modal-backdrop",
+        "modal-surface"
+      ]
+    }
+  },
+  "purpose": "Fixture debt this repository still owes a fix for: every entry is a hand-authored layout fixture measuring something other than what production renders. Not a list of accepted exceptions. A finding absent from this file fails the gate, and so does an entry that stops firing, so the file can only shrink. Regenerate with `node apps/dashboard-web/scripts/check-fixture-dom-mirror.mjs --update-baseline` only after actually removing debt.",
+  "schema_version": 1
+}

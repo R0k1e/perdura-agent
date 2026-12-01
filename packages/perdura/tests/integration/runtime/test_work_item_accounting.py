@@ -1,0 +1,116 @@
+"""Work mutations and continuation produce exact owner-local accounting."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
+    execute_python_turn,
+    scripted_inference,
+)
+from perdura.app.application_boundary import (
+    BoundaryCallContext,
+    BoundarySourcePlane,
+    BoundaryTraceContext,
+)
+from perdura.primitive.identities import ContextId, PrincipalId, RequestId
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
+from returns.result import Success
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+
+_TURNS = (
+    execute_python_turn("Set up the observation.", "marker = 1"),
+    execute_python_turn(
+        "Start the first item.",
+        'first = await work.create("First item", refs=[me.context], done_when="The first check finished.")\n'
+        "await first.start()",
+    ),
+    execute_python_turn("Finish the first item.", "await first.complete()"),
+    execute_python_turn(
+        "Start the second item.",
+        'second = await work.create("Second item", refs=[me.context], done_when="The second check finished.")\n'
+        "await second.start()",
+    ),
+    execute_python_turn(
+        "Finish the second item.", "await second.complete()\nreturn True"
+    ),
+)
+
+
+async def test_work_item_usage_reconciles_two_items_and_unassigned_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    call = BoundaryCallContext(
+        request_id=RequestId("work-accounting"),
+        principal_id=PrincipalId("operator"),
+        source_plane=BoundarySourcePlane.DASHBOARD,
+        capabilities=frozenset(),
+        trace_context=BoundaryTraceContext(),
+    )
+    async with scripted_inference(root, monkeypatch, _TURNS):
+        async with open_lane_host(root) as host:
+            created = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    goal="Complete two independent items.",
+                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
+                ),
+                idempotency_key=IdempotencyKey("two-items"),
+            )
+            assert isinstance(created, Success), created
+            context_id = ContextId(created.unwrap().context_id)
+            server = host_server_state(host.app)
+            state = await wait_for_context_state(
+                server,
+                context_id=context_id,
+                predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+                what="both Work items and the workspace goal to finish",
+            )
+            assert len(state.work.items) == 2
+            first, second = (item.work_item_id for item in state.work.items)
+            assert tuple(step.work_item_ids for step in state.steps) == (
+                (),
+                (first,),
+                (first,),
+                (second,),
+                (second,),
+            )
+            result = await server.services.contexts.work_item_accounting(
+                call, context_id
+            )
+            assert isinstance(result, Success), result
+            accounting = result.unwrap()
+            buckets = {bucket.work_item_ids: bucket for bucket in accounting.buckets}
+            assert {scope: total.step_count for scope, total in buckets.items()} == {
+                (): 1,
+                (first,): 2,
+                (second,): 2,
+            }
+            summary_result = await server.services.contexts.summary(call, context_id)
+            assert isinstance(summary_result, Success), summary_result
+            summary = summary_result.unwrap()
+            assert accounting.total.step_count == summary.step_count
+            assert accounting.total.spend.usage.input_tokens == summary.input_tokens
+            assert accounting.total.spend.usage.output_tokens == summary.output_tokens
+            assert accounting.total.spend.total_cost == summary.cost
+            assert accounting.total.elapsed_seconds == pytest.approx(
+                summary.elapsed_seconds
+            )
+            assert accounting.total.executing_seconds > 0
+            for field in ("elapsed_seconds", "executing_seconds", "waiting_seconds"):
+                assert sum(
+                    getattr(bucket, field) for bucket in buckets.values()
+                ) == pytest.approx(getattr(accounting.total, field))
+
+        async with open_lane_host(root) as reopened:
+            recovered = await host_server_state(
+                reopened.app
+            ).services.contexts.work_item_accounting(call, context_id)
+            assert isinstance(recovered, Success), recovered
+            assert recovered.unwrap().buckets == accounting.buckets
