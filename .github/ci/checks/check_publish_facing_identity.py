@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import posixpath
 import re
 import subprocess
 import sys
@@ -20,57 +19,13 @@ if TYPE_CHECKING:
         local_launch_effect,
     )
 
-from check_doc_links import extract_relative_links, is_history_path, split_target
+from check_doc_links import is_history_path
 from pydantic import BaseModel, ConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-# The public-tree privacy rules. This module is their one definition: the
-# quality gate runs them over tracked files and the one-time public export
-# (prepare_perdura_migration.py) runs them over the exported tree.
-# Composed so that this definition is not itself a finding.
-PRIVATE_REPOSITORY_IDENTITY = "/".join(("R0k1e", "PyReduce"))
-# Migration inputs and the private release procedure stay in the source tree.
-# The export removes them; they may name the private source by necessity.
-MIGRATION_ONLY_PATHS = (
-    Path("tools/perdura_development/scripts/prepare_perdura_migration.py"),
-    Path("plans/operant-authority-migration-plan.md"),
-    Path("specs/operant_authority_migration.yaml"),
-    Path("docs/decisions/ADR-0225-operant-authority-migration.md"),
-    Path("RELEASING.md"),
-    Path("signetum.toml"),
-    Path("docs/architecture/maintainer-validation-and-receipts.md"),
-    Path(".claude/settings.json"),
-    Path(".codex/hooks.json"),
-    Path(".codex/config.toml"),
-    Path(".config/wt.toml"),
-    Path(".worktreeinclude"),
-    Path("tools/perdura_development/scripts/check_agent_command.py"),
-)
-# Research tooling and the tests that import it stay in the source tree.
-RESEARCH_PATHS = (
-    Path("tools/perdura_research"),
-    Path("packages/perdura/tests/unit/research"),
-)
-# A public Python file that imports research tooling fails without it.
-RESEARCH_IMPORT_PATTERN = re.compile(
-    r"^[ \t]*(?:from|import)\s+tools\.perdura_research\b", flags=re.MULTILINE
-)
-RESEARCH_IMPORT_CAUSE = "excluded research tooling is imported"
-# Lines of public files that point at migration-only files. The export removes
-# each exact text and refuses when it is no longer present, so a reworded
-# pointer is noticed instead of shipped.
-MAINTAINER_POINTERS: tuple[tuple[Path, str], ...] = (
-    (
-        Path("AGENTS.md"),
-        "Maintainers develop and deliver with the installed Signetum Skill.\n",
-    ),
-    (
-        Path("docs/architecture/validation-and-receipts.md"),
-        "[Maintainer validation](maintainer-validation-and-receipts.md) lists the shards.\n",
-    ),
-)
-EXCLUDED_LINK_CAUSE = "public document links an excluded file"
+# The public-tree privacy rules. This module is their one definition; the
+# quality gate runs them over tracked files.
 HOME_PATH_PATTERN = re.compile(
     r"/Users/(?P<posix>[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?)"
     r"|[A-Za-z]:\\{1,2}Users\\{1,2}"
@@ -104,8 +59,7 @@ PRODUCT_REFERENCE_PATTERN = re.compile(
 REAL_ME_DOMAIN = "me.com"
 HOME_PATH_CAUSE = "developer home path is present"
 EMAIL_CAUSE = "personal email address is present"
-PRIVATE_IDENTITY_CAUSE = "private repository identity is present"
-EVERY_PRIVACY_CAUSE = frozenset({HOME_PATH_CAUSE, EMAIL_CAUSE, PRIVATE_IDENTITY_CAUSE})
+EVERY_PRIVACY_CAUSE = frozenset({HOME_PATH_CAUSE, EMAIL_CAUSE})
 # The pin record of vendored upstream content, read from the content's own
 # directory. Its contract is stated on the installation and release
 # architecture page.
@@ -134,52 +88,9 @@ class PublishIdentityViolation(BaseModel):
         )
 
 
-def is_export_excluded(relative_path: Path) -> bool:
-    """The private paths omitted from both export and public-tree checks."""
-    return (
-        relative_path in MIGRATION_ONLY_PATHS
-        or any(relative_path.is_relative_to(path) for path in RESEARCH_PATHS)
-        or is_history_path(relative_path.as_posix())
-    )
-
-
-def _excluded_link_violations(
-    relative_path: Path, text: str
-) -> Iterator[PublishIdentityViolation]:
-    """Links from a public document to a file the export omits.
-
-    The export removes a maintainer pointer line, so only that exact line may
-    link an excluded file.
-    """
-    pointers = frozenset(
-        pointer.rstrip("\n")
-        for path, pointer in MAINTAINER_POINTERS
-        if path == relative_path
-    )
-    lines = text.splitlines()
-    for line_number, target in extract_relative_links(text):
-        path_part, _ = split_target(target)
-        if path_part == "":
-            continue
-        resolved = posixpath.normpath(
-            posixpath.join(relative_path.parent.as_posix(), path_part)
-        )
-        if resolved.startswith("../") or not is_export_excluded(Path(resolved)):
-            continue
-        line = lines[line_number - 1]
-        if line in pointers:
-            continue
-        yield _violation(
-            relative_path=relative_path,
-            line_number=line_number,
-            matched_value=target,
-            cause=EXCLUDED_LINK_CAUSE,
-            context=line,
-            expected=(
-                "no link to an excluded file, or the line listed in "
-                "MAINTAINER_POINTERS so the export removes it"
-            ),
-        )
+def _is_history(relative_path: Path) -> bool:
+    """A historical record, which keeps the names it was written with."""
+    return is_history_path(relative_path.as_posix())
 
 
 def _text_content(data: bytes) -> str | None:
@@ -460,7 +371,7 @@ def _legacy_text_violations(
 def _binary_violations(
     tree_root: Path, relative_path: Path, data: bytes
 ) -> tuple[PublishIdentityViolation, ...]:
-    """Home paths and the private identity stored inside a binary file.
+    """Home paths stored inside a binary file.
 
     A SQLite database, an image or an archive member keeps text it was given as
     plain bytes, so a recorded path is as public as it is in a text file. Each
@@ -481,17 +392,6 @@ def _binary_violations(
         if (match.group("posix") or match.group("windows"))
         not in PLACEHOLDER_HOME_NAMES
     ]
-    identity_start = content.find(PRIVATE_REPOSITORY_IDENTITY)
-    while identity_start >= 0:
-        findings.append(
-            (
-                identity_start,
-                PRIVATE_REPOSITORY_IDENTITY,
-                PRIVATE_IDENTITY_CAUSE,
-                "the public repository identity or plain text",
-            )
-        )
-        identity_start = content.find(PRIVATE_REPOSITORY_IDENTITY, identity_start + 1)
     return tuple(
         _violation(
             relative_path=relative_path,
@@ -511,8 +411,8 @@ def _binary_violations(
 def public_tree_violations(
     tree_root: Path, relative_path: Path
 ) -> tuple[PublishIdentityViolation, ...]:
-    """Every privacy and current-identity finding in one exported text file."""
-    if is_export_excluded(relative_path):
+    """Every privacy and current-identity finding in one tracked file."""
+    if _is_history(relative_path):
         return ()
     data = (tree_root / relative_path).read_bytes()
     text = _text_content(data)
@@ -550,17 +450,6 @@ def public_tree_violations(
                         "a GitHub noreply or reserved example/test address",
                     )
                 )
-        identity_start = line.find(PRIVATE_REPOSITORY_IDENTITY)
-        if identity_start >= 0:
-            findings.append(
-                (
-                    identity_start,
-                    identity_start + len(PRIVATE_REPOSITORY_IDENTITY),
-                    PRIVATE_REPOSITORY_IDENTITY,
-                    PRIVATE_IDENTITY_CAUSE,
-                    "the public repository identity or plain text",
-                )
-            )
         for start, end, matched_value, cause, expected in findings:
             if _is_pinned(spans, line_offset + start, line_offset + end, cause):
                 continue
@@ -575,23 +464,6 @@ def public_tree_violations(
                 )
             )
     violations.extend(_legacy_text_violations(relative_path, text, spans))
-    if relative_path.suffix == ".md":
-        violations.extend(_excluded_link_violations(relative_path, text))
-    if relative_path.suffix == ".py":
-        violations.extend(
-            _violation(
-                relative_path=relative_path,
-                line_number=text.count("\n", 0, match.start()) + 1,
-                matched_value=match.group(0).strip(),
-                cause=RESEARCH_IMPORT_CAUSE,
-                context=match.group(0),
-                expected=(
-                    "the importing file under an excluded research path: "
-                    + ", ".join(path.as_posix() for path in RESEARCH_PATHS)
-                ),
-            )
-            for match in RESEARCH_IMPORT_PATTERN.finditer(text)
-        )
     return tuple(violations)
 
 
@@ -636,7 +508,7 @@ def inspect_publish_facing_identity(
     violations: list[PublishIdentityViolation] = []
     for relative_path in _tracked_files(resolved_root):
         path = resolved_root / relative_path
-        if is_export_excluded(relative_path) or path.is_symlink() or not path.is_file():
+        if _is_history(relative_path) or path.is_symlink() or not path.is_file():
             continue
         data = path.read_bytes()
         text = _text_content(data)

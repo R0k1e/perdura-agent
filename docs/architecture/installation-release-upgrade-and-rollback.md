@@ -301,21 +301,11 @@ the commands that remove them.
 
 `public_tree_violations()` in
 [`.github/ci/checks/check_publish_facing_identity.py`](../../.github/ci/checks/check_publish_facing_identity.py)
-is the one definition of the public-tree privacy rules: no developer home path,
-no personal email address, and no private repository identity outside the
-migration-only files. It reads a binary file (a SQLite database, an image or
-any file that is not UTF-8 text) byte for byte for home paths and the private
-repository identity, so a path a fixture recorded is judged like one in text.
-The quality gate runs it over a member's changed paths
-and over every tracked file in final scope; the one-time public export runs the
-same function over the exported tree. The same module's `MIGRATION_ONLY_PATHS`
-names the maintainer-only files the export omits, including the Signetum
-bindings, Worktrunk configuration and Agent command hooks. `MAINTAINER_POINTERS`
-names the exact lines of public files that point at them; the export removes
-each pointer and refuses when its text has changed. A public Markdown link to
-an omitted file outside those lines is a finding. `RESEARCH_PATHS` names the
-research tooling and the tests that import it; both leave with the export, and
-a public Python file that imports the research tooling is a finding.
+is the one definition of the public-tree privacy rules: no developer home path
+and no personal email address. It reads a binary file (a SQLite database, an
+image or any file that is not UTF-8 text) byte for byte for home paths, so a
+path a fixture recorded is judged like one in text. The quality gate runs it
+over a member's changed paths and over every tracked file in final scope.
 `just static` and `just targeted` need neither.
 
 Vendored third-party content is judged like any other file, except where a pin
