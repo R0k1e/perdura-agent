@@ -367,12 +367,12 @@ def test_a_root_hosts_task_reads_no_system_credential(
     )
     for directory in (workdir, agentdir, personal, runtime):
         directory.mkdir()
+    # Every Linux Host has the shadow file; SSH host keys join when installed.
     host_keys = sorted(
         str(path)
         for path in Path("/etc/ssh").glob("ssh_host_*_key")
         if path.is_file() and path.stat().st_size
     )
-    assert host_keys, "The proof needs an SSH host private key on this Host"
     targets = ["/etc/shadow", *host_keys]
     profile = base_sandbox_profile(
         facts=FilesystemFacts(),
