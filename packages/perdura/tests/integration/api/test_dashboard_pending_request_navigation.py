@@ -368,9 +368,19 @@ await suspend()""",
     with TemporaryDirectory(dir=tmp_path) as isolated:
         instance = Path(isolated) / "instance"
         async with (
-            scripted_inference(instance, monkeypatch, (ask,)) as inference,
+            scripted_inference(
+                instance, monkeypatch, ("Setup verification succeeded.", ask)
+            ) as inference,
             open_served_lane_host(instance) as host,
         ):
+            # The browser starts on a completed setup, as every other Dashboard
+            # flow does; the setup check answers the first scripted turn.
+            setup_completion = await host.http.post(
+                "/ui-api/v1/setup/complete",
+                headers={"Idempotency-Key": "home-approval-setup"},
+            )
+            setup_completion.raise_for_status()
+            assert setup_completion.json()["completed"] is True
             created = await host.http.post(
                 "/ui-api/v1/contexts",
                 json={
