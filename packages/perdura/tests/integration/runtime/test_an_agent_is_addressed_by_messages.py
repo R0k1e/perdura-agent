@@ -1199,18 +1199,22 @@ return""",
                 for row in setup_events
                 if row["origin"] == "agent" and row["status"] == "active"
             ]
+            # A result the child delivers is told to the parent, and that notice
+            # wakes the parent; a message posted beside it would wake a second
+            # parent execution, which the script does not answer.
             for target, text, count in (
-                (parent_id, "Read the setup", 2),
+                (parent_id, None, 2),
                 (child_id, "Revise the setup", 2),
-                (parent_id, "Read the revision", 3),
+                (parent_id, None, 3),
             ):
-                await post_directed_message(host, target, text)
+                if text is not None:
+                    await post_directed_message(host, target, text)
                 state = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=target,
                     predicate=lambda state, count=count: len(state.steps) >= count
                     and state.steps[count - 1].terminal is not None,
-                    what=text,
+                    what=f"step {count} of {target}",
                 )
                 assert (
                     state.steps[count - 1].terminal.kind is StepTerminalKind.COMPLETED
