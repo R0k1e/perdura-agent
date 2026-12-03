@@ -75,7 +75,8 @@ MANIFEST_PATH = "tools/perdura_development/config/test-gates.toml"
 # project after v3 was cut and the identifier did not move with it, so renaming
 # it here would be Perdura inventing a protocol nobody else speaks.
 #
-# Receipts declare this protocol and the digest of its vendored schema.
+# Receipts declare this protocol and the digest of its vendored schema,
+# tools/perdura_development/schemas/reposeal/validation-evidence-v3.schema.json.
 EVIDENCE_PROTOCOL = "reposeal.validation-evidence@3"
 EVIDENCE_SCHEMA_VERSION = 3
 EVIDENCE_SCHEMA_DIGEST = (

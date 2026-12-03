@@ -268,8 +268,9 @@ controlled clock. To run the performance inventory locally, use
 [`validation_receipt.py`](../../tools/perdura_development/scripts/validation/validation_receipt.py)
 binds evidence to the exact repository tree, lockfiles, toolchain, manifest,
 commands and completed shards. A receipt from another identity cannot replace
-current execution. The vendored schema under `schemas/reposeal/` identifies
-the interoperable evidence document. Receipt artifacts are generated outputs
+current execution. The vendored schema under
+`tools/perdura_development/schemas/reposeal/` identifies the interoperable
+evidence document. Receipt artifacts are generated outputs
 and stay out of Git.
 
 [`repository_inventory.py`](../../tools/perdura_development/scripts/validation/repository_inventory.py)
