@@ -11,16 +11,18 @@ import multiprocessing
 import os
 import resource
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 import anyio
 import psutil
 import pytest
+from helpers.context_completion import observe_context_completion
 from helpers.queued_inference import execute_python_turn, written_report_return
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
+    create_agent_context,
     execute_agent_program,
     owned_context_permissions,
     read_written_json_object,
@@ -28,6 +30,8 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextExecutionStatus
+from perdura.sdk import ContextId as SdkContextId
+from returns.result import Success
 
 pytestmark = pytest.mark.contract_family("runtime.sandbox")
 
@@ -180,6 +184,34 @@ async def _package_lease_holds() -> Counter[str]:
     return leases
 
 
+# Every Context of the burst shares one machine, so the last one finishes after
+# the others' work, however long that takes there. The burst is bounded by its
+# progress instead: it fails once no Context advances within the backstop.
+_PARKED = frozenset({ContextExecutionStatus.IDLE, ContextExecutionStatus.WAITING})
+
+
+class _Progress:
+    """When any Context of the burst last advanced."""
+
+    def __init__(self) -> None:
+        self._advanced = anyio.Event()
+
+    def advance(self) -> None:
+        self._advanced.set()
+        self._advanced = anyio.Event()
+
+    async def watch(self, unfinished: Callable[[], list[int]]) -> None:
+        while unfinished():
+            advanced = self._advanced
+            with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await advanced.wait()
+            if not advanced.is_set():
+                raise AssertionError(
+                    f"no Context advanced within {RUNTIME_OBSERVATION_BUDGET_SECONDS}s; "
+                    f"unfinished={unfinished()}"
+                )
+
+
 async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] == 256
     store_root = tmp_path / "instance"
@@ -192,31 +224,46 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     ) as (client, _inference):
         assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] > 256
 
+        progress = _Progress()
+
         async def _run(index: int) -> None:
-            run = await execute_agent_program(
+            created = await create_agent_context(
                 client,
                 f"run shell command {index}",
                 permissions=owned_context_permissions(),
             )
+            progress.advance()
+            completed = await observe_context_completion(
+                client, SdkContextId(created.context_id)
+            )
+            assert isinstance(completed, Success), completed
+            parked = completed.unwrap()
+            assert parked.execution_status in _PARKED, parked
+            assert parked.execution_error is None, parked
+            progress.advance()
             # The Context reads idle or waiting after its first Step parks, so
             # the report exists once the woken Run has read the command.
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                while True:
-                    try:
-                        report = await read_written_json_object(
-                            store_root,
-                            ContextId(run.context_id),
-                            context="shell report",
-                        )
-                    except AssertionError:
-                        await anyio.sleep(_LEASE_POLL_SECONDS)
-                    else:
-                        break
+            while True:
+                try:
+                    report = await read_written_json_object(
+                        store_root,
+                        ContextId(created.context_id),
+                        context="shell report",
+                    )
+                except AssertionError:
+                    await anyio.sleep(_LEASE_POLL_SECONDS)
+                else:
+                    break
             reports[index] = report["stdout"]
+            progress.advance()
 
         async with anyio.create_task_group() as group:
             for index in range(_CONTEXTS):
                 group.start_soon(_run, index)
+            group.start_soon(
+                progress.watch,
+                lambda: sorted(set(range(_CONTEXTS)) - set(reports)),
+            )
         # Open Contexts share each package lease: a lock file is held by the
         # cache and at most once more by the module loader, not once per Context.
         # A sandbox that is still tearing down also holds a read-only descriptor

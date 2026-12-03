@@ -20,16 +20,25 @@ def _host_wait_ended(observed: Result[object, RemoteFailure]) -> bool:
     return isinstance(error, RemoteProblem) and error.code is RemoteProblemKind.TIMEOUT
 
 
+async def observe_context_completion(
+    client: Client, context_id: ContextId
+) -> Result[ContextCompletionReport, RemoteFailure]:
+    """Observe until the goal settles, with no bound of its own.
+
+    For a caller that bounds the wait itself, such as by whether any Context of
+    a group it started is still advancing.
+    """
+    while True:
+        observed = await client.contexts.completion(context_id, wait_for_result=True)
+        if not _host_wait_ended(observed):
+            return observed
+
+
 async def wait_for_context_completion(
     client: Client, context_id: ContextId
 ) -> Result[ContextCompletionReport, RemoteFailure]:
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while True:
-            observed = await client.contexts.completion(
-                context_id, wait_for_result=True
-            )
-            if not _host_wait_ended(observed):
-                return observed
+        return await observe_context_completion(client, context_id)
 
 
 async def wait_for_context_result(
