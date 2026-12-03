@@ -47,10 +47,28 @@ running on an awake Mac while the job waits.
   and decision history, deliverables, time, and cost.
 - **Every step, open.** The code it ran and what came out.
 
+## How it works
+
+The model decides; the runtime keeps state. Most agent harnesses keep a
+transcript and leave the model to work out, at every step, what holds now.
+Perdura's agent acts by writing code, so the state of a task is the state of
+a running program: every call it made and whether its effect happened, the
+values it computed, and the work still waiting. The runtime keeps that state
+in one record and shows the model a compact view of it at each step, instead
+of the transcript.
+
+That is how a job waits hours for a file and picks up where it stopped. If
+the Host stops mid-task, the job resumes from its stored state, and a call
+that may already have run is reported as such, never sent twice.
+
+The design and its evaluation are in the paper *Perdura: The Model Decides,
+the Runtime Keeps State*.
+
 ## Benchmarks
 
 Same scores, lower cost: on four public agent benchmarks Perdura is on the
-score–cost frontier in 7 of 8 settings (October 2026).
+score–cost frontier in 7 of 8 settings (October 2026). Take away any one of
+its state mechanisms and a strong model keeps its score but pays 11–38% more.
 
 | | Codex | Claude Code | Hermes | OpenClaw | **Perdura** |
 |---|---:|---:|---:|---:|---:|
