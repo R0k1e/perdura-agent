@@ -49,13 +49,14 @@ running on an awake Mac while the job waits.
 
 ## How it works
 
-The model decides; the runtime keeps state. Most agent harnesses keep a
-transcript and leave the model to work out, at every step, what holds now.
-Perdura's agent acts by writing code, so the state of a task is the state of
-a running program: every call it made and whether its effect happened, the
-values it computed, and the work still waiting. The runtime keeps that state
-in one record and shows the model a compact view of it at each step, instead
-of the transcript.
+Perdura is a CodeAct harness: the model decides, and the runtime keeps the
+task's state (the outcomes of its calls, the program's values and its
+unfinished work) and shows the model a projection of it. Most agent harnesses
+keep only a transcript and leave the model to work out, at every step, what
+holds now. Because Perdura's agent acts by writing code, the state of a task
+is the state of a running program, so the runtime keeps it for any task
+without a format written for that task, and the projection takes the place of
+the transcript.
 
 <p><img src="docs/assets/model-decides-runtime-keeps-state.png" width="560" alt="Top: in a loop over a transcript, the model decides the next action and also keeps state by reading the transcript back every step. Bottom: in Perdura the model sends a Python action; the runtime keeps an execution ledger of outcomes, a persistent namespace of values and a work lifecycle of unfinished work, and gives the model a projection of that state as its context."></p>
 

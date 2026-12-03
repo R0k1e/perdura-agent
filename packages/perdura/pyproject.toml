@@ -1,7 +1,7 @@
 [project]
 name = "perdura"
 version = "0.1.0"
-description = "Tell it once. See what it did. A personal agent that keeps its work in Python state and hands back a receipt for each job."
+description = "Tell it once. See what it did. A CodeAct harness: the model decides, and the runtime keeps the task's state and shows the model a projection of it."
 license = "Apache-2.0"
 authors = [{ name = "R0k1e" }]
 classifiers = [
