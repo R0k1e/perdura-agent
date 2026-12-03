@@ -139,7 +139,7 @@ jobs:
         id: matrix
         run: |
           echo "unit=$(uv run python tools/perdura_development/scripts/validation/test_gate.py slice-matrix --shard unit --slices 6)" >> "$GITHUB_OUTPUT"
-          echo "integration=$(uv run python tools/perdura_development/scripts/validation/test_gate.py slice-matrix --shard integration --slices 8)" >> "$GITHUB_OUTPUT"
+          echo "integration=$(uv run python tools/perdura_development/scripts/validation/test_gate.py slice-matrix --shard integration --slices 24)" >> "$GITHUB_OUTPUT"
 
   test-final-unit:
     runs-on: ubuntu-latest
@@ -520,7 +520,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           uv run python tools/perdura_development/scripts/validation/test_gate.py combine-slices --shard unit --slices 6 --receipts /tmp/perdura-coverage/unit --output /tmp/unit-receipt.json --metrics /tmp/unit-metrics.json
-          uv run python tools/perdura_development/scripts/validation/test_gate.py combine-slices --shard integration --slices 8 --receipts /tmp/perdura-coverage/integration --output /tmp/integration-receipt.json --metrics /tmp/integration-metrics.json
+          uv run python tools/perdura_development/scripts/validation/test_gate.py combine-slices --shard integration --slices 24 --receipts /tmp/perdura-coverage/integration --output /tmp/integration-receipt.json --metrics /tmp/integration-metrics.json
           uv run python .github/ci/checks/check_budgets.py /tmp/unit-metrics.json
           uv run python .github/ci/checks/check_budgets.py /tmp/integration-metrics.json
           uv run python - <<'PYCODE'
