@@ -236,6 +236,7 @@ async def _sandbox(
     child_program: str,
     silence_timeout: float = 30.0,
     egress_socket_path: Path | None = None,
+    exports_view: bool = True,
 ) -> SandboxProcess:
     workdir.mkdir(parents=True, exist_ok=True)
     runtime_root = context_runtime_root(workdir.parent, _CONTEXT_ID)
@@ -286,6 +287,9 @@ async def _sandbox(
 
     async def build(*, workdir: Path, **arguments) -> list[str]:
         if workdir == prepared_workdir:
+            if not exports_view:
+                # A launcher such as bwrap that fails before the runtime runs.
+                return [sys.executable, "-I", "-S", "-c", child_program]
             return bootstrap_peer(child_program)
         return await original_build(workdir=workdir, **arguments)
 
@@ -458,6 +462,42 @@ async def test_buffered_crash_snippet_survives_child_exit_before_handshake(
             _TASK_ID,
         ).read_text(encoding="utf-8")
     )
+    bounded_stderr = boot_state["boot_error"]["bounded_stderr"]
+    assert "bwrap: No permissions to create new namespace" in bounded_stderr
+    assert "See https://deb.li/bubblewrap" in bounded_stderr
+
+
+async def test_a_launcher_that_exits_before_the_view_export_reports_its_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    process_registry: ProcessRegistry,
+) -> None:
+    workdir = tmp_path / "workdir"
+    hub = _BoundaryHub(ready=False)
+    sandbox = await _sandbox(
+        workdir,
+        hub,
+        process_registry,
+        monkeypatch=monkeypatch,
+        child_program=_CRASHING_CHILD,
+        exports_view=False,
+    )
+
+    try:
+        with pytest.raises(SandboxCrashError) as failure:
+            await sandbox.start()
+    finally:
+        await sandbox.aclose()
+
+    assert failure.value.returncode == 7
+    assert "bwrap: No permissions to create new namespace" in str(failure.value)
+    boot_state = json.loads(
+        sandbox_boot_path(
+            context_runtime_artifacts_root(workdir.parent, _CONTEXT_ID),
+            _TASK_ID,
+        ).read_text(encoding="utf-8")
+    )
+    assert boot_state["boot_error"]["child_returncode"] == 7
     bounded_stderr = boot_state["boot_error"]["bounded_stderr"]
     assert "bwrap: No permissions to create new namespace" in bounded_stderr
     assert "See https://deb.li/bubblewrap" in bounded_stderr

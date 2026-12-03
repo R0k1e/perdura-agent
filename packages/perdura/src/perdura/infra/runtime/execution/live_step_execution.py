@@ -1027,11 +1027,12 @@ class LiveAgentStepExecution:
     ) -> StepExecutionReport:
         logger.warning(
             "LiveAgentStepExecution stage={} outcome=sandbox_stopped "
-            "run_id={} step_id={} step_index={}",
+            "run_id={} step_id={} step_index={} error={}",
             stage,
             execution.run.invocation.run_id,
             execution.step_id,
             execution.step_index,
+            crash,
         )
         await self._close_dead_sandbox(execution, stage=stage)
         return self._sandbox_death_report(

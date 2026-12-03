@@ -2080,6 +2080,22 @@ class SandboxProcess:
             probe.register(receiver, selectors.EVENT_READ)
             readable = probe.select(0)
         if not readable:
+            # The stderr logger starts only after the export, so this child's
+            # own report of why it stopped -- a bwrap or constructor error --
+            # is still unread in its pipe.
+            stderr_snippet = await bootstrap.read_stderr_snippet()
+            self._record_boot_error(
+                code=SandboxBootErrorCode.EXITED_BEFORE_CONNECTION,
+                reason=(
+                    "Sandbox subprocess exited before exporting its bootstrap "
+                    f"view with rc={bootstrap.returncode}"
+                ),
+                observed_condition=(
+                    "child process exited before exporting its bootstrap view"
+                ),
+                bounded_stderr=stderr_snippet or None,
+                child_returncode=bootstrap.returncode,
+            )
             script = self._bootstrap_script
             if bootstrap.returncode == RUNTIME_UNIMPORTABLE_EXIT_CODE or (
                 script is not None and not await anyio.Path(script).is_file()
@@ -2089,12 +2105,15 @@ class SandboxProcess:
                 # retry of this launch can start the runtime.
                 raise TaskEnvironmentUnavailable(
                     "the sandbox runtime cannot start its bootstrap; "
-                    f"returncode={bootstrap.returncode!r}"
+                    f"returncode={bootstrap.returncode!r}\n"
+                    f"stderr: {stderr_snippet or '(empty)'}"
                 )
             raise SandboxCrashError(
                 "sandbox child exited before exporting its bootstrap view "
                 f"task_id={self._runtime_identity!r} "
-                f"returncode={bootstrap.returncode!r}"
+                f"returncode={bootstrap.returncode!r}\n"
+                f"stderr: {stderr_snippet or '(empty)'}",
+                returncode=bootstrap.returncode,
             )
 
     async def _spawn_bootstrap(
