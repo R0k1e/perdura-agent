@@ -46,7 +46,7 @@ _IDENTITY_INPUTS = (
     "conftest.py",
     "pyproject.toml",
     "uv.lock",
-    "test-gates.toml",
+    "tools/perdura_development/config/test-gates.toml",
     "tools/perdura_development/scripts/validation/test_impact_collector.py",
 )
 _CACHE_DECORATORS = frozenset({"cache", "lru_cache", "cached", "memoize"})

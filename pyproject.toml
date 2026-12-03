@@ -851,9 +851,10 @@ pythonpath = [".", "packages/perdura/tests"]
 python_files = ["test_*.py"]
 # The order a `--dist loadgroup` run hands xdist its scheduling units: the
 # heaviest first, by this table (`schedule_weights.py`).
-schedule_weights = "test-schedule-weights.toml"
+schedule_weights = "tools/perdura_development/config/test-schedule-weights.toml"
 asyncio_mode = "auto"
-# The per-test bound is `test_seconds` in test-gates.toml, which the gate passes
+# The per-test bound is `test_seconds` in
+# tools/perdura_development/config/test-gates.toml, which the gate passes
 # to every pytest job as `--timeout`. thread because the suite is asyncio/anyio;
 # signal would interrupt the loop. The thread method dumps every thread of the
 # timed-out test before it ends the worker.
@@ -923,8 +924,8 @@ exclude_lines = [
 # nothing said so until someone ran it. Two had already rotted that way: a
 # fixture generator constructing a model without a field that had become
 # required, and a benchmark passing an argument the model no longer declares.
-# `test-gates.toml` already treats `.github` and `tools/perdura_development/scripts`
-# as global paths, so a change to either demands the complete gate; a path worth
+# `tools/perdura_development/config/test-gates.toml` already treats `.github`
+# and `tools/perdura_development/scripts` as global paths, so a change to either demands the complete gate; a path worth
 # that is worth type-checking.
 #
 # ty reads its scope from this key alone and accepts no path argument, so this

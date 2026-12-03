@@ -5,8 +5,9 @@ A scheduling unit is what xdist keeps on one worker: the tests sharing one
 in the order the run collected them. A unit that starts late on an otherwise
 idle run is what the run waits for, so the heaviest units go first.
 
-How heavy a unit is comes from `test-schedule-weights.toml`, a checked-in table
-derived from a final gate's own `--durations=0` report by `derive` below. It is
+How heavy a unit is comes from
+`tools/perdura_development/config/test-schedule-weights.toml`, a checked-in
+table derived from a final gate's own `--durations=0` report by `derive` below. It is
 a scheduling hint, not a budget: a stale or missing entry only makes the order
 less good, never a run red or a test skipped. A unit the table does not name
 follows every named one, ordered by how many tests it holds, which is the order
@@ -26,7 +27,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, PositiveInt, ValidationError
 
-WEIGHTS_FILE_NAME = "test-schedule-weights.toml"
+WEIGHTS_FILE = "tools/perdura_development/config/test-schedule-weights.toml"
 DERIVE_THRESHOLD_SECONDS = 10
 
 # One line of pytest's `--durations` report: `12.34s call     <node id>`.
@@ -386,7 +387,7 @@ def _main(argv: Sequence[str]) -> int:
     derive.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).resolve().parents[4] / WEIGHTS_FILE_NAME,
+        default=Path(__file__).resolve().parents[4] / WEIGHTS_FILE,
     )
     arguments = parser.parse_args(argv)
     log: Path = arguments.log
@@ -399,7 +400,7 @@ def _main(argv: Sequence[str]) -> int:
 
 __all__ = [
     "DERIVE_THRESHOLD_SECONDS",
-    "WEIGHTS_FILE_NAME",
+    "WEIGHTS_FILE",
     "NodeList",
     "ScheduleWeights",
     "derive_weights",

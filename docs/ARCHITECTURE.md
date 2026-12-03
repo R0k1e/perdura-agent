@@ -397,8 +397,8 @@ authority.
   discovery of the log.
 - [Agent entry](../AGENTS.md): what an Agent reads before changing the
   repository, and the `docs/development/` page for each kind of change.
-- `test-gates.toml`: test sections and the declared validation script
-  authorities.
+- `tools/perdura_development/config/test-gates.toml`: test sections and the
+  declared validation script authorities.
 - `Justfile`: targeted validation and static-check recipes.
 - `mise.toml`: contributor and CI toolchain.
 

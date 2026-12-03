@@ -55,8 +55,9 @@ source. Materialized dependency copies receive fresh access and modification
 times without following symlinks: system temporary-file cleaners must not treat
 new consumers as old files because a CoW clone retained the source timestamps.
 
-[`test-gates.toml`](../../test-gates.toml) owns test sections, contract families,
-changed impacts, the shared worker budget and final shards. The member
+[`tools/perdura_development/config/test-gates.toml`](../../tools/perdura_development/config/test-gates.toml)
+owns test sections, contract families, changed impacts, the shared worker
+budget and final shards. The member
 integration shard runs the families declared for the member's own changed
 paths, plus its changed files in the integration partition. Declared family
 impacts keep their families, and the line record adds to them. Other governed
@@ -248,7 +249,8 @@ the backend and Dashboard serially after preparation. Repository maintainers
 read the measured values and budget failures in the Actions job log.
 The workflow is independent of member, batch, and required hosted validation.
 
-`test-gates.toml` assigns four Python workloads to the `performance` marker:
+`tools/perdura_development/config/test-gates.toml` assigns four Python
+workloads to the `performance` marker:
 download start latency during concurrent transfers, start and shared settle
 latency for many downloads, a populated Actor's loop-thread CPU cost, and
 Host event-loop lag during shell sessions.

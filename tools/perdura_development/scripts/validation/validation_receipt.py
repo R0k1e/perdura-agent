@@ -66,7 +66,8 @@ from pydantic import (
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 LOCKFILE = REPO_ROOT / "uv.lock"
-MANIFEST = REPO_ROOT / "test-gates.toml"
+# The gate manifest, as a repository-relative path.
+MANIFEST_PATH = "tools/perdura_development/config/test-gates.toml"
 
 # The common validation-evidence protocol this repository publishes.
 #
@@ -712,9 +713,9 @@ def _scope_for_tree(
     repository: Path, snapshot: ReceiptTree | None = None
 ) -> tuple[tuple[str, ...], CiObligations | None]:
     content = (
-        (repository / MANIFEST.name).read_bytes()
+        (repository / MANIFEST_PATH).read_bytes()
         if snapshot is None
-        else git_output_bytes(repository, "show", f"{snapshot.commit}:{MANIFEST.name}")
+        else git_output_bytes(repository, "show", f"{snapshot.commit}:{MANIFEST_PATH}")
     )
     return _manifest_ci_scope(content)
 
@@ -1113,10 +1114,10 @@ app = typer.Typer(add_completion=False, no_args_is_help=True)
 
 
 def _validate_receipt_ci_scope(receipt: ValidationReceipt) -> None:
-    content = (REPO_ROOT / MANIFEST.name).read_bytes()
+    content = (REPO_ROOT / MANIFEST_PATH).read_bytes()
     if sha256(content).hexdigest() != receipt.manifest_sha256:
         content = git_output_bytes(
-            REPO_ROOT, "show", f"{receipt.evidence.identity.commit}:{MANIFEST.name}"
+            REPO_ROOT, "show", f"{receipt.evidence.identity.commit}:{MANIFEST_PATH}"
         )
     if sha256(content).hexdigest() != receipt.manifest_sha256:
         raise ValueError(
@@ -1378,7 +1379,7 @@ def _receipt_tree(repository: Path, commit: str) -> ReceiptTree:
         tree=_git_output(repository, "rev-parse", f"{revision}^{{tree}}"),
         content_digest=_content_digest(sorted(projected.items())),
         lock_digest=sha256(projected[LOCKFILE.name]).hexdigest(),
-        manifest_digest=sha256(projected[MANIFEST.name]).hexdigest(),
+        manifest_digest=sha256(projected[MANIFEST_PATH]).hexdigest(),
     )
 
 
@@ -1416,7 +1417,7 @@ def _common_evidence(
         else snapshot.lock_digest
     )
     manifest_digest = "sha256:" + (
-        _digest(repository / MANIFEST.name)
+        _digest(repository / MANIFEST_PATH)
         if snapshot is None
         else snapshot.manifest_digest
     )
@@ -1473,7 +1474,7 @@ def _common_evidence(
             tree=tree,
             base=base,
             configuration=CommonArtifactIdentity(
-                path=MANIFEST.name, digest=manifest_digest
+                path=MANIFEST_PATH, digest=manifest_digest
             ),
             profiles=("perdura@1",),
             graph=manifest_digest,
@@ -1576,7 +1577,7 @@ def _current_receipt(
         lockfile_sha256=_digest(repository / LOCKFILE.name)
         if snapshot is None
         else snapshot.lock_digest,
-        manifest_sha256=_digest(repository / MANIFEST.name)
+        manifest_sha256=_digest(repository / MANIFEST_PATH)
         if snapshot is None
         else snapshot.manifest_digest,
         gate=gate,
@@ -2144,7 +2145,7 @@ def nearest_member_test_evidence(
             if member_receipt_mismatches(path, base_commit, repository, commit=commit):
                 return None
             if (
-                receipt.manifest_sha256 != _digest(repository / MANIFEST.name)
+                receipt.manifest_sha256 != _digest(repository / MANIFEST_PATH)
                 or receipt.lockfile_sha256 != _digest(repository / LOCKFILE.name)
                 or receipt.toolchain != _toolchain(repository)
             ):

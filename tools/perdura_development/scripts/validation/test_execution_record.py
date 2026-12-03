@@ -59,7 +59,7 @@ _IDENTITY_INPUTS = (
     "conftest.py",
     "pyproject.toml",
     "uv.lock",
-    "test-gates.toml",
+    "tools/perdura_development/config/test-gates.toml",
     "tools/perdura_development/scripts/validation/test_impact_collector.py",
     "tools/perdura_development/scripts/validation/test_line_child.py",
     "tools/perdura_development/scripts/validation/test_execution_record.py",

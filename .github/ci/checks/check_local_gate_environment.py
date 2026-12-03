@@ -430,7 +430,9 @@ class Audit:
             member.value: member.name for member in carrier.LaunchEffect
         }
         self.node_cache: dict[tuple[str, str | None], NodeProjection] = {}
-        config = tomllib.loads((root / "test-gates.toml").read_text())
+        config = tomllib.loads(
+            (root / "tools/perdura_development/config/test-gates.toml").read_text()
+        )
         self.roots = _PATHS.validate_python(config["test_roots"])
         self.dedicated_markers = frozenset(
             _PATHS.validate_python(config["dedicated_markers"])
@@ -2139,7 +2141,7 @@ def _checker_identity(root: Path) -> str:
         "tools/perdura_development/scripts/validation/repository_inventory.py",
         "tools/perdura_development/scripts/validation/repository_modules.py",
         "tools/perdura_development/scripts/validation/local_gate_audit.py",
-        "test-gates.toml",
+        "tools/perdura_development/config/test-gates.toml",
     ):
         path = root / relative
         if path.is_symlink() or not path.is_file():

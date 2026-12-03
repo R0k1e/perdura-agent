@@ -58,7 +58,7 @@ from repository_bytecode_cache import (
 from repository_inventory import RepositoryInventoryError, repository_inventory
 from repository_modules import repository_module
 from schedule_weights import (
-    WEIGHTS_FILE_NAME,
+    WEIGHTS_FILE,
     file_slices,
     load_weights,
     names_node,
@@ -145,10 +145,13 @@ if isinstance(sys.stderr, io.TextIOWrapper):
     sys.stderr.reconfigure(line_buffering=True)
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-DEFAULT_CONFIG = REPO_ROOT / "test-gates.toml"
-# The maintainer delivery manifest, read beside the gate manifest. The public
-# tree carries none.
+# The gate manifest, as a repository-relative path.
+GATE_MANIFEST = "tools/perdura_development/config/test-gates.toml"
+DEFAULT_CONFIG = REPO_ROOT / GATE_MANIFEST
+# The maintainer delivery manifest at the repository root. The public tree
+# carries none.
 SIGNETUM_MANIFEST_NAME = "signetum.toml"
+SIGNETUM_MANIFEST = REPO_ROOT / SIGNETUM_MANIFEST_NAME
 # quality_gate.sh remains the single definition of what static analysis is; this
 # module owns only when it runs and what evidence that produces.
 # Long enough for a faulthandler dump across every worker, short enough that a
@@ -509,8 +512,8 @@ _FRONTEND_RELEVANT_PREFIXES = (
 _FRONTEND_IRRELEVANT_FILES = frozenset(
     {
         "signetum.toml",
-        "test-gates.toml",
-        "test-schedule-weights.toml",
+        GATE_MANIFEST,
+        WEIGHTS_FILE,
         "pyproject.toml",
         "uv.lock",
         "mise.toml",
@@ -1526,7 +1529,7 @@ def _resolve_test_roots(raw_paths: tuple[str, ...], mode: GateMode) -> tuple[Pat
     if resolved != CONTROLLED_TEST_ROOTS:
         _fail(
             mode,
-            "test-gates.toml",
+            GATE_MANIFEST,
             "manifest must declare every controlled test root exactly once",
             f"declared={resolved}, controlled={CONTROLLED_TEST_ROOTS}",
         )
@@ -1534,7 +1537,7 @@ def _resolve_test_roots(raw_paths: tuple[str, ...], mode: GateMode) -> tuple[Pat
     if missing:
         _fail(
             mode,
-            "test-gates.toml",
+            GATE_MANIFEST,
             "manifest test root does not exist",
             f"missing={missing}",
         )
@@ -1683,7 +1686,7 @@ def _validate_changed_manifest(
             if invalid_complete_paths:
                 _fail(
                     mode,
-                    "test-gates.toml",
+                    GATE_MANIFEST,
                     "complete impact paths must be repository files",
                     f"impact={impact.name}, paths={invalid_complete_paths}",
                 )
@@ -2090,7 +2093,7 @@ def _registered_contract_families(
     if len(registered_families) != len(registered):
         _fail(
             mode,
-            "test-gates.toml",
+            GATE_MANIFEST,
             "contract family names must be unique",
             f"families={registered_families}",
         )
@@ -2100,7 +2103,7 @@ def _registered_contract_families(
     if unknown:
         _fail(
             mode,
-            "test-gates.toml",
+            GATE_MANIFEST,
             "impact names an unknown contract family",
             f"unknown={sorted(unknown)}",
         )
@@ -2127,7 +2130,6 @@ def _integration_file_owners(
 
 def _validate_final(
     manifest: TestGateManifest,
-    config: Path,
     test_roots: tuple[Path, ...],
     inventory: tuple[str, ...],
 ) -> tuple[int, int, int]:
@@ -2163,7 +2165,7 @@ def _validate_final(
     if overlap:
         _fail(
             GateMode.FINAL,
-            "test-gates.toml",
+            GATE_MANIFEST,
             "final shard ownership overlaps",
             f"overlap={sorted(str(path.relative_to(REPO_ROOT)) for path in overlap)}",
         )
@@ -2178,7 +2180,7 @@ def _validate_final(
     if missing:
         _fail(
             GateMode.FINAL,
-            "test-gates.toml",
+            GATE_MANIFEST,
             "final shard ownership is incomplete",
             f"missing={sorted(str(path.relative_to(REPO_ROOT)) for path in missing)}",
         )
@@ -2187,9 +2189,7 @@ def _validate_final(
         _registered_contract_families(manifest, GateMode.FINAL),
         GateMode.FINAL,
     )
-    _require_shared_worker_budget(
-        manifest, config.resolve().parent / SIGNETUM_MANIFEST_NAME
-    )
+    _require_shared_worker_budget(manifest, SIGNETUM_MANIFEST)
     return len(unit_files), len(integration_files), len(compatibility_files)
 
 
@@ -2220,7 +2220,7 @@ def _require_shared_worker_budget(
     if mismatched:
         _fail(
             GateMode.FINAL,
-            "test-gates.toml",
+            GATE_MANIFEST,
             "parallel partitions must share one worker budget",
             f"ceiling={budget.ceiling} worker_memory_mb={budget.worker_memory_mb} "
             f"mismatched={mismatched}",
@@ -5118,7 +5118,7 @@ def member(
     test_roots = _resolve_test_roots(manifest.test_roots, mode)
     inventory = _repository_inventory(mode)
     _validate_changed_manifest(manifest.changed, mode, test_roots, inventory)
-    _validate_final(manifest, config, test_roots, inventory)
+    _validate_final(manifest, test_roots, inventory)
     changed_paths = _member_paths(mode)
     selected, requires_final = _changed_selection(
         manifest, changed_paths, test_roots, inventory
@@ -5823,7 +5823,7 @@ def _signetum_final_part(phase: SignetumPhase, validate_only: bool) -> None:
     test_roots = _resolve_test_roots(manifest.test_roots, mode)
     inventory = _repository_inventory(mode)
     unit_count, integration_count, compatibility_count = _validate_final(
-        manifest, DEFAULT_CONFIG, test_roots, inventory
+        manifest, test_roots, inventory
     )
     frontend_required = (
         _final_frontend_required() if phase is SignetumPhase.FINAL_FRONTEND else False
@@ -5983,7 +5983,7 @@ def _final_file_slices(
     return file_slices(
         REPO_ROOT,
         tuple(path.relative_to(REPO_ROOT).as_posix() for path in sorted(files)),
-        load_weights(REPO_ROOT / WEIGHTS_FILE_NAME),
+        load_weights(REPO_ROOT / WEIGHTS_FILE),
         count,
     )
 
@@ -6106,7 +6106,6 @@ def final(
     inventory = _repository_inventory(GateMode.FINAL)
     unit_count, integration_count, compatibility_count = _validate_final(
         manifest,
-        config,
         test_roots,
         inventory,
     )

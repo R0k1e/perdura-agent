@@ -122,8 +122,9 @@ The front-end suite that `changed`, `member` and `final` run when a change
 reaches `apps/dashboard-web` builds this fixture into a disposable directory and
 runs this verification after its tests, so a contract change that leaves the
 fixture behind fails the gate. The suite passes the per-test budget from
-`test-gates.toml` to Vitest and to the browser traversal. A standalone browser
-run uses a 300-second budget unless a budget in seconds follows the output path.
+`tools/perdura_development/config/test-gates.toml` to Vitest and to the browser
+traversal. A standalone browser run uses a 300-second budget unless a budget in
+seconds follows the output path.
 `?fixture=loading` holds the progress response until the verifier releases it
 after capturing the loading state.
 

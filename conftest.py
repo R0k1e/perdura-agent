@@ -136,7 +136,9 @@ def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
     if os.environ.get("PERDURA_LOCAL_TEST_POLICY") == "1":
-        with (REPOSITORY_ROOT / "test-gates.toml").open("rb") as handle:
+        with (
+            REPOSITORY_ROOT / "tools/perdura_development/config/test-gates.toml"
+        ).open("rb") as handle:
             policy = tomllib.load(handle)
         jobs = policy["ci_only_jobs"]
         deselected: list[pytest.Item] = []

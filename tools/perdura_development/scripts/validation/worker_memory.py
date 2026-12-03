@@ -1,7 +1,8 @@
 """Observed peak memory of each pytest worker's whole process tree.
 
-A shard's `worker_memory_mb` in `test-gates.toml` is the allocator's per-worker
-reserve. This watch measures what the workers actually used while one shard
+A shard's `worker_memory_mb` in
+`tools/perdura_development/config/test-gates.toml` is the allocator's
+per-worker reserve. This watch measures what the workers actually used while one shard
 job ran: it samples every worker's process tree (the worker and every process
 it started, such as a test's Host or Task processes) and keeps each worker's
 peak physical or proportional memory alongside its resident set. The result

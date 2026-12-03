@@ -625,7 +625,9 @@ def external_boundaries(corpus: Corpus) -> Iterator[Finding]:
     if corpus.sources:
         for path in sorted(set(ANY_BOUNDARY_INVENTORY) - set(corpus.sources)):
             # A partial fixture corpus need not reproduce the entire repository.
-            if (corpus.root / "test-gates.toml").is_file():
+            if (
+                corpus.root / "tools/perdura_development/config/test-gates.toml"
+            ).is_file():
                 yield Finding(
                     path,
                     1,

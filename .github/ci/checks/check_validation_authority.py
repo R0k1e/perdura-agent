@@ -16,7 +16,7 @@ GATE_RELATIVE_PATH = Path(
     "tools/perdura_development/scripts/validation/quality_gate.sh"
 )
 MISE_RELATIVE_PATH = Path("mise.toml")
-GATES_MANIFEST_RELATIVE_PATH = Path("test-gates.toml")
+GATES_MANIFEST_RELATIVE_PATH = Path("tools/perdura_development/config/test-gates.toml")
 EXPECTED_PYTHON_VERSION = "3.13"
 # Public pushes and pull requests validate main. Private maintainer delivery
 # has its own local validation lifecycle.
@@ -371,7 +371,7 @@ def _test_input_violations(
                             location=f"{CI_WORKFLOW_RELATIVE_PATH}:job={job_name}",
                             cause="CI test section manifest does not exist",
                             context=str(manifest_path),
-                            expected="the repository test-gates.toml authority",
+                            expected=f"the repository {GATES_MANIFEST_RELATIVE_PATH.as_posix()} authority",
                         )
                         continue
                     with manifest_path.open("rb") as source:
@@ -1383,7 +1383,7 @@ def _script_authority_violations(
 def _declared_authority_violations(
     repository_root: Path, gate_text: str
 ) -> Iterator[CiAuthorityViolation]:
-    """Every script in `test-gates.toml [authorities]` states whether a gate runs it.
+    """Every script in the gate manifest's `[authorities]` states whether a gate runs it.
 
     A declared authority is enforced by the gate or the repository-owned
     selector, or its entry says why not. This function carries no exemption
@@ -1398,7 +1398,7 @@ def _declared_authority_violations(
             location=location,
             cause="validation authority manifest does not exist",
             context=str(manifest_path),
-            expected="the repository test-gates.toml authority",
+            expected=f"the repository {GATES_MANIFEST_RELATIVE_PATH.as_posix()} authority",
         )
         return
     with manifest_path.open("rb") as source:
@@ -1407,7 +1407,7 @@ def _declared_authority_violations(
     if authorities is None:
         yield _violation(
             location=location,
-            cause="test-gates.toml authorities table is missing",
+            cause="gate manifest authorities table is missing",
             context=manifest.get("authorities"),
             expected="an [authorities.<name>] table per declared script",
         )
@@ -1494,7 +1494,7 @@ def _parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Validate exact-SHA, read-only CI, its shared gate, and the "
-            "authority gating test-gates.toml declares."
+            f"authority gating {GATES_MANIFEST_RELATIVE_PATH.as_posix()} declares."
         ),
     )
     parser.add_argument(

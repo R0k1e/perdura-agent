@@ -40,9 +40,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BUDGETS_PATH = REPO_ROOT / "budgets.toml"
-GATES_PATH = REPO_ROOT / "test-gates.toml"
+GATES_PATH = REPO_ROOT / "tools/perdura_development/config/test-gates.toml"
 # The complete final gate's wall clock is the one budgeted duration that is not
-# a shard of test-gates.toml.
+# a shard of tools/perdura_development/config/test-gates.toml.
 _FINAL_GATE_METRIC = "final_gate_seconds"
 
 # A duration and the pytest width that produced it are two scalar observations
@@ -63,7 +63,8 @@ def width_metric(duration_metric: str) -> str:
         raise ValueError(
             f"[check_budgets] metric key {duration_metric!r} does not end in "
             f"{DURATION_SUFFIX!r}, so the key recording the width that produced "
-            f"it cannot be derived (context: keys are declared in test-gates.toml)"
+            f"it cannot be derived (context: keys are declared in "
+            f"tools/perdura_development/config/test-gates.toml)"
         )
     return f"{duration_metric.removesuffix(DURATION_SUFFIX)}{WIDTH_SUFFIX}"
 
@@ -118,8 +119,8 @@ def _measured_workers(metrics: dict[str, object], duration_metric: str) -> int |
 def duration_metric_sections(budgets: dict[str, object]) -> dict[str, str]:
     """Metric key -> budgets.toml section, derived from the gate's shard names.
 
-    A shard `<name>` that test-gates.toml declares with the metric
-    `<name>_seconds` is budgeted by the `[<name>]` section when budgets.toml
+    A shard `<name>` that tools/perdura_development/config/test-gates.toml
+    declares with the metric `<name>_seconds` is budgeted by the `[<name>]` section when budgets.toml
     has one; other budgets.toml sections group knobs (`concurrency_stress`,
     `perf_regression`) that are not durations this script checks.
     """

@@ -537,10 +537,11 @@ CHECK_NEEDS=generated-api
 run_check constant-surface mise exec -- npm --prefix apps/dashboard-web run check:constant-surface
 # A hand-authored layout fixture must mirror the DOM production renders.
 # Invoked by path rather than through an npm script so that
-# `test-gates.toml`'s `[authorities.fixture_dom_mirror]` entry can declare
-# `gated = true` and have check_validation_authority.py
-# verify that declaration against this file's own text; the checker derives
-# its project root from its own location and needs no working directory.
+# `tools/perdura_development/config/test-gates.toml`'s
+# `[authorities.fixture_dom_mirror]` entry can declare `gated = true` and have
+# check_validation_authority.py verify that declaration against this file's own
+# text; the checker derives its project root from its own location and needs no
+# working directory.
 CHECK_NEEDS=generated-api
 run_check fixture-dom-mirror mise exec -- node apps/dashboard-web/scripts/check-fixture-dom-mirror.mjs
 
