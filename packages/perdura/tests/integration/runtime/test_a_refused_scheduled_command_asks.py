@@ -54,6 +54,11 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
 _GOAL = "Keep the vault note up to date on a schedule."
 _AGAIN = "Schedule the vault note again."
 _NAME = "vault note"
+# A firing that comes while one command runs and another waits is not run, so
+# how many firings it takes to run three commands depends on how long each
+# command takes. These many outlast any command a working Host runs; the third
+# refused command pauses the schedule, which cancels the firings left.
+_FIRES_UNTIL_PAUSED = 100
 
 
 class _ByAgentServer(QueuedInferenceServer):
@@ -259,7 +264,8 @@ async def test_refused_firings_while_the_card_waits_raise_one_card(
     scripts = {
         _GOAL: (
             execute_python_turn(
-                "Scheduling the note.", _schedule(note, every=0.5, fires=5)
+                "Scheduling the note.",
+                _schedule(note, every=0.5, fires=_FIRES_UNTIL_PAUSED),
             ),
             *(_PARK,) * 8,
         ),
@@ -286,7 +292,8 @@ async def test_a_denial_leaves_the_firings_refused_and_the_schedule_pauses(
     scripts = {
         _GOAL: (
             execute_python_turn(
-                "Scheduling the note.", _schedule(note, every=1.0, fires=6)
+                "Scheduling the note.",
+                _schedule(note, every=1.0, fires=_FIRES_UNTIL_PAUSED),
             ),
             *(_PARK,) * 8,
         ),
