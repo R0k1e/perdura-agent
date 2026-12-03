@@ -395,6 +395,7 @@ def build_bwrap_cmd(
     # /dev/urandom: C libraries may require real entropy during sandbox startup,
     # while agent-code determinism is enforced by Python-level exec scoping.
     cmd.extend(_reassert_standard_dev_nodes())
+    cmd = _without_unreachable_optional_binds(cmd)
     capability_operation = (
         "--cap-drop" if credential is NamespaceCredential.ORDINARY else "--cap-add"
     )
@@ -499,6 +500,68 @@ def _bind_destinations(cmd: list[str]) -> frozenset[str]:
             raise ProcessIsolationUnavailable(f"Unrecognized bwrap option: {option}")
         index += width + 1
     return frozenset(destinations)
+
+
+def _without_unreachable_optional_binds(cmd: list[str]) -> list[str]:
+    """Leave out each optional read-only bind whose source the Task cannot reach.
+
+    bwrap resolves a bind source as the Task's own identity: the Host's uid and
+    groups, mapped into a user namespace that holds no capability over a file
+    owned by any other account. A source under another account's private
+    directory -- a root Host's PATH naming `/home/<user>/...` -- therefore fails
+    with EACCES, and `--ro-bind-try` forgives only a missing source, so that one
+    entry would stop the whole sandbox. The Task could not traverse to that
+    path inside the sandbox either, so leaving the bind out removes nothing it
+    could reach. A required bind keeps failing loudly.
+    """
+
+    kept: list[str] = []
+    index = 0
+    while index < len(cmd):
+        option = cmd[index]
+        if option in _BWRAP_BIND_MOUNTS:
+            width = 2
+        elif option in _BWRAP_REPLACING_MOUNTS:
+            width = _BWRAP_REPLACING_MOUNTS[option]
+        elif option in _BWRAP_OTHER_OPTIONS:
+            width = _BWRAP_OTHER_OPTIONS[option]
+        else:
+            raise ProcessIsolationUnavailable(f"Unrecognized bwrap option: {option}")
+        entry = cmd[index : index + width + 1]
+        if option != "--ro-bind-try" or _task_reaches(entry[1]):
+            kept.extend(entry)
+        index += width + 1
+    return kept
+
+
+def _task_reaches(path: str) -> bool:
+    """Whether the Host's uid and groups, with no capability, can resolve `path`.
+
+    A non-root Host is that identity, so the kernel answers, ACLs included. A
+    root Host's own DAC capabilities would answer yes to everything, so each
+    directory on the way is judged by its mode for the Task's ids instead.
+    """
+
+    parent = os.path.dirname(path)
+    if os.geteuid() != 0:
+        return os.access(parent, os.X_OK)
+    groups = {os.getegid(), *os.getgroups()}
+    parts = Path(parent).parts
+    for depth in range(1, len(parts) + 1):
+        try:
+            metadata = os.stat(os.path.join(*parts[:depth]))
+        except FileNotFoundError:
+            # A missing source is what `--ro-bind-try` already forgives.
+            return True
+        if metadata.st_uid == 0:
+            search = stat.S_IXUSR
+        elif metadata.st_gid in groups:
+            search = stat.S_IXGRP
+        else:
+            search = stat.S_IXOTH
+        if not metadata.st_mode & search:
+            return False
+    return True
 
 
 def _bind_held_working_directory(

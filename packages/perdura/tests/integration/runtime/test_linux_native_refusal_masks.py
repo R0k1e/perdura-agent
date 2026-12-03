@@ -90,6 +90,8 @@ for name, operation in (
 print(json.dumps(results))
 """
 
+_NOBODY = 65534
+
 
 @pytest.fixture
 def mask_root() -> Iterator[Path]:
@@ -414,3 +416,70 @@ def test_a_root_hosts_task_reads_no_system_credential(
     # either way no byte of the Host file is read.
     for target in targets:
         assert observed[target] in (0, -errno.EACCES), observed
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed program only prints a marker under a bubblewrap boundary.",
+)
+@pytest.mark.parametrize("credential", tuple(NamespaceCredential))
+def test_a_read_root_the_task_cannot_reach_leaves_the_sandbox_starting(
+    mask_root: Path,
+    credential: NamespaceCredential,
+) -> None:
+    if credential is NamespaceCredential.ELEVATED and os.geteuid() != 0:
+        pytest.skip("The elevated command requires the privileged Linux runner")
+    root = mask_root.resolve()
+    workdir, agentdir, personal, runtime = (
+        root / name for name in ("work", "agent", "user", "runtime")
+    )
+    for directory in (workdir, agentdir, personal, runtime):
+        directory.mkdir()
+    # A private home on PATH that the Task's ids cannot search, holding an
+    # install's bin: another account's on a root Host, the Host's own with no
+    # search bit elsewhere.
+    private = root / "private-home"
+    unreachable = private / "tool" / "bin"
+    unreachable.mkdir(parents=True)
+    profile = base_sandbox_profile(
+        facts=FilesystemFacts(),
+        access_seed=access_seed_from_sandbox(
+            SandboxMode.WORKSPACE_WRITE,
+            workdir=workdir,
+            agent_root=agentdir,
+            personal_root=personal,
+        ),
+        workdir=workdir,
+        runtime_root=runtime,
+        storage_dir=agentdir,
+    )
+    if os.geteuid() == 0:
+        os.chown(private, _NOBODY, _NOBODY)
+        private.chmod(0o750)
+    else:
+        private.chmod(0o600)
+    try:
+        command = build_bwrap_cmd(
+            [sys.executable, "-I", "-c", "print('started')"],
+            workdir,
+            extra_ro_paths=[sys.prefix, sys.base_prefix, str(unreachable)],
+            credential=credential,
+            native_hardening=True,
+            sandbox_profile=profile,
+        )
+        with native_seccomp_launch(command) as (launch_argv, (seccomp_fd,)):
+            completed = subprocess.run(
+                substitute_descriptor_tokens(launch_argv, {seccomp_fd: seccomp_fd}),
+                pass_fds=(seccomp_fd,),
+                capture_output=True,
+                text=True,
+                timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
+                env=subprocess_environment(),
+                check=False,
+            )
+    finally:
+        if os.geteuid() == 0:
+            os.chown(private, 0, 0)
+        private.chmod(0o700)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "started"
