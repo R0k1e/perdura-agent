@@ -127,9 +127,10 @@ async def test_shell_sessions_keep_dashboard_stream_responsive(
                     tasks.cancel_scope.cancel()
 
             if measure:
-                with (Path(__file__).resolve().parents[5] / "budgets.toml").open(
-                    "rb"
-                ) as stream:
+                with (
+                    Path(__file__).resolve().parents[5]
+                    / "tools/perdura_development/config/budgets.toml"
+                ).open("rb") as stream:
                     limit = tomllib.load(stream)["shell_dashboard"][
                         "max_loop_lag_seconds"
                     ]

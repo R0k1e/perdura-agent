@@ -1,11 +1,13 @@
-"""Check measured dev-loop durations against the versioned budgets in `budgets.toml`.
+"""Check measured dev-loop durations against the versioned budgets file.
+
+The budgets live in `tools/perdura_development/config/budgets.toml`.
 
 Contract: every loop the team iterates in gets a measured budget; exceeding it
 fails a check, so speed regressions surface like any other bug.
 
 This script takes no measurements itself — CI (or a local caller) times its
 own steps and writes them to a small JSON metrics file; this script's only
-job is to compare those numbers against `budgets.toml` and report a
+job is to compare those numbers against the budgets file and report a
 pass/fail job-summary table. Keeping measurement and enforcement separate
 means the same metrics file can also feed a trend/plot step later without
 re-running the timed commands.
@@ -14,7 +16,7 @@ Usage:
     uv run python .github/ci/checks/check_budgets.py <metrics.json>
 
 `metrics.json` is a flat JSON object; only keys matching a `[<key>]` budget
-section in `budgets.toml` are checked (unknown keys are ignored, missing
+section in the budgets file are checked (unknown keys are ignored, missing
 keys are skipped with a note — not a failure, since not every caller
 measures every loop in one invocation).
 
@@ -39,7 +41,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-BUDGETS_PATH = REPO_ROOT / "budgets.toml"
+BUDGETS_RELATIVE_PATH = "tools/perdura_development/config/budgets.toml"
+BUDGETS_PATH = REPO_ROOT / BUDGETS_RELATIVE_PATH
 GATES_PATH = REPO_ROOT / "tools/perdura_development/config/test-gates.toml"
 # The complete final gate's wall clock is the one budgeted duration that is not
 # a shard of tools/perdura_development/config/test-gates.toml.
@@ -94,7 +97,7 @@ def load_budgets(path: Path) -> dict[str, object]:
     if not path.exists():
         raise FileNotFoundError(
             f"[check_budgets] budgets file not found at {path} "
-            "(expected repo-root budgets.toml — see plan §W10 step 1)"
+            f"(expected {BUDGETS_RELATIVE_PATH} — see plan §W10 step 1)"
         )
     with path.open("rb") as handle:
         return tomllib.load(handle)
@@ -117,12 +120,13 @@ def _measured_workers(metrics: dict[str, object], duration_metric: str) -> int |
 
 
 def duration_metric_sections(budgets: dict[str, object]) -> dict[str, str]:
-    """Metric key -> budgets.toml section, derived from the gate's shard names.
+    """Metric key -> budgets file section, derived from the gate's shard names.
 
     A shard `<name>` that tools/perdura_development/config/test-gates.toml
-    declares with the metric `<name>_seconds` is budgeted by the `[<name>]` section when budgets.toml
-    has one; other budgets.toml sections group knobs (`concurrency_stress`,
-    `perf_regression`) that are not durations this script checks.
+    declares with the metric `<name>_seconds` is budgeted by the `[<name>]`
+    section when the budgets file has one; its other sections group knobs
+    (`concurrency_stress`, `perf_regression`) that are not durations this
+    script checks.
     """
     with GATES_PATH.open("rb") as handle:
         gates = tomllib.load(handle)
@@ -147,7 +151,7 @@ def check_metrics(
         section = budgets.get(section_name)
         if not isinstance(section, dict):
             raise KeyError(
-                f"[check_budgets] budgets.toml section [{section_name}] is "
+                f"[check_budgets] {BUDGETS_RELATIVE_PATH} section [{section_name}] is "
                 f"missing or not a table (needed to check metric {metric_key!r})"
             )
         budget_seconds_raw = section.get("budget_seconds")
@@ -160,7 +164,7 @@ def check_metrics(
             budget_seconds_raw, int | float
         ):
             raise KeyError(
-                f"[check_budgets] budgets.toml section [{section_name}] key "
+                f"[check_budgets] {BUDGETS_RELATIVE_PATH} section [{section_name}] key "
                 f"'budget_seconds' must be a number, got "
                 f"{budget_seconds_raw!r} (type {type(budget_seconds_raw).__name__}); "
                 f"needed to check metric {metric_key!r}"
@@ -235,7 +239,7 @@ def main(argv: list[str]) -> int:
             print(
                 f"[check_budgets] BUDGET EXCEEDED: {result.metric}="
                 f"{result.measured_seconds:.2f}s at width={result.width} > budget="
-                f"{result.budget_seconds:.2f}s (section in budgets.toml). A"
+                f"{result.budget_seconds:.2f}s (section in {BUDGETS_RELATIVE_PATH}). A"
                 f" duration is only comparable with the width that produced it",
                 file=sys.stderr,
             )

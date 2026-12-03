@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 def main() -> int:
-    with Path("budgets.toml").open("rb") as stream:
+    with Path("tools/perdura_development/config/budgets.toml").open("rb") as stream:
         dashboard_budget = tomllib.load(stream)["dashboard_step_filter"]["budget_ms"]
 
     environment = dict(os.environ)

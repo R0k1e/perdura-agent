@@ -187,9 +187,10 @@ async def test_starting_downloads_returns_handles_without_waiting(
     assert report["refusals"] == ["HandleNotReady"] * _SLOW_DOWNLOADS
     assert report["sizes"] == [len(_BODY)] * _SLOW_DOWNLOADS
     if measure:
-        with (Path(__file__).resolve().parents[5] / "budgets.toml").open(
-            "rb"
-        ) as stream:
+        with (
+            Path(__file__).resolve().parents[5]
+            / "tools/perdura_development/config/budgets.toml"
+        ).open("rb") as stream:
             budget = tomllib.load(stream)["many_downloads"]
         start_seconds = report["start_seconds"]
         read_seconds = report["read_seconds"]

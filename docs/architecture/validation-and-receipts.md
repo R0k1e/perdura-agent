@@ -255,7 +255,8 @@ download start latency during concurrent transfers, start and shared settle
 latency for many downloads, a populated Actor's loop-thread CPU cost, and
 Host event-loop lag during shell sessions.
 The Dashboard's 5,000-Step search benchmark runs in the same workflow. Each
-workload compares its measurement with [budgets.toml](../../budgets.toml).
+workload compares its measurement with
+[`tools/perdura_development/config/budgets.toml`](../../tools/perdura_development/config/budgets.toml).
 The functional download test uses an origin held until the Agent observes
 pending Handles. The functional Dashboard test checks which Step matches.
 Shutdown and deadline tests exercise lifecycle outcomes, ordering or a

@@ -514,9 +514,10 @@ async def test_populated_actor_command_does_not_block_served_host_liveness(
                 # yielding costs that in every acknowledgement. A host spike
                 # inflates one turn of one acknowledgement, so the median of
                 # several is the loop's own behavior rather than the load's.
-                with (Path(__file__).resolve().parents[5] / "budgets.toml").open(
-                    "rb"
-                ) as stream:
+                with (
+                    Path(__file__).resolve().parents[5]
+                    / "tools/perdura_development/config/budgets.toml"
+                ).open("rb") as stream:
                     limit = tomllib.load(stream)["actor_loop"][
                         "deep_validation_multiple"
                     ]

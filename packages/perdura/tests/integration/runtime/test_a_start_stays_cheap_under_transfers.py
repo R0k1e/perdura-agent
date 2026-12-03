@@ -216,7 +216,10 @@ async def test_a_start_costs_the_same_while_transfers_run(
     loaded_median = statistics.median(
         float(value) for value in busy[-_MEASURED_STARTS:]
     )
-    with (Path(__file__).resolve().parents[5] / "budgets.toml").open("rb") as stream:
+    with (
+        Path(__file__).resolve().parents[5]
+        / "tools/perdura_development/config/budgets.toml"
+    ).open("rb") as stream:
         budget = tomllib.load(stream)["download_start"]
     limit = idle_median * budget["loaded_to_idle_ratio"] + budget["allowance_seconds"]
     print(
