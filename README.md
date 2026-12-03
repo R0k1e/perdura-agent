@@ -68,7 +68,7 @@ the Runtime Keeps State*.
 
 ## Benchmarks
 
-Same scores, lower cost: on four public agent benchmarks Perdura is on the
+On four public agent benchmarks with two models, Perdura is on the
 score–cost frontier in 7 of 8 settings (October 2026). Take away any one of
 its state mechanisms and a strong model keeps its score but pays 11–38% more.
 
