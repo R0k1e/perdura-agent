@@ -1,7 +1,8 @@
 [tool.uv]
-# A floor on a package Perdura does not import but its dependencies require:
-# aiohttp 3.14.4 is the first release past the advisories litellm's own floor admits.
-constraint-dependencies = ["aiohttp>=3.14.4"]
+# Floors on packages Perdura does not import but its dependencies require:
+# aiohttp 3.14.4 is the first release past the advisories litellm's own floor admits;
+# lxml-html-clean 0.4.7 is the first past GHSA-5gvf-7wqf-r4cv and GHSA-vfhw-gfwp-vxfj.
+constraint-dependencies = ["aiohttp>=3.14.4", "lxml-html-clean>=0.4.7"]
 dev-dependencies = [
     # Pin ruff to the version committed as the pre-commit authority
     # (.pre-commit-config.yaml ruff-pre-commit rev). Without this pin the dev-dependency

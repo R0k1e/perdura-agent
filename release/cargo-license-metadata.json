@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lockSha256": "e66dbdb394cf09df13fe52388388fdb6688857e8a3c572e4939e0378752ef188",
+  "lockSha256": "636e956c14254f68de5309c33328ca4387fdabd289ac4824e12432f97f447130",
   "packages": [
     {
       "name": "adler2",
@@ -316,7 +316,7 @@
     },
     {
       "name": "cookie",
-      "version": "0.18.1",
+      "version": "0.18.3",
       "license": "MIT OR Apache-2.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index"
     },

@@ -905,17 +905,17 @@
     },
     {
       "name": "lxml-html-clean",
-      "version": "0.4.6",
+      "version": "0.4.7",
       "license": "BSD-3-Clause",
       "artifact": {
-        "url": "https://files.pythonhosted.org/packages/f5/36/4898b5e3951635846ed0e445e042fadf02b7c5e811a9e43da5b3557bc8d2/lxml_html_clean-0.4.6-py3-none-any.whl",
-        "hash": "sha256:cc037270ba500a65e7235409dcddcae8ef37300f26dea826b61d917bf0236880"
+        "url": "https://files.pythonhosted.org/packages/b4/7d/48981b2d515ee26a484a505b7478ac0b03ef1084f560e752f37cc35a7452/lxml_html_clean-0.4.7-py3-none-any.whl",
+        "hash": "sha256:f93785f536c0a3fd595dabf9fc00aea2d1538ca7953227933576a3586f6f77e5"
       },
       "metadata": {
-        "url": "https://files.pythonhosted.org/packages/f5/36/4898b5e3951635846ed0e445e042fadf02b7c5e811a9e43da5b3557bc8d2/lxml_html_clean-0.4.6-py3-none-any.whl.metadata",
-        "sha256": "49b49f1005e1042621be00751d932704248c8a390745aa54b5002e683b186c06"
+        "url": "https://files.pythonhosted.org/packages/b4/7d/48981b2d515ee26a484a505b7478ac0b03ef1084f560e752f37cc35a7452/lxml_html_clean-0.4.7-py3-none-any.whl.metadata",
+        "sha256": "39a09c8e13c470677bf1af689c09c19aa879e5a82e105209b99890f92b8ba68d"
       },
-      "source": "https://files.pythonhosted.org/packages/ac/7e/2b7118b28d5bb69dfc4f349e1ca92334cf986601d3c809caa62cfa3bfab6/lxml_html_clean-0.4.6.tar.gz"
+      "source": "https://files.pythonhosted.org/packages/a4/3f/0472a5f672dd958fce055a0344f7f89df930f18eb92344429e5b94e6e968/lxml_html_clean-0.4.7.tar.gz"
     },
     {
       "name": "lxml",
