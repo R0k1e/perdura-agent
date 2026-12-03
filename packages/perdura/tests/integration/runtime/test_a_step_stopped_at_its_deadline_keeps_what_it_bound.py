@@ -39,9 +39,11 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 pytestmark = pytest.mark.contract_family("runtime.sandbox")
 
-# Leave time above the five-second reporting reserve and one-second call
-# minimum for the real shell spawn before each nonterminating tail.
-_COMPUTE_DEADLINE_SECONDS = 8.0
+# Every Step runs under this deadline, and a call gets only what it leaves above
+# the five-second reporting reserve. The session start and the shell spawn
+# before each nonterminating tail are real calls, and on a loaded two-CPU host a
+# session start alone takes three seconds, so leave them about ten.
+_COMPUTE_DEADLINE_SECONDS = 15.0
 _STOP_GRACE_SECONDS = 5.0
 
 _FIRST = execute_python_turn(
