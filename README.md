@@ -57,6 +57,8 @@ values it computed, and the work still waiting. The runtime keeps that state
 in one record and shows the model a compact view of it at each step, instead
 of the transcript.
 
+<p><img src="docs/assets/model-decides-runtime-keeps-state.png" width="560" alt="Top: in a loop over a transcript, the model decides the next action and also keeps state by reading the transcript back every step. Bottom: in Perdura the model sends a Python action; the runtime keeps an execution ledger of outcomes, a persistent namespace of values and a work lifecycle of unfinished work, and gives the model a projection of that state as its context."></p>
+
 That is how a job waits hours for a file and picks up where it stopped. If
 the Host stops mid-task, the job resumes from its stored state, and a call
 that may already have run is reported as such, never sent twice.
