@@ -1882,6 +1882,11 @@ SECCOMP_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
     "open",
     "openat",
     "openat2",
+    # creat is open(path, O_CREAT | O_WRONLY | O_TRUNC). glibc's creat() issues
+    # it on an architecture that has it (x86-64) and openat elsewhere (arm64),
+    # so `tar -cf` refused here fails only on x86-64. The per-name try/except
+    # skips it where libseccomp cannot resolve it.
+    "creat",
     "close",
     "dup",
     "dup2",
@@ -1946,6 +1951,9 @@ SECCOMP_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
     # compute deadline (deadline_stop.py). setitimer takes no process argument
     # and signals only its caller.
     "setitimer",
+    # alarm is setitimer(ITIMER_REAL) in whole seconds. glibc's alarm() issues
+    # it on x86-64 and setitimer on arm64, so only x86-64 would refuse it.
+    "alarm",
     "wait4",
     "waitid",
     # clone/clone3 cover Python's own thread creation (pthread_create) and

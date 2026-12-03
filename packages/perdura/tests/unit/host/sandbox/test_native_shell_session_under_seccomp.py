@@ -17,6 +17,7 @@ skipped there and a Linux runner is where it decides.
 from __future__ import annotations
 
 import importlib.util
+import signal
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -152,3 +153,58 @@ def test_native_commands_create_directories_and_query_groups_and_free_space(
     assert (destination / "ready").is_fifo()
     assert not (destination / "device").exists()
     assert all(group.isdecimal() for group in result.stdout.split())
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The native tar probe only archives and extracts a temporary fixture tree.",
+)
+def test_native_tar_creates_and_extracts_an_archive(
+    tmp_path: Path, program_descriptor: int
+) -> None:
+    source = tmp_path / "source"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "file").write_text("data\n")
+    extracted = tmp_path / "extracted"
+    extracted.mkdir()
+    result = subprocess.run(
+        _native(
+            program_descriptor,
+            "bash",
+            "--norc",
+            "--noprofile",
+            "-c",
+            'cd "$1" && tar -cf tree.tar -C source . && tar -xf tree.tar -C extracted',
+            "probe",
+            str(tmp_path),
+        ),
+        capture_output=True,
+        text=True,
+        timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
+        env=subprocess_environment(),
+        pass_fds=(program_descriptor,),
+    )
+    assert result.returncode == 0, result.stderr
+    assert (extracted / "sub" / "file").read_text() == "data\n"
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The native probe only arms a one-second alarm and waits for it.",
+)
+def test_a_native_alarm_ends_its_command(program_descriptor: int) -> None:
+    result = subprocess.run(
+        _native(
+            program_descriptor,
+            sys.executable,
+            "-I",
+            "-c",
+            "import signal, time; signal.alarm(1); time.sleep(10)",
+        ),
+        capture_output=True,
+        text=True,
+        timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
+        env=subprocess_environment(),
+        pass_fds=(program_descriptor,),
+    )
+    assert result.returncode == -signal.SIGALRM, result.stderr
