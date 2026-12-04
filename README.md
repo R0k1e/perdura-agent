@@ -11,7 +11,7 @@ it. Through hours or days, and through waits for a file, a time, or your
 decision, it keeps following through, then hands back a receipt showing what
 you asked, what happened, and what it delivered.
 
-<p><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4"><img src="docs/assets/launch-video-cover.png" width="640" alt="Perdura launch video, 23 seconds. Its last frame: Tell it once. See what it did."></a><br><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4">Watch the 23-second video</a></p>
+https://github.com/user-attachments/assets/9ca3e40a-5d2a-49ba-a2a2-27944b164a9e
 
 > For the next 10 minutes, check the Bitcoin price every minute, then tell me
 > the high and the low and send me a chart of the trend.

@@ -8,7 +8,7 @@
 
 Perdura 是一个对交给它的工作持续负责的开源 Agent。几个小时也好，几天也好，中间要等文件、等时间或等你拿主意也好，它都会一直跟进，最后交回一张回执：你交代了什么、过程中发生了什么、交付了什么。
 
-<p><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4"><img src="docs/assets/launch-video-cover.png" width="640" alt="Perdura 发布视频，23 秒。最后一帧：Tell it once. See what it did."></a><br><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4">观看 23 秒视频</a></p>
+https://github.com/user-attachments/assets/9ca3e40a-5d2a-49ba-a2a2-27944b164a9e
 
 > 接下来 10 分钟，每分钟查一次比特币价格，然后告诉我最高和最低，并画一张走势图发给我。
 
