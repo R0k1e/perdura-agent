@@ -29,3 +29,21 @@ invalid unless it follows the reopen rule that page states.
 - Agree durable architecture decisions before implementation, through the
   process [the Agent entry](../../AGENTS.md) selects for this checkout.
   Maintainers own any decision records and their numbering.
+
+## Agent-facing behavior
+
+- The model decides; the runtime does not decide for the Agent. When an action
+  lacks something only the Agent can choose, such as where a text reply goes,
+  the runtime states what happened and the general options and leaves the
+  choice to the Agent. It does not route the text, treat it as an answer or fill
+  in a target the Agent did not name.
+- Permission and access rules do not appear in the Agent's prompt body, whatever
+  the permission settings. A refusal carries what the Agent needs: who was
+  asked, whether to wait and retry, and that a final refusal is final.
+- An outcome that settles after the call that started it, such as a queued
+  delivery or background work, is reported to the Agent explicitly, success
+  included. No Agent-facing contract treats the absence of a failure notice as
+  success.
+- Judge what the Agent sees by rendering it. Tool descriptions, prompts and
+  notices pass through renderers that shorten and arrange them; read the
+  rendered static prompt and `info()` output, not the source string.

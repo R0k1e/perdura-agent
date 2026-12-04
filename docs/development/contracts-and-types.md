@@ -2,6 +2,12 @@
 
 - Use immutable Pydantic V2 models (`frozen=True`) for cross-boundary data.
   Validate every external field before it crosses a layer.
+- Validate where data enters: decoding from disk, the network, a provider or a
+  caller. Inside the runtime, pass validated frozen values on and derive new
+  ones with `model_copy(update=...)`; do not dump a model and validate it again
+  between internal layers. Revalidation costs time in proportion to the state,
+  so a Host slows as a workspace ages; measure such paths with large, long-lived
+  state, not only a fresh instance.
 - Keep one name and one authoritative representation for each knowledge point.
   Do not introduce aliases, duplicate envelopes, fallback schemas, or a second
   durable model for an existing contract.
