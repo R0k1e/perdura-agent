@@ -2,13 +2,13 @@
 
 # Perdura Agent
 
-[English](README.md)
+[English](README.md) · [项目主页](https://r0k1e.github.io/perdura-agent/zh/)
 
 **交代一次，做完有据可查。**
 
 Perdura 是跑在你 Mac 上的开源 Agent。需要等文件、等时间或等你拿主意的工作，可以先交给它。等到条件满足，它会接着做，交回结果和回执。你可以打开回执，查看交代的任务、执行过程和交付物。
 
-<p><a href="https://github.com/user-attachments/assets/241ee5bf-79c2-4ff4-a13b-80349d58cf95"><img src="docs/assets/launch-video-cover.png" width="640" alt="Perdura 发布视频，23 秒。最后一帧：Tell it once. See what it did."></a><br><a href="https://github.com/user-attachments/assets/241ee5bf-79c2-4ff4-a13b-80349d58cf95">观看 23 秒视频</a></p>
+<p><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4"><img src="docs/assets/launch-video-cover.png" width="640" alt="Perdura 发布视频，23 秒。最后一帧：Tell it once. See what it did."></a><br><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4">观看 23 秒视频</a></p>
 
 <p><img src="docs/assets/receipt-bitcoin.png" width="392" alt="一张 Perdura 回执：目标、折叠成一行记录的九次每分钟等待、活跃时间、Step 数、模型用量与成本，以及结局：已交付"></p>
 

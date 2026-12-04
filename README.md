@@ -2,7 +2,7 @@
 
 # Perdura Agent
 
-[简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [Project page](https://r0k1e.github.io/perdura-agent/)
 
 **Tell it once. See what it did.**
 
@@ -11,7 +11,7 @@ needs to wait for a file, a time, or your decision. It picks up when it can
 continue and hands back a receipt showing what you asked, what happened, and
 what it delivered.
 
-<p><a href="https://github.com/user-attachments/assets/241ee5bf-79c2-4ff4-a13b-80349d58cf95"><img src="docs/assets/launch-video-cover.png" width="640" alt="Perdura launch video, 23 seconds. Its last frame: Tell it once. See what it did."></a><br><a href="https://github.com/user-attachments/assets/241ee5bf-79c2-4ff4-a13b-80349d58cf95">Watch the 23-second video</a></p>
+<p><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4"><img src="docs/assets/launch-video-cover.png" width="640" alt="Perdura launch video, 23 seconds. Its last frame: Tell it once. See what it did."></a><br><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4">Watch the 23-second video</a></p>
 
 <p><img src="docs/assets/receipt-bitcoin.png" width="392" alt="A Perdura receipt: the goal, nine one-minute waits folded into one record row, active time, Steps, model usage and cost, and the outcome Delivered."></p>
 
