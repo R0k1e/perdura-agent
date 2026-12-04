@@ -13,12 +13,14 @@ what it delivered.
 
 <p><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4"><img src="docs/assets/launch-video-cover.png" width="640" alt="Perdura launch video, 23 seconds. Its last frame: Tell it once. See what it did."></a><br><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4">Watch the 23-second video</a></p>
 
+> For the next 10 minutes, check the Bitcoin price every minute, then tell me
+> the high and the low and send me a chart of the trend.
+
 <p><img src="docs/assets/receipt-bitcoin.png" width="392" alt="A Perdura receipt: the goal, nine one-minute waits folded into one record row, active time, Steps, model usage and cost, and the outcome Delivered."></p>
 
-> When the second CSV arrives, compare it with the first. Ask me how to handle
-> duplicate rows, then give me a table of discrepancies.
-
-[Try the two-CSV job](QUICKSTART.md#try-a-job-that-waits).
+A job like this ends with a receipt like the one above: its nine one-minute
+waits fold into one row of the record. For a job that waits on a file instead,
+[try the two-CSV job](QUICKSTART.md#try-a-job-that-waits).
 
 ## Install on macOS
 

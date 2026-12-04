@@ -10,11 +10,11 @@ Perdura 是跑在你 Mac 上的开源 Agent。需要等文件、等时间或等�
 
 <p><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4"><img src="docs/assets/launch-video-cover.png" width="640" alt="Perdura 发布视频，23 秒。最后一帧：Tell it once. See what it did."></a><br><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4">观看 23 秒视频</a></p>
 
+> 接下来 10 分钟，每分钟查一次比特币价格，然后告诉我最高和最低，并画一张走势图发给我。
+
 <p><img src="docs/assets/receipt-bitcoin.png" width="392" alt="一张 Perdura 回执：目标、折叠成一行记录的九次每分钟等待、活跃时间、Step 数、模型用量与成本，以及结局：已交付"></p>
 
-> 等第二份 CSV 到了，和第一份对一下。碰到重复行先问我怎么处理，最后给我一张差异表。
-
-[试跑一次 CSV 核对](QUICKSTART.md#try-a-job-that-waits)。
+这样一项工作，最后会交回上面这样的回执：九次每分钟的等待折叠成一行记录。想试一个要等文件的任务，可以[试跑一次 CSV 核对](QUICKSTART.md#try-a-job-that-waits)。
 
 ## 在 macOS 上安装
 
