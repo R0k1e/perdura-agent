@@ -218,9 +218,11 @@ async def test_codex_complete_resends_once_with_renewed_sign_in(
     assert all(request.url == requests[0].url for request in requests)
     assert all(request.content == requests[0].content for request in requests)
     assert all(request.headers["session_id"] == "test-session" for request in requests)
-    assert [request.extensions["timeout"]["read"] for request in requests] == (
-        [10.0, 7.0] if len(expected) == 2 else [10.0]
-    )
+    # The read timeout is the deadline less the loop clock, and that difference
+    # rounds with the clock's magnitude (10.000000000000057 on a long-running host).
+    assert [
+        request.extensions["timeout"]["read"] for request in requests
+    ] == pytest.approx([10.0, 7.0] if len(expected) == 2 else [10.0])
 
 
 @pytest.mark.asyncio
