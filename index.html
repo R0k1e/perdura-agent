@@ -43,7 +43,7 @@
       <h1>Tell it once.<br><em>See what it did.</em></h1>
       <p class="sub">An open-source agent that stays responsible for the work you hand it. Through hours or days, and through waits for a file, a time or your decision, it keeps following through, then hands back a receipt showing what you asked, what happened, and what it delivered.</p>
       <div class="buttons">
-        <a class="btn" href="#install">Install on macOS</a>
+        <a class="btn" href="#install">Install</a>
         <a class="btn alt" href="https://github.com/R0k1e/perdura-agent"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"/></svg>GitHub</a>
         <a class="btn alt" href="https://arxiv.org/abs/2612.05288">Paper</a>
       </div>
@@ -79,8 +79,8 @@
         </div>
         <div class="feature">
           <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="12" width="56" height="38" rx="4"/><path d="M2 58h68"/><rect x="28" y="26" width="16" height="14" rx="2" stroke="#1f4d3f"/><path d="M31 26v-4a5 5 0 0 1 10 0v4" stroke="#1f4d3f"/></svg>
-          <h3>On your Mac, in a sandbox</h3>
-          <p>Your work and records stay under <code>~/.perdura</code>. Tasks run in the macOS sandbox and write only inside their workspace unless you approve.</p>
+          <h3>On your computer, in a sandbox</h3>
+          <p>Your work and records stay under <code>~/.perdura</code>. Tasks run in the operating system's sandbox and write only inside their workspace unless you approve.</p>
         </div>
       </div>
 
@@ -166,12 +166,12 @@
           <p>Claude Code and Codex are coding agents you work with in a session. Perdura is built for jobs you hand off and come back to: its runtime keeps the state of the task, so a job can wait and continue, and every job ends with a receipt. It can use your Claude Code or Codex subscription as its model.</p>
         </details>
         <details>
-          <summary>Does my Mac need to stay on?</summary>
-          <p>Yes, while a job needs to act: keep the Mac awake and Perdura running. The Dashboard can be closed. After a restart, Perdura reloads its committed records and continues.</p>
+          <summary>Does my computer need to stay on?</summary>
+          <p>Yes, while a job needs to act: keep the computer awake and Perdura running. The Dashboard can be closed. After a restart, Perdura reloads its committed records and continues.</p>
         </details>
         <details>
           <summary>Is it safe to let it run commands?</summary>
-          <p>Tasks run in the macOS sandbox and can write only inside their workspace by default. Going further, or touching <code>~/.ssh</code>, the keychain or Perdura's own private files, asks you first; you set the policy in Settings → Permissions.</p>
+          <p>Tasks run in the operating system's sandbox and can write only inside their workspace by default. Going further, or touching <code>~/.ssh</code>, the keychain or Perdura's own private files, asks you first; you set the policy in Settings → Permissions.</p>
           <p>Credentials you keep in Settings → Secrets reach the Agent only as references. The value is filled in on your computer when a command runs and masked in its output and records. Commands also do not inherit your shell's environment variables, so API keys you keep there stay out of reach.</p>
         </details>
         <details>
@@ -189,7 +189,7 @@
 cd perdura-agent
 ./scripts/install.sh
 perdura start</code></pre>
-      <p>Run it on macOS as your ordinary user, then connect a model in the Dashboard. The <a href="https://github.com/R0k1e/perdura-agent/blob/main/QUICKSTART.md">Quickstart</a> walks through a job that waits for a second CSV file.</p>
+      <p>Supported on macOS today. Run it as your ordinary user, then connect a model in the Dashboard. The <a href="https://github.com/R0k1e/perdura-agent/blob/main/QUICKSTART.md">Quickstart</a> walks through a job that waits for a second CSV file.</p>
     </div>
   </section>
 

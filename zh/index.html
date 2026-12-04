@@ -43,7 +43,7 @@
       <h1>交代一次。<br><em>做完有据可查。</em></h1>
       <p class="sub">一个对交给它的工作持续负责的开源 Agent。几个小时也好，几天也好，中间要等文件、等时间或等你拿主意也好，它都会一直跟进，最后交回一张回执：你交代了什么、过程中发生了什么、交付了什么。</p>
       <div class="buttons">
-        <a class="btn" href="#install">在 macOS 上安装</a>
+        <a class="btn" href="#install">安装</a>
         <a class="btn alt" href="https://github.com/R0k1e/perdura-agent"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"/></svg>GitHub</a>
         <a class="btn alt" href="https://arxiv.org/abs/2612.05288">论文</a>
       </div>
@@ -79,8 +79,8 @@
         </div>
         <div class="feature">
           <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="12" width="56" height="38" rx="4"/><path d="M2 58h68"/><rect x="28" y="26" width="16" height="14" rx="2" stroke="#1f4d3f"/><path d="M31 26v-4a5 5 0 0 1 10 0v4" stroke="#1f4d3f"/></svg>
-          <h3>跑在你的 Mac 上，在沙箱里</h3>
-          <p>工作和记录都存在 <code>~/.perdura</code>。任务在 macOS 沙箱里运行，默认只能写自己的工作区，越界前先问你。</p>
+          <h3>跑在你的电脑上，在沙箱里</h3>
+          <p>工作和记录都存在 <code>~/.perdura</code>。任务在操作系统的沙箱里运行，默认只能写自己的工作区，越界前先问你。</p>
         </div>
       </div>
 
@@ -166,12 +166,12 @@
           <p>Claude Code 和 Codex 是你在一个会话里和它一起干活的编程 Agent。Perdura 面向交出去、回头再看的工作：运行时保管任务的状态，所以工作能等待、能接着做，每项工作最后都有一张回执。它也可以把你的 Claude Code 或 Codex 订阅当作模型来用。</p>
         </details>
         <details>
-          <summary>Mac 需要一直开着吗？</summary>
-          <p>工作需要动手的时候需要：让 Mac 保持唤醒，Perdura 保持运行。Dashboard 可以关掉。重启后，Perdura 会重新载入已提交的记录，接着做。</p>
+          <summary>电脑需要一直开着吗？</summary>
+          <p>工作需要动手的时候需要：让电脑保持唤醒，Perdura 保持运行。Dashboard 可以关掉。重启后，Perdura 会重新载入已提交的记录，接着做。</p>
         </details>
         <details>
           <summary>让它执行命令安全吗？</summary>
-          <p>任务在 macOS 沙箱里运行，默认只能写自己的工作区。要越界，或者碰 <code>~/.ssh</code>、钥匙串和 Perdura 自己的私密文件，都会先问你；策略在「设置 → 权限」里选。</p>
+          <p>任务在操作系统的沙箱里运行，默认只能写自己的工作区。要越界，或者碰 <code>~/.ssh</code>、钥匙串和 Perdura 自己的私密文件，都会先问你；策略在「设置 → 权限」里选。</p>
           <p>存在「设置 → 密钥」里的凭据，Agent 拿到的只是一个引用：真正的值在你的电脑上、命令执行时才填进去，输出和记录里都会打码。命令也不会继承你终端里的环境变量，放在那里的 API key 它拿不到。</p>
         </details>
         <details>
@@ -189,7 +189,7 @@
 cd perdura-agent
 ./scripts/install.sh
 perdura start</code></pre>
-      <p>在 macOS 上以普通用户身份运行，然后在 Dashboard 里连接模型。<a href="https://github.com/R0k1e/perdura-agent/blob/main/QUICKSTART.md">快速上手</a>里有一个等第二份 CSV 的示例。</p>
+      <p>目前支持 macOS。以普通用户身份运行，然后在 Dashboard 里连接模型。<a href="https://github.com/R0k1e/perdura-agent/blob/main/QUICKSTART.md">快速上手</a>里有一个等第二份 CSV 的示例。</p>
     </div>
   </section>
 
