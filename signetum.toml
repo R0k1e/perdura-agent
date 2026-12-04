@@ -1,0 +1,461 @@
+schema_version = 5
+
+[signetum]
+protocol = 2
+
+[profiles]
+enabled = [
+    "shared-core@1",
+]
+
+[repository]
+architecture = "docs/ARCHITECTURE.md"
+changes = "changes"
+decisions = "docs/decisions"
+lockfiles = [
+    "uv.lock",
+    "package-lock.json",
+    "tools/perdura_development/config/test-gates.toml",
+    "mise.toml",
+    "tools/perdura_development/config/test-schedule-weights.toml",
+    "apps/dashboard-desktop/src-tauri/Cargo.lock",
+]
+
+[validation]
+member_required = [
+    "perdura:member-unit",
+    "perdura:member-integration",
+]
+
+[[validation.tools]]
+name = "python"
+identity_command = [
+    "mise",
+    "exec",
+    "--",
+    "python",
+    "--version",
+]
+
+[[validation.tools]]
+name = "node"
+identity_command = [
+    "mise",
+    "exec",
+    "--",
+    "node",
+    "--version",
+]
+
+[[validation.tools]]
+name = "git"
+identity_command = [
+    "mise",
+    "exec",
+    "--",
+    "git",
+    "--version",
+]
+
+[[validation.tools]]
+name = "mise"
+identity_command = [
+    "mise",
+    "exec",
+    "--",
+    "mise",
+    "--version",
+]
+
+[[validation.tools]]
+name = "uv"
+identity_command = [
+    "mise",
+    "exec",
+    "--",
+    "uv",
+    "--version",
+]
+
+[[validation.tools]]
+name = "npm"
+identity_command = [
+    "mise",
+    "exec",
+    "--",
+    "npm",
+    "--version",
+]
+
+[[validation.tools]]
+name = "cargo"
+identity_command = [
+    "mise",
+    "exec",
+    "--",
+    "cargo",
+    "--version",
+]
+
+[[validation.shards]]
+name = "perdura:materialize"
+command = [
+    "mise", "exec", "--",
+    "uv", "run", "--no-project", "--no-sync", "--no-python-downloads",
+    "python", "tools/perdura_development/scripts/validation/prepared_environment.py",
+    "materialize", "--worktree", ".", "--rebuild-stale",
+]
+timeout_seconds = 600
+
+# Both steps rebuild what is stale from the tree's own locks and sources (the
+# environment, npm and Cargo dependencies, hooks, the sealed runtime and the
+# Dashboard bundle), log each rebuild and refuse a dirty tree, so no gate
+# needs a manual `just prepare`.
+[[validation.shards]]
+name = "perdura:prepare"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/prepare_worktree.py", "--worktree", ".", "--check",
+    "--rebuild-stale",
+]
+timeout_seconds = 900
+requires = ["perdura:materialize"]
+
+# Member and batch shards. Each judges only its own inputs among the paths the
+# engine hands it, prints elapsed seconds per check, and runs after the one
+# before it without being skipped when that one fails.
+[[validation.shards]]
+name = "perdura:declarations"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/validation/test_gate.py", "signetum-check", "declarations",
+    "--contribution-paths", "{signetum.contribution_paths_file}",
+]
+timeout_seconds = 600
+inherit = true
+
+[[validation.shards]]
+name = "perdura:check-files"
+command = [
+    "mise", "exec", "--", "bash", "tools/perdura_development/scripts/validation/quality_gate.sh", "member", "--group", "files",
+    "--base", "{signetum.base}", "--ratchet-baseline", "{signetum.ratchet_baseline}", "--changed-paths-file", "{signetum.contribution_paths_file}",
+]
+timeout_seconds = 1200
+inherit = true
+after = ["perdura:declarations"]
+
+# A commit message is not a path, so every ready judges the new commits.
+[[validation.shards]]
+name = "perdura:check-commits"
+command = [
+    "mise", "exec", "--", "bash", "tools/perdura_development/scripts/validation/quality_gate.sh", "member", "--group", "commits",
+    "--base", "{signetum.base}", "--ratchet-baseline", "{signetum.ratchet_baseline}", "--changed-paths-file", "{signetum.contribution_paths_file}",
+]
+timeout_seconds = 300
+inherit = false
+after = ["perdura:check-files"]
+
+[[validation.shards]]
+name = "perdura:check-licenses"
+command = [
+    "mise", "exec", "--", "bash", "tools/perdura_development/scripts/validation/quality_gate.sh", "member", "--group", "licenses",
+    "--base", "{signetum.base}", "--ratchet-baseline", "{signetum.ratchet_baseline}", "--changed-paths-file", "{signetum.contribution_paths_file}",
+]
+timeout_seconds = 600
+inherit = true
+after = ["perdura:check-commits"]
+
+[[validation.shards]]
+name = "perdura:check-environment"
+command = [
+    "mise", "exec", "--", "bash", "tools/perdura_development/scripts/validation/quality_gate.sh", "member", "--group", "environment",
+    "--base", "{signetum.base}", "--ratchet-baseline", "{signetum.ratchet_baseline}", "--changed-paths-file", "{signetum.contribution_paths_file}",
+]
+timeout_seconds = 1200
+inherit = true
+after = ["perdura:check-licenses"]
+
+[[validation.shards]]
+name = "perdura:check-corpus"
+command = [
+    "mise", "exec", "--", "bash", "tools/perdura_development/scripts/validation/quality_gate.sh", "member", "--group", "corpus",
+    "--base", "{signetum.base}", "--ratchet-baseline", "{signetum.ratchet_baseline}", "--changed-paths-file", "{signetum.contribution_paths_file}",
+]
+timeout_seconds = 1800
+inherit = true
+after = ["perdura:check-environment"]
+
+[[validation.shards]]
+name = "perdura:check-python-graph"
+command = [
+    "mise", "exec", "--", "bash", "tools/perdura_development/scripts/validation/quality_gate.sh", "member", "--group", "python-graph",
+    "--base", "{signetum.base}", "--ratchet-baseline", "{signetum.ratchet_baseline}", "--changed-paths-file", "{signetum.contribution_paths_file}",
+]
+timeout_seconds = 1800
+inherit = true
+after = ["perdura:check-corpus"]
+
+[[validation.shards]]
+name = "perdura:check-bandit"
+command = [
+    "mise", "exec", "--", "bash", "tools/perdura_development/scripts/validation/quality_gate.sh", "member", "--group", "bandit",
+    "--base", "{signetum.base}", "--ratchet-baseline", "{signetum.ratchet_baseline}", "--changed-paths-file", "{signetum.contribution_paths_file}",
+]
+timeout_seconds = 1200
+inherit = true
+after = ["perdura:check-python-graph"]
+
+[[validation.shards]]
+name = "perdura:member-unit"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/validation/test_gate.py", "signetum-check", "member-unit",
+    "--base", "{signetum.base}",
+    "--contribution-paths", "{signetum.contribution_paths_file}",
+    "--node-report", "{signetum.node_report_file}",
+    "--priority-nodes", "{signetum.priority_nodes_file}",
+]
+timeout_seconds = 3600
+inherit = true
+after = ["perdura:check-bandit"]
+
+[[validation.shards]]
+name = "perdura:member-frontend"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/validation/test_gate.py", "signetum-check", "member-frontend",
+    "--base", "{signetum.base}",
+    "--contribution-paths", "{signetum.contribution_paths_file}",
+]
+timeout_seconds = 1800
+inherit = true
+after = ["perdura:member-unit"]
+
+[[validation.shards]]
+name = "perdura:member-desktop"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/validation/test_gate.py", "signetum-check", "member-desktop",
+    "--contribution-paths", "{signetum.contribution_paths_file}",
+]
+timeout_seconds = 1800
+inherit = true
+after = ["perdura:member-frontend"]
+
+# Select from the member's paths changed since this phase last passed, by the
+# newest line record of an ancestor of its base, then by imports; a ready no
+# integration input affects inherits the previous evidence.
+[[validation.shards]]
+name = "perdura:member-integration"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/validation/test_gate.py", "signetum-check", "member-integration",
+    "--base", "{signetum.base}",
+    "--contribution-paths", "{signetum.contribution_paths_file}",
+    "--node-report", "{signetum.node_report_file}",
+]
+timeout_seconds = 7200
+inherit = true
+after = ["perdura:member-desktop"]
+
+# Final runs every complete partition, fast first; a failed part does not skip
+# the rest, so one final reports every failure. The front-end suite runs only
+# when the delivery diff is front-end relevant or not fully classified. A
+# desktop native source and the suite runner are not classified as irrelevant.
+# The desktop suite in that phase still runs. Parallel pytest shards take their
+# width from the project budget in tools/perdura_development/config/test-gates.toml. They declare no engine
+# worker count, so the engine applies no second resource cap.
+[[validation.shards]]
+name = "perdura:final-static"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/validation/test_gate.py", "signetum-check", "final-static",
+]
+timeout_seconds = 3600
+evidence = "world"
+
+[[validation.shards]]
+name = "perdura:final-unit"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/validation/test_gate.py", "signetum-check", "final-unit",
+    "--node-report", "{signetum.node_report_file}",
+]
+timeout_seconds = 7200
+after = ["perdura:final-static"]
+
+[[validation.shards]]
+name = "perdura:final-frontend"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/validation/test_gate.py", "signetum-check", "final-frontend",
+]
+timeout_seconds = 7200
+after = ["perdura:final-unit"]
+
+[[validation.shards]]
+name = "perdura:final-compatibility"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/validation/test_gate.py", "signetum-check", "final-compatibility",
+    "--node-report", "{signetum.node_report_file}",
+]
+timeout_seconds = 7200
+after = ["perdura:final-frontend"]
+
+[[validation.shards]]
+name = "perdura:final-integration"
+command = [
+    "mise", "exec", "--", "uv", "run", "--no-sync", "python",
+    "tools/perdura_development/scripts/validation/test_gate.py", "signetum-check", "final-integration",
+    "--node-report", "{signetum.node_report_file}",
+]
+timeout_seconds = 7200
+after = ["perdura:final-compatibility"]
+
+[[validation.gates]]
+name = "prepare"
+shards = ["perdura:prepare"]
+
+[[validation.gates]]
+name = "member"
+shards = [
+    "perdura:declarations",
+    "perdura:check-files",
+    "perdura:check-commits",
+    "perdura:check-licenses",
+    "perdura:check-environment",
+    "perdura:check-corpus",
+    "perdura:check-python-graph",
+    "perdura:check-bandit",
+    "perdura:member-unit",
+    "perdura:member-frontend",
+    "perdura:member-desktop",
+    "perdura:member-integration",
+]
+
+# Admission and continuation stay light: the persistence declarations and per-file
+# checks over the paths the admission adds. Every test runs at final.
+[[validation.gates]]
+name = "batch"
+shards = [
+    "perdura:declarations",
+    "perdura:check-files",
+]
+
+[[validation.gates]]
+name = "final"
+shards = [
+    "perdura:final-static",
+    "perdura:final-unit",
+    "perdura:final-frontend",
+    "perdura:final-compatibility",
+    "perdura:final-integration",
+]
+
+# Which inheritable member shards a path changed since the previous ready
+# affects. Every path matches at least one rule, so a fixup reruns only the
+# shards its paths name; change records affect none.
+[[impact.rules]]
+name = "perdura.every-path"
+paths = ["**"]
+shards = ["perdura:declarations", "perdura:check-files"]
+
+[[impact.rules]]
+name = "perdura.python"
+paths = ["*.py", "**/*.py", "**/*.pyi", "**/pyproject.toml", "uv.lock"]
+shards = [
+    "perdura:check-python-graph",
+    "perdura:check-corpus",
+    "perdura:check-bandit",
+    "perdura:member-unit",
+]
+
+[[impact.rules]]
+name = "perdura.tests"
+paths = ["packages/perdura/tests/**", "apps/perdura-cli/tests/**", "conftest.py"]
+shards = ["perdura:check-environment", "perdura:member-unit"]
+
+[[impact.rules]]
+name = "perdura.docs"
+paths = ["*.md", "**/*.md", "docs/**"]
+shards = ["perdura:check-corpus"]
+
+[[impact.rules]]
+name = "perdura.dependencies"
+paths = [
+    "uv.lock",
+    "package-lock.json",
+    "**/package.json",
+    "**/Cargo.lock",
+    "**/Cargo.toml",
+    "release/**",
+    "apps/dashboard-desktop/third-party/**",
+    "apps/dashboard-web/vendor/plugin-ui/**",
+    "apps/dashboard-web/scripts/plugin-ui-assets.mjs",
+    ".github/ci/checks/check_dependency_licenses.mjs",
+]
+shards = ["perdura:check-licenses"]
+
+[[impact.rules]]
+name = "perdura.frontend"
+paths = [
+    "apps/dashboard-web/**",
+    "schemas/openapi/**",
+    "package.json",
+    "package-lock.json",
+]
+shards = ["perdura:member-frontend"]
+
+[[impact.rules]]
+name = "perdura.unit-sources"
+paths = ["schemas/**", "scripts/**", "apps/dashboard-desktop/scripts/**"]
+shards = ["perdura:member-unit"]
+
+[[impact.rules]]
+name = "perdura.desktop"
+paths = ["apps/dashboard-desktop/**"]
+shards = ["perdura:member-desktop"]
+
+# Every path member integration selection reads: the source and test roots,
+# the changed impacts below them and the global inputs.
+[[impact.rules]]
+name = "perdura.integration-inputs"
+paths = [
+    "packages/**",
+    "apps/**",
+    "scripts/**",
+    "schemas/**",
+    "conftest.py",
+    "pyproject.toml",
+    "uv.lock",
+]
+shards = ["perdura:member-integration"]
+
+[[impact.rules]]
+name = "perdura.workflows"
+paths = [".github/**"]
+shards = ["perdura:check-corpus"]
+
+[[impact.rules]]
+name = "perdura.change-records"
+paths = ["changes/**"]
+shards = ["perdura:check-corpus"]
+
+[[impact.rules]]
+name = "perdura.validation-tooling"
+paths = [
+    "signetum.toml",
+    "pyproject.toml",
+    "mise.toml",
+    "Justfile",
+    ".pre-commit-config.yaml",
+    "_typos.toml",
+    ".secrets.baseline",
+    "tools/perdura_development/**",
+    ".github/ci/**",
+]
+gates = ["member"]
+
+[delivery]
+branch = "main"

@@ -7,6 +7,7 @@ page's reopen rule.
 
 ## Process
 
+Maintainers develop and deliver with the installed Signetum Skill.
 Contributors follow [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Toolchain
