@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Perdura · Tell it once. See what it did.</title>
+<meta name="description" content="Perdura is an open-source agent for jobs that wait for a file, a time, or your decision. It continues when it can and hands back a receipt. The model decides; the runtime keeps the state of the task.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Perdura · Tell it once. See what it did.">
+<meta property="og:description" content="An open-source agent that waits for a file, a time, or your decision, then delivers the result with a receipt you can inspect.">
+<meta property="og:image" content="https://r0k1e.github.io/perdura-agent/assets/og.png">
+<meta property="og:url" content="https://r0k1e.github.io/perdura-agent/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="alternate" hreflang="en" href="https://r0k1e.github.io/perdura-agent/">
+<link rel="alternate" hreflang="zh-CN" href="https://r0k1e.github.io/perdura-agent/zh/">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Young+Serif&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+
+<header class="top" id="top">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="assets/logo.svg" alt="">Perdura</a>
+    <nav>
+      <a href="#how">How it works</a>
+      <a href="#research">Research</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/R0k1e/perdura-agent">GitHub</a>
+    </nav>
+    <div class="top-actions">
+      <a class="lang" href="zh/" hreflang="zh-CN" lang="zh-CN">中文</a>
+      <a class="btn small" href="#install">Install</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <div>
+      <h1>Tell it once.<br><em>See what it did.</em></h1>
+      <p class="sub">An open-source agent that stays responsible for the work you hand it. Through hours or days, and through waits for a file, a time or your decision, it keeps following through, then hands back a receipt showing what you asked, what happened, and what it delivered.</p>
+      <div class="buttons">
+        <a class="btn" href="#install">Install on macOS</a>
+        <a class="btn alt" href="https://github.com/R0k1e/perdura-agent"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"/></svg>GitHub</a>
+        <a class="btn alt" href="https://arxiv.org/abs/2612.05288">Paper</a>
+      </div>
+      <p class="meta">Free and open source. Use your Claude Code or Codex subscription, or any Anthropic- or OpenAI-compatible API.</p>
+    </div>
+    <div class="shot">
+      <img src="assets/receipt.png" alt="A Perdura receipt: the goal, nine one-minute waits folded into one record row, active time, Steps, model usage and cost, and the outcome Delivered.">
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="video" id="video">
+      <video controls playsinline preload="metadata" poster="assets/video-poster.jpg" aria-label="Perdura launch video, 23 seconds">
+        <source src="assets/perdura-launch.mp4" type="video/mp4">
+      </video>
+    </div>
+  </div>
+
+  <section id="how">
+    <div class="wrap">
+      <p class="eyebrow">How it works</p>
+      <h2>Hand it the job. Come back to the result.</h2>
+      <div class="features">
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="14" width="26" height="34" rx="4"/><path d="M12 24h14M12 31h14M12 38h8"/><path d="M36 31h8" stroke="#1f4d3f" stroke-dasharray="3 4"/><circle cx="56" cy="31" r="12"/><path d="M56 24v7l5 4"/></svg>
+          <h3>It waits, then continues</h3>
+          <p>Hand off work that needs a file, a time, an event or your answer. Close the Dashboard; it picks up when it can, even days later.</p>
+        </div>
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 6h40v58l-5 3-5-3-5 3-5-3-5 3-5-3-5 3-5-3z"/><path d="M23 18h26M23 27h18M23 36h22" stroke="#8a8f99"/><rect x="34" y="44" width="18" height="9" rx="1.5" stroke="#1f4d3f" transform="rotate(-6 43 48)"/></svg>
+          <h3>Every job ends with a receipt</h3>
+          <p>What you asked, what happened, how long it took, what it cost and what it delivered, on one page you can come back to.</p>
+        </div>
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="12" width="56" height="38" rx="4"/><path d="M2 58h68"/><rect x="28" y="26" width="16" height="14" rx="2" stroke="#1f4d3f"/><path d="M31 26v-4a5 5 0 0 1 10 0v4" stroke="#1f4d3f"/></svg>
+          <h3>On your Mac, in a sandbox</h3>
+          <p>Your work and records stay under <code>~/.perdura</code>. Tasks run in the macOS sandbox and write only inside their workspace unless you approve.</p>
+        </div>
+      </div>
+
+      <p class="row-title">Make it yours</p>
+      <div class="features extend">
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="10" width="56" height="52" rx="5"/><path d="M8 22h56"/><circle cx="15" cy="16" r="1.5"/><circle cx="21" cy="16" r="1.5"/><path d="M18 32h22M18 40h30M18 48h16" stroke="#8a8f99"/><path d="M52 34a6 6 0 1 1-2-4.5M52 28v6h-6" stroke="#1f4d3f"/></svg>
+          <h3>Ask it for an app</h3>
+          <p>“Build me a Hacker News app: the top 10 stories, refreshed every morning at 9, with a Refresh button.” The apps it builds stay in Apps.</p>
+        </div>
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14h36a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H26l-10 8v-8h-6a4 4 0 0 1-4-4V18a4 4 0 0 1 4-4z"/><path d="M38 46v2a4 4 0 0 0 4 4h12l8 7v-7h2a4 4 0 0 0 4-4V32a4 4 0 0 0-4-4h-8" stroke="#1f4d3f"/><path d="M16 26h24M16 33h16" stroke="#8a8f99"/></svg>
+          <h3>Answer it from your chat app</h3>
+          <p>Connect Telegram, Feishu or WeChat. Its questions and approval requests reach you there, so a job need not wait for you to open the Dashboard.</p>
+        </div>
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M32 18h16v10a6 6 0 0 0 0 12v10H38a6 6 0 0 0-12 0H16V38a6 6 0 0 0 0-12V18z"/><path d="M54 18h12M60 12v12" stroke="#1f4d3f"/></svg>
+          <h3>Bring your plugins</h3>
+          <p>Import the plugins and skills you already use in Claude Code or Codex, upload your own, or add a remote MCP server.</p>
+        </div>
+      </div>
+
+      <div class="why">
+        <div>
+          <p class="eyebrow">Why it can wait</p>
+          <h2>The model decides. The runtime keeps state.</h2>
+          <p class="muted">Most agents keep a transcript and leave the model to work out, at every step, what holds now. Perdura's agent acts by writing Python, so the state of a task is the state of a running program. The runtime keeps it: every call and its outcome, the values the program built, and the work still waiting. Each step, the model sees that state instead of the transcript.</p>
+        </div>
+        <div class="figure">
+          <a href="assets/fig-idea.png"><img src="assets/fig-idea.png" alt="Top: in a loop over a transcript, the model decides the next action and also keeps state by reading the transcript back every step. Bottom: in Perdura the model sends a Python action; the runtime keeps an execution ledger of outcomes, a persistent namespace of values and a work lifecycle of unfinished work, and gives the model a projection of that state as its context."></a>
+        </div>
+      </div>
+      <div class="figure wide">
+        <a href="assets/fig-runtime.png"><img src="assets/fig-runtime.png" alt="The model generates a Python action. The Perdura runtime runs it: the execution ledger records and settles every call to tools and resources, and on that record the step updates the persistent namespace of values and the work lifecycle, which waits until a wake event. Together they form one execution state; the projection builds the model's next context from it and from new messages."></a>
+      </div>
+      <p class="caption">The runtime runs each Python action. The execution ledger (L) settles every call; on that record the step updates the persistent namespace (N) and the work lifecycle (W). The three form one state, restored together, and the projection (Π) builds the model's next context from it.</p>
+    </div>
+  </section>
+
+  <section id="research">
+    <div class="wrap">
+      <p class="eyebrow">Research</p>
+      <h2>Measured against four widely used harnesses</h2>
+      <div class="paper">
+        <div class="paper-head">
+          <div>
+            <p class="paper-title">Perdura: The Model Decides, the Runtime Keeps State</p>
+            <p class="authors">Haoyu Wang<sup>*</sup>, Zhen Wang<sup>*</sup>, Zhiyu Yang, Hanqing Wang, Kaichen Huang, Shuo Wang<sup>†</sup>, Bo An<sup>†</sup><br>Nanyang Technological University · Nanjing University · University of Texas at Dallas · Shanghai University of Finance and Economics · Tsinghua University</p>
+          </div>
+          <a class="btn" href="https://arxiv.org/abs/2612.05288"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg>arXiv 2612.05288</a>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="n">7 of 8</div><div class="l">model–benchmark settings on the score–cost frontier, against Claude Code, Codex, Hermes and OpenClaw</div></div>
+          <div class="stat"><div class="n">11–38%</div><div class="l">higher cost at the same score when one state mechanism is taken away</div></div>
+          <div class="stat"><div class="n">5 of 5</div><div class="l">points where the runtime was killed mid-task and resumed with no repeated effect</div></div>
+        </div>
+        <div class="figure">
+          <a href="assets/fig-pareto.png"><img src="assets/fig-pareto.png" alt="Score against cost per run for four benchmarks and two models. Perdura is marked with a star and lies on the Pareto frontier in seven of eight panels."></a>
+        </div>
+        <p class="caption">Score against cost per run, each the mean of three runs. The dashed staircase is the Pareto frontier.</p>
+
+        <div class="tabs" role="group" aria-label="Base model">
+          <button type="button" data-model="terra" aria-pressed="true">GPT-5.6 Terra</button>
+          <button type="button" data-model="glm" aria-pressed="false">GLM-5.3 Flash</button>
+        </div>
+        <div class="table-scroll"><table id="main-table" data-benchmark="Benchmark" data-total="Total cost ($)"></table></div>
+        <p class="caption">Score (%) on each benchmark and total cost per run ($), means of three runs. Bold marks the best score in each row and the lowest total cost.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap faq">
+      <p class="eyebrow center">FAQ</p>
+      <h2 class="center">Questions</h2>
+      <div class="faq-list">
+        <details>
+          <summary>What kind of job is it for?</summary>
+          <p>Work you want someone to stay responsible for, without watching it yourself: watching something and reporting back, gathering and comparing information across the web and your files, sorting out a folder, building a small app that refreshes on a schedule. It keeps going for hours or days, stops to ask when a decision is yours, waits when it needs a file or a time, and continues from saved records.</p>
+        </details>
+        <details>
+          <summary>How is it different from Claude Code or Codex?</summary>
+          <p>Claude Code and Codex are coding agents you work with in a session. Perdura is built for jobs you hand off and come back to: its runtime keeps the state of the task, so a job can wait and continue, and every job ends with a receipt. It can use your Claude Code or Codex subscription as its model.</p>
+        </details>
+        <details>
+          <summary>Does my Mac need to stay on?</summary>
+          <p>Yes, while a job needs to act: keep the Mac awake and Perdura running. The Dashboard can be closed. After a restart, Perdura reloads its committed records and continues.</p>
+        </details>
+        <details>
+          <summary>Is it safe to let it run commands?</summary>
+          <p>Tasks run in the macOS sandbox and can write only inside their workspace by default. Going further, or touching <code>~/.ssh</code>, the keychain or Perdura's own private files, asks you first; you set the policy in Settings → Permissions.</p>
+          <p>Credentials you keep in Settings → Secrets reach the Agent only as references. The value is filled in on your computer when a command runs and masked in its output and records. Commands also do not inherit your shell's environment variables, so API keys you keep there stay out of reach.</p>
+        </details>
+        <details>
+          <summary>What does it cost?</summary>
+          <p>Perdura is free and open source under Apache-2.0. Model usage is billed by your provider or covered by your subscription, and every receipt shows what a job used.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section class="final" id="install">
+    <div class="wrap">
+      <h2>Hand it the first job.</h2>
+<pre><button class="copy" type="button" data-copy="install-cmd" data-done="Copied">Copy</button><code id="install-cmd">git clone https://github.com/R0k1e/perdura-agent.git
+cd perdura-agent
+./scripts/install.sh
+perdura start</code></pre>
+      <p>Run it on macOS as your ordinary user, then connect a model in the Dashboard. The <a href="https://github.com/R0k1e/perdura-agent/blob/main/QUICKSTART.md">Quickstart</a> walks through a job that waits for a second CSV file.</p>
+    </div>
+  </section>
+
+  <section class="cite" id="cite">
+    <div class="wrap">
+      <p class="eyebrow">Citation</p>
+<pre><button class="copy" type="button" data-copy="bibtex" data-done="Copied">Copy</button><code id="bibtex">@misc{wang2026perdura,
+  title         = {Perdura: The Model Decides, the Runtime Keeps State},
+  author        = {Haoyu Wang and Zhen Wang and Zhiyu Yang and Hanqing Wang and Kaichen Huang and Shuo Wang and Bo An},
+  year          = {2026},
+  eprint        = {2612.05288},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2612.05288}
+}</code></pre>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Perdura · Apache-2.0</span>
+    <nav>
+      <a href="https://github.com/R0k1e/perdura-agent">GitHub</a>
+      <a href="https://arxiv.org/abs/2612.05288">Paper</a>
+      <a href="https://github.com/R0k1e/perdura-agent/blob/main/QUICKSTART.md">Quickstart</a>
+      <a href="https://github.com/R0k1e/perdura-agent/releases">Changelog</a>
+    </nav>
+  </div>
+</footer>
+
+<script src="assets/site.js"></script>
+</body>
+</html>

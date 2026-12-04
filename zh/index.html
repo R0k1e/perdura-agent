@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Perdura · 交代一次，做完有据可查</title>
+<meta name="description" content="Perdura 是一个开源 Agent，适合要等文件、等时间或等你拿主意的工作。条件满足时它会接着做，最后交回一张回执。模型做决定，运行时管状态。">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Perdura · 交代一次，做完有据可查">
+<meta property="og:description" content="开源 Agent：等文件、等时间或等你拿主意，接着做完，交回结果和一张可以查看的回执。">
+<meta property="og:image" content="https://r0k1e.github.io/perdura-agent/assets/og.png">
+<meta property="og:url" content="https://r0k1e.github.io/perdura-agent/zh/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="alternate" hreflang="en" href="https://r0k1e.github.io/perdura-agent/">
+<link rel="alternate" hreflang="zh-CN" href="https://r0k1e.github.io/perdura-agent/zh/">
+<link rel="icon" href="../assets/logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Inter:wght@400;500;600&family=Young+Serif&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+
+<header class="top" id="top">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="../assets/logo.svg" alt="">Perdura</a>
+    <nav>
+      <a href="#how">工作方式</a>
+      <a href="#research">研究</a>
+      <a href="#faq">常见问题</a>
+      <a href="https://github.com/R0k1e/perdura-agent">GitHub</a>
+    </nav>
+    <div class="top-actions">
+      <a class="lang" href="../" hreflang="en" lang="en">English</a>
+      <a class="btn small" href="#install">安装</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <div>
+      <h1>交代一次。<br><em>做完有据可查。</em></h1>
+      <p class="sub">一个对交给它的工作持续负责的开源 Agent。几个小时也好，几天也好，中间要等文件、等时间或等你拿主意也好，它都会一直跟进，最后交回一张回执：你交代了什么、过程中发生了什么、交付了什么。</p>
+      <div class="buttons">
+        <a class="btn" href="#install">在 macOS 上安装</a>
+        <a class="btn alt" href="https://github.com/R0k1e/perdura-agent"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.53-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"/></svg>GitHub</a>
+        <a class="btn alt" href="https://arxiv.org/abs/2612.05288">论文</a>
+      </div>
+      <p class="meta">免费开源。可以用你的 Claude Code 或 Codex 订阅，也可以接任何兼容 Anthropic 或 OpenAI 接口的模型。</p>
+    </div>
+    <div class="shot">
+      <img src="../assets/receipt.png" alt="一张 Perdura 回执：目标、折叠成一行记录的九次每分钟等待、活跃时间、Step 数、模型用量与成本，以及结局：已交付">
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="video" id="video">
+      <video controls playsinline preload="metadata" poster="../assets/video-poster.jpg" aria-label="Perdura 发布视频，23 秒">
+        <source src="../assets/perdura-launch.mp4" type="video/mp4">
+      </video>
+    </div>
+  </div>
+
+  <section id="how">
+    <div class="wrap">
+      <p class="eyebrow">工作方式</p>
+      <h2>交给它，回头来拿结果。</h2>
+      <div class="features">
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="14" width="26" height="34" rx="4"/><path d="M12 24h14M12 31h14M12 38h8"/><path d="M36 31h8" stroke="#1f4d3f" stroke-dasharray="3 4"/><circle cx="56" cy="31" r="12"/><path d="M56 24v7l5 4"/></svg>
+          <h3>等得住，接得上</h3>
+          <p>要等文件、等时间、等事件或等你回复的工作，都可以先交给它。Dashboard 可以关掉，条件满足时它会接着做，几天后也行。</p>
+        </div>
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 6h40v58l-5 3-5-3-5 3-5-3-5 3-5-3-5 3-5-3z"/><path d="M23 18h26M23 27h18M23 36h22" stroke="#8a8f99"/><rect x="34" y="44" width="18" height="9" rx="1.5" stroke="#1f4d3f" transform="rotate(-6 43 48)"/></svg>
+          <h3>每项工作都有回执</h3>
+          <p>你交代了什么、过程中发生了什么、用了多久、花了多少、交付了什么，都在一页上，随时可以回来看。</p>
+        </div>
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="12" width="56" height="38" rx="4"/><path d="M2 58h68"/><rect x="28" y="26" width="16" height="14" rx="2" stroke="#1f4d3f"/><path d="M31 26v-4a5 5 0 0 1 10 0v4" stroke="#1f4d3f"/></svg>
+          <h3>跑在你的 Mac 上，在沙箱里</h3>
+          <p>工作和记录都存在 <code>~/.perdura</code>。任务在 macOS 沙箱里运行，默认只能写自己的工作区，越界前先问你。</p>
+        </div>
+      </div>
+
+      <p class="row-title">按你的需要扩展</p>
+      <div class="features extend">
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="10" width="56" height="52" rx="5"/><path d="M8 22h56"/><circle cx="15" cy="16" r="1.5"/><circle cx="21" cy="16" r="1.5"/><path d="M18 32h22M18 40h30M18 48h16" stroke="#8a8f99"/><path d="M52 34a6 6 0 1 1-2-4.5M52 28v6h-6" stroke="#1f4d3f"/></svg>
+          <h3>让它做个应用</h3>
+          <p>“做一个 Hacker News 应用：显示首页前 10 条，每天早上 9 点自动更新，带一个刷新按钮。”做好的应用都在「应用」里。</p>
+        </div>
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14h36a4 4 0 0 1 4 4v20a4 4 0 0 1-4 4H26l-10 8v-8h-6a4 4 0 0 1-4-4V18a4 4 0 0 1 4-4z"/><path d="M38 46v2a4 4 0 0 0 4 4h12l8 7v-7h2a4 4 0 0 0 4-4V32a4 4 0 0 0-4-4h-8" stroke="#1f4d3f"/><path d="M16 26h24M16 33h16" stroke="#8a8f99"/></svg>
+          <h3>在聊天软件里回复它</h3>
+          <p>接上 Telegram、飞书或微信，它的提问和审批请求会发到那里，不必等你打开 Dashboard。</p>
+        </div>
+        <div class="feature">
+          <svg viewBox="0 0 72 72" fill="none" stroke="#14181f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M32 18h16v10a6 6 0 0 0 0 12v10H38a6 6 0 0 0-12 0H16V38a6 6 0 0 0 0-12V18z"/><path d="M54 18h12M60 12v12" stroke="#1f4d3f"/></svg>
+          <h3>带上你的插件</h3>
+          <p>导入你在 Claude Code 或 Codex 里已经在用的插件和 skills，上传自己的插件，或者添加远程 MCP 服务器。</p>
+        </div>
+      </div>
+
+      <div class="why">
+        <div>
+          <p class="eyebrow">为什么等得住</p>
+          <h2>模型做决定，运行时管状态。</h2>
+          <p class="muted">多数 Agent 只留一份对话记录，模型每一步都要从记录里重新推出眼下的情况。Perdura 的 Agent 通过写 Python 来行动，任务的状态就是一个运行中程序的状态。运行时把它保管下来：每次调用和它的结果、程序建立的值、还在等待的工作。每一步，模型看到的是这份状态，而不是对话记录。</p>
+        </div>
+        <div class="figure">
+          <a href="../assets/fig-idea.png"><img src="../assets/fig-idea.png" alt="上：在基于对话记录的循环里，模型既决定下一步，又要每一步读回记录来维护状态。下：在 Perdura 里，模型发出 Python 动作；运行时保存执行账本（结果）、持久命名空间（值）和工作生命周期（未完成的工作），并把这份状态的投影作为上下文交给模型。"></a>
+        </div>
+      </div>
+      <div class="figure wide">
+        <a href="../assets/fig-runtime.png"><img src="../assets/fig-runtime.png" alt="模型生成一个 Python 动作。Perdura 运行时执行它：执行账本记录并结算对工具和资源的每一次调用，在这份记录上，这一步更新持久命名空间（值）和工作生命周期，直到唤醒事件到来。三者构成同一份执行状态，投影再由它和新消息生成模型的下一个上下文。"></a>
+      </div>
+      <p class="caption">运行时执行每个 Python 动作。执行账本（L）结算每一次调用；在这份记录上，这一步更新持久命名空间（N）和工作生命周期（W）。三者构成同一份状态、一起恢复，投影（Π）再由它生成模型的下一个上下文。</p>
+    </div>
+  </section>
+
+  <section id="research">
+    <div class="wrap">
+      <p class="eyebrow">研究</p>
+      <h2>与四个常用 harness 对比评测</h2>
+      <div class="paper">
+        <div class="paper-head">
+          <div>
+            <p class="paper-title">Perdura: The Model Decides, the Runtime Keeps State</p>
+            <p class="authors">Haoyu Wang<sup>*</sup>, Zhen Wang<sup>*</sup>, Zhiyu Yang, Hanqing Wang, Kaichen Huang, Shuo Wang<sup>†</sup>, Bo An<sup>†</sup><br>南洋理工大学 · 南京大学 · 德克萨斯大学达拉斯分校 · 上海财经大学 · 清华大学</p>
+          </div>
+          <a class="btn" href="https://arxiv.org/abs/2612.05288"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg>arXiv 2612.05288</a>
+        </div>
+        <div class="stats">
+          <div class="stat"><div class="n">7 / 8</div><div class="l">个模型与评测组合处在分数与成本的前沿上，对比 Claude Code、Codex、Hermes 和 OpenClaw</div></div>
+          <div class="stat"><div class="n">11–38%</div><div class="l">去掉任一项状态机制，分数不变，成本高出这么多</div></div>
+          <div class="stat"><div class="n">5 / 5</div><div class="l">个时间点在任务中途杀掉运行时，全部恢复，没有重复执行任何操作</div></div>
+        </div>
+        <div class="figure">
+          <a href="../assets/fig-pareto.png"><img src="../assets/fig-pareto.png" alt="四个评测、两个模型上每次运行的分数与成本。Perdura 用星号标出，8 个子图中有 7 个处在 Pareto 前沿上。"></a>
+        </div>
+        <p class="caption">每次运行的分数与成本，均为三次运行的平均值。虚线阶梯是 Pareto 前沿。</p>
+
+        <div class="tabs" role="group" aria-label="基座模型">
+          <button type="button" data-model="terra" aria-pressed="true">GPT-5.6 Terra</button>
+          <button type="button" data-model="glm" aria-pressed="false">GLM-5.3 Flash</button>
+        </div>
+        <div class="table-scroll"><table id="main-table" data-benchmark="评测" data-total="总成本（$）"></table></div>
+        <p class="caption">各评测的分数（%）和每次运行的总成本（$），均为三次运行的平均值。加粗表示每行的最高分和最低总成本。</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap faq">
+      <p class="eyebrow center">FAQ</p>
+      <h2 class="center">常见问题</h2>
+      <div class="faq-list">
+        <details>
+          <summary>适合交给它什么样的工作？</summary>
+          <p>需要有人持续负责、你又不想自己盯着的工作：盯着某样东西并回来汇报，在网上和你的文件里收集、比对信息，整理一个文件夹，做一个按时刷新的小应用。它可以连着做几个小时甚至几天，该你拿主意时停下来问，需要等文件或等时间时就等着，之后从保存的记录接着做。</p>
+        </details>
+        <details>
+          <summary>和 Claude Code、Codex 有什么区别？</summary>
+          <p>Claude Code 和 Codex 是你在一个会话里和它一起干活的编程 Agent。Perdura 面向交出去、回头再看的工作：运行时保管任务的状态，所以工作能等待、能接着做，每项工作最后都有一张回执。它也可以把你的 Claude Code 或 Codex 订阅当作模型来用。</p>
+        </details>
+        <details>
+          <summary>Mac 需要一直开着吗？</summary>
+          <p>工作需要动手的时候需要：让 Mac 保持唤醒，Perdura 保持运行。Dashboard 可以关掉。重启后，Perdura 会重新载入已提交的记录，接着做。</p>
+        </details>
+        <details>
+          <summary>让它执行命令安全吗？</summary>
+          <p>任务在 macOS 沙箱里运行，默认只能写自己的工作区。要越界，或者碰 <code>~/.ssh</code>、钥匙串和 Perdura 自己的私密文件，都会先问你；策略在「设置 → 权限」里选。</p>
+          <p>存在「设置 → 密钥」里的凭据，Agent 拿到的只是一个引用：真正的值在你的电脑上、命令执行时才填进去，输出和记录里都会打码。命令也不会继承你终端里的环境变量，放在那里的 API key 它拿不到。</p>
+        </details>
+        <details>
+          <summary>要花多少钱？</summary>
+          <p>Perdura 免费开源，采用 Apache-2.0 许可证。模型用量由你的模型服务商计费，或者算在你的订阅里，每张回执都会写明这项工作用了多少。</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section class="final" id="install">
+    <div class="wrap">
+      <h2>交给它第一项工作。</h2>
+<pre><button class="copy" type="button" data-copy="install-cmd" data-done="已复制">复制</button><code id="install-cmd">git clone https://github.com/R0k1e/perdura-agent.git
+cd perdura-agent
+./scripts/install.sh
+perdura start</code></pre>
+      <p>在 macOS 上以普通用户身份运行，然后在 Dashboard 里连接模型。<a href="https://github.com/R0k1e/perdura-agent/blob/main/QUICKSTART.md">快速上手</a>里有一个等第二份 CSV 的示例。</p>
+    </div>
+  </section>
+
+  <section class="cite" id="cite">
+    <div class="wrap">
+      <p class="eyebrow">引用</p>
+<pre><button class="copy" type="button" data-copy="bibtex" data-done="已复制">复制</button><code id="bibtex">@misc{wang2026perdura,
+  title         = {Perdura: The Model Decides, the Runtime Keeps State},
+  author        = {Haoyu Wang and Zhen Wang and Zhiyu Yang and Hanqing Wang and Kaichen Huang and Shuo Wang and Bo An},
+  year          = {2026},
+  eprint        = {2612.05288},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2612.05288}
+}</code></pre>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Perdura · Apache-2.0</span>
+    <nav>
+      <a href="https://github.com/R0k1e/perdura-agent">GitHub</a>
+      <a href="https://arxiv.org/abs/2612.05288">论文</a>
+      <a href="https://github.com/R0k1e/perdura-agent/blob/main/QUICKSTART.md">快速上手</a>
+      <a href="https://github.com/R0k1e/perdura-agent/releases">更新日志</a>
+    </nav>
+  </div>
+</footer>
+
+<script src="../assets/site.js"></script>
+</body>
+</html>
