@@ -5,10 +5,11 @@ scripted. Its command counts its runs in a workspace file and exits with that
 count through the fourth run, so the first three runs fail and pause it, and
 quietly after it. The Agent resumes it on the item that says it paused, and the
 next firing runs: its item reports the fourth run, and the Agent cancels the
-subscription there. The timer has firings to spare: a firing that comes while
-a run is still going and another waits behind it is dropped yet counted, so the
-test does not depend on how long a run takes. Items are read as the Agent reads
-them, by gist values.
+subscription there. The timer has far more firings than the test can use: a
+firing that comes while a run is still going and another waits behind it is
+dropped yet counted, and a slow runner must not exhaust the subscription before
+the Agent cancels it, so the test does not depend on how long a run takes.
+Items are read as the Agent reads them, by gist values.
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ def _subscribe_program():
     return execute_python_turn(
         "Subscribing a scheduled command that fails three times, then parking.",
         """runs = await events.subscribe(
-    source=events.source.timer.every(2.0, max_fires=16),
+    source=events.source.timer.every(2.0, max_fires=1000),
     action=events.action.spawn(
         ["bash", "-c", 'n=$(( $(cat runs.txt 2>/dev/null || echo 0) + 1 )); echo $n > runs.txt; if [ $n -le 4 ]; then exit $n; fi']
     ),
