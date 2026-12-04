@@ -268,8 +268,7 @@ async function verifyHomeNow(width, height, locale, theme) {
     check(name + " opens Home without per-workspace receipt requests",await page.evaluate(() => window.fixtureReceiptReads.length === 0));
     const times = await rows("next").locator("time").evaluateAll(nodes => nodes.map(node => Number(new Date(node.dateTime))));
     check(name + " orders triggers by time and shows receipt activity in working rows", times.every((time,index) => index===0 || time>=times[index-1]) && await rows("working").locator("time").count()===3);
-    // Fonts can still be arriving on a loaded runner; judge the settled layout.
-    check(name + " fits every block inside the viewport",await page.waitForFunction(() => [...document.querySelectorAll(".home-block")].every(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth), null, {timeout:5000}).then(() => true, () => false));
+    check(name + " fits every block inside the viewport",await blocks.evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth)));
     await capture("head");
     await capture("working",region("working"));
     await capture("next",region("next"));

@@ -272,6 +272,14 @@ jobs:
           uv run playwright install chromium
           uv run python -m perdura.infra.setup.playwright_runtime_probe --launch
 
+      # Hosted runners ship no CJK font, so Chinese text would render as
+      # missing-glyph boxes that overflow their buttons. The component fixture
+      # judges the zh-CN layout with a real CJK font, as a reader sees it.
+      - name: Install a CJK font for the zh-CN component fixture
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends fonts-wqy-zenhei
+
       # No Dashboard build step: `DashboardReleaseInput` owns freshness, the
       # build command and the lock that keeps concurrent callers from emptying
       # each other's output, and the gate invokes it before this shard runs.
