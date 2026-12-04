@@ -940,7 +940,11 @@ async function verifyUnread(width) {
  }));
  check(width+" first-unread Home landing stays away from the bottom",await conversationViewport.evaluate(node=>node.scrollHeight-node.clientHeight-node.scrollTop>1));
  await capture("unread-jump");
- await conversationViewport.evaluate(viewport=>viewport.scrollTop=viewport.scrollHeight);
+ // Scroll with the wheel, as a reader does. A script write to scrollTop can be
+ // realigned to the landing row by a slow frame before its scroll event, which
+ // then reads as the page's own write and keeps the reader at the landing.
+ await conversationViewport.hover();
+ await page.mouse.wheel(0, await conversationViewport.evaluate(viewport=>viewport.scrollHeight));
  await atNewest();
  await page.waitForFunction(()=>window.fixtureSeenThrough.supplier==="newest-unread");
  if(width===390) await page.locator(".personal-product-navigation-toggle").click();
