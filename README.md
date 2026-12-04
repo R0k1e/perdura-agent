@@ -64,8 +64,8 @@ That is how a job waits hours for a file and picks up where it stopped. If
 the Host stops mid-task, the job resumes from its stored state, and a call
 that may already have run is reported as such, never sent twice.
 
-The design and its evaluation are in the paper *Perdura: The Model Decides,
-the Runtime Keeps State*.
+The design and its evaluation are in the paper [*Perdura: The Model Decides,
+the Runtime Keeps State*](https://arxiv.org/abs/2612.05288).
 
 ## Benchmarks
 
@@ -94,6 +94,20 @@ its state mechanisms and a strong model keeps its score but pays 11–38% more.
 - **Bring your own models**: Claude Code and Codex subscription logins already on your computer, Anthropic Messages, OpenAI Chat Completions (including OpenRouter and other compatible endpoints) and OpenAI Responses.
 - **Runs on your computer**: Conversations, work, files, credentials and execution history stay under `~/.perdura`.
 - **Sandbox and approval**: Settings → Permissions. The default sandbox is workspace-write and the default approval is on-request. One run can override them with `perdura run --sandbox` and `--approval`. See [Permissions and sandbox](docs/usage.md#permissions-and-sandbox).
+
+## Citation
+
+```bibtex
+@misc{wang2026perdura,
+  title         = {Perdura: The Model Decides, the Runtime Keeps State},
+  author        = {Haoyu Wang and Zhen Wang and Zhiyu Yang and Hanqing Wang and Kaichen Huang and Shuo Wang and Bo An},
+  year          = {2026},
+  eprint        = {2612.05288},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2612.05288}
+}
+```
 
 ## Learn more
 

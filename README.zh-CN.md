@@ -49,7 +49,7 @@ Perdura 是一个 CodeAct harness：模型只做决定，运行时保管任务�
 
 所以一项工作可以等一份文件等上几个小时，再从停下的地方接着做。Host 在任务中途停掉，工作会从保存的状态恢复；可能已经执行过的调用会如实标明，不会再发一次。
 
-设计和评测详见论文 *Perdura: The Model Decides, the Runtime Keeps State*。
+设计和评测详见论文 [*Perdura: The Model Decides, the Runtime Keeps State*](https://arxiv.org/abs/2612.05288)。
 
 ## 评测
 
@@ -76,6 +76,20 @@ Perdura 是一个 CodeAct harness：模型只做决定，运行时保管任务�
 - **自主选择模型**：本机已登录的 Claude Code 和 Codex 订阅，以及 Anthropic Messages、OpenAI Chat Completions（包括 OpenRouter 等兼容接口）和 OpenAI Responses。
 - **在你的电脑上运行**：对话、工作、文件、凭据和执行历史保存在本机 `~/.perdura`。
 - **沙箱与审批**：设置 → 权限。沙箱默认是工作区可写（`workspace-write`），审批默认是询问（`on-request`）。一次运行可以用 `perdura run --sandbox` 和 `--approval` 覆盖。详见[权限与沙箱](docs/usage.md#permissions-and-sandbox)。
+
+## 引用
+
+```bibtex
+@misc{wang2026perdura,
+  title         = {Perdura: The Model Decides, the Runtime Keeps State},
+  author        = {Haoyu Wang and Zhen Wang and Zhiyu Yang and Hanqing Wang and Kaichen Huang and Shuo Wang and Bo An},
+  year          = {2026},
+  eprint        = {2612.05288},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2612.05288}
+}
+```
 
 ## 继续了解
 
