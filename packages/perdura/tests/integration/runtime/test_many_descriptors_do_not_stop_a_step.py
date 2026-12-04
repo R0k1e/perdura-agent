@@ -187,7 +187,12 @@ async def _package_lease_holds() -> Counter[str]:
 # Every Context of the burst shares one machine, so the last one finishes after
 # the others' work, however long that takes there. The burst is bounded by its
 # progress instead: it fails once no Context advances within the backstop.
+# A Context advances when it is created, parks or reports, and also with each
+# Step it starts: on a loaded machine every Context crosses several Steps before
+# its command finishes, and with the machine shared fairly none may park for
+# minutes while all of them keep taking turns.
 _PARKED = frozenset({ContextExecutionStatus.IDLE, ContextExecutionStatus.WAITING})
+_PROGRESS_POLL_SECONDS = 0.5
 
 
 class _Progress:
@@ -221,10 +226,22 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         store_root=store_root,
         monkeypatch=monkeypatch,
         responses=(_RUN_SHELL_ACROSS_STEPS,) * (_TURNS_PER_CONTEXT * _CONTEXTS),
-    ) as (client, _inference):
+    ) as (client, inference):
         assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] > 256
 
         progress = _Progress()
+
+        def _unfinished() -> list[int]:
+            return sorted(set(range(_CONTEXTS)) - set(reports))
+
+        async def _count_turns() -> None:
+            # Each Step a Context starts asks the scripted model for its turn.
+            served = inference.request_count
+            while _unfinished():
+                await anyio.sleep(_PROGRESS_POLL_SECONDS)
+                if inference.request_count != served:
+                    served = inference.request_count
+                    progress.advance()
 
         async def _run(index: int) -> None:
             created = await create_agent_context(
@@ -260,10 +277,8 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         async with anyio.create_task_group() as group:
             for index in range(_CONTEXTS):
                 group.start_soon(_run, index)
-            group.start_soon(
-                progress.watch,
-                lambda: sorted(set(range(_CONTEXTS)) - set(reports)),
-            )
+            group.start_soon(_count_turns)
+            group.start_soon(progress.watch, _unfinished)
         # Open Contexts share each package lease: a lock file is held by the
         # cache and at most once more by the module loader, not once per Context.
         # A sandbox that is still tearing down also holds a read-only descriptor
