@@ -6,10 +6,10 @@
 
 **Tell it once. See what it did.**
 
-Perdura is an open-source agent that runs on your Mac. Give it a job that
-needs to wait for a file, a time, or your decision. It picks up when it can
-continue and hands back a receipt showing what you asked, what happened, and
-what it delivered.
+Perdura is an open-source agent that stays responsible for the work you hand
+it. Through hours or days, and through waits for a file, a time, or your
+decision, it keeps following through, then hands back a receipt showing what
+you asked, what happened, and what it delivered.
 
 <p><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4"><img src="docs/assets/launch-video-cover.png" width="640" alt="Perdura launch video, 23 seconds. Its last frame: Tell it once. See what it did."></a><br><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4">Watch the 23-second video</a></p>
 
@@ -22,7 +22,10 @@ A job like this ends with a receipt like the one above: its nine one-minute
 waits fold into one row of the record. For a job that waits on a file instead,
 [try the two-CSV job](QUICKSTART.md#try-a-job-that-waits).
 
-## Install on macOS
+## Install
+
+On macOS or Linux, clone the source and run the installer as your ordinary
+user:
 
 ```bash
 git clone https://github.com/R0k1e/perdura-agent.git
@@ -30,26 +33,53 @@ cd perdura-agent
 ./scripts/install.sh
 ```
 
+On Linux, run `./scripts/install.sh --prepare-system` instead to also set up
+the sandbox; it asks for sudo. Without it, jobs on Linux run without the
+sandbox, under permission checks only.
+
 Open a new terminal, then run `perdura start`. It opens the Dashboard in your default browser on port 8420; add `--port 0` to use any free port, or `--no-open` to print the sign-in link instead.
 
-## Start on Home
-
-Connect a model in Dashboard setup, then select a starter on Home and send it.
+Connect a model in Dashboard setup: a Claude Code or Codex subscription
+already signed in on your computer, or a provider that speaks Anthropic
+Messages, OpenAI Chat Completions (including OpenRouter and other compatible
+endpoints) or OpenAI Responses. Then select a starter on Home and send it:
 
 - For the next 10 minutes, check the Bitcoin price every minute, then tell me the high and the low and send me a chart of the trend.
 - Build me a Hacker News App: a page with the top 10 front-page stories, refreshed every morning at 9, with a Refresh button.
 - Clean up my Downloads folder (~/Downloads). Sort what's obvious and ask me before deleting anything.
 - Connect my Telegram.
 
-A job in a workspace can continue after you close the window. Keep the Host
-running on an awake Mac while the job waits.
+A job continues after you close the window. Keep the Host running on an awake
+computer while the job waits.
 
-## What you get back
+## What it does
 
-- **A question when it's your call.** It asks, waits, then carries on.
-- **A receipt for finished work.** Open Receipts to review the request, wait
-  and decision history, deliverables, time, and cost.
+- **It waits, then continues.** A file, a time, an event or your answer: it
+  picks up when it can, even days later.
+- **It asks when it's your call.** It asks, waits, then carries on.
+- **A receipt for every job.** Open Receipts to review the request, wait and
+  decision history, deliverables, time, and cost.
 - **Every step, open.** The code it ran and what came out.
+- **Apps it builds for you.** Ask for a page that refreshes on a schedule;
+  the apps it builds stay in Apps.
+- **Your chat apps.** Connect Telegram, Feishu or WeChat, and its questions
+  and approval requests reach you there.
+- **Your plugins.** Import the plugins and skills you use in Claude Code or
+  Codex, upload your own, or add a remote MCP server.
+
+## On your computer, under your control
+
+Conversations, work, files, credentials and execution history stay under
+`~/.perdura`. Tasks run in the operating system's sandbox and, by default,
+write only inside their workspace; going further, or touching protected paths
+such as `~/.ssh`, asks you first. Choose the sandbox and approval policy in
+Settings → Permissions, or for one run with `perdura run --sandbox` and
+`--approval`; see [Permissions and sandbox](docs/usage.md#permissions-and-sandbox).
+
+Credentials kept in Settings → Secrets reach the agent only as references: the
+value is filled in on your computer when a command runs and masked in its
+output and records. Commands do not inherit your shell's environment
+variables, so API keys you keep there stay out of reach.
 
 ## How it works
 
@@ -91,13 +121,6 @@ its state mechanisms and a strong model keeps its score but pays 11–38% more.
 | BEAM 400 | 30.25% | 34.15% | 31.62% | 38.32% | **39.73%** |
 | WildClaw 60 | 66.74% | 63.60% | **67.11%** | 62.06% | 63.98% |
 | Total cost | $77.76 | $122.08 | $87.82 | $141.91 | **$64.91** |
-
-## Details
-
-- **Supported**: macOS.
-- **Bring your own models**: Claude Code and Codex subscription logins already on your computer, Anthropic Messages, OpenAI Chat Completions (including OpenRouter and other compatible endpoints) and OpenAI Responses.
-- **Runs on your computer**: Conversations, work, files, credentials and execution history stay under `~/.perdura`.
-- **Sandbox and approval**: Settings → Permissions. The default sandbox is workspace-write and the default approval is on-request. One run can override them with `perdura run --sandbox` and `--approval`. See [Permissions and sandbox](docs/usage.md#permissions-and-sandbox).
 
 ## Citation
 

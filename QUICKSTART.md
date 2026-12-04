@@ -1,7 +1,7 @@
 # Quickstart
 
 ## 1. Install
-On macOS, clone the source and run the installer as your ordinary user; it prepares the required tools.
+On macOS or Linux, clone the source and run the installer as your ordinary user; it prepares the required tools. On Linux, add `--prepare-system` to also set up the sandbox; it asks for sudo.
 ```bash
 git clone https://github.com/R0k1e/perdura-agent.git && cd perdura-agent && ./scripts/install.sh
 ```
@@ -57,7 +57,7 @@ CSV
 When Perdura asks, tell it to sum the rows. Open **Receipts** and select the
 work. Check the delivered table for SKU B, with 3 expected and 2 received,
 and open the recorded steps to see what happened. Keep the Host running on
-an awake Mac while the job waits.
+an awake computer while the job waits.
 
 ## 5. Update
 Stop Perdura with **Ctrl+C**, then run the command below. It moves to a newer published release when there is one; otherwise it reports that you are up to date and changes nothing.

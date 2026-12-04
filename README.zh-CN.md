@@ -6,7 +6,7 @@
 
 **交代一次，做完有据可查。**
 
-Perdura 是跑在你 Mac 上的开源 Agent。需要等文件、等时间或等你拿主意的工作，可以先交给它。等到条件满足，它会接着做，交回结果和回执。你可以打开回执，查看交代的任务、执行过程和交付物。
+Perdura 是一个对交给它的工作持续负责的开源 Agent。几个小时也好，几天也好，中间要等文件、等时间或等你拿主意也好，它都会一直跟进，最后交回一张回执：你交代了什么、过程中发生了什么、交付了什么。
 
 <p><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4"><img src="docs/assets/launch-video-cover.png" width="640" alt="Perdura 发布视频，23 秒。最后一帧：Tell it once. See what it did."></a><br><a href="https://r0k1e.github.io/perdura-agent/assets/perdura-launch.mp4">观看 23 秒视频</a></p>
 
@@ -16,7 +16,9 @@ Perdura 是跑在你 Mac 上的开源 Agent。需要等文件、等时间或等�
 
 这样一项工作，最后会交回上面这样的回执：九次每分钟的等待折叠成一行记录。想试一个要等文件的任务，可以[试跑一次 CSV 核对](QUICKSTART.md#try-a-job-that-waits)。
 
-## 在 macOS 上安装
+## 安装
+
+在 macOS 或 Linux 上，以普通用户身份克隆源码并运行安装脚本：
 
 ```bash
 git clone https://github.com/R0k1e/perdura-agent.git
@@ -24,24 +26,34 @@ cd perdura-agent
 ./scripts/install.sh
 ```
 
+在 Linux 上，改用 `./scripts/install.sh --prepare-system`，同时装好沙箱，它会要求 sudo。不加这个参数的话，Linux 上的任务不在沙箱里运行，只有权限检查。
+
 打开一个新的终端，再运行 `perdura start`。它会在默认浏览器中打开 Dashboard，端口为 8420；加上 `--port 0` 可改用任意空闲端口，加上 `--no-open` 则只打印登录链接。
 
-## 从首页开始
-
-在 Dashboard 中连接模型，再从首页选择一项请求并发送。
+在 Dashboard 设置中连接模型：本机已登录的 Claude Code 或 Codex 订阅，或者支持 Anthropic Messages、OpenAI Chat Completions（包括 OpenRouter 等兼容接口）或 OpenAI Responses 的模型服务。然后从首页选择一项请求并发送：
 
 - 接下来 10 分钟，每分钟查一次比特币价格，然后告诉我最高和最低，并画一张走势图发给我。
 - 做一个 Hacker News App：页面显示首页前 10 条，每天早上 9 点自动更新，带一个立即刷新的按钮。
 - 整理我的下载文件夹（~/Downloads）：能归类的先归类，删除任何东西之前先问我。
 - 帮我连接飞书。
 
-关掉窗口后，工作区中的任务可以继续。任务等待期间，请让 Host 在未休眠的 Mac 上运行。
+关掉窗口后，工作会继续。任务等待期间，请让 Host 在未休眠的电脑上运行。
 
-## 你会拿回什么
+## 它能做什么
 
+- **等得住，接得上。** 等文件、等时间、等事件或等你回复，条件满足就接着做，几天后也行。
 - **该你定的，它来问。** 问完等你，然后接着做。
-- **做完有回执。** 打开「回执」查看任务要求、等待和提问记录、交付物、用时与成本。
+- **每项工作都有回执。** 打开「回执」查看任务要求、等待和提问记录、交付物、用时与成本。
 - **每一步都摊开。** 跑了什么代码、输出是什么。
+- **给你做应用。** 让它做一个按时刷新的页面，做好的应用都在「应用」里。
+- **在聊天软件里找你。** 接上 Telegram、飞书或微信，它的提问和审批请求会发到那里。
+- **带上你的插件。** 导入你在 Claude Code 或 Codex 里用的插件和 skills，上传自己的插件，或者添加远程 MCP 服务器。
+
+## 在你的电脑上，由你掌控
+
+对话、工作、文件、凭据和执行历史都保存在本机 `~/.perdura`。任务在操作系统的沙箱里运行，默认只能写自己的工作区；要越界，或者碰 `~/.ssh` 这类受保护路径，都会先问你。沙箱和审批策略在「设置 → 权限」里选，单次运行也可以用 `perdura run --sandbox` 和 `--approval` 覆盖，详见[权限与沙箱](docs/usage.md#permissions-and-sandbox)。
+
+存在「设置 → 密钥」里的凭据，Agent 拿到的只是一个引用：真正的值在你的电脑上、命令执行时才填进去，输出和记录里都会打码。命令也不会继承你终端里的环境变量，放在那里的 API key 它拿不到。
 
 ## 工作原理
 
@@ -71,13 +83,6 @@ Perdura 是一个 CodeAct harness：模型只做决定，运行时保管任务�
 | BEAM 400 | 30.25% | 34.15% | 31.62% | 38.32% | **39.73%** |
 | WildClaw 60 | 66.74% | 63.60% | **67.11%** | 62.06% | 63.98% |
 | Total cost | $77.76 | $122.08 | $87.82 | $141.91 | **$64.91** |
-
-## 基本信息
-
-- **支持范围**：macOS。
-- **自主选择模型**：本机已登录的 Claude Code 和 Codex 订阅，以及 Anthropic Messages、OpenAI Chat Completions（包括 OpenRouter 等兼容接口）和 OpenAI Responses。
-- **在你的电脑上运行**：对话、工作、文件、凭据和执行历史保存在本机 `~/.perdura`。
-- **沙箱与审批**：设置 → 权限。沙箱默认是工作区可写（`workspace-write`），审批默认是询问（`on-request`）。一次运行可以用 `perdura run --sandbox` 和 `--approval` 覆盖。详见[权限与沙箱](docs/usage.md#permissions-and-sandbox)。
 
 ## 引用
 
