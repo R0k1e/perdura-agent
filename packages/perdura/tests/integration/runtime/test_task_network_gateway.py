@@ -1640,10 +1640,20 @@ endpoint = os.environ["HTTP_PROXY"].rsplit("/", 1)[-1]
 proxy_host, proxy_port = endpoint.rsplit(":", 1)
 with socket.create_connection((proxy_host, int(proxy_port)), timeout=10.0) as stream:
     stream.sendall(f"CONNECT 127.0.0.1:{port} HTTP/1.1\\r\\n\\r\\n".encode())
-    reply = stream.recv(256)
-    sys.stdout.write("established\\n" if b"200" in reply else "refused\\n")
-    if b"200" in reply:
-        sys.stdout.write("banner=" + stream.recv(64).decode() + "\\n")
+    # The reply head and the first relayed bytes can arrive in one read, so
+    # split the stream at the end of the head rather than at a read boundary.
+    received = b""
+    while b"\\r\\n\\r\\n" not in received:
+        chunk = stream.recv(256)
+        if not chunk:
+            break
+        received += chunk
+    head, _, banner = received.partition(b"\\r\\n\\r\\n")
+    sys.stdout.write("established\\n" if b"200" in head else "refused\\n")
+    if b"200" in head:
+        while chunk := stream.recv(64):
+            banner += chunk
+        sys.stdout.write("banner=" + banner.decode() + "\\n")
 """
 
 _TASK_LOCAL_SERVICE = """
