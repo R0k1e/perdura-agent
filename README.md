@@ -58,7 +58,7 @@ is the state of a running program, so the runtime keeps it for any task
 without a format written for that task, and the projection takes the place of
 the transcript.
 
-<p><img src="docs/assets/model-decides-runtime-keeps-state.png" width="560" alt="Top: in a loop over a transcript, the model decides the next action and also keeps state by reading the transcript back every step. Bottom: in Perdura the model sends a Python action; the runtime keeps an execution ledger of outcomes, a persistent namespace of values and a work lifecycle of unfinished work, and gives the model a projection of that state as its context."></p>
+<p><img src="docs/assets/runtime-keeps-one-state.png" width="800" alt="The model generates a Python action. The Perdura runtime runs it: the execution ledger records and settles every call to tools and resources, and on that record the step updates the persistent namespace of values and the work lifecycle, which waits without model calls until a wake event. Together they form one execution state; the projection builds the model's next context from it and from new messages."></p>
 
 That is how a job waits hours for a file and picks up where it stopped. If
 the Host stops mid-task, the job resumes from its stored state, and a call
