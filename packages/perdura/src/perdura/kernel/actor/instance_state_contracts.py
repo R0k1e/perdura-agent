@@ -73,8 +73,9 @@ class InstanceSettingsScalarRecord(BaseModel):
     context_budget_estimated_factor: float
     code_context_keep_steps: int
     observation_window: int
-    # Additive (PROMPT-TAIL-004): decodes to the same default InstanceSettingsState
-    # carries, 30, for every record persisted before this field existed.
+    # Additive (PROMPT-TAIL-004): decodes to 30, the default when this field was
+    # added, for every record persisted before it existed. InstanceSettingsState
+    # now defaults to 40 for new Instances.
     observation_window_ceiling: int = 30
     user_timezone: str | None
     interaction_popup_enabled: bool
