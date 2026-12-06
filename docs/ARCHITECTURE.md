@@ -54,8 +54,8 @@ execution loops, each of which dispatches committed Steps into replaceable
 different Contexts can execute independently.
 
 An ordinary Context writer fault preserves its store and does not fault
-siblings or Instance administration. Explicit recovery opens a new supervisor
-lifetime; there is no automatic writer-retry loop. An Instance writer fault
+siblings or Instance administration. Explicit recovery opens a new Host and
+supervisor lifetime; there is no automatic writer-retry loop. An Instance writer fault
 makes administration unavailable for the process lifetime, while process
 liveness and diagnostics remain separate. See [Runtime model](architecture/runtime-model.md).
 

@@ -768,7 +768,6 @@ async def _exec_block(
 
     Uses PyCF_ALLOW_TOP_LEVEL_AWAIT so the agent can write:
         result = await web.request("GET", url)
-        r1, r2 = await asyncio.gather(tool_a(), tool_b())
 
     The body executes as a module with the live namespace as its globals, so
     every top-level binding stores through ``ns.__setitem__`` — where

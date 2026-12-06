@@ -154,7 +154,7 @@ the returned values.
 `observation.show` is the citeable mailbox item `show(value)` mints for every
 positional value that is not raw bytes, a `str` included: the Agent-facing
 page is one contiguous text slice with explicit coordinates and continuation,
-and the canonical Message carries the full text the Judge reads. `print` stays stdout / `[Observations]` and is not a mailbox
+and the canonical Message carries the full text. `print` stays stdout / `[Observations]` and is not a mailbox
 Message. File `show(path=...)` remains `plugin.tool-file.shown`, and its
 projected data carries the `path` the observation block labels itself and its
 next call from. A successful `show` of an image, a PDF, text, or a Python value

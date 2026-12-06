@@ -846,14 +846,13 @@ A sandbox exit caused by host shutdown is cleanup, not a request to restart the
 whole backend; the Job owner boundary remains responsible for isolating any
 unexpected owner exception.
 
-Within one Step, the supported Agent concurrency boundary is the injected
-`asyncio.gather`. A Step does not wait: every other public name of the Agent
-`asyncio`, and `sleep` on the sandbox `time` module, raise one
-`NotAvailableInAStep` refusal (an `AttributeError`) that names the member and
-says to end the Step with `await suspend(timeout=N)` and retry in the next.
+Within one Step, Agent code has no concurrency primitive of its own. A Step
+does not wait: importing `asyncio` in Agent code, and `sleep` on the sandbox
+`time` module, raise one `NotAvailableInAStep` refusal that names the member
+and says to end the Step with `await suspend(timeout=N)` and retry in the next.
 Other blocking waits are not intercepted; the compute deadline bounds them.
-A gathered Handle read whose result is not ready raises its `HandleNotReady`
-from `gather` instead of returning it in the list, as an awaited read does.
+A long call returns a Handle at once; a Handle read whose result is not ready
+raises its `HandleNotReady`.
 
 At its compute deadline a block's code is stopped inside the sandbox process,
 not with it. The sandbox arms a real-time interval timer for the block's
@@ -889,9 +888,7 @@ and measures real elapsed time; nothing about a Step is re-executed, so no clock
 value is recorded or replayed. Agent Python already runs inside the
 persistent Perdura event loop: the native `execute_python(code=...)` body uses
 top-level `await`, and Agent code does not call `asyncio.run()`,
-`run_until_complete()`, manage event loops, or create unmanaged tasks. `gather` owns every child until it has
-settled, or cancels and drains the children before propagating a failure or
-caller cancellation. The sandbox keeps visible Tool and WorkItem attribution in
+`run_until_complete()`, manage event loops, or create unmanaged tasks. The sandbox keeps visible Tool and WorkItem attribution in
 coroutine-local dynamic context; sibling coroutines do not share a mutable
 stack or scalar, and that context is never persisted, restored, or replayed.
 

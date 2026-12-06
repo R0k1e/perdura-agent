@@ -259,7 +259,7 @@ consume the key and send nothing -- the Claude Code adapter, and litellm's own
 Chat body although litellm translates it onto the Messages wire.
 `LITELLM_WIRE_PROTOCOL_BY_PROVIDER` is the one place that mapping is stated,
 read by the plugin entrypoint's capability declarations and by that builder.
-A single-shot call -- the Judge, Glance, setup provider testing, or media
+A single-shot call -- Glance, setup provider testing, or media
 preparation -- never carries an identity on any route, because it has no second
 request to share a conversation with.
 Glance's completion stays closed: no token streaming.
@@ -612,7 +612,7 @@ processing; it does not call the capability's debug endpoint. Missing
 credentials or unsupported media return typed failures. Setup testing mints its
 own deadline for its probe, while runtime inference receives the deadline of
 its own operation from the caller: the Step operation deadline for the Step
-decision or the internal media/Judge/Glance call. Provider transport values are
+decision or the internal media/Glance call. Provider transport values are
 projections of the remaining runtime budget, so no provider setting creates a
 second total deadline. Runtime inference never selects a fallback provider by
 name.
