@@ -35,6 +35,8 @@ from perdura.infra.config.host_environment import (
     PERDURA_LOOP_WATCHDOG_STALL_SECONDS_ENV,
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
+from perdura.kernel.context.loop_attribution import loop_work_context
+from perdura.primitive.identities import ContextId
 from perdura.primitive.text_redaction import sanitize_diagnostic_text
 
 _DEFAULT_STALL_SECONDS = 5.0
@@ -231,6 +233,7 @@ class LoopWatchdog:
         self._stopping = False
         self._generation = 0
         self._watched_thread_id = 0
+        self._watched_loop: asyncio.AbstractEventLoop | None = None
         self._condition = threading.Condition()
         self._thread: threading.Thread | None = None
 
@@ -257,11 +260,16 @@ class LoopWatchdog:
     def beat(self) -> bool:
         """Publish one loop-progress notification and wake the observer."""
 
+        try:
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
         with self._condition:
             if self._stopping:
                 return False
             self._last_beat = time.monotonic()
             self._watched_thread_id = threading.get_ident()
+            self._watched_loop = loop
             self._armed = True
             self._generation += 1
             self._condition.notify_all()
@@ -314,18 +322,27 @@ class LoopWatchdog:
                 observed_at = time.monotonic()
                 generation_changed = self._generation != observed_generation
                 watched_thread_id = self._watched_thread_id
+                watched_loop = self._watched_loop
 
             if observed_at < deadline:
                 continue
             lag_seconds = observed_at - observed_last_beat
             observer_delay_seconds = max(0.0, observed_at - deadline)
             if observer_delay_seconds >= self._heartbeat_seconds:
+                context_id = (
+                    None if generation_changed else _running_context(watched_loop)
+                )
                 self._log_observer_delay(
                     lag_seconds=lag_seconds,
                     observer_delay_seconds=observer_delay_seconds,
                     heartbeat_recovered=generation_changed,
+                    context_id=context_id,
                 )
-                self._wait_for_heartbeat(observed_generation)
+                self._log_recovery(
+                    observed_last_beat,
+                    self._wait_for_heartbeat(observed_generation),
+                    context_id=context_id,
+                )
                 continue
             if generation_changed:
                 self._log_recovered_heartbeat(
@@ -333,17 +350,53 @@ class LoopWatchdog:
                     observer_delay_seconds=observer_delay_seconds,
                 )
                 continue
+            context_id = _running_context(watched_loop)
             self._log_overdue_heartbeat(
                 lag_seconds=lag_seconds,
                 observer_delay_seconds=observer_delay_seconds,
                 watched_thread_id=watched_thread_id,
+                context_id=context_id,
             )
-            self._wait_for_heartbeat(observed_generation)
+            self._log_recovery(
+                observed_last_beat,
+                self._wait_for_heartbeat(observed_generation),
+                context_id=context_id,
+            )
 
-    def _wait_for_heartbeat(self, observed_generation: int) -> None:
+    def _wait_for_heartbeat(self, observed_generation: int) -> float | None:
+        """When the loop next beat after `observed_generation`; None on stop."""
+
         with self._condition:
             while not self._stopping and self._generation == observed_generation:
                 self._condition.wait()
+            if self._generation == observed_generation:
+                return None
+            return self._last_beat
+
+    def _log_recovery(
+        self,
+        stalled_since: float,
+        recovered_at: float | None,
+        *,
+        context_id: ContextId | None,
+    ) -> None:
+        """State how long the loop went without a heartbeat, once it beat again.
+
+        `stalled_seconds` spans the last heartbeat before the stall to the first
+        one after it, so it bounds the stall from above by at most one
+        heartbeat interval.
+        """
+
+        if recovered_at is None:
+            return
+        logger.warning(
+            "[loop_watchdog] heartbeat recovered; location={} stalled_seconds={:.1f} "
+            "threshold_seconds={:.1f}{}",
+            self._location,
+            recovered_at - stalled_since,
+            self._stall_seconds,
+            _context_field(context_id),
+        )
 
     def _log_observer_delay(
         self,
@@ -351,17 +404,19 @@ class LoopWatchdog:
         lag_seconds: float,
         observer_delay_seconds: float,
         heartbeat_recovered: bool,
+        context_id: ContextId | None,
     ) -> None:
         logger.error(
             "[loop_watchdog] watchdog observer was delayed; "
             "location={} lag_seconds={:.1f} threshold_seconds={:.1f} "
-            "observer_delay_seconds={:.1f} heartbeat_recovered={} "
+            "observer_delay_seconds={:.1f} heartbeat_recovered={}{} "
             "historical thread stacks unavailable",
             self._location,
             lag_seconds,
             self._stall_seconds,
             observer_delay_seconds,
             heartbeat_recovered,
+            _context_field(context_id),
         )
 
     def _log_recovered_heartbeat(
@@ -387,13 +442,14 @@ class LoopWatchdog:
         lag_seconds: float,
         observer_delay_seconds: float,
         watched_thread_id: int,
+        context_id: ContextId | None,
     ) -> None:
         stacks = _capture_thread_stacks(watched_thread_id)
         summary = (
             f"[loop_watchdog] heartbeat deadline missed; location={self._location} "
             f"lag_seconds={lag_seconds:.1f} threshold_seconds={self._stall_seconds:.1f} "
             f"observer_delay_seconds={observer_delay_seconds:.1f} "
-            f"heartbeat_recovered=False\n{stacks}"
+            f"heartbeat_recovered=False{_context_field(context_id)}\n{stacks}"
         )
         logger.error("{}", summary)
         if self._diagnostic_sink is not None:
@@ -407,6 +463,25 @@ class LoopWatchdog:
                     ),
                 )
             )
+
+
+def _running_context(loop: asyncio.AbstractEventLoop | None) -> ContextId | None:
+    """The Context the task `loop` is running works for, when one is bound.
+
+    Read from the watchdog thread: the loop's current task and that task's
+    context variables are observed, never changed.
+    """
+
+    if loop is None:
+        return None
+    task = asyncio.current_task(loop)
+    if task is None:
+        return None
+    return loop_work_context(task.get_context())
+
+
+def _context_field(context_id: ContextId | None) -> str:
+    return "" if context_id is None else f" context_id={context_id}"
 
 
 __all__ = [

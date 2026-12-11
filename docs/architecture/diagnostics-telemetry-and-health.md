@@ -97,7 +97,10 @@ recovered before an on-time observation, is reported without claiming a
 historical stack location; only an on-time observation of a still-overdue
 heartbeat captures current thread stacks, with the watched loop first. The Host
 log retains a bounded dump and the diagnostics store retains a bounded excerpt.
-Watchdog observations leave Host lifecycle, request handling, health state, and
+When the loop task holding the loop belongs to a Context's writer, the record
+names that Context. A stall the monitor waited out is followed by one recovery
+record whose `stalled_seconds` spans the last heartbeat before the stall to the
+first after it. Watchdog observations leave Host lifecycle, request handling, health state, and
 recovery unchanged.
 
 ## Composition and implementation entrypoints

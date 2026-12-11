@@ -32,6 +32,7 @@ from perdura.kernel.context.current_state import (
     plan_context_state_commit,
     prepare_context_state_keys,
 )
+from perdura.kernel.context.loop_attribution import loop_work_of
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateCommitPlan
@@ -215,6 +216,10 @@ class ContextActor:
                     )
 
     async def _serve(self) -> None:
+        with loop_work_of(self._state.record.context_id):
+            await self._serve_requests()
+
+    async def _serve_requests(self) -> None:
         try:
             while True:
                 try:

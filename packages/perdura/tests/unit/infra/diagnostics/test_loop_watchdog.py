@@ -3,10 +3,11 @@ from __future__ import annotations
 import faulthandler
 import math
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from threading import Event
 
+import anyio
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from loguru import logger
@@ -19,6 +20,8 @@ from perdura.infra.diagnostics.loop_watchdog import (
     install_faulthandler,
 )
 from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
+from perdura.kernel.context.loop_attribution import loop_work_of
+from perdura.primitive.identities import ContextId
 
 
 def _watchdog(*, stall: float = 0.05) -> LoopWatchdog:
@@ -147,3 +150,71 @@ def test_stalled_thread_stack_is_written_to_log_and_diagnostics(tmp_path: Path) 
     logged_text = log_path.read_text(encoding="utf-8")
     assert blocked_host_call.__name__ in logged_text
     assert len(logged_text) <= 33_000
+
+
+def _fields(message: str) -> dict[str, str]:
+    head = message.split("\n", 1)[0]
+    return dict(
+        item.split("=", 1) for item in head.replace(";", " ").split() if "=" in item
+    )
+
+
+def _stall(context_id: ContextId | None) -> dict[str, dict[str, str]]:
+    """Hold the loop past the threshold, beat again, and return what was logged."""
+
+    stall_seconds = 0.2
+    records: dict[str, dict[str, str]] = {}
+    overdue = Event()
+    recovered = Event()
+
+    def collect(message) -> None:
+        text = message.record["message"]
+        if "heartbeat deadline missed;" in text:
+            records["overdue"] = _fields(text)
+            overdue.set()
+        elif "heartbeat recovered;" in text:
+            records["recovered"] = _fields(text)
+            recovered.set()
+
+    async def stall_the_loop() -> None:
+        watchdog = LoopWatchdog(location="test", stall_seconds=stall_seconds)
+        watchdog.start()
+        try:
+            assert watchdog.beat()
+            with nullcontext() if context_id is None else loop_work_of(context_id):
+                assert overdue.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
+            assert watchdog.beat()
+            assert await anyio.to_thread.run_sync(
+                recovered.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
+            )
+        finally:
+            watchdog.stop()
+
+    sink = logger.add(
+        collect,
+        level="WARNING",
+        filter=lambda record: record["name"] == LoopWatchdog.__module__,
+    )
+    try:
+        anyio.run(stall_the_loop)
+    finally:
+        logger.remove(sink)
+    assert float(records["recovered"]["stalled_seconds"]) >= stall_seconds
+    return records
+
+
+def test_a_recovered_stall_states_how_long_the_loop_was_held() -> None:
+    records = _stall(None)
+
+    assert float(records["recovered"]["stalled_seconds"]) >= float(
+        records["overdue"]["lag_seconds"]
+    )
+    assert "context_id" not in records["overdue"]
+    assert "context_id" not in records["recovered"]
+
+
+def test_a_stall_names_the_context_whose_work_holds_the_loop() -> None:
+    records = _stall(ContextId("context-held"))
+
+    assert records["overdue"]["context_id"] == "context-held"
+    assert records["recovered"]["context_id"] == "context-held"
