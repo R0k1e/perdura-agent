@@ -14,6 +14,7 @@ from loguru import logger
 from perdura.infra.process.process_broker import (
     BrokerProcessInput,
     BrokerSpawnedProcess,
+    ProcessBrokerLost,
 )
 from perdura.infra.process.process_liveness import (
     ProcessIdentity,
@@ -420,9 +421,30 @@ async def _terminate_one(process: ManagedProcess, grace_s: float) -> None:
 
 
 class ProcessRegistry:
-    def __init__(self, broker: ProcessBrokerPort) -> None:
+    """The Host lifetime owner of every process the broker starts.
+
+    ``on_refused`` hears, once, the first spawn the broker refused because it
+    is lost or closing. It is the registry's own report of a broker that
+    cannot start work, made whether or not the broker reported its loss; the
+    owner decides whether the refusal is a loss nobody asked for.
+    """
+
+    def __init__(
+        self,
+        broker: ProcessBrokerPort,
+        *,
+        on_refused: Callable[[ProcessBrokerLost], None] | None = None,
+    ) -> None:
         self._broker = broker
         self._live: set[ManagedProcess] = set()
+        self._on_refused = on_refused
+        self._refusal_reported = False
+
+    def _report_refusal(self, refusal: ProcessBrokerLost) -> None:
+        if self._refusal_reported or self._on_refused is None:
+            return
+        self._refusal_reported = True
+        self._on_refused(refusal)
 
     async def spawn(
         self,
@@ -438,18 +460,22 @@ class ProcessRegistry:
         pass_fds: tuple[int, ...] = (),
         cwd_descriptor: int | None = None,
     ) -> ManagedProcess:
-        spawned = await self._broker.spawn(
-            argv,
-            process_kind=kind,
-            cwd=cwd,
-            env=env,
-            stdin=_stream_mode(stdin),
-            stdout=_stream_mode(stdout),
-            stderr=_stream_mode(stderr, stderr=True),
-            new_session=new_session,
-            inherited_descriptors=pass_fds,
-            cwd_descriptor=cwd_descriptor,
-        )
+        try:
+            spawned = await self._broker.spawn(
+                argv,
+                process_kind=kind,
+                cwd=cwd,
+                env=env,
+                stdin=_stream_mode(stdin),
+                stdout=_stream_mode(stdout),
+                stderr=_stream_mode(stderr, stderr=True),
+                new_session=new_session,
+                inherited_descriptors=pass_fds,
+                cwd_descriptor=cwd_descriptor,
+            )
+        except ProcessBrokerLost as refusal:
+            self._report_refusal(refusal)
+            raise
         managed = ManagedProcess(
             spawned,
             kind=kind,
@@ -475,13 +501,17 @@ class ProcessRegistry:
             raise RuntimeError(
                 "The process broker has no private bootstrap export capability"
             )
-        spawned = await broker.spawn_bootstrap(
-            argv,
-            cwd=cwd,
-            env=env,
-            inherited_descriptors=pass_fds,
-            view_export=view_export,
-        )
+        try:
+            spawned = await broker.spawn_bootstrap(
+                argv,
+                cwd=cwd,
+                env=env,
+                inherited_descriptors=pass_fds,
+                view_export=view_export,
+            )
+        except ProcessBrokerLost as refusal:
+            self._report_refusal(refusal)
+            raise
         managed = ManagedProcess(
             spawned,
             kind=ManagedProcessKind.AGENT_BOOTSTRAP,

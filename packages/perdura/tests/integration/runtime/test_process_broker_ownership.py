@@ -16,6 +16,8 @@ import pytest
 from helpers.held_loop_clock import held_loop_clock
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.subprocess_environment import subprocess_environment
+from loguru import logger
+from perdura.bootstrap.application_host import ShutdownClock
 from perdura.infra.process.launch_backstop import LAUNCH_BACKSTOP_SECONDS
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.process.process_broker import (
@@ -47,6 +49,7 @@ from perdura.infra.process.protocol import (
     ProcessStdinDrained,
     ProcessStreamMode,
 )
+from perdura.infra.runtime.host_restart import HostRestartReason
 
 
 async def _spawn(broker: ProcessBroker, code: str) -> BrokerSpawnedProcess:
@@ -863,3 +866,90 @@ def broker_wires(monkeypatch):
 
     monkeypatch.setattr(ProcessBroker, "__init__", initialize_broker)
     return wires
+
+
+@pytest.mark.parametrize("owner_hears_loss", [True, False])
+async def test_a_killed_broker_reports_its_loss_and_refuses_later_spawns(
+    owner_hears_loss: bool,
+) -> None:
+    losses: list[ProcessBrokerLost] = []
+    exits: list[tuple[str, object, object, object]] = []
+    sink = logger.add(
+        lambda message: exits.append(
+            (
+                message.record["level"].name,
+                message.record["extra"]["broker_pid"],
+                message.record["extra"]["returncode"],
+                message.record["extra"]["host_restarts"],
+            )
+        ),
+        level="ERROR",
+        filter=lambda record: "broker_pid" in record["extra"],
+    )
+    try:
+        async with ProcessBroker.running(
+            on_lost=losses.append if owner_hears_loss else None
+        ) as broker:
+            live = await _bounded(_spawn(broker, "import time; time.sleep(60)"))
+            # Killed from outside, as the operating system or a person would.
+            os.kill(broker.pid, signal.SIGKILL)
+
+            # The loss fails live work only after the exit line and the owner's
+            # report, so the live child's failure orders both observations.
+            with pytest.raises(ProcessBrokerLost):
+                await _bounded(asyncio.shield(live.exited))
+            with pytest.raises(ProcessBrokerLost):
+                await _spawn(broker, "pass")
+            broker_pid = broker.pid
+    finally:
+        logger.remove(sink)
+
+    assert exits == [("ERROR", broker_pid, -signal.SIGKILL, owner_hears_loss)]
+    assert len(losses) == (1 if owner_hears_loss else 0)
+    assert all(isinstance(failure, ProcessBrokerLost) for failure in losses)
+
+
+async def test_work_refused_by_an_unreported_lost_broker_restarts_the_host_once() -> (
+    None
+):
+    clock = ShutdownClock()
+    requests: list[ProcessBrokerLost] = []
+
+    def report(refusal: ProcessBrokerLost) -> None:
+        requests.append(refusal)
+        clock.restart_on_broker_refusal(refusal)
+
+    # The broker has no loss owner, so only the registry's refusal reaches the
+    # Host's clock: the fallback when the broker's own report never arrives.
+    async with ProcessBroker.running() as broker:
+        registry = ProcessRegistry(broker, on_refused=report)
+        await _bounded(broker.kill_for_test())
+        assert clock.restart is None
+        for _scheduled_wake in range(3):
+            with pytest.raises(ProcessBrokerLost):
+                await registry.spawn(
+                    (sys.executable, "-c", "pass"),
+                    kind=ManagedProcessKind.PROBE,
+                    env=subprocess_environment(),
+                )
+
+    assert len(requests) == 1
+    assert clock.restart is not None
+    assert clock.restart.reason is HostRestartReason.PROCESS_BROKER_LOST
+    assert clock.provider_stop.is_set()
+
+
+async def test_work_refused_while_the_host_stops_asks_for_no_restart() -> None:
+    clock = ShutdownClock()
+    async with ProcessBroker.running() as broker:
+        registry = ProcessRegistry(broker, on_refused=clock.restart_on_broker_refusal)
+        clock.mark()
+        await _bounded(broker.aclose())
+        with pytest.raises(ProcessBrokerLost):
+            await registry.spawn(
+                (sys.executable, "-c", "pass"),
+                kind=ManagedProcessKind.PROBE,
+                env=subprocess_environment(),
+            )
+
+    assert clock.restart is None

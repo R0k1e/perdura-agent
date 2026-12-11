@@ -38,7 +38,11 @@ from helpers.subprocess_environment import host_subprocess_environment
 from perdura.abi.context import ContextGoalStatus
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.security.api_token import InstanceApiToken
-from perdura.infra.runtime.host_restart import HostRestartReason, host_restart_path
+from perdura.infra.runtime.host_restart import (
+    HostRestartReason,
+    host_restart_path,
+    read_host_restart,
+)
 from perdura.infra.runtime.instance_lock import (
     InstanceLock,
     InstanceLockHolder,
@@ -294,6 +298,13 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
                 second_host = await _until_held_by_another(instance_dir, first_host)
                 await _until_ready(received, 2)
                 assert supervisor.returncode is None
+                # The record beside the Instance lock names the loss and the
+                # Host the restart started.
+                record = read_host_restart(instance_dir)
+                assert record is not None
+                assert record.reason is HostRestartReason.PROCESS_BROKER_LOST
+                assert record.restarted_process is not None
+                assert record.restarted_process.pid == second_host.pid
 
                 status = await _status(instance_dir, environment)
                 host = status["host"]

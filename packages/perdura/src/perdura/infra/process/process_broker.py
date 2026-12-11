@@ -922,6 +922,21 @@ class ProcessBroker:
 
     async def _fail_from_exit(self) -> None:
         returncode = await self._process.wait()
+        # The one line that says the broker itself is gone, apart from the
+        # failures of the work it carried; the owner it reports to is the
+        # Host's restart path.
+        host_restarts = not self._closing and self._on_lost is not None
+        logger.bind(
+            broker_pid=self._process.pid,
+            returncode=returncode,
+            host_restarts=host_restarts,
+        ).error(
+            "[process_broker] the process broker exited; pid={} returncode={} "
+            "host_restarts={}",
+            self._process.pid,
+            returncode,
+            host_restarts,
+        )
         self._fail(
             ProcessBrokerLost(
                 "ProcessBroker._reader_loop: process broker exited; "

@@ -437,6 +437,20 @@ class ShutdownClock:
             )
         self.mark()
 
+    def restart_on_broker_refusal(self, refusal: ProcessBrokerLost) -> None:
+        """Stop to restart when work is refused for a broker nobody stopped.
+
+        The process registry reports the first spawn its broker refused. A
+        refusal while this Host is already stopping is that stop's own effect
+        and asks for nothing; otherwise the broker cannot start the Host's
+        work, whether or not it reported its own loss, and only a new Host
+        brings one back.
+        """
+
+        if self._marked_at is not None:
+            return
+        self.stop_to_restart(HostRestartReason.PROCESS_BROKER_LOST, str(refusal))
+
     @property
     def restart(self) -> HostRestart | None:
         """Why this Host stopped to be started again, or None."""
@@ -790,7 +804,10 @@ async def _open_validated_application_services(
         )
         process_scratch = holds.enter_context(open_process_scratch(instance_cache))
         async with ProcessBroker.running(on_lost=process_broker_lost) as process_broker:
-            process_registry = ProcessRegistry(process_broker)
+            process_registry = ProcessRegistry(
+                process_broker,
+                on_refused=effective_shutdown_clock.restart_on_broker_refusal,
+            )
             try:
                 chromium, process_boundary = await prepare_host_plugin_sources(
                     package_roots=package_roots,

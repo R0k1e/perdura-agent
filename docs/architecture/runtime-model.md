@@ -330,7 +330,13 @@ one. Its owner reports it to the Host's `ShutdownClock`
 (`stop_to_restart`) once, before any waiter it fails resumes: the process
 broker on a loss nobody asked for, the Instance-root lease when the root path
 names another directory or none, and the `InstanceActor` when its fault makes
-the control plane unavailable. The clock keeps the first reason
+the control plane unavailable. The broker logs one error line when its child
+exits, with the child's pid, return code and whether the Host restarts. The
+`ProcessRegistry` also reports the first spawn the broker refused as lost or
+closing, whether or not the broker reported its loss; the clock treats it as a
+broker loss unless the Host is already stopping, so a scheduled wake never
+fails against a broker that is gone while the Host keeps serving. The clock
+keeps the first reason
 (`HostRestartReason`) and marks the stop, so no Step is dispatched and
 provider waits end from then on. The HTTP server records the reason beside the
 Instance lock (`<instance>.restart.json`), stops through the ordinary
