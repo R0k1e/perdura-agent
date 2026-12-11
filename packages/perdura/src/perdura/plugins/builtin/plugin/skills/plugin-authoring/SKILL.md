@@ -64,9 +64,10 @@ file it names, and the files listed for the execution.
 Select the currently visible authoring `WorkItemHandle` and keep it in
 `authoring_work`; do not infer a WorkItem from the Channel or silently choose
 among several open WorkItems. Every request below registers that exact
-request as `authoring_work`'s wait before suspension. When what you read says
-what to build, go straight to building it. Otherwise ask for it in one
-free-form answer:
+request as `authoring_work`'s wait before suspension. When what you read, or
+what the person already agreed, settles what the app does and the observable
+behaviors that show it works, build it without asking again. Otherwise ask
+rather than guess, starting with one free-form answer:
 
 ```python
 intake_request = await im_handle.request_input(
@@ -93,7 +94,8 @@ if intake["status"] != "answered":
 
 Read `intake["values"]["request"]` (check that `intake["values"]` is not None),
 infer a few concrete capabilities from it and ask one multi-select. Each option
-is an observable behavior written for this request, not a generic category:
+is an observable behavior written for this request, not a generic category; the
+selected behaviors are the acceptance criteria you verify:
 
 ```python
 refinement_request = await im_handle.request_choices(
@@ -130,10 +132,10 @@ begin and end with a letter or digit and hold no `--` or `..`. Reject an empty o
 ambiguous result. Use read-only discovery such as `workspace.plugins.list()` to confirm
 that the package identity is available.
 
-When the request says what to build, build it in one pass: create, check, pack,
-install and enable, then show the person the app and what it does. Installing
-and enabling go through the permission card when the approval policy asks for
-one. Ask before building only when the request leaves what to build open.
+Once what to build and its acceptance criteria are settled, build it in one
+pass: create, check, pack, install and enable, then show the person the app and
+what it does. Installing and enabling go through the permission card when the
+approval policy asks for one.
 
 Keep the requested behavior and returned package identity in local variables
 for the authoring Step. Use canonical package validation and install the
@@ -198,8 +200,8 @@ the host-owned Context binding and owner-scoped runtime.
 ### Verify the UI
 
 After installation enables the app, verify it in a later execution of the same
-target Context. Keep the install receipt and reviewed acceptance case in Context
-state or files. The later execution admits the updated Plugin selection.
+target Context. Keep the install receipt and the agreed acceptance criteria in
+Context state or files. The later execution admits the updated Plugin selection.
 
 `await me.context.capabilities()` returns effective `plugins` rows. Each
 row names the exact version and digest, its declaring Context revision, and an
@@ -258,8 +260,8 @@ await authoring_work.wait(shown, timeout=30)
 await suspend()
 ```
 
-When the wait wakes the execution, compare the visible result with the reviewed
-expectation. Read console errors and uncaught page errors after exercising the
+When the wait wakes the execution, compare the visible result with the agreed
+acceptance criteria. Read console errors and uncaught page errors after exercising the
 actions, then close the browser session when the checks are done.
 
 ```python
