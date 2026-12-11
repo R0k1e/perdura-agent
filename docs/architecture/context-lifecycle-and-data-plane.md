@@ -363,10 +363,13 @@ Anthropic Messages route asks for: it takes the caller's own declared
 `realize` set of boundary kinds, holds no provider-name branch of its own, and
 marks exactly the boundaries the directive actually carries as `cache_control`,
 verifying each realized boundary's fingerprint against the exact messages and
-never moving a boundary to fit. LiteLLM's `anthropic` path declares routing
-alone as an explicit capability. The Claude Code route declares all three --
-routing, extended, and retained-tail -- but only once its own live cache proof
-is recorded; without that proof it sends none. A snapshot missing recorded
+never moving a boundary to fit. The same function can also mark the last
+block before the latest assistant message; that marker is positional, not a
+Kernel boundary, and is placed last into the budget the boundaries leave.
+LiteLLM's `anthropic` path declares routing and that positional marker as an
+explicit capability. The Claude Code route declares all three boundaries --
+routing, extended, and retained-tail -- and the positional marker, but only
+once its own live cache proof is recorded; without that proof it sends none. A snapshot missing recorded
 boundaries reports cache-boundary policy as unavailable. Dashboard character
 geometry draws all three boundaries from the same projection; it never infers
 one from token ratios.

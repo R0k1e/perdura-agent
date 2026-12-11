@@ -596,6 +596,7 @@ class ClaudeCodeSubscriptionService:
                         AnthropicCacheBoundaryKind.ROUTING,
                         AnthropicCacheBoundaryKind.EXTENDED,
                         AnthropicCacheBoundaryKind.RETAINED_TAIL,
+                        AnthropicCacheBoundaryKind.BEFORE_LATEST_ASSISTANT,
                     }
                 ),
             )

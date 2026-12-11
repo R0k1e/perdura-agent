@@ -469,6 +469,11 @@ class AnthropicCacheBoundaryKind(StrEnum):
     ROUTING = "routing"
     EXTENDED = "extended"
     RETAINED_TAIL = "retained_tail"
+    # Positional, not a Kernel projection: the last block before the latest
+    # assistant message. Only that assistant replays signed thinking, so the
+    # entry written here holds no thinking a later request strips, and the
+    # next request, whose prefix runs through this point unchanged, reads it.
+    BEFORE_LATEST_ASSISTANT = "before_latest_assistant"
 
 
 # Anthropic's Messages API accepts at most four `cache_control` breakpoints
@@ -710,11 +715,15 @@ def apply_anthropic_prompt_cache_directive(
     the prefix cannot be represented exactly, or the marker budget or TTL
     ordering would preclude it. Other boundaries can still be realized.
     Fingerprint mismatches and invalid text-only offsets remain errors.
-    `realize` states the caller's route capability.
+    `realize` states the caller's route capability. A requested
+    `BEFORE_LATEST_ASSISTANT` marker is positional and placed last, into
+    whatever budget the directive boundaries leave.
     """
 
     markers = _requested_cache_markers(directive, realize)
     if not markers:
+        if AnthropicCacheBoundaryKind.BEFORE_LATEST_ASSISTANT in realize:
+            return _mark_before_latest_assistant(messages)
         return tuple(messages)
     if len(markers) > _ANTHROPIC_CACHE_MARKER_LIMIT:
         raise ValueError(
@@ -782,7 +791,86 @@ def apply_anthropic_prompt_cache_directive(
         )
         budget -= used
         transformed.append(marked)
+    if AnthropicCacheBoundaryKind.BEFORE_LATEST_ASSISTANT in realize:
+        return _mark_before_latest_assistant(transformed)
     return tuple(transformed)
+
+
+# Top-level user content blocks that carry `cache_control` on the wire.
+_ANTHROPIC_MARKABLE_BLOCK_TYPES = frozenset({"text", "image", "document"})
+
+
+def _cache_control_ttls(message: LLMMessage) -> list[object]:
+    """The `ttl` of every marker on the message or its blocks, None if unset."""
+
+    controls: list[object] = [message.get("cache_control")]
+    content = message["content"]
+    if isinstance(content, list):
+        controls.extend(block.get("cache_control") for block in content)
+    return [control.get("ttl") for control in controls if isinstance(control, dict)]
+
+
+def _mark_before_latest_assistant(
+    messages: Sequence[LLMMessage],
+) -> tuple[LLMMessage, ...]:
+    """Mark the last block before the latest assistant message, if allowed.
+
+    It is placed after every directive boundary and only into the budget they
+    left, so a request at Anthropic's limit drops this marker first and the
+    directive boundaries stay exactly as without it. It is also omitted when
+    that block already carries a marker, when a 1h-TTL marker sits at or after
+    it (longer TTLs must precede shorter ones), or when the block cannot carry
+    one: an empty text, a message other than user or tool, or a block type
+    outside `_ANTHROPIC_MARKABLE_BLOCK_TYPES`.
+    """
+
+    latest = next(
+        (
+            index
+            for index in range(len(messages) - 1, -1, -1)
+            if messages[index]["role"] == "assistant"
+        ),
+        None,
+    )
+    if latest is None or latest < 2:
+        return tuple(messages)
+    used = 0
+    last_long_ttl = -1
+    for index, message in enumerate(messages):
+        ttls = _cache_control_ttls(message)
+        used += len(ttls)
+        if "1h" in ttls:
+            last_long_ttl = index
+    target_index = latest - 1
+    if used >= _ANTHROPIC_CACHE_MARKER_LIMIT or target_index <= last_long_ttl:
+        return tuple(messages)
+    target = messages[target_index]
+    content = target["content"]
+    marked = target.copy()
+    ephemeral = {"type": "ephemeral"}
+    if target["role"] == "tool":
+        # The enclosing tool_result is the block that ends this message.
+        if "cache_control" in target:
+            return tuple(messages)
+        marked["cache_control"] = ephemeral
+    elif target["role"] != "user":
+        return tuple(messages)
+    elif isinstance(content, str):
+        if not content:
+            return tuple(messages)
+        marked["content"] = [
+            {"type": "text", "text": content, "cache_control": ephemeral}
+        ]
+    else:
+        last = content[-1] if content else None
+        if (
+            last is None
+            or "cache_control" in last
+            or last.get("type") not in _ANTHROPIC_MARKABLE_BLOCK_TYPES
+        ):
+            return tuple(messages)
+        marked["content"] = [*content[:-1], {**last, "cache_control": ephemeral}]
+    return (*messages[:target_index], marked, *messages[target_index + 1 :])
 
 
 class ModelOutputItemCounts(BaseModel):

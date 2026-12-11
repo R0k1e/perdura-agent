@@ -203,14 +203,11 @@ def test_apply_anthropic_prompt_cache_directive_realizes_every_requested_boundar
 
 
 @pytest.mark.asyncio
-async def test_litellm_anthropic_path_realizes_routing_only_even_with_more_boundaries() -> (
-    None
-):
-    """LiteLLM's anthropic call site declares only the routing boundary as
-    its route capability: a directive that also carries extended
-    and retained-tail boundaries still produces exactly one marker, on
-    message index 1's routing prefix, exactly as before PROMPT-TAIL-002
-    generalized the marking function."""
+async def test_litellm_anthropic_path_realizes_no_extended_or_retained_tail() -> None:
+    """LiteLLM's anthropic call site declares the routing boundary and the
+    block before the latest assistant as its route capability: a directive
+    that also carries extended and retained-tail boundaries produces only
+    the routing marker and the marker ending message index 1."""
 
     messages, directive = _anthropic_cache_fixture()
     service = _service(provider="anthropic")
@@ -229,9 +226,75 @@ async def test_litellm_anthropic_path_realizes_routing_only_even_with_more_bound
         b'[{"role":"system","content":"stable system instructions"},'
         rb'{"role":"user","content":[{"type":"text","text":"[Task]\nresident task",'
         b'"cache_control":{"type":"ephemeral"}},{"type":"text",'
-        rb'"text":"\n\n[Code History]\nhistory body"}]},'
+        rb'"text":"\n\n[Code History]\nhistory body",'
+        b'"cache_control":{"type":"ephemeral"}}]},'
         b'{"role":"assistant","content":"retained turn completion text"}]'
     )
+
+
+@pytest.mark.asyncio
+async def test_litellm_anthropic_path_marks_the_block_before_the_latest_call() -> None:
+    """In a tool loop the LiteLLM anthropic route also marks the last block
+    before the latest assistant call, besides the routing prefix."""
+
+    system_content = "stable system instructions"
+    first_user = "[Task]\nresident task"
+
+    def call(step: int) -> LLMMessage:
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": f"call-{step}",
+                    "type": "function",
+                    "function": {"name": "execute_python", "arguments": "{}"},
+                }
+            ],
+        }
+
+    messages: list[LLMMessage] = [
+        {"role": "system", "content": system_content},
+        {"role": "user", "content": first_user},
+        call(1),
+        {"role": "tool", "content": "1", "tool_call_id": "call-1"},
+        {"role": "user", "content": "step 1"},
+        call(2),
+        {"role": "tool", "content": "2", "tool_call_id": "call-2"},
+        {"role": "user", "content": "step 2"},
+    ]
+    directive = PromptCacheDirective(
+        message_index=1,
+        content_characters=len(first_user),
+        fingerprint=fingerprint_prompt_cache_prefix(
+            system_role="system",
+            system_content=system_content,
+            first_user_prefix=first_user,
+        ),
+    )
+
+    completion_kwargs = await _sent_request(
+        _service(provider="anthropic"),
+        messages,
+        temperature=0.0,
+        kwargs={"prompt_cache_directive": directive},
+        timeout=60.0,
+    )
+
+    sent = completion_kwargs["messages"]
+    marked = [
+        index
+        for index, message in enumerate(sent)
+        if "cache_control" in message
+        or (
+            isinstance(message["content"], list)
+            and any("cache_control" in block for block in message["content"])
+        )
+    ]
+    assert marked == [1, 4]
+    assert sent[4]["content"] == [
+        {"type": "text", "text": "step 1", "cache_control": {"type": "ephemeral"}}
+    ]
 
 
 @pytest.mark.asyncio

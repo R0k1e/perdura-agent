@@ -1814,17 +1814,21 @@ class LiteLLMService:
                     ):
                         message["reasoning_content"] = item["reasoning_content"]
         if prompt_cache_directive is not None and self.provider == "anthropic":
-            # This route's own declared capability: routing only, exactly
-            # what it has realized since before PROMPT-TAIL-002 generalized
-            # the marking function. Extended and retained-tail have no
-            # recorded live proof on this route, so they stay unrealized here
-            # -- widening this set is a separate, provable change, not a side
-            # effect of this generalization.
+            # This route's own declared capability: the routing boundary and
+            # the block before the latest assistant, whose entry the next
+            # request reads because only that assistant replays thinking.
+            # Extended and retained-tail have no recorded live proof on this
+            # route, so they stay unrealized here.
             formatted_messages = list(
                 apply_anthropic_prompt_cache_directive(
                     formatted_messages,
                     prompt_cache_directive,
-                    realize=frozenset({AnthropicCacheBoundaryKind.ROUTING}),
+                    realize=frozenset(
+                        {
+                            AnthropicCacheBoundaryKind.ROUTING,
+                            AnthropicCacheBoundaryKind.BEFORE_LATEST_ASSISTANT,
+                        }
+                    ),
                 )
             )
         kwargs["messages"] = (

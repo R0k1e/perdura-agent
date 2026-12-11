@@ -334,6 +334,18 @@ answered. Older calls, text-only replies and format corrections carry none;
 a different model identity also drops them. See
 [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/stream)
 and [thinking with tools](https://platform.claude.com/docs/en/build-with-claude/thinking#preserving-thinking-blocks).
+A cache entry hashes the whole prefix ending at its marker, so an entry
+written after the latest assistant holds thinking the next Step strips, and
+no later request reads it. Both Anthropic routes therefore also mark the last
+block before the latest assistant message: that entry holds no replayed
+thinking, and the next Step's prefix runs through it unchanged. A Step's
+cache write is then its last two call-and-result segments instead of
+everything after the routing prefix. This positional marker is placed after
+the directive boundaries and only into the budget they leave, so a request at
+Anthropic's limit of four markers drops it first. It is also omitted where
+that block already carries a marker, a one-hour marker follows it, or the
+block is not a user text, image or document block or a tool result. See
+[prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
 DeepSeek's tools-enabled thinking contract requires all prior native
 `reasoning_content`, including before a new USER and in replies without calls.
 The shipped `openai` Chat route to `api.deepseek.com` retains that field for the same model; thinking
