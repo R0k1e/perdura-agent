@@ -18,6 +18,7 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
+from perdura.abi.json import JsonValue
 from perdura.abi.notice.message import MessageAuthority, MessageMeta
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
@@ -51,36 +52,36 @@ class CapturedFileOperations(BaseModel):
         origin: StepOperationOrigin,
         anchor: MessageMeta,
     ) -> NativeOperationState:
-        for capture in (*self.writes, *self.reads):
-            arguments = (
-                captured_write_arguments(capture)
-                if isinstance(capture, CapturedFileWrite)
-                else {
-                    "path": capture.path,
-                    "content_hash": capture.content_hash,
-                    "byte_size": capture.byte_size,
-                }
+        return operations.append_many(
+            NativeOperationRecord(
+                operation_id=capture.operation_id,
+                context_id=context_id,
+                run_id=run_id,
+                origin=origin,
+                request=SyscallRequest(
+                    name=SyscallName(capture.op_name),
+                    result_authority=MessageAuthority.RUNTIME,
+                    arguments=_arguments(capture),
+                ),
+                request_message_id=anchor.id,
+                requested_at=anchor.at,
+                deadline_at=None,
+                host_handle_source_operation_id=None,
+                phase=OperationPhase.SETTLED,
+                outcome=OperationOutcome.SUCCEEDED,
+                terminal_message_id=anchor.id,
+                terminal_at=anchor.at,
+                result=SyscallResult(value={}),
             )
-            operations = operations.append(
-                NativeOperationRecord(
-                    operation_id=capture.operation_id,
-                    context_id=context_id,
-                    run_id=run_id,
-                    origin=origin,
-                    request=SyscallRequest(
-                        name=SyscallName(capture.op_name),
-                        result_authority=MessageAuthority.RUNTIME,
-                        arguments=arguments,
-                    ),
-                    request_message_id=anchor.id,
-                    requested_at=anchor.at,
-                    deadline_at=None,
-                    host_handle_source_operation_id=None,
-                    phase=OperationPhase.SETTLED,
-                    outcome=OperationOutcome.SUCCEEDED,
-                    terminal_message_id=anchor.id,
-                    terminal_at=anchor.at,
-                    result=SyscallResult(value={}),
-                )
-            )
-        return operations
+            for capture in (*self.writes, *self.reads)
+        )
+
+
+def _arguments(capture: CapturedFileWrite | CapturedFileRead) -> dict[str, JsonValue]:
+    if isinstance(capture, CapturedFileWrite):
+        return captured_write_arguments(capture)
+    return {
+        "path": capture.path,
+        "content_hash": capture.content_hash,
+        "byte_size": capture.byte_size,
+    }

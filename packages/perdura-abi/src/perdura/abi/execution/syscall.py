@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from enum import StrEnum, unique
 from typing import Annotated, Generic, Literal, NewType, Self, TypeVar
 
@@ -795,45 +795,43 @@ class _OperationIndex:
     def extended(
         self,
         operations: tuple[OperationRecord, ...],
-        record: OperationRecord,
+        records: tuple[OperationRecord, ...],
     ) -> _OperationIndex:
-        """The index of the state this one becomes when `record` is appended."""
+        """The index of the state this one becomes when `records` are appended.
 
-        position = len(operations) - 1
-        by_id = None if self._by_id is None else {**self._by_id}
-        if by_id is not None:
+        `operations` ends with `records`, in order. The result equals extending
+        by each record in turn. Each built map is copied once per call, and the
+        positions the batch adds under one key are joined to that key's
+        positions once, so a batch costs its own size plus one copy of each map.
+        """
+
+        by_id = dict(self.by_id)
+        extended = _OperationIndex(operations, by_id=by_id)
+        submitted: dict[StepId, list[int]] = {}
+        originated: dict[StepId, list[int]] = {}
+        of_run: dict[RunId, list[int]] = {}
+        of_context: dict[ContextId, list[int]] = {}
+        invoked: dict[tuple[RunId, str], list[int]] = {}
+        referring: dict[str, list[int]] = {}
+        first = len(operations) - len(records)
+        for position, record in enumerate(records, start=first):
+            if self._originated is not None:
+                _arrive(originated, extended.origin_step_id(record), position)
             by_id[record.operation_id] = position
-        submitted = self._submitted
-        if submitted is not None:
-            submitted = dict(submitted)
             origin = record.origin
             if isinstance(origin, StepOperationOrigin):
-                submitted[origin.step_id] = (
-                    *submitted.get(origin.step_id, ()),
-                    position,
-                )
-        originated = self._originated
-        if originated is not None:
-            originated = dict(originated)
-            step_id = self.origin_step_id(record)
-            if step_id is not None:
-                originated[step_id] = (*originated.get(step_id, ()), position)
-        of_run = self._of_run
-        if of_run is not None and record.run_id is not None:
-            of_run = dict(of_run)
-            of_run[record.run_id] = (*of_run.get(record.run_id, ()), position)
-        return _OperationIndex(
-            operations,
-            by_id=by_id,
-            submitted=submitted,
-            originated=originated,
-            of_run=of_run,
-            of_context=_with_position(self._of_context, record.context_id, position),
-            invoked=_with_position(self._invoked, _invocation_key(record), position),
-            referring=_with_position(
-                self._referring, _referred_operation_key(record), position
-            ),
-        )
+                _arrive(submitted, origin.step_id, position)
+            _arrive(of_run, record.run_id, position)
+            _arrive(of_context, record.context_id, position)
+            _arrive(invoked, _invocation_key(record), position)
+            _arrive(referring, _referred_operation_key(record), position)
+        extended._submitted = _joined(self._submitted, submitted)
+        extended._originated = _joined(self._originated, originated)
+        extended._of_run = _joined(self._of_run, of_run)
+        extended._of_context = _joined(self._of_context, of_context)
+        extended._invoked = _joined(self._invoked, invoked)
+        extended._referring = _joined(self._referring, referring)
+        return extended
 
     def rebound(
         self,
@@ -944,16 +942,23 @@ def _referred_operation_key(operation: OperationRecord) -> str | None:
     return referred
 
 
-def _with_position[K](
+def _arrive[K](arrivals: dict[K, list[int]], key: K | None, position: int) -> None:
+    if key is not None:
+        arrivals.setdefault(key, []).append(position)
+
+
+def _joined[K](
     grouped: dict[K, tuple[int, ...]] | None,
-    key: K | None,
-    position: int,
+    arrivals: dict[K, list[int]],
 ) -> dict[K, tuple[int, ...]] | None:
-    if grouped is None or key is None:
-        return grouped
-    extended = dict(grouped)
-    extended[key] = (*extended.get(key, ()), position)
-    return extended
+    """`grouped` with each key's arriving positions after its own, or None."""
+
+    if grouped is None:
+        return None
+    joined = dict(grouped)
+    for key, positions in arrivals.items():
+        joined[key] = (*joined.get(key, ()), *positions)
+    return joined
 
 
 def _index_of(state: OperationState) -> _OperationIndex:
@@ -1163,15 +1168,32 @@ class OperationState(BaseModel, Generic[Record]):
         changed rather than one validation pass over the whole history.
         """
 
+        return self.append_many((record,))
+
+    def append_many(self, records: Iterable[OperationRecord]) -> Self:
+        """This state with newly requested operations recorded last, in order.
+
+        Equal to appending each record in turn, and refused at the same record
+        with the same error. The history and each built index map are copied
+        once for the whole batch rather than once per record.
+        """
+
+        arriving = tuple(records)
+        if not arriving:
+            return self
         index = _index_of(self)
-        if record.operation_id in index.by_id:
-            raise ValueError(
-                "OperationState.append: OperationId is already recorded; "
-                f"operation_id={record.operation_id!r}"
-            )
-        operations = (*self.operations, record)
+        recorded = index.by_id
+        batch: set[OperationId] = set()
+        for record in arriving:
+            if record.operation_id in recorded or record.operation_id in batch:
+                raise ValueError(
+                    "OperationState.append: OperationId is already recorded; "
+                    f"operation_id={record.operation_id!r}"
+                )
+            batch.add(record.operation_id)
+        operations = (*self.operations, *arriving)
         appended = type(self).model_construct(operations=operations)
-        _remember_index(appended, index.extended(operations, record))
+        _remember_index(appended, index.extended(operations, arriving))
         return appended
 
     def replace(self, record: OperationRecord) -> Self:
