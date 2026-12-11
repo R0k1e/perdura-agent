@@ -62,6 +62,8 @@ export const chat = {
   interactionCards: {
     alwaysAllow: "Always allow",
     decline: "Decline",
+    declineForm: "Decline, don't submit",
+    prefilledHint: "Prefilled values are suggestions. They are used only when you submit.",
     deny: "Deny",
     approvalRequestBadge: "Approval request",
     pluginRequest: { installTitle: "Perdura wants to install the plugin {name}", enableTitle: "Perdura wants to turn on the plugin {name}", genericTitle: "Perdura wants to install or turn on a plugin", version: "Version {version}", sourceLine: "{version} · from {source}", sources: { workspace: "a folder in this workspace", library: "your plugin library", claude_code: "Claude Code", codex: "Codex" }, details: "Technical details", package: "Package", digest: "Content digest", duration: "Allow once is for this request only. Always allow is remembered until you change it." },

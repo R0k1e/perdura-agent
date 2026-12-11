@@ -628,13 +628,16 @@ function CollectionRequestCard({
       ));
       return;
     }
+    // A decline answers nothing: prefilled defaults are suggestions the person
+    // did not accept, so only a submit carries the field values.
     void run(() => submitInteractionResponse(api, context.contextId, event, {
       intent: "collect_input",
-      answers: request.fields.map((field) => ({ field_key: field.key, value: values[field.key] ?? "" })),
+      answers: rejected ? [] : request.fields.map((field) => ({ field_key: field.key, value: values[field.key] ?? "" })),
       rejected,
       comment: comment.trim(),
     }));
   }
+  const prefilled = request.intent === "collect_input" && request.fields.some((field) => "default" in field && field.default !== "");
 
   return (
     <CardShell
@@ -677,6 +680,7 @@ function CollectionRequestCard({
                 )}
               </Grid>
             ))}
+            {prefilled ? <Text as="p" role="metadata" className="agent-ask-meta">{t("chat.interactionCards.prefilledHint")}</Text> : null}
             <FailureNote failure={error} />
             {submitted ? <p role="status">{t("chat.interactionCards.responseSent")}</p> : null}
             <InteractionActions note={request.intent === "collect_input" ? {
@@ -686,8 +690,8 @@ function CollectionRequestCard({
               <Button disabled={busy || submitted || requiredMissing} onClick={() => submit(false)} size="sm" variant="primary">
                 {request.submit_label === "" ? t("chat.interactionCards.submit") : request.submit_label}
               </Button>
-              <Button disabled={busy || submitted} onClick={() => submit(true)} size="sm" variant="ghost">
-                {t("chat.interactionCards.decline")}
+              <Button disabled={busy || submitted} onClick={() => submit(true)} size="sm" variant="secondary">
+                {t("chat.interactionCards.declineForm")}
               </Button>
             </InteractionActions>
           </InteractionResponseForm>
@@ -918,7 +922,7 @@ function InteractionResult({
     const answers = new Map(response.answers.map((answer) => [answer.field_key, answer.value]));
     return (
       <Grid as="dl" columns="implicit" gap="tight" className="agent-form-reply-list">
-        {request.fields.map((field) => <ResultRow key={field.key} label={field.label} value={answers.get(field.key) || t("chat.interactionCards.noAnswerProvided")} />)}
+        {request.fields.map((field) => <ResultRow key={field.key} label={field.label} value={response.rejected ? t("chat.interactionCards.rejectedValue") : answers.get(field.key) || t("chat.interactionCards.noAnswerProvided")} />)}
         {response.comment ? <ResultRow label={t("chat.interactionCards.commentLabel")} value={response.comment} /> : null}
       </Grid>
     );

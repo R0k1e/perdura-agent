@@ -25,6 +25,7 @@ from perdura.abi.plugin.interaction_protocol import (
     ApprovalDecision,
     ApprovalRequest,
     ApprovalResponse,
+    CollectInputResponse,
     CollectSecretRequest,
     CollectSecretResponse,
     InteractionResponse,
@@ -188,6 +189,12 @@ def _require_request(
         raise CommunicationTransitionError(
             "Interaction response intent does not match its request"
         )
+    if (
+        isinstance(command.response, CollectInputResponse)
+        and command.response.rejected
+        and command.response.answers
+    ):
+        raise ValueError("A declined input request carries no answers")
     descriptor = state.communication.endpoint(
         command.sender_endpoint_id
     ).endpoint.descriptor

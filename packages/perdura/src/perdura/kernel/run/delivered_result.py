@@ -17,6 +17,7 @@ from perdura.abi.execution.run_owned_operations import (
 )
 from perdura.abi.execution.syscall import OperationOutcome, OperationState
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.plugin.interaction_protocol import InteractionAnswerStatus
 from perdura.abi.plugin.tool_result import PluginToolResultPayload
 from perdura.kernel.communication.messages import (
     MESSAGE_POSTED_DECODABLE_VERSIONS,
@@ -151,7 +152,7 @@ def interaction_answer_reads(
         if (
             isinstance(request_message_id, str)
             and isinstance(result, dict)
-            and result.get("status") == "answered"
+            and result.get("status") in set(InteractionAnswerStatus)
             and isinstance(result.get("message_id"), str)
         ):
             reads.add((MessageId(request_message_id), MessageId(result["message_id"])))

@@ -2086,7 +2086,9 @@ class CollectInputResponse(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    answers: Annotated[list[InputAnswer], Field(min_length=1, title="Answers")]
+    answers: Annotated[
+        list[InputAnswer], Field(title="Answers", validate_default=True)
+    ] = Field(default_factory=list)
     comment: Annotated[str, Field(title="Comment")] = ""
     intent: Annotated[Literal[InteractionIntent.COLLECT_INPUT], Field(title="Intent")]
     rejected: Annotated[bool, Field(title="Rejected")] = False

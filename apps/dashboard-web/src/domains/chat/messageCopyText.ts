@@ -54,7 +54,7 @@ function responseCopyText(
   if (response.intent === "collect_input" && request.intent === "collect_input") {
     return visibleLines([
       request.title,
-      ...response.answers.map((answer) => answer.value),
+      ...(response.rejected ? [t("chat.interactionCards.rejectedValue")] : response.answers.map((answer) => answer.value)),
       response.comment,
     ]);
   }

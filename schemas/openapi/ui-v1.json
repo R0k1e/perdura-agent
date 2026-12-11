@@ -2978,10 +2978,10 @@
         "additionalProperties": false,
         "properties": {
           "answers": {
+            "default": [],
             "items": {
               "$ref": "#/components/schemas/InputAnswer"
             },
-            "minItems": 1,
             "title": "Answers",
             "type": "array"
           },
@@ -3002,8 +3002,7 @@
           }
         },
         "required": [
-          "intent",
-          "answers"
+          "intent"
         ],
         "title": "CollectInputResponse",
         "type": "object"

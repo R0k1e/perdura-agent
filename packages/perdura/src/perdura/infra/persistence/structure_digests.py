@@ -51,7 +51,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="c5bf3a0617f250aac93d6ab73b4efbc85f21af288f19d7e2e0ebc3e257456565"
     ),
     ActorStatePartition.CONTEXT_COMMUNICATION_MESSAGE: PersistedStructure(
-        digest="106c07de9d195ebbbdb7af90bfd9cbf35299dd0ad0681970e16e82e5bf43670f"  # pragma: allowlist secret
+        digest="cbdad04b245abdc405b3962f2c10b5d632f240e2d0024f7e77cf8a5012155f85"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_COMMUNICATION_READ_CURSOR: PersistedStructure(
         digest="830472ac14885728276f5aeff46e06b568daa00c0a8da71aa91e1e586585bc4a"
@@ -252,7 +252,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="c5bf3a0617f250aac93d6ab73b4efbc85f21af288f19d7e2e0ebc3e257456565"
     ),
     MessageName("communication.message_posted"): PersistedStructure(
-        digest="ca0d98a645b405949e96e9a69ebbace6ef5ecb548b346423867bf3139a248d06"  # pragma: allowlist secret
+        digest="24ab2c005b86f1ff64c041a488393d4063288fea33ae1fa5a178862f5afb6e38"  # pragma: allowlist secret
     ),
     MessageName("communication.read_cursor_advanced"): PersistedStructure(
         digest="ebea9e46ad9feb1e2c475652f752698bac3885cbed2cb561a3cff715ed55575a"

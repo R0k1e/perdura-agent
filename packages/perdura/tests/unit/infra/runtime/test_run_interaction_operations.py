@@ -233,7 +233,7 @@ async def test_noninteractive_choice_still_requires_an_actual_user_answer(tmp_pa
                 confirmed=False,
                 comment="Cancelled",
             ),
-            {"confirmed": False, "comment": "Cancelled"},
+            {"status": "declined", "confirmed": False, "comment": "Cancelled"},
         ),
         (
             InteractionOperation.CHOOSE_ONE,
@@ -250,7 +250,7 @@ async def test_noninteractive_choice_still_requires_an_actual_user_answer(tmp_pa
                 selected_value="two",
                 custom_text="A detail",
             ),
-            {"value": "two", "other_text": "A detail"},
+            {"status": "answered", "value": "two", "other_text": "A detail"},
         ),
         (
             InteractionOperation.COLLECT_INPUT,
@@ -259,7 +259,7 @@ async def test_noninteractive_choice_still_requires_an_actual_user_answer(tmp_pa
                 intent=InteractionIntent.COLLECT_INPUT,
                 answers=(InputAnswer(field_key="name", value="Avery"),),
             ),
-            {"values": {"name": "Avery"}},
+            {"status": "answered", "values": {"name": "Avery"}},
         ),
     ],
 )
@@ -294,6 +294,121 @@ async def test_get_preserves_typed_user_answer_without_writing(
     answer = await prepared_interaction(interactions, InteractionOperation.GET, posted)
     assert {name: answer[name] for name in expected} == expected
     assert len(context.commands) == command_count
+
+
+def _resolve(context, channel_id, request_message_id, command_id, response):
+    return context.submit(
+        Command(
+            command_id=command_id,
+            name=RESOLVE_INTERACTION,
+            data=ResolveInteraction(
+                context_id=context.context_id,
+                run_id=context.run_id,
+                channel_id=channel_id,
+                sender_endpoint_id=dashboard_endpoint_id(context.context_id),
+                request_message_id=request_message_id,
+                response_message_id=derive_message_id(command_id, 0),
+                response=response,
+                policy_message_ids=(),
+                secret_bindings=(),
+                occurred_at=context.clock(),
+            ),
+        )
+    )
+
+
+_PREFILLED_INPUT = {
+    "title": "Release details",
+    "fields": [
+        {"key": "version", "label": "Version", "default": "2.4.0"},
+        {"key": "channel", "label": "Channel", "default": "stable"},
+    ],
+}
+
+
+async def test_declining_a_prefilled_input_returns_declined_without_values(tmp_path):
+    context, _, interactions = families(tmp_path)
+    channel_id = operator_channel_id(context.context_id)
+    posted = await prepared_interaction(
+        interactions,
+        InteractionOperation.COLLECT_INPUT,
+        {"channel_id": channel_id, **_PREFILLED_INPUT},
+    )
+    await _resolve(
+        context,
+        channel_id,
+        posted["request_message_id"],
+        CommandId("declined-input"),
+        CollectInputResponse(
+            intent=InteractionIntent.COLLECT_INPUT,
+            rejected=True,
+            comment="Not this release",
+        ),
+    )
+
+    answer = await prepared_interaction(interactions, InteractionOperation.GET, posted)
+
+    assert answer["status"] == "declined"
+    assert answer["comment"] == "Not this release"
+    assert "values" not in answer
+
+
+async def test_submitting_a_prefilled_input_returns_answered_with_the_values(tmp_path):
+    context, _, interactions = families(tmp_path)
+    channel_id = operator_channel_id(context.context_id)
+    posted = await prepared_interaction(
+        interactions,
+        InteractionOperation.COLLECT_INPUT,
+        {"channel_id": channel_id, **_PREFILLED_INPUT},
+    )
+    await _resolve(
+        context,
+        channel_id,
+        posted["request_message_id"],
+        CommandId("submitted-input"),
+        CollectInputResponse(
+            intent=InteractionIntent.COLLECT_INPUT,
+            answers=(
+                InputAnswer(field_key="version", value="2.4.0"),
+                InputAnswer(field_key="channel", value="stable"),
+            ),
+        ),
+    )
+
+    answer = await prepared_interaction(interactions, InteractionOperation.GET, posted)
+
+    assert answer["status"] == "answered"
+    assert answer["values"] == {"version": "2.4.0", "channel": "stable"}
+
+
+async def test_a_decline_that_carries_the_prefilled_values_is_refused(tmp_path):
+    context, _, interactions = families(tmp_path)
+    channel_id = operator_channel_id(context.context_id)
+    posted = await prepared_interaction(
+        interactions,
+        InteractionOperation.COLLECT_INPUT,
+        {"channel_id": channel_id, **_PREFILLED_INPUT},
+    )
+
+    with pytest.raises(ValueError):
+        await _resolve(
+            context,
+            channel_id,
+            posted["request_message_id"],
+            CommandId("declined-input-with-values"),
+            CollectInputResponse(
+                intent=InteractionIntent.COLLECT_INPUT,
+                answers=(InputAnswer(field_key="version", value="2.4.0"),),
+                rejected=True,
+            ),
+        )
+
+    assert (
+        interaction_response_for(
+            context.state.communication, posted["request_message_id"]
+        )
+        is None
+    )
 
 
 def _missing_requirement(path: str = "/srv/external-target.txt"):

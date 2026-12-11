@@ -57,6 +57,8 @@ export const zhCNChat = {
   "interactionCards": {
     "alwaysAllow": "始终允许",
     "decline": "拒绝",
+    "declineForm": "拒绝，不提交",
+    "prefilledHint": "预填的内容只是建议，点击提交后才会生效。",
     "deny": "拒绝",
     "approvalRequestBadge": "审批请求",
     "pluginRequest": { "installTitle": "Perdura 想安装插件：{name}", "enableTitle": "Perdura 想启用插件：{name}", "genericTitle": "Perdura 想安装或启用插件", "version": "版本 {version}", "sourceLine": "{version} · 来自{source}", "sources": { "workspace": "这个工作区里的文件夹", "library": "你的插件库", "claude_code": "Claude Code", "codex": "Codex" }, "details": "技术细节", "package": "软件包", "digest": "内容指纹", "duration": "允许一次只对这次请求有效；始终允许会一直记住，直到你修改。" },

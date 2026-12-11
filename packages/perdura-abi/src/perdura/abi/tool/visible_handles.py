@@ -320,7 +320,7 @@ _CONFIRMATION_RESULT_SHAPE = shape_doc_from_model(
     name="ConfirmationResultDict",
     summary="Terminal answer to request_confirmation, returned by the ConfirmationRequestHandle.get method.",
     descriptions={
-        "status": "Terminal interaction status.",
+        "status": "'answered' when the responder said yes; 'declined' when they said no.",
         "message_id": "The answering Message's identifier, once answered.",
         "confirmed": "Whether the responder confirmed, once answered.",
         "comment": "Optional free-text comment the responder attached.",
@@ -337,9 +337,9 @@ _INPUT_RESULT_SHAPE = shape_doc_from_model(
     name="InputResultDict",
     summary="Terminal answer to request_input, returned by the InputRequestHandle.get method.",
     descriptions={
-        "status": "Terminal interaction status.",
+        "status": "'answered' when the responder submitted the form; 'declined' when they declined it.",
         "message_id": "The answering Message's identifier, once answered.",
-        "values": "The submitted field values keyed by field key, once answered.",
+        "values": "The submitted field values keyed by field key; None when declined, so a field's default was not accepted.",
         "comment": "Optional free-text comment the responder attached.",
     },
     type_text={
@@ -354,10 +354,10 @@ _SECRET_RESULT_SHAPE = shape_doc_from_model(
     name="SecretResultDict",
     summary="Terminal answer to request_secret, returned by the SecretRequestHandle.get method.",
     descriptions={
-        "status": "Terminal interaction status.",
+        "status": "'answered' when the responder submitted the secrets; 'declined' when they declined.",
         "message_id": "The answering Message's identifier, once answered.",
-        "scope": "Where the submitted secrets were placed, once answered.",
-        "secret_refs": "Opaque secret references keyed by field key, once answered.",  # pragma: allowlist secret
+        "scope": "Where the submitted secrets were placed; None when declined.",
+        "secret_refs": "Opaque secret references keyed by field key; None when declined.",  # pragma: allowlist secret
         "comment": "Optional free-text comment the responder attached.",
     },
     type_text={

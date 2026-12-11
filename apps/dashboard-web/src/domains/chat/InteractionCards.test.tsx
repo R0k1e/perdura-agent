@@ -979,7 +979,7 @@ describe("InteractionCard", () => {
       root.render(<InteractionCard context={interactionContext} event={event} footer={<small>time</small>} />);
     });
     const decline = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent === "Decline",
+      (button) => button.textContent === t("chat.interactionCards.declineForm"),
     );
     await act(async () => {
       decline?.click();
@@ -1725,5 +1725,38 @@ describe("collection request actions", () => {
       expect(submit?.disabled).toBe(true);
       expect(decline?.disabled).toBe(false);
     } finally { await act(async () => root.unmount()); }
+  });
+
+  it("declines a prefilled input request without sending its values, and submits them only on submit", async () => {
+    const request = {
+      intent: "collect_input" as const,
+      title: "Release details",
+      body: "Confirm the release details",
+      submit_label: "",
+      fields: [
+        { key: "version", label: "Version", description: "", required: true, default: "2.4.0", multiline: false },
+        { key: "channel", label: "Channel", description: "", required: false, default: "stable", multiline: false },
+      ],
+    };
+    for (const action of ["decline", "submit"] as const) {
+      submitChannelInteractionResponse.mockClear();
+      const container = document.createElement("div"), root = createRoot(container);
+      try {
+        await act(async () => root.render(<InteractionCard context={interactionContext} event={buildEvent({ interactionRequest: request })} footer={null} />));
+        const [submit, decline] = container.querySelectorAll<HTMLButtonElement>(".agent-ask-actions > button");
+        expect(submit?.textContent).toBe(t("chat.interactionCards.submit"));
+        expect(decline?.textContent).toBe(t("chat.interactionCards.declineForm"));
+        expect(submit?.className).toContain("btn--primary");
+        expect(decline?.className).toContain("btn--secondary");
+        await act(async () => (action === "decline" ? decline : submit)?.click());
+        expect(submitChannelInteractionResponse).toHaveBeenCalledTimes(1);
+        expect(submitChannelInteractionResponse).toHaveBeenCalledWith(expect.anything(), "job-1", "channel:group:planning", {
+          reply_to_message_id: "request-msg-1",
+          response: action === "decline"
+            ? { intent: "collect_input", answers: [], rejected: true, comment: "" }
+            : { intent: "collect_input", answers: [{ field_key: "version", value: "2.4.0" }, { field_key: "channel", value: "stable" }], rejected: false, comment: "" },
+        });
+      } finally { await act(async () => root.unmount()); }
+    }
   });
 });

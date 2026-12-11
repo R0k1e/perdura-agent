@@ -192,6 +192,13 @@ The Agent parks with `item.wait(activation)` and `suspend()`, and the
 WorkItem wait's `timeout` bounds how long. `cancel()` ends a pending activation.
 `request_input` and `request_secret` always admit a decline; an empty
 `submit_label` means each surface states its own localized submit label.
+A request Handle's `get()` states what the person did in `status`:
+`answered` for an explicit submit, `declined` for the card's decline. A
+declined form returns no values or secret references, so a field's prefilled
+`default` is never read as accepted, and a decline that carries answers is
+refused. A confirmation answered no is `declined` with `confirmed` false.
+Choice cards have no decline. A card nobody answers stays pending; once its
+Task ends it is `unanswerable`.
 
 An Agent's already-started provider setup session is continued through its
 Context-owned Handle. The setup driver proves exact live session ownership by

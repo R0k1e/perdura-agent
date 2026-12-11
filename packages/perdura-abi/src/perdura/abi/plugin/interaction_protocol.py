@@ -365,9 +365,20 @@ class CollectInputResponse(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     intent: Literal[InteractionIntent.COLLECT_INPUT]
-    answers: tuple[InputAnswer, ...] = Field(min_length=1)
+    answers: tuple[InputAnswer, ...] = ()
     rejected: bool = False
     comment: str = ""
+
+    @model_validator(mode="after")
+    def _require_answers_for_acceptance(self) -> Self:
+        # A declined form carrying answers is refused where a new reply is
+        # admitted; a stored reply keeps decoding, and its answers never reach
+        # the Agent because a declined answer projects no values.
+        if not self.rejected and not self.answers:
+            raise ValueError(
+                "CollectInputResponse.answers must be non-empty when submitted"
+            )
+        return self
 
 
 class CollectSecretResponse(BaseModel):
@@ -470,6 +481,36 @@ InteractionResponse = Annotated[
 ]
 
 
+@unique
+class InteractionAnswerStatus(StrEnum):
+    """What the person did with an interaction card, as ``get()`` states it.
+
+    ``answered`` is an explicit submit or yes. ``declined`` is the card's
+    decline action: a declined form returns no values, and a confirmation
+    answered no is declined with ``confirmed`` false.
+    """
+
+    ANSWERED = "answered"
+    DECLINED = "declined"
+
+
+def interaction_answer_status(response: InteractionResponse) -> InteractionAnswerStatus:
+    """Whether a response declines its card."""
+
+    match response:
+        case ConfirmationResponse():
+            declined = not response.confirmed
+        case CollectInputResponse() | CollectSecretResponse():
+            declined = response.rejected
+        case ApprovalResponse() | ChooseOneResponse() | ChooseManyResponse():
+            declined = False
+    return (
+        InteractionAnswerStatus.DECLINED
+        if declined
+        else InteractionAnswerStatus.ANSWERED
+    )
+
+
 def interaction_answer(
     *,
     response_message_id: str,
@@ -486,7 +527,10 @@ def interaction_answer(
     # No "ok" flag: every non-answered interaction state raises before an
     # answer is built (the request Handle's get), so a constant "ok": True here
     # would teach the Agent a dead branch (RETURN-SHAPE-003).
-    base: JsonObject = {"status": "answered", "message_id": response_message_id}
+    base: JsonObject = {
+        "status": interaction_answer_status(response).value,
+        "message_id": response_message_id,
+    }
     match response:
         case ApprovalResponse():
             return {
@@ -500,6 +544,8 @@ def interaction_answer(
                 "confirmed": response.confirmed,
                 "comment": response.comment,
             }
+        case CollectInputResponse() if response.rejected:
+            return {**base, "comment": response.comment}
         case CollectInputResponse():
             return {
                 **base,
@@ -508,6 +554,8 @@ def interaction_answer(
                 },
                 "comment": response.comment,
             }
+        case CollectSecretResponse() if response.rejected:
+            return {**base, "comment": response.comment}
         case CollectSecretResponse():
             return {
                 **base,
@@ -555,11 +603,13 @@ __all__ = [
     "ConfirmationResponse",
     "InputAnswer",
     "InputField",
+    "InteractionAnswerStatus",
     "InteractionIntent",
     "InteractionRequest",
     "InteractionResponse",
     "SecretField",
     "SecretReferenceAnswer",
     "interaction_answer",
+    "interaction_answer_status",
     "require_context_scope",
 ]
