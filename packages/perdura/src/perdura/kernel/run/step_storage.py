@@ -19,7 +19,18 @@ from perdura.kernel.execution.step_observation_delta import (
 from perdura.kernel.messaging.json_codec import parse_json_value
 from perdura.kernel.run.messages import StepExitFacts, StepExitRecorded
 from perdura.kernel.run.projections import StepProjection, StepProjectionFacts
+from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import MessageId
+
+# The stored observation wires of each live execution record, built once. A
+# commit plans the record of every Step inside the span where the previous and
+# resulting Step tuples stop holding the same objects; a full revalidation of
+# the Context state rebuilds each StepProjection but keeps its execution record,
+# so the wires of an unchanged Step are read here instead of serializing its
+# whole namespace observation again on the event loop.
+_SNAPSHOT_WIRES: DerivedIndex[StepExecutionRecord, StepObservationWires] = (
+    DerivedIndex()
+)
 
 
 def encode_step_observations(
@@ -59,6 +70,10 @@ def _namespace(execution: StepExecutionRecord) -> JsonValue:
 def _wires(execution: StepExecutionRecord) -> StepObservationWires:
     if execution.observation_wires is not None:
         return execution.observation_wires
+    return _SNAPSHOT_WIRES.of(execution, lambda: _snapshot_wires(execution))
+
+
+def _snapshot_wires(execution: StepExecutionRecord) -> StepObservationWires:
     return StepObservationWires(
         namespace=ObservationSnapshot(value=_namespace(execution)),
         runtime=ObservationSnapshot(value=execution.runtime_context.data),
