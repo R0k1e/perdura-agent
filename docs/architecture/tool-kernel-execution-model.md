@@ -167,8 +167,11 @@ instance's revocable list of leaving grants and applies under either approval
 policy. Deny stores no grant. The scope is the item or one the Host offered on
 the card: an existing containing folder that is not home, a filesystem root, or
 overlapping protected storage, matched by whole path components; the host of an
-endpoint, for every port; or a leading argv in the same cwd, matched by whole
-arguments. A command run as root is offered only Allow once. The answer can
+endpoint, for every port; or a leading argv of at least two arguments in the
+same cwd, matched by whole arguments. A command item also names the digest of
+its standard input, so an exact grant covers only that input. A program that
+runs any code it is given is offered no wider scope and no Always allow. A
+command run as root is offered only Allow once. The answer can
 select only a scope shown on that card. The pending operation retains its
 original target for rechecking and execution.
 Object answers update the existing object-rule authority on the requesting

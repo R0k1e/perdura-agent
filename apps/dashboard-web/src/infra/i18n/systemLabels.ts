@@ -135,6 +135,11 @@ export function sandboxApprovalTitle(
   items: readonly AlwaysAllowEntryOutput[],
   actions: readonly (ApprovalRequestOutput["permissions"][number]["action"])[],
 ): string {
+  const script = items.length === 1 ? actions.find(action => action?.kind === "command" && action.runs_any_code && action.script != null) : undefined;
+  if (script?.kind === "command" && script.script != null) {
+    const program = script.argv[0]?.split("/").at(-1) ?? "";
+    return t(script.runs_as === "root" ? "chat.interactionCards.sandbox.title.rootScript" : "chat.interactionCards.sandbox.title.script", { program, count: script.script.line_count });
+  }
   if (actions.some(action => action?.kind === "command" && action.runs_as === "root")) return t("chat.interactionCards.sandbox.title.root");
   if (items.length === 1 && items[0]?.kind === "read-protected" && actions.some(action => action?.kind === "subscription")) return t("chat.interactionCards.sandbox.title.watchProtected");
   const kinds = [...new Set(items.map(item => item.kind))];

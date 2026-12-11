@@ -25,9 +25,11 @@ from perdura.abi.execution.sandbox_policy import (
     EscalationKind,
     GrantExtent,
     SecurityPreset,
+    command_runs_any_code,
     map_legacy_controls,
     pair_for,
     preset_for,
+    stdin_digest,
 )
 from perdura.abi.execution.syscall import SyscallErrorCategory
 from perdura.abi.plugin.ownership import IMProfileOwner, OwnerScopeKind
@@ -1298,7 +1300,10 @@ def test_read_only_writes_only_its_proven_canonical_agent_directory(
 
 
 def _command(
-    *argv: str, cwd: str = "/srv/repo", elevated: bool = False
+    *argv: str,
+    cwd: str = "/srv/repo",
+    elevated: bool = False,
+    stdin: str | None = None,
 ) -> PermissionRequirement:
     return PermissionRequirement(
         object=ExecutionEnvironmentPermissionObject(
@@ -1310,6 +1315,7 @@ def _command(
             principal_identity="operator",
             argv=argv,
             cwd=cwd,
+            input_digest=None if stdin is None else stdin_digest(stdin),
         ),
         level=PermissionLevel.READ_WRITE,
     )
@@ -1407,8 +1413,69 @@ def test_offered_scopes_widen_to_folders_hosts_and_argv_prefixes(
     assert [option.command.argv for option in commands if option.command] == [
         ("git", "status", "--short"),
         ("git", "status"),
-        ("git",),
     ]
+
+
+def test_a_task_grant_of_one_piped_script_does_not_cover_another() -> None:
+    first = _command("bash", stdin="echo first\n")
+    second = _command("bash", stdin="rm -rf ~/notes\n")
+    lineage = _lineage()
+    host = GoalApprovalGrants()
+    with bind_allow_once_goal(host, "ctx-1", 1):
+        assert not _decide(first, lineage).permits_effect
+        note_task_grants((_asked(first),))
+        assert _decide(first, lineage).permits_effect
+        assert _decide(_command("bash", stdin="echo first\n"), lineage).permits_effect
+        refused = _decide(second, lineage)
+        assert not refused.permits_effect
+        assert refused.asks == (_asked(second),)
+        assert not _decide(_command("bash"), lineage).permits_effect
+
+
+def test_a_command_item_names_its_standard_input() -> None:
+    item = _asked(_command("bash", stdin="echo first\n"))
+    assert item.command is not None
+    assert item.command.input_digest == stdin_digest("echo first\n")
+    assert item.target.startswith("bash < stdin sha256:")
+    assert _asked(_command("bash", stdin="echo other\n")) != item
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("bash",),
+        ("bash", "-lc", "make test"),
+        ("/bin/sh", "deploy.sh"),
+        ("python3.12", "-c", "print(1)"),
+        ("node", "build.js"),
+        ("claude", "-p", "fix the tests"),
+        ("env", "FOO=1", "make"),
+        ("npm", "run", "build"),
+        ("uv", "run", "pytest"),
+    ],
+)
+def test_a_program_that_runs_any_code_never_widens(argv: tuple[str, ...]) -> None:
+    assert command_runs_any_code(argv)
+    item = _asked(_command(*argv, stdin="echo hi\n"))
+    assert grant_scope_options(_lineage(), (item,), home=Path(_HOME)) == ()
+
+
+def test_a_prefix_needs_two_words_and_ignores_standard_input() -> None:
+    assert not command_runs_any_code(("git", "apply"))
+    item = _asked(_command("git", "apply", "--check", stdin="diff --git a b\n"))
+    options = grant_scope_options(_lineage(), (item,), home=Path(_HOME))
+    assert [option.command.argv for option in options if option.command] == [
+        ("git", "apply", "--check"),
+        ("git", "apply"),
+    ]
+    assert all(
+        option.command is not None and option.command.input_digest is None
+        for option in options
+    )
+    assert (
+        grant_scope_options(_lineage(), (_asked(_command("make")),), home=Path(_HOME))
+        == ()
+    )
 
 
 def test_allow_once_holds_for_the_step_that_took_it() -> None:

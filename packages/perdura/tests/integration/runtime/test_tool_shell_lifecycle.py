@@ -1506,9 +1506,12 @@ def _assert_shell_approval_request(
     assert selected.object.cwd is not None
     assert action.cwd == selected.object.cwd.root
     assert selected.object.argv == action.argv
-    # A command run as root is offered only once.
+    # A command run as root is offered only once; a program that runs any
+    # code is offered once or for this task, never stored.
     assert request.allow_task is (operation == "external")
-    assert request.allow_always is (operation == "external")
+    assert request.allow_always is (
+        operation == "external" and not action.runs_any_code
+    )
 
 
 def _shell_invocation_count(state: HostServerState, started: ContextCreated) -> int:

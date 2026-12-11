@@ -1338,7 +1338,7 @@ describe("ChannelChatSurface", () => {
       permissions: [{
         boundaries: ["shell-external"],
         reason: "shell.external or sudo",
-        action: { kind: "command", operation: "sudo", argv: command.argv, cwd: command.cwd, runs_as: "root", justification: "Install the missing encoder" },
+        action: { kind: "command", operation: "sudo", argv: command.argv, cwd: command.cwd, runs_as: "root", justification: "Install the missing encoder", runs_any_code: false },
         requirements: [{
           level: "read_write",
           object: { kind: "execution_environment", instance_id: "instance", context_id: "job-1", boundary: "elevated", principal_identity: "posix-euid:501", argv: command.argv, cwd: command.cwd },
@@ -1369,6 +1369,46 @@ describe("ChannelChatSurface", () => {
     await act(async () => root.unmount());
   });
 
+  it("shows a piped script, counts its hidden lines and offers no stored grant for an interpreter", async () => {
+    const event = outsideWriteEvent("approval-1", "/outside/folder/report.txt");
+    const request = event.interactionRequest;
+    if (request?.intent !== "approval") throw new Error("Expected an approval request");
+    const text = Array.from({ length: 23 }, (_, index) => `echo line-${index + 1}`).join("\n") + "\n";
+    const command = { argv: ["bash"], cwd: "/Users/someone/repo", elevated: false, input_digest: "sha256:" + "ab".repeat(32) };
+    event.interactionRequest = {
+      ...request,
+      allow_task: true,
+      allow_always: false,
+      always_allow: [{ kind: "shell-external", target: "bash < stdin sha256:abababababab", extent: "exact", command }],
+      scope_options: [],
+      permissions: [{
+        boundaries: ["shell-external"],
+        reason: "shell.external or sudo",
+        action: { kind: "command", operation: "external", argv: command.argv, cwd: command.cwd, runs_as: "person", justification: "Check the release", runs_any_code: true, script: { source: "stdin", text, line_count: 23, omitted_characters: 0 } },
+        requirements: [{
+          level: "read_write",
+          object: { kind: "execution_environment", instance_id: "instance", context_id: "job-1", boundary: "host", principal_identity: "posix-euid:501", argv: command.argv, cwd: command.cwd, input_digest: command.input_digest },
+        }],
+      }],
+    };
+    const { container, root } = await renderApprovals([event]);
+    expect(container.textContent).toContain("Run a bash script outside the sandbox (23 lines)");
+    expect(Array.from(container.querySelectorAll("[data-decision]")).map(button => button.getAttribute("data-decision"))).toEqual(["approve", "for_task", "deny"]);
+    expect(container.querySelector('.approval-choice-row [aria-haspopup="listbox"]')).toBeNull();
+    const script = container.querySelector(".approval-script-text");
+    expect(script?.textContent?.split("\n")).toHaveLength(20);
+    expect(script?.textContent).toContain("echo line-20");
+    expect(script?.textContent).not.toContain("echo line-21");
+    expect(container.textContent).toContain("Script on standard input (23 lines)");
+    expect(container.textContent).toContain("… 3 more lines not shown");
+    expect(container.querySelector(".approval-runs-code")?.textContent).toContain("runs any code");
+    const expand = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Show all 23 lines");
+    await act(async () => expand?.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(container.querySelector(".approval-script-text")?.textContent).toContain("echo line-23");
+    expect(container.textContent).not.toContain("more lines not shown");
+    await act(async () => root.unmount());
+  });
+
   /** One pending card of each item kind a person answers with the four choices. */
   function kindEvent(kind: "plugin" | "file" | "web" | "shell" | "folder"): ChannelChatEventViewModel {
     const event = outsideWriteEvent(`approval-${kind}`, "/outside/folder/report.txt");
@@ -1391,7 +1431,7 @@ describe("ChannelChatSurface", () => {
       return replaced({
         always_allow: [{ kind: "shell-external", target: "git fetch origin", extent: "exact", command }],
         scope_options: [{ kind: "shell-external", target: "git fetch *", extent: "containing", command: { ...command, argv: ["git", "fetch"] } }],
-        permissions: [{ boundaries: ["shell-external"], reason: "shell.external or sudo", action: { kind: "command", operation: "external", argv: command.argv, cwd: command.cwd, runs_as: "person", justification: "Update the branch" }, requirements: [{ level: "read_write", object: { kind: "execution_environment", instance_id: "instance", context_id: "job-1", boundary: "host", principal_identity: "posix-euid:501", argv: command.argv, cwd: command.cwd } }] }],
+        permissions: [{ boundaries: ["shell-external"], reason: "shell.external or sudo", action: { kind: "command", operation: "external", argv: command.argv, cwd: command.cwd, runs_as: "person", justification: "Update the branch", runs_any_code: false }, requirements: [{ level: "read_write", object: { kind: "execution_environment", instance_id: "instance", context_id: "job-1", boundary: "host", principal_identity: "posix-euid:501", argv: command.argv, cwd: command.cwd } }] }],
       });
     }
     return replaced({

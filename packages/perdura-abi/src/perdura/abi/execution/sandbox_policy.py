@@ -7,9 +7,10 @@ Stored values of the removed controls are rewritten here once, at load.
 
 from __future__ import annotations
 
+import hashlib
 import shlex
 from enum import StrEnum
-from pathlib import PurePath
+from pathlib import PurePath, PurePosixPath
 
 from perdura.abi.execution.process_boundary import SandboxMode
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -95,7 +96,9 @@ class CommandSelector(BaseModel):
     """The command one leaving runs: its argv in one directory, as whom.
 
     ``elevated`` is a command run as root. Nothing but its exact item ever
-    covers an elevated command.
+    covers an elevated command. ``input_digest`` identifies what the command
+    reads on standard input, so a grant of one script piped to an interpreter
+    is not a grant of another one.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -103,6 +106,7 @@ class CommandSelector(BaseModel):
     argv: tuple[str, ...] = Field(min_length=1)
     cwd: str = Field(min_length=1)
     elevated: bool = False
+    input_digest: str | None = Field(default=None, min_length=1)
 
     @field_validator("cwd")
     @classmethod
@@ -207,7 +211,8 @@ def allow_covers(entry: AlwaysAllowEntry, item: AlwaysAllowEntry) -> bool:
 
     A path grant matches by whole path components, a host grant by the host
     of ``host:port``, and a command grant by whole leading arguments in the
-    same directory. ``*`` is the all-objects grant a migrated rule stated.
+    same directory. An exact command grant also matches the standard input.
+    ``*`` is the all-objects grant a migrated rule stated.
     """
 
     if entry.kind is not item.kind:
@@ -239,8 +244,16 @@ def allow_covers(entry: AlwaysAllowEntry, item: AlwaysAllowEntry) -> bool:
         ):
             return False
         if entry.extent is GrantExtent.CONTAINING:
-            return wanted.argv[: len(granted_command.argv)] == granted_command.argv
-        return wanted.argv == granted_command.argv
+            return wanted.argv[
+                : len(granted_command.argv)
+            ] == granted_command.argv and granted_command.input_digest in {
+                None,
+                wanted.input_digest,
+            }
+        return (wanted.argv, wanted.input_digest) == (
+            granted_command.argv,
+            granted_command.input_digest,
+        )
     return entry.target == item.target
 
 
@@ -248,6 +261,153 @@ def command_text(argv: tuple[str, ...]) -> str:
     """One shell-quoted line for an argv, as a person reads a command."""
 
     return shlex.join(argv)
+
+
+def stdin_digest(text: str) -> str:
+    """The identity of the text a command reads on standard input."""
+
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def secret_stdin_digest(secret_name: str) -> str:
+    """The identity of a secret a command reads on standard input: its name."""
+
+    return f"secret:{secret_name}"
+
+
+def command_item_target(argv: tuple[str, ...], input_digest: str | None) -> str:
+    """The words a command grant names: its command, and its input when it has one."""
+
+    if input_digest is None:
+        return command_text(argv)
+    kind, _, value = input_digest.partition(":")
+    shown = value[:12] if kind == "sha256" else value
+    return f"{command_text(argv)} < stdin {kind}:{shown}"
+
+
+# Programs that run whatever code their arguments or input name. A prefix
+# grant of one of them would be a grant of arbitrary code, so a person
+# approves them once, or for one exact command and input within a task.
+_CODE_RUNNERS: frozenset[str] = frozenset(
+    {
+        "bash",
+        "sh",
+        "zsh",
+        "dash",
+        "ksh",
+        "fish",
+        "csh",
+        "tcsh",
+        "pwsh",
+        "powershell",
+        "node",
+        "nodejs",
+        "deno",
+        "bun",
+        "bunx",
+        "npx",
+        "uvx",
+        "perl",
+        "ruby",
+        "php",
+        "lua",
+        "tclsh",
+        "osascript",
+        "Rscript",
+        "claude",
+        "codex",
+        "env",
+        "exec",
+        "xargs",
+        "nohup",
+        "nice",
+        "timeout",
+        "time",
+    }
+)
+_CODE_RUNNER_FAMILIES: tuple[str, ...] = ("python", "pypy")
+# A package or task runner whose subcommand runs an arbitrary program or script.
+_CODE_RUNNER_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    "npm": frozenset({"run", "run-script", "exec", "x"}),
+    "pnpm": frozenset({"run", "exec", "dlx"}),
+    "yarn": frozenset({"run", "exec", "dlx"}),
+    "uv": frozenset({"run", "tool"}),
+    "mise": frozenset({"exec", "x", "run", "r"}),
+    "poetry": frozenset({"run"}),
+    "pipx": frozenset({"run"}),
+    "cargo": frozenset({"run"}),
+    "go": frozenset({"run"}),
+    "docker": frozenset({"run", "exec"}),
+}
+
+
+def _program_family(program_path: str) -> str:
+    """A program's file name, without the version a family spells into it."""
+
+    program = PurePosixPath(program_path).name
+    for family in _CODE_RUNNER_FAMILIES:
+        version = program.removeprefix(family)
+        if version != program and all(
+            character.isdigit() or character == "." for character in version
+        ):
+            return family
+    return program
+
+
+def command_runs_any_code(argv: tuple[str, ...]) -> bool:
+    """Whether a command's program runs whatever code its arguments or input name.
+
+    Shells, language interpreters, Agent CLIs, program launchers and the run
+    subcommands of package runners qualify, whatever directory names them.
+    """
+
+    if not argv:
+        return False
+    program = _program_family(argv[0])
+    if program in _CODE_RUNNERS or program in _CODE_RUNNER_FAMILIES:
+        return True
+    subcommands = _CODE_RUNNER_SUBCOMMANDS.get(program)
+    return subcommands is not None and len(argv) > 1 and argv[1] in subcommands
+
+
+_SHELLS: frozenset[str] = frozenset(
+    {"bash", "sh", "zsh", "dash", "ksh", "fish", "csh", "tcsh"}
+)
+_INLINE_PROGRAM_FLAGS: dict[str, frozenset[str]] = {
+    "python": frozenset({"-c"}),
+    "pypy": frozenset({"-c"}),
+    "node": frozenset({"-e", "--eval", "-p", "--print"}),
+    "nodejs": frozenset({"-e", "--eval", "-p", "--print"}),
+    "bun": frozenset({"-e", "--eval", "-p", "--print"}),
+    "perl": frozenset({"-e", "-E"}),
+    "ruby": frozenset({"-e"}),
+    "php": frozenset({"-r"}),
+    "lua": frozenset({"-e"}),
+    "osascript": frozenset({"-e"}),
+    "pwsh": frozenset({"-c", "-Command"}),
+    "powershell": frozenset({"-c", "-Command"}),
+}
+
+
+def inline_program(argv: tuple[str, ...]) -> str | None:
+    """The program text an interpreter's argument carries, as in ``bash -lc``.
+
+    None when the command names no inline program before its first operand.
+    """
+
+    if not argv:
+        return None
+    family = _program_family(argv[0])
+    flags = _INLINE_PROGRAM_FLAGS.get(family)
+    for index, argument in enumerate(argv[1:-1], start=1):
+        if not argument.startswith("-"):
+            return None
+        if family in _SHELLS:
+            if not argument.startswith("--") and "c" in argument[1:]:
+                return argv[index + 1]
+        elif flags is not None and argument in flags:
+            return argv[index + 1]
+    return None
 
 
 def path_is_protected(

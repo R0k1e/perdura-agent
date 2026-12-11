@@ -936,16 +936,22 @@ mandatory. An Always-allow entry cannot remove them.
 
 A leaving under `on-request` posts or reuses one card and the work waits.
 The card names the one action and its exact object: a `shell.external` or
-`shell.sudo` request carries its frozen argv, cwd, the identity it runs as and
-its justification, a web request its method and URL, and a file watch its
+`shell.sudo` request carries its frozen argv, cwd, the identity it runs as,
+its justification and the script it pipes on standard input or passes as an
+interpreter's inline program (a secret on standard input is named, not shown),
+a web request its method and URL, and a file watch its
 folder. Allow once admits only the item shown, for the Step that takes it; a
 watch keeps it for its observations until it is cancelled or the goal ends. A task answer covers the
 chosen scope for the requesting Context's current goal and is not stored.
 The original call continues after the answer; the Agent does not retry it. Always allow is
 stored on the instance. A scope is the item itself or one the Host offered: a
 containing folder matched by whole path components, never home, a root or
-protected storage; a host for every port; or a leading argv matched by whole
-arguments in the same directory. A command run as root is allowed only once.
+protected storage; a host for every port; or a leading argv of at least two
+arguments matched by whole arguments in the same directory. A command item
+includes the digest of its standard input, so a grant of one piped script does
+not cover another. A program that runs any code it is given is allowed once or
+for that exact command and input within the task. A command run as root is
+allowed only once.
 Requests that arrive while a card of the same Run is unanswered join it as a
 checklist. Deny is not stored as a sandbox grant. Under
 `never` the same leaving shows one card that does not wait, then is refused.

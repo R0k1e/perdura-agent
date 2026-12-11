@@ -254,7 +254,8 @@ class ExecutionEnvironmentPermissionObject(_PermissionObject):
 
     A one-shot command outside the sandbox names its exact ``argv`` and
     ``cwd``, so a grant of it is a grant of that command and not of every
-    command run there.
+    command run there. ``input_digest`` identifies what it reads on standard
+    input, so a grant of one piped script is not a grant of another.
     """
 
     kind: Literal[PermissionObjectKind.EXECUTION_ENVIRONMENT] = (
@@ -265,11 +266,14 @@ class ExecutionEnvironmentPermissionObject(_PermissionObject):
     principal_identity: str = Field(min_length=1)
     argv: tuple[str, ...] = ()
     cwd: str | None = Field(default=None, min_length=1)
+    input_digest: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _name_a_command_whole(self) -> ExecutionEnvironmentPermissionObject:
         if bool(self.argv) != (self.cwd is not None):
             raise ValueError("A command names both its argv and its directory")
+        if self.input_digest is not None and not self.argv:
+            raise ValueError("Only a named command reads a named input")
         return self
 
 
@@ -467,12 +471,55 @@ class CommandRunsAs(StrEnum):
     ROOT = "root"
 
 
+COMMAND_SCRIPT_SHOWN_CHARACTERS = 65536
+"""The most characters of a command's script a card carries; the rest is counted."""
+
+
+class CommandScriptSource(StrEnum):
+    """Where a command's script is: piped on standard input, or an argument."""
+
+    STDIN = "stdin"
+    ARGUMENT = "argument"
+
+
+class CommandScript(BaseModel):
+    """The script or input text a command runs, as its card shows it.
+
+    ``line_count`` counts the whole text. A text longer than
+    ``COMMAND_SCRIPT_SHOWN_CHARACTERS`` keeps its beginning, and
+    ``omitted_characters`` says how much of the end the card leaves out.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: CommandScriptSource
+    text: str = Field(min_length=1)
+    line_count: int = Field(ge=1)
+    omitted_characters: int = Field(default=0, ge=0)
+
+    @classmethod
+    def of(cls, source: CommandScriptSource, text: str) -> CommandScript:
+        """The shown form of a whole script text."""
+
+        shown = text[:COMMAND_SCRIPT_SHOWN_CHARACTERS]
+        return cls(
+            source=source,
+            text=shown,
+            line_count=len(text.splitlines()) or 1,
+            omitted_characters=len(text) - len(shown),
+        )
+
+
 class CommandAction(BaseModel):
     """The exact command a Shell operation froze before it asked.
 
     The Host states it from the prepared invocation, so a card names the
     command, its directory, who it runs as and why, and nothing re-reads
-    the Agent's arguments to word it.
+    the Agent's arguments to word it. ``script`` is the text it reads on
+    standard input or the inline program an interpreter argument carries;
+    ``stdin_secret`` names a secret piped on standard input instead of text.
+    ``runs_any_code`` marks a program that runs whatever code it is given,
+    which a person approves once or for this exact command within a task.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -483,6 +530,19 @@ class CommandAction(BaseModel):
     cwd: str = Field(min_length=1)
     runs_as: CommandRunsAs
     justification: str = Field(min_length=1)
+    runs_any_code: bool = False
+    script: CommandScript | None = None
+    stdin_secret: SecretName | None = None
+
+    @model_validator(mode="after")
+    def _read_one_stdin(self) -> CommandAction:
+        if (
+            self.stdin_secret is not None
+            and self.script is not None
+            and self.script.source is CommandScriptSource.STDIN
+        ):
+            raise ValueError("A command reads either a script or a secret on stdin")
+        return self
 
 
 class WebRequestAction(BaseModel):

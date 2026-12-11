@@ -1968,7 +1968,7 @@
       },
       "CommandAction": {
         "additionalProperties": false,
-        "description": "The exact command a Shell operation froze before it asked.\n\nThe Host states it from the prepared invocation, so a card names the\ncommand, its directory, who it runs as and why, and nothing re-reads\nthe Agent's arguments to word it.",
+        "description": "The exact command a Shell operation froze before it asked.\n\nThe Host states it from the prepared invocation, so a card names the\ncommand, its directory, who it runs as and why, and nothing re-reads\nthe Agent's arguments to word it. ``script`` is the text it reads on\nstandard input or the inline program an interpreter argument carries;\n``stdin_secret`` names a secret piped on standard input instead of text.\n``runs_any_code`` marks a program that runs whatever code it is given,\nwhich a person approves once or for this exact command within a task.",
         "properties": {
           "argv": {
             "items": {
@@ -1997,8 +1997,35 @@
           "operation": {
             "$ref": "#/components/schemas/CommandOperation"
           },
+          "runs_any_code": {
+            "default": false,
+            "title": "Runs Any Code",
+            "type": "boolean"
+          },
           "runs_as": {
             "$ref": "#/components/schemas/CommandRunsAs"
+          },
+          "script": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommandScript"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stdin_secret": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stdin Secret"
           }
         },
         "required": [
@@ -2029,9 +2056,50 @@
         "title": "CommandRunsAs",
         "type": "string"
       },
+      "CommandScript": {
+        "additionalProperties": false,
+        "description": "The script or input text a command runs, as its card shows it.\n\n``line_count`` counts the whole text. A text longer than\n``COMMAND_SCRIPT_SHOWN_CHARACTERS`` keeps its beginning, and\n``omitted_characters`` says how much of the end the card leaves out.",
+        "properties": {
+          "line_count": {
+            "minimum": 1.0,
+            "title": "Line Count",
+            "type": "integer"
+          },
+          "omitted_characters": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Omitted Characters",
+            "type": "integer"
+          },
+          "source": {
+            "$ref": "#/components/schemas/CommandScriptSource"
+          },
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "text",
+          "line_count"
+        ],
+        "title": "CommandScript",
+        "type": "object"
+      },
+      "CommandScriptSource": {
+        "description": "Where a command's script is: piped on standard input, or an argument.",
+        "enum": [
+          "stdin",
+          "argument"
+        ],
+        "title": "CommandScriptSource",
+        "type": "string"
+      },
       "CommandSelector": {
         "additionalProperties": false,
-        "description": "The command one leaving runs: its argv in one directory, as whom.\n\n``elevated`` is a command run as root. Nothing but its exact item ever\ncovers an elevated command.",
+        "description": "The command one leaving runs: its argv in one directory, as whom.\n\n``elevated`` is a command run as root. Nothing but its exact item ever\ncovers an elevated command. ``input_digest`` identifies what the command\nreads on standard input, so a grant of one script piped to an interpreter\nis not a grant of another one.",
         "properties": {
           "argv": {
             "items": {
@@ -2050,6 +2118,18 @@
             "default": false,
             "title": "Elevated",
             "type": "boolean"
+          },
+          "input_digest": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Digest"
           }
         },
         "required": [
@@ -3420,7 +3500,7 @@
       },
       "ExecutionEnvironmentPermissionObject": {
         "additionalProperties": false,
-        "description": "Where a process runs and as whom; for one command, also that command.\n\nA one-shot command outside the sandbox names its exact ``argv`` and\n``cwd``, so a grant of it is a grant of that command and not of every\ncommand run there.",
+        "description": "Where a process runs and as whom; for one command, also that command.\n\nA one-shot command outside the sandbox names its exact ``argv`` and\n``cwd``, so a grant of it is a grant of that command and not of every\ncommand run there. ``input_digest`` identifies what it reads on standard\ninput, so a grant of one piped script is not a grant of another.",
         "properties": {
           "argv": {
             "default": [],
@@ -3449,6 +3529,18 @@
               }
             ],
             "title": "Cwd"
+          },
+          "input_digest": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Digest"
           },
           "instance_id": {
             "minLength": 1,

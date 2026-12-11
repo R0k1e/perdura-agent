@@ -1,5 +1,6 @@
 """Human-readable names for the canonical object-level permission contract."""
 
+from pathlib import PurePosixPath
 from typing import assert_never
 
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
@@ -15,6 +16,8 @@ from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
     CommandAction,
     CommandRunsAs,
+    CommandScript,
+    CommandScriptSource,
     ContextPermissionObject,
     ExecutionEnvironmentPermissionObject,
     FilesystemObjectExtent,
@@ -134,6 +137,19 @@ _LEAVING_TITLES: dict[EscalationKind, tuple[str, str]] = {
 }
 
 
+SCRIPT_PREVIEW_LINES = 20
+"""The lines of a command's script a plain-text card shows before it counts the rest."""
+
+
+def _script_title(action: CommandAction, where: str) -> str | None:
+    script = action.script
+    if script is None or not action.runs_any_code:
+        return None
+    program = PurePosixPath(action.argv[0]).name
+    lines = "1 line" if script.line_count == 1 else f"{script.line_count} lines"
+    return f"Run a {program} script {where} ({lines})"
+
+
 def leaving_title(
     items: tuple[AlwaysAllowEntry, ...],
     action: CommandAction | WebRequestAction | SubscriptionAction | None,
@@ -149,7 +165,11 @@ def leaving_title(
         return None
     (kind,) = kinds
     if isinstance(action, CommandAction) and action.runs_as is CommandRunsAs.ROOT:
-        return "Run a command as root"
+        return _script_title(action, "as root") or "Run a command as root"
+    if isinstance(action, CommandAction) and len(items) == 1:
+        script_title = _script_title(action, "outside the sandbox")
+        if script_title is not None:
+            return script_title
     if isinstance(action, WebRequestAction) and len(items) == 1:
         return "Send a web request while the network is off"
     if isinstance(action, SubscriptionAction) and kind is EscalationKind.READ_PROTECTED:
@@ -196,11 +216,59 @@ def permission_action_lines(
     return "\n".join(
         (
             f"Command: {command_text(action.argv)}",
+            *(() if action.script is None else _script_lines(action.script)),
+            *(
+                ()
+                if action.stdin_secret is None
+                else (f"Standard input: the secret {action.stdin_secret}",)
+            ),
             f"Directory: {action.cwd}",
             f"Runs as: {runs_as}",
-            f"Why: {action.justification}",
+            f"Why (the Agent's words): {action.justification}",
+            *_command_scope_lines(action),
         )
     )
+
+
+def _script_lines(script: CommandScript) -> tuple[str, ...]:
+    """A script's first lines, then how much of it the card leaves out."""
+
+    where = (
+        "Script on standard input"
+        if script.source is CommandScriptSource.STDIN
+        else "Inline script"
+    )
+    lines = script.text.splitlines()
+    shown = lines[:SCRIPT_PREVIEW_LINES]
+    counted = "1 line" if script.line_count == 1 else f"{script.line_count} lines"
+    hidden = script.line_count - len(shown)
+    return (
+        f"{where} ({counted}):",
+        *(f"  {line}" for line in shown),
+        *(
+            (f"  … {hidden} more lines not shown",)
+            if hidden > 0 or script.omitted_characters
+            else ()
+        ),
+    )
+
+
+def _command_scope_lines(action: CommandAction) -> tuple[str, ...]:
+    """What approving allows, when the command runs code or reads input."""
+
+    if action.runs_any_code:
+        return (
+            "This program runs any code it is given. Read the script before "
+            "you allow it.",
+            "Allow once runs it this one time. Allowing it for this task "
+            "covers only this exact command and script in this directory.",
+        )
+    if action.script is not None or action.stdin_secret is not None:
+        return (
+            "Allowing it for this task or always covers this exact command "
+            "with this exact input in this directory.",
+        )
+    return ()
 
 
 def _requirement_lines(permission: PermissionRequest) -> str:

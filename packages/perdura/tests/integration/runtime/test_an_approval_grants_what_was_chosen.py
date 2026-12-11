@@ -14,9 +14,17 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, GrantExtent
+from perdura.abi.execution.sandbox_policy import (
+    AlwaysAllowEntry,
+    GrantExtent,
+    stdin_digest,
+)
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
-from perdura.abi.plugin.permission import CommandAction, CommandRunsAs
+from perdura.abi.plugin.permission import (
+    CommandAction,
+    CommandRunsAs,
+    CommandScriptSource,
+)
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     PostedCommunicationMessage,
@@ -217,17 +225,17 @@ async def test_always_allow_with_a_prefix_admits_that_prefix_in_that_directory_o
     elsewhere = host_files / "elsewhere"
     here.mkdir()
     elsewhere.mkdir()
-    program = f"""first = await shell.external(["/bin/echo", "alpha"], justification="Say alpha.", cwd={str(here)!r})
+    program = f"""first = await shell.external(["/bin/echo", "-n", "alpha"], justification="Say alpha.", cwd={str(here)!r})
 await first.get()
-again = await shell.external(["/bin/echo", "beta"], justification="Say beta.", cwd={str(here)!r})
+again = await shell.external(["/bin/echo", "-n", "beta"], justification="Say beta.", cwd={str(here)!r})
 beta = await again.get()
 try:
-    other = await shell.external(["/bin/echo", "gamma"], justification="Say gamma.", cwd={str(elsewhere)!r})
+    other = await shell.external(["/bin/echo", "-n", "gamma"], justification="Say gamma.", cwd={str(elsewhere)!r})
     await other.get()
     gamma = "ran"
 except OperationFailed as error:
     gamma = error.error.code
-assert beta["stdout"] == "beta\\n", beta
+assert beta["stdout"] == "beta", beta
 assert gamma == "object_permission_denied", gamma
 return
 """
@@ -244,7 +252,8 @@ return
             (prefix,) = (
                 option
                 for option in _request(first).scope_options
-                if option.command is not None and option.command.argv == ("/bin/echo",)
+                if option.command is not None
+                and option.command.argv == ("/bin/echo", "-n")
             )
             assert prefix.extent is GrantExtent.CONTAINING
             assert prefix.command is not None
@@ -256,7 +265,7 @@ return
             )
             assert len(_cards(outside)) == 2, describe_context_progress(outside)
             second = _cards(outside)[1]
-            assert _command(second).argv == ("/bin/echo", "gamma")
+            assert _command(second).argv == ("/bin/echo", "-n", "gamma")
             assert _command(second).cwd == str(elsewhere)
             await _respond(host, context_id, second, "deny")
 
@@ -280,6 +289,68 @@ return
             assert [
                 AlwaysAllowEntry.model_validate(entry) for entry in always_allow
             ] == [prefix]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The fixed Agent pipes three echo scripts to /bin/bash outside the sandbox; nothing is installed.",
+)
+@pytest.mark.anyio
+async def test_a_task_grant_of_a_piped_script_admits_only_that_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
+) -> None:
+    program = f"""first = await shell.external(["/bin/bash"], input="echo one\\n", justification="Print one.", cwd={str(host_files)!r})
+one = await first.get()
+same = await shell.external(["/bin/bash"], input="echo one\\n", justification="Print one again.", cwd={str(host_files)!r})
+again = await same.get()
+other = await shell.external(["/bin/bash"], input="echo two\\n", justification="Print two.", cwd={str(host_files)!r})
+two = await other.get()
+assert [one["stdout"], again["stdout"], two["stdout"]] == ["one\\n", "one\\n", "two\\n"], (one, again, two)
+return
+"""
+    async with scripted_inference(
+        tmp_path / "instance",
+        monkeypatch,
+        (execute_python_turn("Run three piped scripts.", program),),
+    ):
+        async with open_lane_host(tmp_path / "instance") as host:
+            context_id = await personal_context_id(host)
+            await post_directed_message(host, context_id, "Print one, one, two.")
+            asked = await _cards_or_settled(host, context_id, 1, "the first script")
+            [first] = _cards(asked)
+            action = _command(first)
+            assert action.argv == ("/bin/bash",)
+            assert action.runs_any_code
+            assert action.script is not None
+            assert action.script.source is CommandScriptSource.STDIN
+            assert action.script.text == "echo one\n"
+            assert action.script.line_count == 1
+            request = _request(first)
+            assert request.allow_task
+            assert not request.allow_always
+            assert request.scope_options == ()
+            (item,) = request.always_allow
+            assert item.command is not None
+            assert item.command.input_digest == stdin_digest("echo one\n")
+            await _respond(host, context_id, first, "for_task")
+
+            again = await _cards_or_settled(host, context_id, 2, "the different script")
+            assert len(_cards(again)) == 2, describe_context_progress(again)
+            second = _cards(again)[1]
+            assert _command(second).script is not None
+            assert _command(second).script.text == "echo two\n"
+            await _respond(host, context_id, second, "approve")
+
+            final = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context_id,
+                predicate=_settled,
+                what="the three scripts to run",
+            )
+            assert final.runs[-1].phase is RunPhase.SUCCEEDED, (
+                describe_context_progress(final)
+            )
+            assert len(_cards(final)) == 2
 
 
 @local_launch_effect(

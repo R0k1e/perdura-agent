@@ -1504,6 +1504,10 @@ button.flow-event-firing-row:focus-visible {
 .approval-object b { color: var(--text-primary); font-weight: var(--weight-medium); }
 .approval-facts { margin: 0; column-gap: var(--spacing-normal); row-gap: 0; font-size: var(--role-meta-size); color: var(--text-tertiary); }
 .approval-fact--root { color: var(--status-error); font-weight: var(--weight-medium); }
+.approval-script { min-width: 0; }
+.approval-script-text { margin: 0; max-height: 24rem; overflow: auto; white-space: pre; overflow-wrap: normal; }
+.approval-script-more { margin: 0; }
+.approval-runs-code { margin: 0; color: var(--status-error); }
 .approval-choices { min-width: 0; }
 .approval-choices .approval-choice { justify-content: flex-start; min-width: 0; text-align: start; }
 .approval-choices > .approval-choice { width: 100%; margin-inline-start: 0; }

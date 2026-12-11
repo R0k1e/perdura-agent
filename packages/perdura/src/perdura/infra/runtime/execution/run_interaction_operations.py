@@ -15,6 +15,7 @@ from perdura.abi.execution.sandbox_policy import (
     AlwaysAllowEntry,
     allow_covers,
     boundary_refusal,
+    command_runs_any_code,
     kind_boundary,
 )
 from perdura.abi.execution.syscall import (
@@ -703,6 +704,12 @@ class RunInteractionOperations:
         once_only = any(
             entry.command is not None and entry.command.elevated for entry in entries
         )
+        # A program that runs any code is allowed once or for this exact
+        # command and input within the task, never stored.
+        never_stored = once_only or any(
+            entry.command is not None and command_runs_any_code(entry.command.argv)
+            for entry in entries
+        )
         block_key = ",".join(block.rule_id for block in blocks)
         result = await self.post_request(
             ApprovalRequest(
@@ -720,7 +727,7 @@ class RunInteractionOperations:
                 always_allow=entries,
                 scope_options=() if once_only else scope_options,
                 allow_task=not once_only,
-                allow_always=not once_only,
+                allow_always=not never_stored,
                 blocks=blocks,
                 waits_for_decision=waits_for_decision,
             ),

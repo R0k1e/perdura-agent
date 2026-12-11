@@ -39,7 +39,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, ClassVar, Protocol, runtime_checkable
+from typing import Any, ClassVar, NamedTuple, Protocol, runtime_checkable
 
 from anyio import CancelScope
 from loguru import logger
@@ -81,6 +81,12 @@ from perdura.abi.execution.sandbox import (
     sandbox_profile_write_veto,
     task_upper_entry,
 )
+from perdura.abi.execution.sandbox_policy import (
+    command_runs_any_code,
+    inline_program,
+    secret_stdin_digest,
+    stdin_digest,
+)
 from perdura.abi.execution.syscall import (
     EventOperationOrigin,
     OperationFailed,
@@ -114,6 +120,8 @@ from perdura.abi.plugin.permission import (
     CommandAction,
     CommandOperation,
     CommandRunsAs,
+    CommandScript,
+    CommandScriptSource,
     FilesystemRefusalAliases,
     PermissionLevel,
     PermissionRequirement,
@@ -245,7 +253,7 @@ from perdura.plugins.tool.handle_completion_tasks import (
     await_operation_outcome,
     this_completion_was_cancelled,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId, RunId, SecretName
 from perdura.primitive.text import Keep, fold_text, whole_at
 from perdura.primitive.text_redaction import redact_exact_object, redact_exact_text
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, TypeAdapter
@@ -1815,6 +1823,46 @@ class PreparedShellOneShot(BaseModel):
     invocation_id: str = Field(min_length=1)
 
 
+class _OneShotInput(NamedTuple):
+    """What a one-shot command reads or runs, for its leaving and its card."""
+
+    digest: str | None
+    script: CommandScript | None
+    secret: SecretName | None
+
+
+def _one_shot_input(request: PreparedShellOneShot) -> _OneShotInput:
+    """The identity and shown text of a one-shot command's input.
+
+    Text on standard input is part of the command a person approves, so its
+    digest joins the leaving. A secret on standard input is named, never
+    shown. An interpreter's inline program is already in the argv; the card
+    shows it as the script when nothing is piped.
+    """
+
+    body = request.input
+    if isinstance(body, OpaqueSecretRef):
+        return _OneShotInput(
+            digest=secret_stdin_digest(body.name),
+            script=None,
+            secret=SecretName(body.name),
+        )
+    if body:
+        return _OneShotInput(
+            digest=stdin_digest(body),
+            script=CommandScript.of(CommandScriptSource.STDIN, body),
+            secret=None,
+        )
+    inline = inline_program(request.command)
+    return _OneShotInput(
+        digest=None,
+        script=None
+        if not inline
+        else CommandScript.of(CommandScriptSource.ARGUMENT, inline),
+        secret=None,
+    )
+
+
 @dataclass
 class _ShellLaunchLease:
     target: FilesystemTargetPort
@@ -2330,13 +2378,16 @@ class ShellDriver(ResourceDriver):
             try:
                 cwd_requirement = admission.requirement
                 principal = self._execution_environment(kind, ctx)
-                # The leaving names this exact command in this directory, so
-                # a grant of it is not a grant of every command run there.
+                command_input = _one_shot_input(request)
+                # The leaving names this exact command and its standard input
+                # in this directory, so a grant of it is not a grant of every
+                # command or script run there.
                 environment_requirement = PermissionRequirement(
                     object=principal.model_copy(
                         update={
                             "argv": tuple(request.command),
                             "cwd": target.canonical_path,
+                            "input_digest": command_input.digest,
                         }
                     ),
                     level=PermissionLevel.READ_WRITE,
@@ -2349,6 +2400,9 @@ class ShellDriver(ResourceDriver):
                     cwd=target.canonical_path,
                     runs_as=_one_shot_runs_as(),
                     justification=request.justification.strip(),
+                    runs_any_code=command_runs_any_code(tuple(request.command)),
+                    script=command_input.script,
+                    stdin_secret=command_input.secret,
                 )
                 task_environment = (
                     await ctx.prepare_task_environment(

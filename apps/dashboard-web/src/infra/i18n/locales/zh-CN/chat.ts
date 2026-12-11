@@ -61,7 +61,7 @@ export const zhCNChat = {
     "approvalRequestBadge": "审批请求",
     "pluginRequest": { "installTitle": "Perdura 想安装插件：{name}", "enableTitle": "Perdura 想启用插件：{name}", "genericTitle": "Perdura 想安装或启用插件", "version": "版本 {version}", "sourceLine": "{version} · 来自{source}", "sources": { "workspace": "这个工作区里的文件夹", "library": "你的插件库", "claude_code": "Claude Code", "codex": "Codex" }, "details": "技术细节", "package": "软件包", "digest": "内容指纹", "duration": "允许一次只对这次请求有效；始终允许会一直记住，直到你修改。" },
     "approvalTitle": { "object": "允许对 {name} {level}？", "many": "允许 {count} 项权限？" },
-    "escalationKind": { "write-outside": "写入可写范围之外", "read-protected": "读取受保护的路径", "shell-external": "运行 shell.external 或 sudo", "plugin-change": "安装或启用插件", "network": "在网络已关闭时使用网络" },
+    "escalationKind": { "write-outside": "写入可写范围之外", "read-protected": "读取受保护的路径", "shell-external": "在沙盒外运行命令", "plugin-change": "安装或启用插件", "network": "在网络已关闭时使用网络" },
     "sandbox": {
       "title": {
         "write-outside": "写入可写范围之外的文件",
@@ -70,6 +70,8 @@ export const zhCNChat = {
         "plugin-change": "安装或启用插件",
         "network": "访问网站",
         "root": "以 root 身份运行命令",
+        "script": { one: "在沙盒外运行 {program} 脚本（{count} 行）", other: "在沙盒外运行 {program} 脚本（{count} 行）" },
+        "rootScript": { one: "以 root 身份运行 {program} 脚本（{count} 行）", other: "以 root 身份运行 {program} 脚本（{count} 行）" },
         "watchProtected": "监视受保护的文件夹",
         "scheduledCommand": "定时命令：{action}",
         "workspace-folder": "在这个文件夹里打开工作区"
@@ -86,6 +88,13 @@ export const zhCNChat = {
       "runsAsPerson": "以你的身份",
       "runsAsRoot": "以 root 身份",
       "eachTime": "每次单独批准",
+      "scriptStdin": { one: "从标准输入传入的脚本（{count} 行）", other: "从标准输入传入的脚本（{count} 行）" },
+      "scriptArgument": { one: "命令行里的脚本（{count} 行）", other: "命令行里的脚本（{count} 行）" },
+      "scriptHidden": { one: "… 还有 {count} 行未显示", other: "… 还有 {count} 行未显示" },
+      "scriptShowAll": { one: "显示全部 {count} 行", other: "显示全部 {count} 行" },
+      "stdinSecret": "标准输入：密钥 {name}", // pragma: allowlist secret
+      "runsAnyCode": "这个程序可以执行任意代码。请看清脚本内容再批准。",
+      "taskCoversScript": "本任务内允许只覆盖这个目录里完全相同的命令和脚本。",
       "networkOff": "网络已关闭",
       "onceCoversWatch": "允许一次即覆盖这次监视，直到它被取消或本次任务结束",
       "scheduledCommand": "定时命令“{name}”运行 {command}",

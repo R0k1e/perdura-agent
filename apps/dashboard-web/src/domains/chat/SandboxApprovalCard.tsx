@@ -11,6 +11,11 @@ import { isPluginRequest } from "@/infra/i18n/pluginRequest";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
 
 type ApprovalRequestView = ApprovalRequestOutput;
+type CommandActionView = Extract<NonNullable<ApprovalRequestView["permissions"][number]["action"]>, { kind: "command" }>;
+type CommandScriptView = NonNullable<CommandActionView["script"]>;
+
+/** The lines of a script the card shows before the person expands it. */
+export const SCRIPT_PREVIEW_LINES = 20;
 
 /** One card of a checklist: its event and its canonical request. */
 export type SandboxApprovalItem = Readonly<{ event: ChannelChatEventViewModel; request: ApprovalRequestView }>;
@@ -82,6 +87,10 @@ function ObjectBox({ request }: { request: ApprovalRequestView }) {
           <span className={action.runs_as === "root" ? "approval-fact--root" : undefined}>{t(action.runs_as === "root" ? "chat.interactionCards.sandbox.runsAsRoot" : "chat.interactionCards.sandbox.runsAsPerson")}</span>
           {!request.allow_task && !request.allow_always ? <span>{t("chat.interactionCards.sandbox.eachTime")}</span> : null}
         </Row>
+        {action.script == null ? null : <ScriptBox script={action.script} />}
+        {action.stdin_secret == null ? null : <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.stdinSecret", { name: action.stdin_secret })}</span></Row>}
+        {action.runs_any_code ? <Text as="p" role="metadata" className="approval-runs-code">{t("chat.interactionCards.sandbox.runsAnyCode")}</Text> : null}
+        {action.script != null || action.stdin_secret != null || action.runs_any_code ? <Row as="p" gap="normal" wrap="wrap" className="approval-facts"><span>{t("chat.interactionCards.sandbox.taskCoversScript")}</span></Row> : null}
       </Grid>;
     }
     if (action?.kind === "web_request") {
@@ -114,6 +123,25 @@ function ObjectBox({ request }: { request: ApprovalRequestView }) {
       </Row>
     </Grid>;
   })}</>;
+}
+
+/** A command's script: its first lines, its line count, and the rest on request. */
+function ScriptBox({ script }: { script: CommandScriptView }) {
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  const lines = script.text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const long = lines.length > SCRIPT_PREVIEW_LINES;
+  const shown = expanded || !long ? lines : lines.slice(0, SCRIPT_PREVIEW_LINES);
+  const hidden = script.line_count - shown.length;
+  return <Grid columns="single" gap="tight" className="approval-script">
+    <Text as="p" role="metadata">{t(script.source === "stdin" ? "chat.interactionCards.sandbox.scriptStdin" : "chat.interactionCards.sandbox.scriptArgument", { count: script.line_count })}</Text>
+    <pre className="approval-object approval-script-text" id={id} tabIndex={0}>{shown.join("\n")}</pre>
+    {hidden > 0 ? <Text as="p" role="metadata" className="approval-script-more">{t("chat.interactionCards.sandbox.scriptHidden", { count: hidden })}</Text> : null}
+    {long ? <Button aria-controls={id} aria-expanded={expanded} onClick={() => setExpanded(!expanded)} size="sm" variant="link">
+      {expanded ? t("chat.interactionCards.collapseBody") : t("chat.interactionCards.sandbox.scriptShowAll", { count: script.line_count })}
+    </Button> : null}
+  </Grid>;
 }
 
 function FolderText({ path }: { path: string }) {
@@ -158,6 +186,8 @@ export function SandboxApprovalCard({ items, busy, submitted, error, onAnswer }:
   const chosen = items.filter(item => ticked.has(item.event.messageId));
   const requests = chosen.map(item => item.request);
   const onceOnly = items.some(item => !item.request.allow_task && !item.request.allow_always);
+  // A program that runs any code is allowed once or for this task, never stored.
+  const neverStored = items.some(item => !item.request.allow_always);
   const scopes = commonScopes(requests);
   const scope = scopeKey === "item" ? null : scopes[Number(scopeKey)] ?? null;
   const disabled = busy || submitted;
@@ -228,10 +258,10 @@ export function SandboxApprovalCard({ items, busy, submitted, error, onAnswer }:
           <Button aria-busy={pending === "for_task"} className="approval-choice" data-decision="for_task" disabled={disabled || chosen.length === 0} onClick={() => answer("for_task")} variant={pending === "for_task" ? "primary" : "secondary"}>{t("chat.interactionCards.sandbox.allowTask")}</Button>
           {picker("for_task")}
         </Row>
-        <Row align="center" gap="tight" className="approval-choice-row">
+        {neverStored ? null : <Row align="center" gap="tight" className="approval-choice-row">
           <Button aria-busy={pending === "always"} className="approval-choice" data-decision="always" disabled={disabled || chosen.length === 0} onClick={() => answer("always")} variant={pending === "always" ? "primary" : "secondary"}>{t("chat.interactionCards.sandbox.allowAlways")}</Button>
           {picker("always")}
-        </Row>
+        </Row>}
       </>}
       <Button className="approval-choice approval-deny" data-decision="deny" disabled={disabled} onClick={() => setDenying(true)} variant="ghost">
         {t(checklist ? "chat.interactionCards.sandbox.denyAll" : "chat.interactionCards.sandbox.deny")}

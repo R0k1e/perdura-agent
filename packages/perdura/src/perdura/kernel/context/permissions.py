@@ -18,6 +18,8 @@ from perdura.abi.execution.sandbox_policy import (
     GrantExtent,
     allow_covers,
     boundary_refusal,
+    command_item_target,
+    command_runs_any_code,
     command_text,
     path_is_protected,
     path_is_temporary,
@@ -515,11 +517,12 @@ def escalation_item(
         if target.argv and target.cwd is not None:
             return AlwaysAllowEntry(
                 kind=kind,
-                target=command_text(target.argv),
+                target=command_item_target(target.argv, target.input_digest),
                 command=CommandSelector(
                     argv=target.argv,
                     cwd=target.cwd,
                     elevated=target.boundary is ExecutionEnvironmentBoundary.ELEVATED,
+                    input_digest=target.input_digest,
                 ),
             )
         return AlwaysAllowEntry(kind=kind, target=target.boundary.value)
@@ -541,8 +544,9 @@ def grant_scope_options(
     A path widens to a containing folder that exists as itself, never home,
     a filesystem root, or a folder that holds or lies in protected storage.
     A web endpoint widens to its host. A command widens to a leading part of
-    its argv in the same directory. A command run as root and a plugin do
-    not widen.
+    its argv of at least two words in the same directory, whatever it reads
+    on standard input. A command run as root, a program that runs any code
+    and a plugin do not widen.
     """
 
     private = (
@@ -604,16 +608,19 @@ def _item_scope_options(
         )
     command = item.command
     if item.kind is EscalationKind.SHELL_EXTERNAL and command is not None:
-        if command.elevated:
+        if command.elevated or command_runs_any_code(command.argv):
             return ()
+        # One word would grant every use of a program.
         return tuple(
             AlwaysAllowEntry(
                 kind=item.kind,
                 target=f"{command_text(command.argv[:length])} *",
                 extent=GrantExtent.CONTAINING,
-                command=command.model_copy(update={"argv": command.argv[:length]}),
+                command=command.model_copy(
+                    update={"argv": command.argv[:length], "input_digest": None}
+                ),
             )
-            for length in range(len(command.argv), 0, -1)
+            for length in range(len(command.argv), 1, -1)
         )
     return ()
 

@@ -66,7 +66,7 @@ export const chat = {
     approvalRequestBadge: "Approval request",
     pluginRequest: { installTitle: "Perdura wants to install the plugin {name}", enableTitle: "Perdura wants to turn on the plugin {name}", genericTitle: "Perdura wants to install or turn on a plugin", version: "Version {version}", sourceLine: "{version} · from {source}", sources: { workspace: "a folder in this workspace", library: "your plugin library", claude_code: "Claude Code", codex: "Codex" }, details: "Technical details", package: "Package", digest: "Content digest", duration: "Allow once is for this request only. Always allow is remembered until you change it." },
     approvalTitle: { object: "Allow {level} for {name}?", many: "Allow {count} permissions?" },
-    escalationKind: { "write-outside": "Writing outside the writable roots", "read-protected": "Reading a protected path", "shell-external": "Running shell.external or sudo", "plugin-change": "Installing or enabling a plugin", network: "Using the network while it is turned off" },
+    escalationKind: { "write-outside": "Writing outside the writable roots", "read-protected": "Reading a protected path", "shell-external": "Running a command outside the sandbox", "plugin-change": "Installing or enabling a plugin", network: "Using the network while it is turned off" },
     sandbox: {
       title: {
         "write-outside": "Write a file outside the writable folders",
@@ -75,6 +75,8 @@ export const chat = {
         "plugin-change": "Install or turn on a plugin",
         network: "Visit a website",
         root: "Run a command as root",
+        script: { one: "Run a {program} script outside the sandbox ({count} line)", other: "Run a {program} script outside the sandbox ({count} lines)" },
+        rootScript: { one: "Run a {program} script as root ({count} line)", other: "Run a {program} script as root ({count} lines)" },
         watchProtected: "Watch a protected folder",
         scheduledCommand: "Scheduled command: {action}",
         "workspace-folder": "Open a workspace in this folder",
@@ -91,6 +93,13 @@ export const chat = {
       runsAsPerson: "As you",
       runsAsRoot: "As root",
       eachTime: "Approved each time",
+      scriptStdin: { one: "Script on standard input ({count} line)", other: "Script on standard input ({count} lines)" },
+      scriptArgument: { one: "Inline script ({count} line)", other: "Inline script ({count} lines)" },
+      scriptHidden: { one: "… {count} more line not shown", other: "… {count} more lines not shown" },
+      scriptShowAll: { one: "Show all {count} line", other: "Show all {count} lines" },
+      stdinSecret: "Standard input: the secret {name}", // pragma: allowlist secret
+      runsAnyCode: "This program runs any code it is given. Read the script before you allow it.",
+      taskCoversScript: "Allowing it for this task covers only this exact command and script in this directory.",
       networkOff: "Network is turned off",
       onceCoversWatch: "Allow once covers this watch until it is cancelled or the task ends",
       scheduledCommand: "Scheduled command “{name}” runs {command}",

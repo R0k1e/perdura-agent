@@ -544,6 +544,14 @@ class Scope(RootModel[ScopeEnum | None]):
     root: Annotated[ScopeEnum | None, Field(title="Scope")] = None
 
 
+class StdinSecret(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Stdin Secret")]
+
+
 class CommandOperation(StrEnum):
     """
     Which one-shot Shell operation a command card asks for.
@@ -562,12 +570,31 @@ class CommandRunsAs(StrEnum):
     ROOT = "root"
 
 
+class CommandScriptSource(StrEnum):
+    """
+    Where a command's script is: piped on standard input, or an argument.
+    """
+
+    STDIN = "stdin"
+    ARGUMENT = "argument"
+
+
+class InputDigest(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Input Digest")]
+
+
 class CommandSelector(BaseModel):
     """
     The command one leaving runs: its argv in one directory, as whom.
 
     ``elevated`` is a command run as root. Nothing but its exact item ever
-    covers an elevated command.
+    covers an elevated command. ``input_digest`` identifies what the command
+    reads on standard input, so a grant of one script piped to an interpreter
+    is not a grant of another one.
     """
 
     model_config = ConfigDict(
@@ -578,6 +605,7 @@ class CommandSelector(BaseModel):
     argv: Annotated[list[str], Field(min_length=1, title="Argv")]
     cwd: Annotated[str, Field(min_length=1, title="Cwd")]
     elevated: Annotated[bool, Field(title="Elevated")] = False
+    input_digest: Annotated[InputDigest | None, Field(title="Input Digest")] = None
 
 
 class ConfirmationRequest(BaseModel):
@@ -821,7 +849,8 @@ class ExecutionEnvironmentPermissionObject(BaseModel):
 
     A one-shot command outside the sandbox names its exact ``argv`` and
     ``cwd``, so a grant of it is a grant of that command and not of every
-    command run there.
+    command run there. ``input_digest`` identifies what it reads on standard
+    input, so a grant of one piped script is not a grant of another.
     """
 
     model_config = ConfigDict(
@@ -833,6 +862,7 @@ class ExecutionEnvironmentPermissionObject(BaseModel):
     boundary: ExecutionEnvironmentBoundary
     context_id: Annotated[str, Field(min_length=1, title="Context Id")]
     cwd: Annotated[Cwd | None, Field(title="Cwd")] = None
+    input_digest: Annotated[InputDigest | None, Field(title="Input Digest")] = None
     instance_id: Annotated[str, Field(min_length=1, title="Instance Id")]
     kind: Annotated[
         Literal[PermissionObjectKind.EXECUTION_ENVIRONMENT], Field(title="Kind")
@@ -2093,13 +2123,13 @@ class CollectSecretResponse(BaseModel):
     scope: Annotated[Scope | None, Field(title="Scope")] = None
 
 
-class CommandAction(BaseModel):
+class CommandScript(BaseModel):
     """
-    The exact command a Shell operation froze before it asked.
+    The script or input text a command runs, as its card shows it.
 
-    The Host states it from the prepared invocation, so a card names the
-    command, its directory, who it runs as and why, and nothing re-reads
-    the Agent's arguments to word it.
+    ``line_count`` counts the whole text. A text longer than
+    ``COMMAND_SCRIPT_SHOWN_CHARACTERS`` keeps its beginning, and
+    ``omitted_characters`` says how much of the end the card leaves out.
     """
 
     model_config = ConfigDict(
@@ -2107,14 +2137,10 @@ class CommandAction(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    argv: Annotated[list[str], Field(min_length=1, title="Argv")]
-    cwd: Annotated[str, Field(min_length=1, title="Cwd")]
-    justification: Annotated[str, Field(min_length=1, title="Justification")]
-    kind: Annotated[Literal[PermissionActionKind.COMMAND], Field(title="Kind")] = (
-        PermissionActionKind.COMMAND
-    )
-    operation: CommandOperation
-    runs_as: CommandRunsAs
+    line_count: Annotated[int, Field(ge=1, title="Line Count")]
+    omitted_characters: Annotated[int, Field(ge=0, title="Omitted Characters")] = 0
+    source: CommandScriptSource
+    text: Annotated[str, Field(min_length=1, title="Text")]
 
 
 class ContextFileWrite(BaseModel):
@@ -2684,6 +2710,37 @@ class ChannelInteractionResponseData(BaseModel):
         | ChooseManyResponse,
         Field(discriminator="intent", title="Response"),
     ]
+
+
+class CommandAction(BaseModel):
+    """
+    The exact command a Shell operation froze before it asked.
+
+    The Host states it from the prepared invocation, so a card names the
+    command, its directory, who it runs as and why, and nothing re-reads
+    the Agent's arguments to word it. ``script`` is the text it reads on
+    standard input or the inline program an interpreter argument carries;
+    ``stdin_secret`` names a secret piped on standard input instead of text.
+    ``runs_any_code`` marks a program that runs whatever code it is given,
+    which a person approves once or for this exact command within a task.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    argv: Annotated[list[str], Field(min_length=1, title="Argv")]
+    cwd: Annotated[str, Field(min_length=1, title="Cwd")]
+    justification: Annotated[str, Field(min_length=1, title="Justification")]
+    kind: Annotated[Literal[PermissionActionKind.COMMAND], Field(title="Kind")] = (
+        PermissionActionKind.COMMAND
+    )
+    operation: CommandOperation
+    runs_any_code: Annotated[bool, Field(title="Runs Any Code")] = False
+    runs_as: CommandRunsAs
+    script: CommandScript | None = None
+    stdin_secret: Annotated[StdinSecret | None, Field(title="Stdin Secret")] = None
 
 
 class ContextChangedFile(BaseModel):
