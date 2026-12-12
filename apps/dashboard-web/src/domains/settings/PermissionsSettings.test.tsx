@@ -92,8 +92,8 @@ it("explains the four presets behind one help mark and writes nothing under the 
   const marks = group?.querySelectorAll(".settings-group-head .perdura-term-help") ?? [];
   expect(marks).toHaveLength(1);
   const help = marks[0]?.getAttribute("data-tooltip") ?? "";
-  for (const preset of ["Auto", "Read-only", "Unattended", "Full access"]) expect(help).toContain(preset);
-  expect(container.querySelector(".permission-presets")?.textContent).toBe("AutoRead-onlyUnattendedFull access");
+  for (const preset of ["Workspace writable", "Read-only", "Unattended", "Full access"]) expect(help).toContain(preset);
+  expect(container.querySelector(".permission-presets")?.textContent).toBe("Workspace writableRead-onlyUnattendedFull access");
 });
 
 it("lists a permanently allowed action by what it allows and says so when there are none", async () => {
