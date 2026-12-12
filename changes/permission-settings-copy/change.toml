@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "permission-settings-copy"
+
+[change.source]
+kind = "human_direction"
+summary = "Perdura requirement 70, copy-only scope, approved through the Dashboard confirmation on 2026-12-12."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-12
+statement = "Approved the reviewed permission settings copy for implementation and review in an isolated branch, with no change to permission decisions and no delivery authorization."
+
+[change.contract]
+version = 1
+approved_base = "628b56f39068bce3aba1a38b4089462f51deef00" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-070"
+outcome = "The Dashboard settings name and help text describe the four permission presets and the network setting without implying automatic approvals."
+acceptance = ["The Chinese settings page uses the approved label and descriptions; the English settings page communicates the same boundaries.", "Desktop and compact layouts display the copy without clipping or horizontal overflow.", "Preset values, authorization behavior, network behavior and storage are unchanged."]
+
+[change.contract.autonomy]
+allowed = ["Edit Dashboard localization and related presentation only as needed for the approved copy", "Validate and commit within the registered member workspace"]
+requires_confirmation = ["Integration into main", "Push or release"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-070"]
+action = "Update the existing Dashboard settings localization, retain existing behavior tests, verify visible localized copy and layout on a temporary Dashboard, and run the repository member gate."
