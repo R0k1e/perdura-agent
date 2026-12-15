@@ -91,6 +91,8 @@ class StepUsage:
     input_tokens: int | None = None
     cache_read_input_tokens: int | None = None
     cache_creation_input_tokens: int | None = None
+    five_minute_write_tokens: int | None = None
+    one_hour_write_tokens: int | None = None
 
 
 # The service module's binding the baseline run replaces for its duration.
@@ -139,6 +141,13 @@ class RecordingClient:
                     record.cache_creation_input_tokens = _count(
                         usage, "cache_creation_input_tokens"
                     )
+                    creation = usage.get("cache_creation")
+                    record.five_minute_write_tokens = _count(
+                        creation, "ephemeral_5m_input_tokens"
+                    )
+                    record.one_hour_write_tokens = _count(
+                        creation, "ephemeral_1h_input_tokens"
+                    )
             yield event
 
     def __getattr__(self, name: str) -> object:
@@ -184,7 +193,14 @@ def _directive(messages: Sequence[LLMMessage], routing: str) -> PromptCacheDirec
 
 
 async def _run(
-    *, model: str, effort: str, steps: int, baseline: bool, padding_lines: int
+    *,
+    model: str,
+    effort: str,
+    steps: int,
+    baseline: bool,
+    padding_lines: int,
+    routing_cache_ttl: str,
+    second_step_delay: float,
 ) -> list[StepUsage]:
     client = RecordingClient(HttpxClaudeCodeMessagesClient(host_configured_egress))
     config = ProviderInferenceConfig(
@@ -197,7 +213,7 @@ async def _run(
                 stream=True,
                 reasoning_effort=effort,
                 anthropic_cache_markers_proven=True,
-                args={"max_tokens": 4096},
+                args={"max_tokens": 4096, "routing_cache_ttl": routing_cache_ttl},
             )
         },
     )
@@ -215,17 +231,25 @@ async def _run(
         directive: PromptCacheDirective,
         *,
         realize: frozenset[AnthropicCacheBoundaryKind],
+        routing_one_hour: bool = False,
     ) -> tuple[LLMMessage, ...]:
         return original(
             messages,
             directive,
             realize=realize - {AnthropicCacheBoundaryKind.BEFORE_LATEST_ASSISTANT},
+            routing_one_hour=routing_one_hour,
         )
 
     if baseline:
         setattr(service_module, _MARKING_FUNCTION, without_positional_marker)
     try:
         for step in range(1, steps + 1):
+            if step == 2 and second_step_delay:
+                print(
+                    f"Waiting {second_step_delay:g}s before the second request.",
+                    flush=True,
+                )
+                await asyncio.sleep(second_step_delay)
             result = await service.complete(
                 messages,
                 deadline=create_local_deadline(300.0),
@@ -281,13 +305,13 @@ def _table(title: str, rows: list[StepUsage]) -> str:
         f"### {title}",
         "",
         "| Step | cache_control markers | replayed thinking blocks | input_tokens "
-        "| cache_read_input_tokens | cache_creation_input_tokens |",
-        "| ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| cache_read_input_tokens | cache_creation_input_tokens | 5m writes | 1h writes |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     lines.extend(
         f"| {row.step} | {row.markers} | {row.replayed_thinking} "
         f"| {row.input_tokens} | {row.cache_read_input_tokens} "
-        f"| {row.cache_creation_input_tokens} |"
+        f"| {row.cache_creation_input_tokens} | {row.five_minute_write_tokens} | {row.one_hour_write_tokens} |"
         for row in rows
     )
     return "\n".join(lines)
@@ -302,7 +326,11 @@ def main() -> None:
     parser.add_argument(
         "--mode", choices=("marker", "baseline", "both"), default="both"
     )
+    parser.add_argument("--routing-cache-ttl", choices=("5m", "1h"), default="5m")
+    parser.add_argument("--second-step-delay", type=float, default=0)
     args = parser.parse_args()
+    if args.second_step_delay < 0:
+        parser.error("--second-step-delay must be nonnegative")
     runs = (
         [("With the marker before the latest assistant", False)]
         if args.mode == "marker"
@@ -322,6 +350,8 @@ def main() -> None:
                 steps=args.steps,
                 baseline=baseline,
                 padding_lines=args.padding_lines,
+                routing_cache_ttl=args.routing_cache_ttl,
+                second_step_delay=args.second_step_delay,
             )
         )
         print(_table(title, rows) + "\n")

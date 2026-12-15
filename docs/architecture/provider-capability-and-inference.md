@@ -346,6 +346,12 @@ Anthropic's limit of four markers drops it first. It is also omitted where
 that block already carries a marker, a one-hour marker follows it, or the
 block is not a user text, image or document block or a tool result. See
 [prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+For a Claude Code route with proven breakpoint support, the model argument
+`routing_cache_ttl: "1h"` opts the fixed routing prefix into the longer cache.
+The default and later boundaries keep the provider's five-minute lifetime.
+If an existing short marker would precede the routing marker, routing keeps
+the short lifetime so the request retains valid ordering. A route trial
+compares provider reads and writes before the longer lifetime becomes a default.
 DeepSeek's tools-enabled thinking contract requires all prior native
 `reasoning_content`, including before a new USER and in replies without calls.
 The shipped `openai` Chat route to `api.deepseek.com` retains that field for the same model; thinking
