@@ -28,6 +28,7 @@ PROJECT_PYTHON=""
 PROJECT_UV=""
 PROJECT_NODE=""
 PROJECT_NPM=""
+MISE_RETRY_DIR=""
 CLI_SELECTED=0
 SANDBOX_STATEMENT=""
 SANDBOX_NEXT_ACTION=""
@@ -366,6 +367,38 @@ report_toolchain_download_failure() {
   log "Behind a proxy, set HTTPS_PROXY before running the installer." >&2
 }
 
+retry_toolchain_install_with_bootstrapped_mise() {
+  MISE_RETRY_DIR="$(mktemp -d "${PERDURA_CACHE_DIR}/mise-retry.XXXXXX")" || return 1
+  local candidate="${MISE_RETRY_DIR}/mise"
+  log "Retrying toolchain verification with a freshly bootstrapped Mise in the installer cache."
+  curl "${CURL_RETRY_ARGS[@]}" -LsSf "${MISE_INSTALL_URL}" |
+    MISE_INSTALL_PATH="${candidate}" sh || return 1
+  [[ -x "${candidate}" ]] || return 1
+  export PATH="${MISE_RETRY_DIR}:${PATH}"
+  mise -C "${REPO_ROOT}" install --yes "$@"
+}
+
+install_pinned_toolchains() {
+  local install_log
+  local diagnostics
+  local result=0
+  mkdir -p "${PERDURA_CACHE_DIR}" || return 1
+  install_log="$(mktemp "${PERDURA_CACHE_DIR}/toolchain-install.XXXXXX")" || return 1
+  mise -C "${REPO_ROOT}" install --yes "$@" 2>"${install_log}" || result=$?
+  cat "${install_log}" >&2
+  diagnostics="$(<"${install_log}")"
+  rm -f -- "${install_log}"
+  if (( result == 0 )); then
+    return 0
+  fi
+  case "${diagnostics}" in
+    *'GitHub artifact attestations verification failed'*)
+      retry_toolchain_install_with_bootstrapped_mise "$@"
+      ;;
+    *) return "${result}" ;;
+  esac
+}
+
 install_repo_toolchains() {
   if [[ "${REPO_TOOLCHAINS_INSTALLED}" == "1" ]]; then
     return
@@ -390,7 +423,7 @@ install_repo_toolchains() {
     return 1
   }
   log "Installing source runtime toolchains from ${REPO_ROOT}/mise.toml: ${tool_specs[*]}"
-  mise -C "${REPO_ROOT}" install --yes "${tool_specs[@]}" || {
+  install_pinned_toolchains "${tool_specs[@]}" || {
     report_toolchain_download_failure
     return 1
   }
@@ -652,8 +685,12 @@ print_next_steps() {
   echo "  PERDURA_INSTANCE_DIR=${quoted_instance_dir} perdura remote-access setup"
 }
 
-report_source_install_failure() {
+finish_source_install() {
   local exit_status="$1"
+  if [[ -n "${MISE_RETRY_DIR}" ]]; then
+    rm -f -- "${MISE_RETRY_DIR}/mise" || true
+    rmdir -- "${MISE_RETRY_DIR}" || true
+  fi
   if (( exit_status == 0 )); then
     return
   fi
@@ -753,7 +790,7 @@ record_created_home_directories \
   "${UV_TOOL_BIN_DIR}" \
   "${PERDURA_CACHE_DIR%/*}" \
   "${HOME}/.local/share"
-trap 'report_source_install_failure "$?"' EXIT
+trap 'finish_source_install "$?"' EXIT
 install_local_source
 log "Installation completed"
 log "Restart any running Perdura Host before using this installation, then reload or update its Dashboard clients."
