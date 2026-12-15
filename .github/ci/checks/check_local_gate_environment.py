@@ -1308,6 +1308,7 @@ class Audit:
             if not args or args[0] not in {
                 "run",
                 "start",
+                "stop",
                 "dashboard",
                 "settings",
                 "provider",

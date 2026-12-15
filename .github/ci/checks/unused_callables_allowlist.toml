@@ -59,6 +59,7 @@ names = [
   "apps/perdura-cli/src/perdura/cli/composition/remote_client.py:connect_remote_client",
   "apps/perdura-cli/src/perdura/cli/composition/settings.py:read_instance_settings",
   "apps/perdura-cli/src/perdura/cli/composition/startup.py:open_running_dashboard",
+  "apps/perdura-cli/src/perdura/cli/composition/stop.py:stop_selected_host",
 ]
 
 [[group]]
