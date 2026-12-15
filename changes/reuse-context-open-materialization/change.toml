@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "reuse-context-open-materialization"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete production-measured startup and Host responsiveness fixes."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized completing measured startup and Host responsiveness fixes and verifying behavior on the live Instance."
+
+[change.contract]
+version = 1
+approved_base = "eff1cf8c6bf11b2a860fb902e414b4cf9c86bb3b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Opening an existing Context assembles its initial owner state from the same validated materialization that admitted its writable MessageLog."
+acceptance = ["Opening retains SQLite generation, partition, payload, and owner validation and preserves receipt recovery.", "Fresh provisioning and restart preserve Context current state and history boundaries.", "The validated materialization transfers only within the opening owner and is not cached across Context lifetimes."]
+
+[change.contract.autonomy]
+allowed = ["Collapse the repeated current-state read within owner opening and verify existing recovery and admission checks."]
+requires_confirmation = ["Change the production storage format or admission guarantees."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Return the writable MessageLog and the validated opening materialization together to ContextSupervisor."
