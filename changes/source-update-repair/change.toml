@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "source-update-repair"
+
+[change.source]
+kind = "human_direction"
+summary = "Investigate the slow restart and disk growth, repair the source update path for mismatched Dashboard builds, and deliver the verified change."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15T04:05:32Z
+statement = "Approved implementation, integration and delivery of the source update repair and startup diagnostics with the ready permissions copy change."
+
+[change.contract]
+version = 1
+approved_base = "628b56f39068bce3aba1a38b4089462f51deef00" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Source updates detect and repair a missing or incompatible Dashboard build even when the checkout revision is unchanged."
+acceptance = ["A healthy unchanged checkout keeps its installation.", "An incompatible installation is reported and repaired at the same revision without replacing the previous-version ref.", "The installed Host checks Dashboard compatibility as well as opening Contexts."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Startup diagnostics distinguish the cost of Builtin rebinding and stored permission migration."
+acceptance = ["Startup logs separately report the duration of both passes."]
+
+[change.contract.autonomy]
+allowed = ["Implement, test, integrate and deliver the scoped repair and diagnostics"]
+requires_confirmation = ["Delete Instance data", "Discard uncontained worktree tips"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Reuse the Dashboard contract identity, preserve version-switch recovery, instrument the stored Context passes, and validate affected paths."
