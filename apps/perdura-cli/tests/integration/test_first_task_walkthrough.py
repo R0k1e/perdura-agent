@@ -165,6 +165,11 @@ def _head(git):
 
 
 def _plan(tmp_path, repo, *, pull_moves, marker):
+    manifest = repo / "packages" / "perdura" / "pyproject.toml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        "[project]\nname = 'perdura'\nversion = '1.0.0'\n", encoding="utf-8"
+    )
     real_git = shutil.which("git")
     bash = shutil.which("bash")
     if real_git is None or bash is None:

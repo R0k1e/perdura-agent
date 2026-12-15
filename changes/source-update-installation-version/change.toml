@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "source-update-installation-version"
+
+[change.source]
+kind = "human_direction"
+summary = "Repair the same-revision source update skip when the checkout version and installed package metadata differ."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized correcting and delivering the source upgrade behavior after a code push and restart."
+
+[change.contract]
+version = 1
+approved_base = "895af2a5d704892ca421ed6724073abd1379f5c1" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A source update detects stale installed package-version metadata even when the checkout and Dashboard contract require no change."
+acceptance = [
+    "A compatible Dashboard and equal Git revision do not hide a mismatching installed product version.",
+    "Check-only reports the mismatch without stopping a Host or changing the installation.",
+    "An authorized update routes this mismatch through the existing same-revision repair, then verifies the repaired Host.",
+    "A healthy same-revision installation and non-source update surfaces retain their existing behavior.",
+]
+
+[change.contract.autonomy]
+allowed = ["Implement and verify source installation mismatch detection and the existing repair path"]
+requires_confirmation = ["Publish a new release tag or rewrite an existing tag"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Compare the installed package version with the source checkout manifest, report stale installation diagnostics, and route an authorized repair through the existing upgrade snapshot protocol."
