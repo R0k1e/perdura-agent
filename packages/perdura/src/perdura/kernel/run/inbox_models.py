@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping
 from typing import Annotated, Protocol, Self, runtime_checkable
 
@@ -415,6 +415,16 @@ class RunInboxState(BaseModel):
         """Every delivery one Run was given, whatever its phase, in log order."""
 
         return self._deliveries_at(_index_of(self).deliveries_of_run.get(run_id, ()))
+
+    def deliveries_at_log_position(
+        self, position: LogPosition
+    ) -> tuple[RunInboxDelivery, ...]:
+        """Deliveries recorded at exactly this log position, in arrival order."""
+        first = bisect_left(self.deliveries, position, key=lambda item: item.position)
+        last = bisect_right(
+            self.deliveries, position, lo=first, key=lambda item: item.position
+        )
+        return self.deliveries[first:last]
 
     def deliveries_after(
         self,

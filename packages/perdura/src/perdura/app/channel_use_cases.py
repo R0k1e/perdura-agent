@@ -201,9 +201,7 @@ def _channel_delivery_updates(
     state: ContextState, channel_id: ChannelId, at: LogPosition, message: Message
 ) -> list[PostedCommunicationMessage]:
     affected = {
-        delivery.message_id
-        for delivery in state.inbox.deliveries
-        if delivery.position == at
+        delivery.message_id for delivery in state.inbox.deliveries_at_log_position(at)
     }
     failed_run = _failed_run(message)
     if failed_run is not None:
@@ -218,10 +216,13 @@ def _channel_delivery_updates(
         origin = payload.run.invocation.communication_origin
         if origin is not None:
             affected.add(origin.message_id)
-    for step in state.steps:
-        if step.started_message_id == message.meta.id or (
-            step.terminal is not None and step.terminal_message_id == message.meta.id
-        ):
+    if isinstance(payload, StepStarted):
+        step = state.find_step(payload.step.step_id)
+        if step is not None and step.started_message_id == message.meta.id:
+            affected.update(step.inbox_message_ids)
+    if isinstance(payload, StepExitRecorded):
+        step = state.find_step(payload.step_id)
+        if step is not None and step.terminal_message_id == message.meta.id:
             affected.update(step.inbox_message_ids)
 
     index = communication_index(state.communication)
