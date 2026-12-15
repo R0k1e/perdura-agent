@@ -197,6 +197,43 @@ def _failed_run(message: Message) -> RunId | None:
     return None
 
 
+def _channel_delivery_updates(
+    state: ContextState, channel_id: ChannelId, at: LogPosition, message: Message
+) -> list[PostedCommunicationMessage]:
+    affected = {
+        delivery.message_id
+        for delivery in state.inbox.deliveries
+        if delivery.position == at
+    }
+    failed_run = _failed_run(message)
+    if failed_run is not None:
+        affected.update(
+            delivery.message_id
+            for delivery in state.inbox.deliveries_of_run(failed_run)
+        )
+    payload = message.data
+    if isinstance(payload, ConversationInputAssigned):
+        affected.add(payload.origin.message_id)
+    if isinstance(payload, RunAdmitted):
+        origin = payload.run.invocation.communication_origin
+        if origin is not None:
+            affected.add(origin.message_id)
+    for step in state.steps:
+        if step.started_message_id == message.meta.id or (
+            step.terminal is not None and step.terminal_message_id == message.meta.id
+        ):
+            affected.update(step.inbox_message_ids)
+
+    index = communication_index(state.communication)
+    positions = sorted(
+        position
+        for identity in affected
+        if (position := index.position(identity)) is not None
+        and index.messages[position].channel_id == channel_id
+    )
+    return [index.messages[position] for position in positions]
+
+
 def _merged_context_change(
     context_id: ContextId, page: MessageLogPage
 ) -> DashboardProjectionEvent:
@@ -234,6 +271,9 @@ def _merged_context_change(
 
 class ContextCommunicationRuntime(Protocol):
     def hold(self) -> AbstractAsyncContextManager[None]: ...
+    async def current(
+        self, call_context: BoundaryCallContext, context_id: ContextId
+    ) -> ContextState: ...
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextState: ...
@@ -922,7 +962,7 @@ class ChannelUseCases:
         call_context: BoundaryCallContext,
     ) -> Result[AsyncGenerator[ChannelEvent], BoundaryError]:
         async def execute() -> AsyncGenerator[ChannelEvent]:
-            state = await self._runtime.snapshot(call_context, context_id)
+            state = await self._runtime.current(call_context, context_id)
             channel_reader(state, channel_id)
             position, event_index = (
                 (state.log_position, None)
@@ -953,7 +993,7 @@ class ChannelUseCases:
                 position if event_index is None else LogPosition(max(0, position - 1))
             )
             while True:
-                state = await self._runtime.snapshot(call, context_id)
+                state = await self._runtime.current(call, context_id)
                 channel_reader(state, channel_id)
                 page = await self._runtime.read_after(context_id, cursor, limit=256)
                 if not page:
@@ -982,52 +1022,9 @@ class ChannelUseCases:
                             )
                             changed.append(thread.root)
                     else:
-                        failed_run = _failed_run(message)
-                        changed = [
-                            posted
-                            for posted in state.communication.messages
-                            if posted.channel_id == channel_id
-                            and (
-                                (
-                                    failed_run is not None
-                                    and any(
-                                        delivery.run_id == failed_run
-                                        for delivery in state.inbox.deliveries_of_message(
-                                            posted.message_id
-                                        )
-                                    )
-                                )
-                                or any(
-                                    delivery.message_id == posted.message_id
-                                    and delivery.position == at
-                                    for delivery in state.inbox.deliveries
-                                )
-                                or (
-                                    isinstance(message.data, ConversationInputAssigned)
-                                    and message.data.origin.message_id
-                                    == posted.message_id
-                                )
-                                or (
-                                    isinstance(message.data, RunAdmitted)
-                                    and message.data.run.invocation.communication_origin
-                                    is not None
-                                    and message.data.run.invocation.communication_origin.message_id
-                                    == posted.message_id
-                                )
-                                or any(
-                                    (
-                                        step.started_message_id == message.meta.id
-                                        and posted.message_id in step.inbox_message_ids
-                                    )
-                                    or (
-                                        step.terminal is not None
-                                        and step.terminal_message_id == message.meta.id
-                                        and posted.message_id in step.inbox_message_ids
-                                    )
-                                    for step in state.steps
-                                )
-                            )
-                        ]
+                        changed = _channel_delivery_updates(
+                            state, channel_id, at, message
+                        )
                     for index, posted in enumerate(changed):
                         if (
                             at == position
