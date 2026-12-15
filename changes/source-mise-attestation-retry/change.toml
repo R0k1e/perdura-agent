@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "source-mise-attestation-retry"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete the source update and release installation repairs."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized fixing source installation and update failures and validating the release candidate."
+
+[change.contract]
+version = 1
+approved_base = "d1a63558bac2818257ea723d421aef138d1f3d74" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Source installation can recover from an existing Mise binary rejecting the pinned tool's GitHub attestation when the current verified bootstrap can admit that tool."
+acceptance = ["After an attestation refusal, the installer uses the existing official Mise bootstrap in its owned cache and retries the same pinned toolchain once.", "Unrelated failures retain the existing error path and another verification refusal aborts installation.", "The user's existing Mise executable and all artifact verification requirements are preserved."]
+
+[change.contract.autonomy]
+allowed = ["Use the existing Mise bootstrap to repair the installer-scoped executable and exercise the failure and recovery paths."]
+requires_confirmation = ["Replace a user-managed Mise installation or relax artifact verification."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Retry the pinned Mise install after a specific attestation refusal using the existing bootstrap in the installer cache."

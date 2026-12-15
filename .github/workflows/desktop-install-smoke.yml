@@ -4,12 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Release tag containing the Apple Silicon DMG
+        description: Reviewed tag for the Apple Silicon DMG
         required: true
         type: string
+      asset_source:
+        description: Build the tagged candidate in CI or download the published asset
+        type: choice
+        default: published
+        options:
+          - published
+          - candidate
       sha256:
-        description: Expected SHA-256 of the reviewed DMG
-        required: true
+        description: Expected SHA-256 of the published DMG
+        required: false
         type: string
       model:
         description: OpenAI model for the optional first Task check
@@ -20,7 +27,72 @@ permissions:
   contents: read
 
 jobs:
+  build-candidate:
+    if: inputs.asset_source == 'candidate'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+      source_commit: ${{ steps.build.outputs.source_commit }}
+    steps:
+      - name: Validate the candidate tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: '[[ "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.release_tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+          cache: false
+
+      - name: Prepare the desktop build
+        run: |
+          mise install python uv node rust
+          mise exec -- uv sync --locked --all-extras --dev
+          mise exec -- npm ci
+
+      - name: Build the reviewed DMG
+        id: build
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          source_commit="$(git rev-parse HEAD)"
+          stage="$RUNNER_TEMP/desktop-candidate"
+          mkdir "$stage"
+          mise exec -- npm --silent --workspace perdura-dashboard-desktop run release:desktop -- \
+            --tag "$RELEASE_TAG" > "$stage/build-receipt.json"
+          asset=$(jq -ec --arg tag "$RELEASE_TAG" --arg commit "$source_commit" '
+            select(.tagged == true and .tag == $tag and .commit == $commit) |
+            .assets[] | select(.platform == "macos-arm64")
+          ' "$stage/build-receipt.json")
+          sha256=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' <<< "$asset")
+          name="Perdura_${RELEASE_TAG#v}_aarch64.dmg"
+          cp "$(jq -er '.asset' <<< "$asset")" "$stage/$name"
+          printf '%s  %s\n' "$sha256" "$stage/$name" | shasum -a 256 -c -
+          printf 'sha256=%s\nsource_commit=%s\n' "$sha256" "$source_commit" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-candidate
+          path: ${{ runner.temp }}/desktop-candidate/
+          if-no-files-found: error
+          retention-days: 7
+
   install-smoke:
+    needs: build-candidate
+    if: >-
+      !cancelled() && (needs.build-candidate.result == 'success' ||
+      (needs.build-candidate.result == 'skipped' && inputs.asset_source == 'published'))
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -36,27 +108,40 @@ jobs:
       - name: Install the repository Node version
         run: mise install node
 
-      - name: Download and verify the release artifact
+      - name: Download the candidate from the build job
+        if: inputs.asset_source == 'candidate'
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-candidate
+          path: ${{ runner.temp }}/desktop-candidate
+
+      - name: Select and verify the DMG
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-          EXPECTED_SHA256: ${{ inputs.sha256 }}
+          ASSET_SOURCE: ${{ inputs.asset_source }}
+          EXPECTED_SHA256: ${{ needs.build-candidate.outputs.sha256 || inputs.sha256 }}
         run: |
           set -euo pipefail
           [[ "$(uname -m)" == arm64 ]]
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
           name="Perdura_${RELEASE_TAG#v}_aarch64.dmg"
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "$name" --output "$RUNNER_TEMP/Perdura.dmg"
+          if [[ "$ASSET_SOURCE" == candidate ]]; then
+            cp "$RUNNER_TEMP/desktop-candidate/$name" "$RUNNER_TEMP/Perdura.dmg"
+          else
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$name" --output "$RUNNER_TEMP/Perdura.dmg"
+          fi
           printf '%s  %s\n' "$EXPECTED_SHA256" "$RUNNER_TEMP/Perdura.dmg" | shasum -a 256 -c -
 
       - name: Install the App and verify its bundled Runtime
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
-          EXPECTED_SHA256: ${{ inputs.sha256 }}
+          EXPECTED_SHA256: ${{ needs.build-candidate.outputs.sha256 || inputs.sha256 }}
+          CANDIDATE_COMMIT: ${{ needs.build-candidate.outputs.source_commit }}
           RELEASE_SMOKE_MODEL: ${{ inputs.model }}
           RELEASE_SMOKE_CREDENTIAL: ${{ inputs.model != '' && secrets.PERDURA_RELEASE_OPENAI_API_KEY || '' }}
         run: |
@@ -64,11 +149,11 @@ jobs:
           mise exec -- node --input-type=module - "$RUNNER_TEMP/Perdura.dmg" "${RELEASE_TAG#v}" "$EXPECTED_SHA256" <<'JS' | tee "$RUNNER_TEMP/desktop-install-smoke.json"
           import { verifyInstalledDesktopDmg } from "./apps/dashboard-desktop/scripts/build-desktop-release.mjs";
           const [, , dmgPath, version, sha256] = process.argv;
-          const { RELEASE_SMOKE_MODEL: model, RELEASE_SMOKE_CREDENTIAL: apiKey } = process.env;
+          const { RELEASE_SMOKE_MODEL: model, RELEASE_SMOKE_CREDENTIAL: apiKey, CANDIDATE_COMMIT: candidateCommit } = process.env;
           const modelAcceptance = model ? { model, apiKey } : undefined;
           delete process.env.RELEASE_SMOKE_CREDENTIAL;
           const { smoke } = await verifyInstalledDesktopDmg(dmgPath, version, undefined, modelAcceptance);
-          console.log(JSON.stringify({ version, sha256, ...smoke }));
+          console.log(JSON.stringify({ version, sha256, ...(candidateCommit ? { source_commit: candidateCommit } : {}), ...smoke }));
           JS
 
       - name: Retain installed Runtime evidence

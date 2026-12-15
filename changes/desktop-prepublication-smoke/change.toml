@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "desktop-prepublication-smoke"
+
+[change.source]
+kind = "human_direction"
+summary = "Run clean macOS desktop installation acceptance in CI before promotion."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized moving desktop installation acceptance into CI and validating the macOS distribution before publication."
+
+[change.contract]
+version = 1
+approved_base = "d1a63558bac2818257ea723d421aef138d1f3d74" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A maintainer can verify an exact tagged Apple Silicon DMG on a fresh macOS CI runner without exposing a draft Release."
+acceptance = ["A manually triggered candidate build uses the reviewed tag and existing desktop builder and retains the checked DMG and receipt as temporary Actions artifacts.", "A separate runner checks the transferred SHA-256 and exercises the existing install, optional first Task, and shutdown checks.", "The published-asset check remains available and Release publication stays manual with the workflow using read-only repository access."]
+
+[change.contract.autonomy]
+allowed = ["Add a candidate validation route to the existing read-only desktop smoke workflow."]
+requires_confirmation = ["Publish or change a GitHub Release outside the existing release approval."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Stage the reviewed desktop build in CI artifacts and verify those same bytes in the existing installation job."
