@@ -60,10 +60,17 @@ and open the recorded steps to see what happened. Keep the Host running on
 an awake computer while the job waits.
 
 ## 5. Update
-Stop Perdura with **Ctrl+C**, then run the command below. It moves to a newer published release when there is one; otherwise it reports that you are up to date and changes nothing.
+Stop the running Host, apply the update, and start it again.
+
 ```bash
+perdura stop
 perdura update --yes
+perdura start
 ```
+
+If the running Host predates `perdura stop`, use **Ctrl+C** in the terminal that
+started it. The update also repairs a missing or incompatible Dashboard at the
+current revision. Once the Host is ready, reload the Dashboard page.
 
 ## 6. Uninstall
 With Perdura stopped, run the command below. It prints what it will remove and what it keeps before it removes anything, then each removal as it happens; add `--keep-data` to keep your instance.
