@@ -18,7 +18,7 @@ approved_base = "56a49df229e109687db00c8abe7f8a49f105d904" # pragma: allowlist s
 [[change.contract.requirements]]
 id = "REQ-001"
 outcome = "The release build runs the bundled Runtime smoke from a copy installed from its final disk image."
-acceptance = ["Attach the final disk image read-only and copy the App to a temporary Applications directory.", "Detach before executing the Runtime smoke.", "Report verified Runtime health from the installed copy and clean the temporary copy."]
+acceptance = ["Attach the final disk image read-only and copy the App to a temporary Applications directory.", "Detach before executing the Runtime smoke.", "Report verified Runtime health from the installed copy and clean the temporary copy.", "Provide a dispatchable macOS job that checks the digest of the uploaded DMG and retains smoke evidence."]
 
 [change.contract.autonomy]
 allowed = ["Implement and validate the automated installed artifact smoke"]

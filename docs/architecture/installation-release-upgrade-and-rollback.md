@@ -392,15 +392,20 @@ Releases use the accepted public commit.
    mise exec -- npm --workspace perdura-dashboard-desktop run release:desktop -- --tag vX.Y.Z
    ```
 
-   The JSON build result names the commit, asset, SHA-256, and Runtime smoke
-   result. Only `tagged: true` is suitable for release; an untagged build is a
+   The builder attaches the final disk image read-only, verifies its license
+   material, and copies the App to a temporary Applications directory. After
+   detaching, it checks the installed bundle version and runs the authenticated
+   Runtime startup smoke from the copy. The JSON result names the commit, asset,
+   SHA-256, and installed Runtime smoke result. Only `tagged: true` is suitable for release; an untagged build is a
    rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
    and carries verified license material and notices.
 5. Create a **draft** GitHub Release for the tag. Use the changelog entry as
    its description, attach `Perdura_X.Y.Z_aarch64.dmg`, and include
    its SHA-256, exact commit, CI URL, supported platforms, unsigned-app status,
    and links to the [installation instructions](../../README.md).
-6. Before announcement, validate the candidate on a macOS account without a
+6. Run the **Desktop install smoke** workflow with the reviewed Release tag and
+   digest to verify a fresh runner installs and starts from the uploaded bytes.
+   Before announcement, validate the candidate on a macOS account without a
    prior Perdura installation or development toolchain: compare the disk
    image's checksum, copy the app to Applications, follow the README's
    quarantine step, configure a real model, and complete a first Task. Quit

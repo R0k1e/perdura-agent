@@ -152,23 +152,49 @@ async function recompressDmg(dmgPath) {
   }
 }
 
-export async function verifyDesktopDmg(dmgPath, appName, expected, { captureCommand = capture, runCommand = run } = {}) {
-  const mountpoint = await realpath(await mkdtemp(join(tmpdir(), "perdura-license-image-")));
+async function withMountedDesktopDmg(dmgPath, inspect) {
+  const mountpoint = await realpath(await mkdtemp(join(tmpdir(), "perdura-desktop-image-")));
   let attached = false;
   let device;
   try {
-    const plist = captureCommand("hdiutil", ["attach", dmgPath, "-readonly", "-nobrowse", "-plist", "-mountpoint", mountpoint], { timeout: 120_000 });
+    const plist = capture("hdiutil", ["attach", dmgPath, "-readonly", "-nobrowse", "-plist", "-mountpoint", mountpoint], { timeout: 120_000 });
     attached = true;
-    const mounted = JSON.parse(captureCommand("plutil", ["-convert", "json", "-o", "-", "-"], { input: plist, timeout: 10_000 }));
+    const mounted = JSON.parse(capture("plutil", ["-convert", "json", "-o", "-", "-"], { input: plist, timeout: 10_000 }));
     const entity = mounted["system-entities"]?.find((item) => item["mount-point"] === mountpoint);
     if (typeof entity?.["dev-entry"] !== "string" || !entity["dev-entry"].startsWith("/dev/")) {
       throw new Error(`build-desktop-release: attach did not identify the exact mount ${mountpoint}`);
     }
     device = entity["dev-entry"];
-    return await verifyAppLicenseMaterial(join(mountpoint, appName), expected);
+    return await inspect(mountpoint);
   } finally {
-    if (attached) await runCommand("hdiutil", ["detach", device ?? mountpoint], { timeout: 120_000 });
+    if (attached) await run("hdiutil", ["detach", device ?? mountpoint], { timeout: 120_000 });
     await rmdir(mountpoint);
+  }
+}
+
+export async function verifyInstalledDesktopDmg(dmgPath, version, expectedLicenses) {
+  const installRoot = await mkdtemp(join(tmpdir(), "perdura-desktop-install-"));
+  const applications = join(installRoot, "Applications");
+  const appName = "Perdura.app";
+  const installedApp = join(applications, appName);
+  try {
+    await mkdir(applications);
+    const licenses = await withMountedDesktopDmg(dmgPath, async (mountpoint) => {
+      const mountedApp = join(mountpoint, appName);
+      const material = expectedLicenses === undefined
+        ? null
+        : await verifyAppLicenseMaterial(mountedApp, expectedLicenses);
+      await run("ditto", [mountedApp, installedApp], { timeout: 120_000 });
+      return material;
+    });
+    const info = join(installedApp, "Contents/Info.plist");
+    const installedVersion = capture("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", info]).trim();
+    if (installedVersion !== version) {
+      throw new Error(`installed App version ${installedVersion} does not match ${version}`);
+    }
+    return { licenses, smoke: await smokeBundledRuntime(installedApp, version) };
+  } finally {
+    await rm(installRoot, { recursive: true, force: true });
   }
 }
 
@@ -564,7 +590,7 @@ async function main() {
   await buildRuntimeBundle(commit, version);
   // Bundle the .app only. Tauri's resource walker can drop CPython's lib/
   // and *.so files that the repository gitignore names. Overlay the staged
-  // runtime, smoke it, then write the dmg from that complete .app.
+  // runtime, then smoke the installed copy from the final disk image.
   await run(
     "npm",
     [
@@ -585,15 +611,15 @@ async function main() {
   await overlayBundledRuntime(appPath);
   const notices = await writeThirdPartyNotices(appPath, version);
   log(`wrote ${notices.path}: ${notices.npm} npm packages, ${notices.crates} crates`);
-  const smoke = await smokeBundledRuntime(appPath, version);
   const released = [];
   for (const [platform, relative] of Object.entries(assets)) {
     const asset = resolve(tauriRoot, relative);
     await writeDesktopDmg(appPath, asset);
     await recompressDmg(asset);
-    const licenses = await verifyDesktopDmg(asset, "Perdura.app", notices.expected);
+    const { licenses, smoke } = await verifyInstalledDesktopDmg(asset, version, notices.expected);
     released.push({
       licenses,
+      smoke,
       platform,
       asset,
       format: DMG_FORMAT,
@@ -602,7 +628,7 @@ async function main() {
     });
   }
   process.stdout.write(
-    `${JSON.stringify({ schema_version: 1, tag, tagged: taggedCommit !== null, commit, version, assets: released, smoke })}\n`,
+    `${JSON.stringify({ schema_version: 1, tag, tagged: taggedCommit !== null, commit, version, assets: released, smoke: released[0]?.smoke })}\n`,
   );
 }
 
