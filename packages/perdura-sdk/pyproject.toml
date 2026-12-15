@@ -1,6 +1,6 @@
 [project]
 name = "perdura-sdk"
-version = "0.1.0"
+version = "0.1.1"
 description = "Typed remote Python client for the perdura Public HTTP API"
 license = "Apache-2.0"
 authors = [{ name = "R0k1e" }]

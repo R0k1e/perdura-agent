@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "release-patch"
+
+[change.source]
+kind = "human_direction"
+summary = "Prepare and publish the approved Perdura 0.1.1 patch release."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Approved the 0.1.1 release and requested visibility into its release notes."
+
+[change.contract]
+version = 1
+approved_base = "acb82b434c96761c30d805b601bd1200e071c3ce" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Perdura 0.1.1 has aligned source and desktop metadata and release notes."
+acceptance = ["The version verifier passes for v0.1.1.", "The changelog describes the changes after v0.1.0.", "The candidate and desktop artifact satisfy the repository release checks, including the dependency audit."]
+
+[change.contract.autonomy]
+allowed = ["Prepare, validate, deliver and publish the approved release"]
+requires_confirmation = []
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Align release versions and lockfiles, apply the audited filelock update, draft the notes, validate the candidate and artifact, and publish."
