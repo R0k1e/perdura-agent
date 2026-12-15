@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "separate-cli-host-bootstrap"
+
+[change.source]
+kind = "human_direction"
+summary = "Reduce startup latency in the supervised Perdura Host launch."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized proceeding with measured startup optimization and delivery."
+
+[change.contract]
+version = 1
+approved_base = "29445def288300a89c45b4790d4ede18afedaee0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The CLI supervisor starts a Host without importing the HTTP application it supervises."
+acceptance = ["Measure supervised startup and show the HTTP application is initialized only in the serving process.", "Preserve ready notifications, Instance selection, configured and explicit ports, restart supervision, and update startup checks."]
+
+[change.contract.autonomy]
+allowed = ["Refactor CLI composition and profile isolated Instances"]
+requires_confirmation = ["Change the public startup or update contract"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Separate supervision and serving through existing command composition resolution and validate the CLI lifecycle with an isolated Host."

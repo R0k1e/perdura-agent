@@ -57,8 +57,11 @@ names = [
   "apps/perdura-cli/src/perdura/cli/composition/local_run.py:open_local_cli_application",
   "apps/perdura-cli/src/perdura/cli/composition/observe.py:open_recorded_diagnostics",
   "apps/perdura-cli/src/perdura/cli/composition/remote_client.py:connect_remote_client",
+  "apps/perdura-cli/src/perdura/cli/composition/serve_host.py:run_application_host",
   "apps/perdura-cli/src/perdura/cli/composition/settings.py:read_instance_settings",
+  "apps/perdura-cli/src/perdura/cli/composition/startup.py:attach_to_running_host",
   "apps/perdura-cli/src/perdura/cli/composition/startup.py:open_running_dashboard",
+  "apps/perdura-cli/src/perdura/cli/composition/startup.py:start_cli_application_host",
   "apps/perdura-cli/src/perdura/cli/composition/stop.py:stop_selected_host",
 ]
 
