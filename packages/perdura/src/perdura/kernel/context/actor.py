@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from functools import partial
 
 import anyio
+from anyio import to_thread
 from loguru import logger
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.actor.domain_command import (
@@ -141,9 +142,7 @@ class ContextActor:
         # following caller can retry the unpublished load.
         async with self._history_load_slots:
             materialization = await self._message_log.read_complete_state()
-            complete = await anyio.to_thread.run_sync(
-                assemble_context_state, materialization
-            )
+            complete = await to_thread.run_sync(assemble_context_state, materialization)
         if complete.current_view() != current:
             raise ValueError("Context history does not extend its current state")
         self._prepare_writer_indexes(complete)
