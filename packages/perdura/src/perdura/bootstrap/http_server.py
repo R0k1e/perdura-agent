@@ -21,7 +21,7 @@ from fastapi import FastAPI
 from loguru import logger
 from perdura.abi.observability import RuntimeStartupPhaseName
 from perdura.abi.plugin.provider_stream_liveness import bind_provider_stop
-from perdura.api.http.app import create_app
+from perdura.api.http.app import create_app, dashboard_contract_identity
 from perdura.api.http.deps import HostServerState
 from perdura.api.http.host.lifespan import host_http_lifespan
 from perdura.api.http.streaming import live_stream_lifetime
@@ -47,7 +47,10 @@ from perdura.infra.diagnostics.loop_watchdog import (
 from perdura.infra.diagnostics.net_port import port_owner
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.plugin.package_root_store import PluginPackageRootStore
-from perdura.infra.resource.dashboard_assets import DASHBOARD_ASSETS_DIR
+from perdura.infra.resource.dashboard_assets import (
+    DASHBOARD_ASSETS_DIR,
+    dashboard_bundle_issue,
+)
 from perdura.infra.runtime.execution.network_routes import (
     RunSessionNetworkRouteResolver,
     no_run_session_network_routes,
@@ -200,6 +203,10 @@ async def open_host_server_state(
             # its own cancellation.
             task_group.cancel_scope.cancel()
             logger.info("[api] host resources released")
+
+
+def installed_dashboard_issue() -> str | None:
+    return dashboard_bundle_issue(DASHBOARD_ASSETS_DIR, dashboard_contract_identity())
 
 
 def listener_hosts(primary_host: str) -> tuple[str, ...]:

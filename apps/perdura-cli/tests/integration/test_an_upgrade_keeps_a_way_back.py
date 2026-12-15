@@ -371,6 +371,46 @@ def test_a_confirmed_upgrade_drops_its_snapshot_and_rollback_returns(
     assert _stored_ceiling(source_fixture.instance) == _OBSERVATION_WINDOW_CEILING
 
 
+def test_a_stale_dashboard_is_reinstalled_at_the_same_revision(
+    source_fixture: SourceFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    revision = _commit(
+        source_fixture.publisher,
+        {"launcher": _WORKING_LAUNCHER + "# new build\n"},
+        "New build",
+    )
+    assert _update(source_fixture) == 0
+
+    launcher = source_fixture.checkout / ".venv-production/bin/perdura"
+    launcher.unlink()
+    summary = cli_update.build_cli_product_update_summary(
+        current_backend_version="1.0.0"
+    )
+    monkeypatch.setattr(
+        cli_update,
+        "build_cli_product_update_summary",
+        lambda **_kwargs: summary.model_copy(
+            update={"status": ProductUpdateStatus.UP_TO_DATE}
+        ),
+    )
+    monkeypatch.setattr(
+        cli_update, "installed_dashboard_issue", lambda: "Dashboard contract mismatch"
+    )
+
+    assert _update(source_fixture, "--check") == 1
+    assert not launcher.exists()
+    assert _update(source_fixture) == 0
+    assert launcher.exists()
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == revision
+    assert (
+        _recorded_previous_version(source_fixture.checkout)
+        == source_fixture.old_revision
+    )
+    assert _stored_ceiling(source_fixture.instance) == _OBSERVATION_WINDOW_CEILING
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+
 def test_a_listener_on_the_configured_port_does_not_fail_the_update_check(
     source_fixture: SourceFixture,
 ) -> None:
