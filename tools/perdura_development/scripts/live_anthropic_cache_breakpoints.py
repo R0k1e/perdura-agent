@@ -42,6 +42,7 @@ from perdura.plugins.builtin.claude_code_provider.service import (
     ClaudeCodeSubscriptionService,
     HttpxClaudeCodeMessagesClient,
 )
+from returns.result import Failure
 
 SYSTEM = (
     "You drive a checksum loop. In every reply call the record_step tool "
@@ -260,6 +261,12 @@ async def _run(
                     "prompt_cache_directive": _directive(messages, routing),
                 },
             )
+            if isinstance(result, Failure):
+                error = result.failure()
+                raise SystemExit(
+                    f"Step {step}: {error.code.value} ({error.category.value}, "
+                    f"provider_called={error.provider_called})"
+                )
             completion = result.unwrap()
             if not completion.tool_calls:
                 raise RuntimeError(f"step {step} returned no tool call")
