@@ -352,12 +352,19 @@ def run_update(
     )
     plan = resolve_cli_update_plan()
     _print_update_summary(summary, plan)
-    issue = (
-        dependencies.compositions.resolve(DASHBOARD_INSTALLATION_CHECK)()
-        if plan is not None
-        else None
+    issues = (
+        ()
+        if plan is None
+        else tuple(
+            issue
+            for issue in (
+                plan.checkout.installed_version_issue(summary.current_product_version),
+                dependencies.compositions.resolve(DASHBOARD_INSTALLATION_CHECK)(),
+            )
+            if issue is not None
+        )
     )
-    if issue is not None:
+    for issue in issues:
         typer.echo(f"Local installation: {issue}")
     if check_only:
         if summary.status in (
@@ -365,9 +372,9 @@ def run_update(
             ProductUpdateStatus.UP_TO_DATE,
         ):
             _print_guided_upgrade(summary.guided_upgrade)
-        return int(summary.status is ProductUpdateStatus.UNKNOWN or issue is not None)
+        return int(summary.status is ProductUpdateStatus.UNKNOWN or bool(issues))
     pull_release = summary.status is ProductUpdateStatus.AVAILABLE
-    if not pull_release and issue is None:
+    if not pull_release and not issues:
         return int(summary.status is ProductUpdateStatus.UNKNOWN)
     if plan is None:
         _print_guided_upgrade(summary.guided_upgrade)
@@ -378,7 +385,7 @@ def run_update(
         plan.checkout,
         instance_root=dependencies.store_root,
         switch=VersionSwitch.UPDATE if pull_release else VersionSwitch.REPAIR,
-        repair_dashboard=issue is not None,
+        repair_installation=bool(issues),
     )
 
 

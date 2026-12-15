@@ -234,7 +234,7 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
         publisher,
         {
             ".gitignore": ".venv-production/\n",
-            "packages/perdura/pyproject.toml": "[project]\nname = 'fixture'\nversion = '0.0.0'\n",
+            "packages/perdura/pyproject.toml": "[project]\nname = 'perdura'\nversion = '1.0.0'\n",
             "scripts/install.sh": _INSTALLER,
             "launcher": _WORKING_LAUNCHER,
         },
@@ -408,6 +408,42 @@ def test_a_stale_dashboard_is_reinstalled_at_the_same_revision(
         == source_fixture.old_revision
     )
     assert _stored_ceiling(source_fixture.instance) == _OBSERVATION_WINDOW_CEILING
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+
+def test_a_stale_installed_version_is_reinstalled_at_the_same_revision(
+    source_fixture: SourceFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    revision = _git(source_fixture.checkout, "rev-parse", "HEAD")
+    launcher = source_fixture.checkout / ".venv-production/bin/perdura"
+    launcher.write_text(_REFUSING_LAUNCHER, encoding="utf-8")
+    summary = cli_update.build_cli_product_update_summary(
+        current_backend_version="1.0.0"
+    )
+    monkeypatch.setattr(
+        cli_update,
+        "build_cli_product_update_summary",
+        lambda **_kwargs: summary.model_copy(
+            update={
+                "current_product_version": "0.9.0",
+                "latest_product_version": "0.9.0",
+                "status": ProductUpdateStatus.UP_TO_DATE,
+            }
+        ),
+    )
+    monkeypatch.setattr(cli_update, "installed_dashboard_issue", lambda: None)
+
+    assert _update(source_fixture, "--check") == 1
+    assert "the source checkout declares 1.0.0" in capsys.readouterr().out
+    assert launcher.read_text(encoding="utf-8") == _REFUSING_LAUNCHER
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+    assert _update(source_fixture) == 0
+    assert launcher.read_text(encoding="utf-8") == _WORKING_LAUNCHER
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == revision
+    assert _recorded_previous_version(source_fixture.checkout) is None
     assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
 
 
