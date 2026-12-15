@@ -50,6 +50,7 @@ from perdura.kernel.context.commands import (
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.current_state import (
     assemble_context_state,
+    assemble_current_context_state,
     plan_initial_context_state,
 )
 from perdura.kernel.context.definitions import (
@@ -64,7 +65,7 @@ from perdura.kernel.context.models import (
     retain_definition_pins,
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
 from perdura.kernel.messaging.definition_installation import (
@@ -130,7 +131,7 @@ def _available(run: RunRecord, plugin: PluginName, name: str) -> bool:
 
 
 @asynccontextmanager
-async def _actor(root: Path):
+async def _actor(root: Path, *, current_only: bool = False):
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
         registry.register(definition)
@@ -153,7 +154,11 @@ async def _actor(root: Path):
             scope=MessageScope.CONTEXT,
             owner_id=ActorStateOwnerId(str(OWNER)),
         )
-        state = assemble_context_state(await log.read_complete_state())
+        state = (
+            assemble_current_context_state(await log.read_current_state())
+            if current_only
+            else assemble_context_state(await log.read_complete_state())
+        )
     else:
         state = ContextState(
             record=ContextRecord(
@@ -367,6 +372,40 @@ async def test_same_command_with_different_initial_selection_is_not_an_exact_ret
                 _admission(before, ("zeta",)), deadline=actor_test_deadline()
             )
         assert actor.state == committed
+
+
+async def test_reopened_context_replays_receipt_before_loading_history(tmp_path):
+    async with _actor(tmp_path) as (actor, _):
+        await _prepare(actor)
+        command = _admission(actor.state, ("alpha",))
+        conflict = _admission(actor.state, ("zeta",))
+        receipt = await actor.ref.ask(command, deadline=actor_test_deadline())
+
+    async with _actor(tmp_path, current_only=True) as (actor, _):
+        assert isinstance(actor.state, CurrentContextState)
+        assert await actor.ref.ask(command, deadline=actor_test_deadline()) == receipt
+        with pytest.raises(CommandIdReuseDetected):
+            await actor.ref.ask(conflict, deadline=actor_test_deadline())
+        assert isinstance(actor.state, CurrentContextState)
+        new_receipt = await actor.ref.ask(
+            Command(
+                command_id=CommandId("new-post-after-replay"),
+                name=POST_MESSAGE,
+                data=PostCommunicationMessage(
+                    channel_id=operator_channel_id(OWNER),
+                    sender_endpoint_id=dashboard_endpoint_id(OWNER),
+                    content=TextMessageContent(kind="text", text="A new request"),
+                    attachments=(),
+                    message_id=MessageId("new-operator-input"),
+                    occurred_at=OccurredAt(4),
+                    reply_to=None,
+                    origin=None,
+                ),
+            ),
+            deadline=actor_test_deadline(),
+        )
+        assert not isinstance(actor.state, CurrentContextState)
+        assert new_receipt.first_position > receipt.last_position
 
 
 def _bootstrap(state: ContextState, *, invalid: str | None = None) -> Command:

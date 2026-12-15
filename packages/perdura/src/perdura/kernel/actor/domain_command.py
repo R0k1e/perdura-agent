@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Protocol, TypedDict, runtime_checkable
 
@@ -271,6 +271,7 @@ async def _process_domain_command[StateT: BaseModel](
     reduced_message_projector: ReducedMessageProjector | None = None,
     install_state: StateInstaller[StateT],
     committed_state: StateCommitObserver | None = None,
+    prepare_state_for_new_command: Callable[[], Awaitable[StateT]] | None = None,
 ) -> DomainCommandResult:
     """Validate, pre-reduce, append, and install without owning state."""
 
@@ -293,6 +294,8 @@ async def _process_domain_command[StateT: BaseModel](
                 requested_fingerprint=fingerprint,
             )
         return committed.receipt, None
+    if prepare_state_for_new_command is not None:
+        state = await prepare_state_for_new_command()
     with _decision_phase(validated_command):
         authorized = commands._authorize_validated(
             validated_command,
