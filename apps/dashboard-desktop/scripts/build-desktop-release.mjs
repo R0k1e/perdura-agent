@@ -10,7 +10,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -339,26 +338,18 @@ async function buildRuntimeBundle(commit, version) {
   }
 }
 
-function freePort() {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const server = createServer();
-    server.once("error", rejectPromise);
-    server.listen(0, "127.0.0.1", () => {
-      const { port } = server.address();
-      server.close(() => resolvePromise(port));
-    });
-  });
-}
-
 async function stopChild(child) {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return;
+  if (child.pid === undefined) {
+    return false;
   }
-  const exited = new Promise((resolvePromise) => child.once("exit", resolvePromise));
-  child.kill("SIGTERM");
-  const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
-  await exited;
-  clearTimeout(timer);
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((resolvePromise) => child.once("exit", resolvePromise));
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+    await exited;
+    clearTimeout(timer);
+  }
+  return child.exitCode === 0;
 }
 
 // Start the Runtime from inside the built app, with the PATH a Finder launch
@@ -512,21 +503,20 @@ export async function smokeBundledRuntime(appPath, version) {
   const smokeRoot = await mkdtemp(join(tmpdir(), "perdura-desktop-smoke-"));
   const instanceRoot = join(smokeRoot, "instance");
   const smokeEnvironment = { PATH: launch.path, HOME: smokeRoot, TMPDIR: smokeRoot };
-  const port = await freePort();
   const child = spawn(
     launch.program,
-    ["-m", "perdura", "--instance", instanceRoot, "start", "--port", String(port), "--no-open"],
+    ["-m", "perdura", "--instance", instanceRoot, "start", "--port", "0", "--no-open", "--stop-on-stdin-eof"],
     {
       cwd: smokeRoot,
       env: smokeEnvironment,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     },
   );
   let output = "";
   try {
     await new Promise((resolvePromise, rejectPromise) => {
       const timer = setTimeout(
-        () => rejectPromise(new Error(`bundled Runtime was not ready in time\n${output}`)),
+        () => rejectPromise(new Error(`bundled Runtime was not ready in time\n${redactSignInCode(output)}`)),
         SMOKE_READY_TIMEOUT_MS,
       );
       const collect = (chunk) => {
@@ -540,26 +530,59 @@ export async function smokeBundledRuntime(appPath, version) {
       child.stderr.on("data", collect);
       child.once("exit", (code) => {
         clearTimeout(timer);
-        rejectPromise(new Error(`bundled Runtime exited before readiness (code=${code})\n${output}`));
+        rejectPromise(new Error(`bundled Runtime exited before readiness (code=${code})\n${redactSignInCode(output)}`));
+      });
+      child.once("error", (error) => {
+        clearTimeout(timer);
+        rejectPromise(error);
       });
     });
-    const token = capture(launch.program, [
+    const { origin, token } = JSON.parse(capture(launch.program, [
       "-c",
-      "from pathlib import Path; import sys; from perdura.infra.persistence.security.api_token import InstanceApiToken; print(InstanceApiToken(Path(sys.argv[1])).read())",
+      `import json
+import sys
+from pathlib import Path
+from perdura.infra.persistence.security.api_token import InstanceApiToken
+from perdura.infra.runtime.instance_lock import InstanceLock, instance_lock_path
+root = Path(sys.argv[1])
+holder = InstanceLock.read_live_holder(instance_lock_path(root))
+if holder is None or holder.listen_origin is None:
+    raise RuntimeError("Installed Host has no bound listener")
+print(json.dumps({"origin": holder.listen_origin, "token": InstanceApiToken(root).read()}))`,
       instanceRoot,
-    ], { cwd: smokeRoot, env: smokeEnvironment });
-    const response = await fetch(`http://127.0.0.1:${port}/ui-api/v1/health/check`, {
+    ], { cwd: smokeRoot, env: smokeEnvironment }));
+    const listener = new URL(origin);
+    if (listener.origin !== origin || listener.protocol !== "http:" || listener.hostname !== "127.0.0.1" || !listener.port) {
+      throw new Error("Installed Host did not report an ephemeral loopback origin");
+    }
+    const response = await fetch(`${origin}/ui-api/v1/health/check`, {
       body: JSON.stringify({ profile: "startup" }),
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
       method: "POST",
       signal: AbortSignal.timeout(10_000),
     });
     const health = await response.json();
-    return { port, ...smokeStartupReadiness(health, response.ok) };
+    const readiness = smokeStartupReadiness(health, response.ok);
+    if (!(await stopChild(child))) {
+      throw new Error("Installed Runtime did not exit cleanly on stdin EOF");
+    }
+    const lockState = capture(launch.program, [
+      "-c",
+      "import sys; from pathlib import Path; from perdura.infra.runtime.instance_lock import InstanceLock, instance_lock_path; print(InstanceLock.observe(instance_lock_path(Path(sys.argv[1]))).state.value)",
+      instanceRoot,
+    ], { cwd: smokeRoot, env: smokeEnvironment });
+    if (lockState !== "not_held") {
+      throw new Error("Installed Runtime held its Instance lock after exit");
+    }
+    return { port: Number(listener.port), ...readiness, instance_lock_released: true };
   } finally {
     await stopChild(child);
     await rm(smokeRoot, { recursive: true, force: true });
   }
+}
+
+function redactSignInCode(output) {
+  return output.replace(/#code=[^\s]+/gu, "#code=[redacted]");
 }
 
 function sha256(path) {

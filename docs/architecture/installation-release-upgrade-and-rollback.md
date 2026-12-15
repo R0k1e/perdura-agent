@@ -395,17 +395,17 @@ Releases use the accepted public commit.
    The builder attaches the final disk image read-only, verifies its license
    material, and copies the App to a temporary Applications directory. After
    detaching, it checks the installed bundle version and runs the authenticated
-   Runtime startup smoke from the copy. The JSON result names the commit, asset,
-   SHA-256, and installed Runtime smoke result. Only `tagged: true` is suitable for release; an untagged build is a
-   rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
+   Runtime smoke from the copy. It uses the Host's bound loopback address,
+   closes its standard-input lifeline, and checks that it exits and releases
+   the Instance lock. The JSON result names the commit, asset, SHA-256, and
+   installed Runtime smoke result. Only `tagged: true` is suitable for release;
+   an untagged build is a rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
    and carries verified license material and notices.
 5. Create a **draft** GitHub Release for the tag. Use the changelog entry as
    its description, attach `Perdura_X.Y.Z_aarch64.dmg`, and include
    its SHA-256, exact commit, CI URL, supported platforms, unsigned-app status,
    and links to the [installation instructions](../../README.md).
-6. Run the **Desktop install smoke** workflow with the reviewed Release tag and
-   digest to verify a fresh runner installs and starts from the uploaded bytes.
-   Before announcement, validate the candidate on a macOS account without a
+6. Before announcement, validate the candidate on a macOS account without a
    prior Perdura installation or development toolchain: compare the disk
    image's checksum, copy the app to Applications, follow the README's
    quarantine step, configure a real model, and complete a first Task. Quit
@@ -414,7 +414,9 @@ Releases use the accepted public commit.
    starting the Host, and completing a Task. Retain OS/hardware, checksum,
    startup time, Task/result, and setup/completion evidence with the release
    records; the build smoke alone does not establish installation acceptance.
-7. Review and publish the Release, then download the published asset, compare
+7. Review and publish the Release. Run the read-only **Desktop install smoke**
+   workflow with the tag and digest to install and check the uploaded image on
+   a fresh runner. Download the published asset, compare
    its checksum, and repeat the installation acceptance against those actual
    uploaded bytes. Confirm the repository, tag, installation links, and asset
    are publicly accessible before announcing the release.
