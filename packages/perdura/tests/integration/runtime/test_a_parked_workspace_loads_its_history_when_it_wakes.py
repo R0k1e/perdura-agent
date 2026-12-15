@@ -29,6 +29,7 @@ from helpers.conversation_runs import (
 )
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
+from helpers.http_app import http_app_token
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
     QueuedInferenceServer,
@@ -36,9 +37,12 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.served_http_app import serve_http_app, served_app_client
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.primitive.identities import ContextId, OccurredAt
@@ -242,6 +246,22 @@ async def test_parked_workspaces_load_their_history_only_when_they_wake(
             woken = await runtime.current(spoken_to)
             assert not isinstance(woken, CurrentContextState)
             assert contexts.history_loads(spoken_to) == 1
+
+            path = (
+                f"/api/v1/contexts/{idle}/channels/{operator_channel_id(idle)}/events"
+            )
+            async with serve_http_app(host.app) as base_url:
+                async with served_app_client(
+                    base_url, token=http_app_token(host.app)
+                ) as client:
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        async with client.stream("GET", path) as response:
+                            assert response.status_code == 200
+                            async for line in response.aiter_lines():
+                                if line == ": keepalive":
+                                    break
+                            else:
+                                pytest.fail("Channel stream closed before keepalive")
 
             # The first workspace was never woken and never loaded its history.
             assert isinstance(await runtime.current(idle), CurrentContextState)

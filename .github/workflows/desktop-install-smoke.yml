@@ -1,0 +1,79 @@
+name: Desktop install smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag containing the Apple Silicon DMG
+        required: true
+        type: string
+      sha256:
+        description: Expected SHA-256 of the reviewed DMG
+        required: true
+        type: string
+      model:
+        description: OpenAI model for the optional first Task check
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  install-smoke:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+          cache: false
+
+      - name: Install the repository Node version
+        run: mise install node
+
+      - name: Download and verify the release artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          name="Perdura_${RELEASE_TAG#v}_aarch64.dmg"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$name" --output "$RUNNER_TEMP/Perdura.dmg"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$RUNNER_TEMP/Perdura.dmg" | shasum -a 256 -c -
+
+      - name: Install the App and verify its bundled Runtime
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+          RELEASE_SMOKE_MODEL: ${{ inputs.model }}
+          RELEASE_SMOKE_CREDENTIAL: ${{ inputs.model != '' && secrets.PERDURA_RELEASE_OPENAI_API_KEY || '' }}
+        run: |
+          set -euo pipefail
+          mise exec -- node --input-type=module - "$RUNNER_TEMP/Perdura.dmg" "${RELEASE_TAG#v}" "$EXPECTED_SHA256" <<'JS' | tee "$RUNNER_TEMP/desktop-install-smoke.json"
+          import { verifyInstalledDesktopDmg } from "./apps/dashboard-desktop/scripts/build-desktop-release.mjs";
+          const [, , dmgPath, version, sha256] = process.argv;
+          const { RELEASE_SMOKE_MODEL: model, RELEASE_SMOKE_CREDENTIAL: apiKey } = process.env;
+          const modelAcceptance = model ? { model, apiKey } : undefined;
+          delete process.env.RELEASE_SMOKE_CREDENTIAL;
+          const { smoke } = await verifyInstalledDesktopDmg(dmgPath, version, undefined, modelAcceptance);
+          console.log(JSON.stringify({ version, sha256, ...smoke }));
+          JS
+
+      - name: Retain installed Runtime evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-install-smoke
+          path: ${{ runner.temp }}/desktop-install-smoke.json
+          if-no-files-found: error

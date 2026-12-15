@@ -1,4 +1,4 @@
-import { useState, type AnchorHTMLAttributes, type MouseEvent, type ReactNode } from "react";
+import { isValidElement, useState, type AnchorHTMLAttributes, type MouseEvent, type ReactNode } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
@@ -137,6 +137,18 @@ function renderLink(
   );
 }
 
+function renderMarkdownCode(children: ReactNode): ReactNode {
+  if (
+    !isValidElement<{ children?: ReactNode; className?: string }>(children)
+    || children.type !== "code"
+    || typeof children.props.children !== "string"
+  ) {
+    return <pre>{children}</pre>;
+  }
+  const language = /(?:^|\s)language-([^\s]+)/.exec(children.props.className ?? "")?.[1];
+  return <CodeBlock code={children.props.children} language={language} wrapToggle foldLong />;
+}
+
 // Single authority for Markdown display: parses to a hast tree via the same
 // remark/rehype pipeline `CodeBlock` uses for syntax highlighting (parse → HAST →
 // `toJsxRuntime`), so the two primitives share one rendering strategy instead of this
@@ -190,6 +202,7 @@ export function MarkdownBlock({
         jsxs,
         components: {
           a: (props) => renderLink(props, onInternalLink, internalLinkEnabled, routeLink),
+          pre: ({ children }) => renderMarkdownCode(children),
           // The wrapper owns the overflow, so the table itself can fill the measure.
           table: (props) => <div className="markdown-table"><table {...props} /></div>,
         },
@@ -212,7 +225,7 @@ export function MarkdownBlock({
           </Button>
         </DialogHeaderTool>
       ) : null}
-      {isSourceView ? <CodeBlock code={text} {...fileCodeView("source.md")} /> : renderedContent}
+      {isSourceView ? <CodeBlock code={text} {...fileCodeView("source.md")} foldLong /> : renderedContent}
     </div>
   );
 }

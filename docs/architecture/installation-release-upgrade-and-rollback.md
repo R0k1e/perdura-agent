@@ -392,10 +392,19 @@ Releases use the accepted public commit.
    mise exec -- npm --workspace perdura-dashboard-desktop run release:desktop -- --tag vX.Y.Z
    ```
 
-   The JSON build result names the commit, asset, SHA-256, and Runtime smoke
-   result. Only `tagged: true` is suitable for release; an untagged build is a
-   rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
+   The builder attaches the final disk image read-only, verifies its license
+   material, and copies the App to a temporary Applications directory. After
+   detaching, it checks that Runtime links remain relative and resolve inside
+   the installation. It checks the bundle version and runs the authenticated
+   Runtime smoke from the copy. It uses the Host's bound loopback address,
+   closes its standard-input lifeline, and checks that it exits and releases
+   the Instance lock. It builds a sealed Task environment when no model
+   is configured for the smoke. The JSON result names the commit, asset, SHA-256, and
+   installed Runtime smoke result. Only `tagged: true` is suitable for release;
+   an untagged build is a rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
    and carries verified license material and notices.
+   The bundled Runtime preserves files listed in the retained distributions'
+   wheel records so the installed Host can construct sealed Task environments.
 5. Create a **draft** GitHub Release for the tag. Use the changelog entry as
    its description, attach `Perdura_X.Y.Z_aarch64.dmg`, and include
    its SHA-256, exact commit, CI URL, supported platforms, unsigned-app status,
@@ -409,7 +418,13 @@ Releases use the accepted public commit.
    starting the Host, and completing a Task. Retain OS/hardware, checksum,
    startup time, Task/result, and setup/completion evidence with the release
    records; the build smoke alone does not establish installation acceptance.
-7. Review and publish the Release, then download the published asset, compare
+7. Review and publish the Release. Run the read-only **Desktop install smoke**
+   workflow with the tag and digest to install and check the uploaded image on
+   a fresh runner. To also verify the first Task there, supply the OpenAI model
+   as the workflow's `model` input and configure a dedicated
+   `PERDURA_RELEASE_OPENAI_API_KEY` Actions secret. The installed Runtime uses
+   that key only for the temporary Instance and the workflow retains the
+   checked Task result. Download the published asset, compare
    its checksum, and repeat the installation acceptance against those actual
    uploaded bytes. Confirm the repository, tag, installation links, and asset
    are publicly accessible before announcing the release.
@@ -481,9 +496,10 @@ app or source checkout has opened the store, an older app is refused by the
 storage generation gate rather than rolled back.
 
 The Runtime answers product update-summary queries from its last successful
-GitHub release lookup or its last failure for the respective intervals
-declared in `infra/update_surface.py`. `perdura update` runs in its own process and looks up GitHub directly
-once per run.
+GitHub release lookup for six hours and from its last failed lookup for at
+least 15 minutes. A rate-limit response can extend the wait to honor GitHub's
+`Retry-After` and exhausted quota reset headers. `perdura update` runs in its
+own process and looks up GitHub directly once per run.
 
 The Runtime applies the same identity-first rule when handing a Host release to
 a recovered Context: the source-checkout or installed-release seed records the

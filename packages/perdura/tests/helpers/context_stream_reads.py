@@ -68,7 +68,8 @@ class ContextStreamReads:
     async def current(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextState:
-        return (await self.snapshot(call_context, context_id)).current_view()
+        # This owner already holds the fixture's complete state.
+        return await self.snapshot(call_context, context_id)
 
     async def require_context_access_held(self, context_id: ContextId) -> None:
         raise AssertionError("Projection reads do not mutate")

@@ -359,6 +359,15 @@
   color: var(--text-primary);
 }
 
+.code-block.is-folded .code-block-pre {
+  max-block-size: calc(14lh + 2 * var(--spacing-normal));
+  overflow-y: hidden;
+}
+
+.code-block--document.is-folded .code-block-pre {
+  max-block-size: 14lh;
+}
+
 .code-block-copy {
   position: absolute;
   top: var(--space-2);

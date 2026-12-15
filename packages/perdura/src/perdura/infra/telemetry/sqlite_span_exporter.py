@@ -30,6 +30,8 @@ from perdura.infra.telemetry.trace_store import (
     initialize_trace_schema,
 )
 
+_TRACE_WAL_RETAINED_BYTES = 4 * 1024 * 1024
+
 _RUN_ID_KEY = "perdura.run_id"
 _CONTEXT_ID_KEY = "perdura.context_id"
 _RUNTIME_IDENTITY_KEY = "perdura.runtime_identity"
@@ -51,6 +53,11 @@ class SQLiteSpanExporter(SpanExporter):
             initialize_trace_schema(conn)
             conn.execute("PRAGMA journal_mode=WAL").close()
             conn.execute("PRAGMA synchronous=NORMAL").close()
+            # This limits reusable allocation after SQLite can reset the WAL.
+            # A live reader still retains the frames its snapshot needs.
+            conn.execute(
+                f"PRAGMA journal_size_limit={_TRACE_WAL_RETAINED_BYTES}"
+            ).close()
         except BaseException:
             conn.close()
             raise
