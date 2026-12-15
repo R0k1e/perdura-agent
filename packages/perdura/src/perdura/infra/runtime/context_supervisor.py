@@ -24,6 +24,7 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryPage
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
+from perdura.abi.plugin.permission import ObjectPermissionRule
 from perdura.abi.runtime_diagnostics import (
     RUNTIME_DIAGNOSTIC_SUMMARY_MAX_CHARS,
     RuntimeDiagnosticCode,
@@ -34,14 +35,19 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
     known_context_entry,
     ready_context_entry,
+    require_context_metadata_owner,
     require_context_store_owner,
 )
+from perdura.app.context_builtin_upgrade import ContextBuiltinSnapshot
 from perdura.app.receipt_buckets import ReceiptBuckets
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
     context_resources_root,
     context_store_path,
+)
+from perdura.infra.persistence.message_log.current_state_record import (
+    read_current_state_partitions,
 )
 from perdura.infra.persistence.message_log.projection import ProjectionBasis
 from perdura.infra.persistence.message_log.sqlite import (
@@ -73,9 +79,22 @@ from perdura.kernel.context.current_state import (
     assemble_current_context_state,
     plan_context_state_commit,
     plan_initial_context_state,
+    read_context_metadata,
+)
+from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_DEFINITION_PIN,
+    CONTEXT_METADATA,
+    CONTEXT_PERMISSION_RULE,
+    CONTEXT_PLUGIN_BINDING,
+    CONTEXT_PLUGIN_CONFIGURATION,
+    CONTEXT_PLUGIN_DISABLEMENT,
 )
 from perdura.kernel.context.definitions import OPEN_CONTEXT
-from perdura.kernel.context.models import ContextRecord, retain_definition_pins
+from perdura.kernel.context.models import (
+    ContextMetadata,
+    ContextRecord,
+    retain_definition_pins,
+)
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.state import ContextState, CurrentContextState
@@ -460,6 +479,65 @@ class ContextSupervisor:
         return await self._logs[context_id].message_positions(
             identities, through=through
         )
+
+    async def read_builtin_snapshot(
+        self, context_id: ContextId
+    ) -> ContextBuiltinSnapshot:
+        self._group()
+        entry = self._entry(context_id)
+        materialization = await to_thread.run_sync(
+            partial(
+                read_current_state_partitions,
+                context_store_path(self._instance_root, context_id),
+                scope=MessageScope.CONTEXT,
+                partitions=(
+                    CONTEXT_METADATA.partition,
+                    CONTEXT_PLUGIN_BINDING.partition,
+                    CONTEXT_PLUGIN_CONFIGURATION.partition,
+                    CONTEXT_PLUGIN_DISABLEMENT.partition,
+                    CONTEXT_DEFINITION_PIN.partition,
+                ),
+            )
+        )
+        metadata = read_context_metadata(materialization)
+        require_context_metadata_owner(metadata, entry)
+        root = materialization.root
+        if root is None:
+            raise ValueError("Builtin snapshot requires a Context current-state root")
+        return ContextBuiltinSnapshot(
+            metadata=metadata,
+            log_position=root.position,
+            bindings=CONTEXT_PLUGIN_BINDING.payloads(materialization),
+            configurations=CONTEXT_PLUGIN_CONFIGURATION.payloads(materialization),
+            disabled_plugins=tuple(
+                item.name
+                for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
+            ),
+            definition_pins=CONTEXT_DEFINITION_PIN.payloads(materialization),
+        )
+
+    async def read_stored_permission_rules(
+        self, context_id: ContextId
+    ) -> tuple[ContextMetadata, tuple[ObjectPermissionRule, ...]]:
+        self._group()
+        entry = self._entry(context_id)
+        materialization = await to_thread.run_sync(
+            partial(
+                read_current_state_partitions,
+                context_store_path(self._instance_root, context_id),
+                scope=MessageScope.CONTEXT,
+                partitions=(
+                    CONTEXT_METADATA.partition,
+                    CONTEXT_PERMISSION_RULE.partition,
+                ),
+            )
+        )
+        metadata = read_context_metadata(materialization)
+        require_context_metadata_owner(metadata, entry)
+        rules = CONTEXT_PERMISSION_RULE.payloads(materialization)
+        if any(rule.owner_context_id != metadata.context_id for rule in rules):
+            raise ValueError("Persisted permission rule belongs to another Context")
+        return metadata, rules
 
     async def read_stored_state(self, context_id: ContextId) -> CurrentContextState:
         """Read intact current state without opening executable contributions.

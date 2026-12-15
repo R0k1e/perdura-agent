@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "startup-permission-read"
+
+[change.source]
+kind = "human_direction"
+summary = "Optimize startup recovery without changing permission authority or stored data."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized completing the active startup optimization and delivering the verified work."
+
+[change.contract]
+version = 1
+approved_base = "56a49df229e109687db00c8abe7f8a49f105d904" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Startup permission migration reads only Context metadata and permission rules from dormant stores."
+acceptance = ["Read both partitions under a single validated snapshot.", "Preserve owner validation, migration outcomes and revision checks.", "Retain the full writer recovery path."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate the scoped startup optimization"]
+requires_confirmation = ["Discard uncontained data"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use the checked current-state partition reader from permission migration."
