@@ -65,7 +65,7 @@
 }
 
 .markdown-block .code-block-pre code {
-  font-size: inherit;
+  font-size: var(--role-code-size);
 }
 
 .markdown-block pre code {
