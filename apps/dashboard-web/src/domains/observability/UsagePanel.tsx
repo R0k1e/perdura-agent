@@ -115,18 +115,26 @@ function CacheByStepMode({ rows }: { rows: UsageViewOutput["by_step_mode"] }) {
         <Gauge size={16} />
         <h3>{t("observability.usage.byStepModeTitle")}</h3>
       </Cluster>
-      {rows.map((row) => (
-        <Row align="center" gap="normal" className="quiet-row" key={row.mode}>
-          <span>{t(`observability.usage.stepMode.${row.mode}`)}</span>
-          <code>
-            {t("observability.usage.stepModeRates", {
-              count: fmtNum(row.inference_count),
-              hit: rate(row.cache_hit_rate),
-              write: rate(row.cache_write_rate),
-            })}
-          </code>
-        </Row>
-      ))}
+      <table className="usage-mode-table">
+        <thead>
+          <tr>
+            <th scope="col">{t("observability.usage.stepModeColumn")}</th>
+            <th scope="col">{t("observability.usage.inferenceCountColumn")}</th>
+            <th scope="col">{t("observability.usage.cacheReadColumn")}</th>
+            <th scope="col">{t("observability.usage.cacheWriteColumn")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.mode}>
+              <th scope="row">{t(`observability.usage.stepMode.${row.mode}`)}</th>
+              <td>{fmtNum(row.inference_count)}</td>
+              <td>{rate(row.cache_hit_rate)}</td>
+              <td>{rate(row.cache_write_rate)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </Grid>
   );
 }
