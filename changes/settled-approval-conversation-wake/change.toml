@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "settled-approval-conversation-wake"
+
+[change.source]
+kind = "human_direction"
+summary = "Resolve the release integration failure in approval reply routing."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized completing release checks and resolving delivery failures."
+
+[change.contract]
+version = 1
+approved_base = "ec999d870040f4cec6800c2a05f264d5df3a7b2d" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A blocking approval reply cannot start another conversation Run after its original Run finishes."
+acceptance = ["Exercise the delayed reply and verify ordinary conversation input retains its existing behavior."]
+
+[change.contract.autonomy]
+allowed = []
+requires_confirmation = []
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Apply the recorded approval ownership at conversation admission."
