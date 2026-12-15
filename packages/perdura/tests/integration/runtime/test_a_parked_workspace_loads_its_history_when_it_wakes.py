@@ -41,6 +41,7 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app, served_app_client
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.contracts.messaging.cursor import (
     MessageLogCursor,
     decode_message_log_checkpoint,
@@ -51,7 +52,7 @@ from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.execution.models import StepTerminalKind
-from perdura.primitive.identities import ContextId, OccurredAt, RunId
+from perdura.primitive.identities import ContextId, OccurredAt
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
@@ -341,21 +342,44 @@ async def test_channel_replays_old_step_updates_without_loading_context_history(
                 inference.enqueue_response(
                     execute_python_turn("Working on it.", "print('working')")
                 )
-                inference.enqueue_response(execute_python_turn("Done.", "return 42"))
-                run_id = RunId(
-                    await converse(host, str(workspace), "Replay this input.")
+                inference.enqueue_response(
+                    execute_python_turn("Still working.", "print('another step')")
                 )
-                state = await runtime.current(workspace)
-                run = state.run(run_id)
-                origin = run.invocation.communication_origin
-                assert origin is not None
-                first, last = state.steps_of(run_id)
-                assert first.terminal_message_id is not None and first != last
+                inference.enqueue_response(_PARK_AGAIN)
+                posted_id = await post_directed_message(
+                    host, str(workspace), "Replay this input."
+                )
+                next_step = before.next_step_seq()
+                state = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=str(workspace),
+                    predicate=lambda current: _parked(current)
+                    and current.next_step_seq() >= next_step + 3,
+                    what="three replay Steps followed by a parked workspace",
+                )
+                first = next(step for step in state.steps if step.seq == next_step)
+                assert posted_id in first.inbox_message_ids
+                assert first.terminal_message_id is not None
                 started = await runtime.get_message(workspace, first.started_message_id)
                 exited = await runtime.get_message(workspace, first.terminal_message_id)
                 assert started is not None and exited is not None
                 expected = [started[0], exited[0]]
 
+    dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
+
+    async def dispatch_other_contexts(
+        dispatcher: ContextConversationDispatcher, context_id: ContextId
+    ) -> None:
+        # Observe replay's history reads independently of the workspace's
+        # background wake check, which can also request its complete history.
+        if context_id != workspace:
+            await dispatch(dispatcher, context_id)
+
+    monkeypatch.setattr(
+        ContextConversationDispatcher,
+        "dispatch_pending_context_conversation",
+        dispatch_other_contexts,
+    )
     async with scripted_inference(root, monkeypatch, ()):
         async with open_lane_host(root) as host:
             runtime = host_server_state(host.app).services.runtime
@@ -390,7 +414,7 @@ async def test_channel_replays_old_step_updates_without_loading_context_history(
                                         json.loads(line.removeprefix("data: "))[
                                             "message_id"
                                         ]
-                                        == origin.message_id
+                                        == posted_id
                                     )
                                     observed.append(event_position)
                                     if len(observed) == 2:
