@@ -339,9 +339,9 @@ async def test_a_failed_lookup_is_answered_for_fifteen_minutes_then_looked_up_ag
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("status", "headers", "hold"),
+    ("status", "headers", "body", "hold"),
     [
-        (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2900"}, 1900),
+        (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2900"}, b"{}", 1900),
         (
             429,
             {
@@ -349,18 +349,24 @@ async def test_a_failed_lookup_is_answered_for_fifteen_minutes_then_looked_up_ag
                 "X-RateLimit-Remaining": "0",
                 "X-RateLimit-Reset": "2200",
             },
+            b"{}",
             1800,
         ),
-        (429, {"Retry-After": "invalid"}, 900),
+        (429, {"Retry-After": "invalid"}, b"{}", 900),
+        (403, {}, b'{"message":"You have exceeded a secondary rate limit."}', 900),
     ],
 )
 async def test_a_rate_limited_update_check_respects_the_remote_retry_window(
-    monkeypatch: pytest.MonkeyPatch, status: int, headers: dict[str, str], hold: int
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    headers: dict[str, str],
+    body: bytes,
+    hold: int,
 ) -> None:
     clock = _Clock()
     monkeypatch.setattr(update_surface.time, "time", lambda: 1000.0)
     monkeypatch.setattr(update_surface, "package_version", lambda _name: "1.0.0")
-    _Connection.response = _Response(status, b"{}", headers)
+    _Connection.response = _Response(status, body, headers)
     monkeypatch.setattr(update_surface, "HTTPSConnection", _Connection)
     provider = update_surface.RecentReleaseLookup(clock=clock)
 

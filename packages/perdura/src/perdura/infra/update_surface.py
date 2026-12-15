@@ -177,12 +177,26 @@ def _nonnegative_header_int(response: HTTPResponse, name: str) -> int | None:
         return None
 
 
-def _rate_limit_lookup(response: HTTPResponse) -> ReleaseLookup | None:
+def _describes_secondary_rate_limit(body: bytes) -> bool:
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return False
+    message = payload.get("message") if isinstance(payload, dict) else None
+    return isinstance(message, str) and "secondary rate limit" in message.casefold()
+
+
+def _rate_limit_lookup(response: HTTPResponse, body: bytes) -> ReleaseLookup | None:
     if response.status not in (403, 429):
         return None
     retry_after = _nonnegative_header_int(response, "Retry-After")
     quota_exhausted = response.getheader("X-RateLimit-Remaining") == "0"
-    if response.status == 403 and retry_after is None and not quota_exhausted:
+    if (
+        response.status == 403
+        and retry_after is None
+        and not quota_exhausted
+        and not _describes_secondary_rate_limit(body)
+    ):
         return None
 
     reset = (
@@ -240,7 +254,7 @@ def lookup_latest_release() -> ReleaseLookup:
             if response.status == _NOT_FOUND_STATUS:
                 return _unpublished_lookup()
             if response.status >= 400:
-                rate_limit = _rate_limit_lookup(response)
+                rate_limit = _rate_limit_lookup(response, body)
                 if rate_limit is not None:
                     return rate_limit
                 failure_detail = f"HTTP {response.status}"
