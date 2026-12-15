@@ -21,6 +21,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections import deque
 from dataclasses import dataclass
 from enum import StrEnum, unique
@@ -69,6 +70,22 @@ class SourceCheckout:
     @property
     def launcher(self) -> Path:
         return self.root / ".venv-production" / "bin" / "perdura"
+
+    def installed_version_issue(self, installed_version: str) -> str | None:
+        manifest = self.root / "packages" / "perdura" / "pyproject.toml"
+        try:
+            project = tomllib.loads(manifest.read_text(encoding="utf-8")).get("project")
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+            project = None
+        expected = project.get("version") if isinstance(project, dict) else None
+        if not isinstance(expected, str) or not expected:
+            return "The source checkout does not declare a readable Perdura version."
+        if installed_version != expected:
+            return (
+                f"The installed Perdura version is {installed_version}; "
+                f"the source checkout declares {expected}."
+            )
+        return None
 
     def git_command(self, *arguments: str) -> tuple[str, ...]:
         return (self.git, "-C", self.root.as_posix(), *arguments)
@@ -313,7 +330,7 @@ def switch_source_version(
     *,
     instance_root: Path,
     switch: VersionSwitch,
-    repair_dashboard: bool = False,
+    repair_installation: bool = False,
 ) -> int:
     """Run one update or rollback of the checkout for the selected Instance."""
 
@@ -358,7 +375,7 @@ def switch_source_version(
                 f"moving the checkout to {_short(target_revision)}",
             )
         reached_revision = _revision(checkout)
-        if reached_revision == start_revision and not repair_dashboard:
+        if reached_revision == start_revision and not repair_installation:
             discard_upgrade_snapshot(instance_root)
             _say("The checkout is already current; nothing to reinstall.")
             return 0

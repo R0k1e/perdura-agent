@@ -1,5 +1,6 @@
 """Current owner isolation and Instance startup refusal boundaries."""
 
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from helpers.context_execution import responsible_descriptor
 from helpers.instance_cache import plugin_package_root_store_for_tests
 from helpers.native_external_runs import native_external_runs
 from helpers.sqlite_transaction import sqlite_transaction
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -16,6 +18,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_run_closing import ContextRunClosing
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.bootstrap.application_host import DefaultApplicationServicesFactory
 from perdura.infra.persistence.context.layout import context_store_path
@@ -23,6 +26,12 @@ from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
 from perdura.kernel.actor.ref import ActorFaultedError
+from perdura.kernel.context.lifecycle_commands import (
+    FINALIZE_CONTEXT_CLOSE,
+    REQUEST_CONTEXT_CLOSE,
+    FinalizeContextClose,
+    RequestContextClose,
+)
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.settings_commands import (
     CHANGE_CONTEXT_SETTINGS,
@@ -45,11 +54,16 @@ pytestmark = [
 ]
 
 
-def _intent(context_id: ContextId, parent_id: ContextId) -> ContextProvisioningIntent:
+def _intent(
+    context_id: ContextId,
+    parent_id: ContextId,
+    *,
+    layer: AgentRole = AgentRole.WORKSPACE,
+) -> ContextProvisioningIntent:
     return ContextProvisioningIntent(
         context_id=context_id,
         parent_context_id=parent_id,
-        layer=AgentRole.PERSONAL if parent_id is None else AgentRole.WORKSPACE,
+        layer=layer,
         source_context_id=parent_id,
         operation_id=OperationId(f"create:{context_id}"),
         title=str(context_id),
@@ -141,6 +155,79 @@ async def test_a_context_storage_fault_quarantines_only_its_owner(
         assert (
             await restarted.contexts.snapshot(sibling)
         ).record.declarations.settings.default_model_id == "healthy"
+
+
+@pytest.mark.anyio
+async def test_ancestor_repair_opens_only_the_parent_with_a_recorded_closure(
+    tmp_path: Path,
+) -> None:
+    open_parent, open_child = ContextId("open-parent"), ContextId("open-child")
+    closed_parent, old_child = ContextId("closed-parent"), ContextId("legacy-child")
+    async with native_external_runs(tmp_path) as opened:
+        personal = opened.instance.state.contexts.personal_context_id
+        assert personal is not None
+        for parent, child in ((open_parent, open_child), (closed_parent, old_child)):
+            await opened.provisioning.create(_intent(parent, personal))
+            await opened.provisioning.create(
+                _intent(child, parent, layer=AgentRole.CHILD)
+            )
+        # The old close path committed the parent's transitions without
+        # requesting closure of its child.
+        source = RuntimeMessageSource(
+            kind=MessageSourceKind.RUNTIME,
+            content_authority=MessageAuthority.RUNTIME,
+            component_id=RuntimeComponentId("test.legacy-close"),
+        )
+        for name, data_type in (
+            (REQUEST_CONTEXT_CLOSE, RequestContextClose),
+            (FINALIZE_CONTEXT_CLOSE, FinalizeContextClose),
+        ):
+            parent = await opened.contexts.current(closed_parent)
+            command_id = CommandId(str(name))
+            await opened.contexts.submit(
+                closed_parent,
+                Command(
+                    command_id=command_id,
+                    name=name,
+                    data=data_type(
+                        context_id=closed_parent,
+                        expected_revision=parent.record.revision,
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=opened.instance.command_time(),
+                        source=source,
+                    ),
+                ),
+                deadline=create_local_deadline(5),
+            )
+        assert (
+            await opened.contexts.current(old_child)
+        ).record.lifecycle is ContextLifecycle.OPEN
+
+    class ExecutionWake:
+        async def start(self, context_id: ContextId) -> None:
+            pytest.fail(
+                f"The ancestor repair must not start an execution: {context_id}"
+            )
+
+    async with native_external_runs(tmp_path, recover=True) as restarted:
+        closing = ContextRunClosing(
+            contexts=restarted.contexts,
+            directory=lambda: restarted.instance.state.contexts,
+            commands=restarted.commands,
+            coordinator=restarted.coordinator,
+            execution=ExecutionWake(),
+            deadline=partial(create_local_deadline, 5),
+            clock=restarted.instance.command_time,
+        )
+        await closing.repair_closed_ancestors(restarted.contexts.read_startup_lifecycle)
+        with pytest.raises(ContextRuntimeUnavailableError):
+            restarted.contexts.resident_state(open_parent)
+        assert (
+            await restarted.contexts.current(open_child)
+        ).record.lifecycle is ContextLifecycle.OPEN
+        assert (
+            await restarted.contexts.current(old_child)
+        ).record.lifecycle is ContextLifecycle.CLOSING
 
 
 @pytest.mark.anyio

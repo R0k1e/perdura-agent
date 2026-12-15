@@ -456,12 +456,13 @@ source checkout and the selected Instance:
    copied through the SQLite backup API, with the commit to return to.
 2. It moves the checkout, a fast-forward pull for an update or a keeping reset
    to the recorded previous commit for a rollback, and reruns the source
-   installer. When the pull leaves the commit unchanged and the Dashboard
-   bundle is compatible, it drops the snapshot and stops. A missing or
-   incompatible Dashboard bundle triggers a reinstall at the same revision
-   even when the release lookup does not offer a newer version. A same-revision
-   repair preserves the previous-version ref. The update check also reports a
-   local Dashboard incompatibility.
+   installer. When the pull leaves the commit unchanged, the Dashboard bundle
+   is compatible and the installed product version matches the source
+   manifest, it drops the snapshot and stops. An incompatible or missing
+   Dashboard bundle or a stale installed version triggers a reinstall at the
+   same revision even when the release lookup does not offer a newer version.
+   A same-revision repair preserves the previous-version ref. The update check
+   also reports a local Dashboard incompatibility or installed version mismatch.
 3. It runs the installed `.venv-production` launcher's
    `perdura start --check-and-stop --port 0` on the Instance, holding its
    standard-input lifeline. The installed Host first checks that its Dashboard

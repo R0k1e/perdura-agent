@@ -17,6 +17,7 @@ next Step refreshes the handle without that workspace loading its history.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from time import time
 
@@ -40,6 +41,12 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.served_http_app import serve_http_app, served_app_client
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.contracts.messaging.cursor import (
+    MessageLogCursor,
+    decode_message_log_checkpoint,
+    encode_message_log_cursor,
+)
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.context_opening import operator_channel_id
@@ -306,3 +313,111 @@ return""",
 
             assert isinstance(await runtime.current(parked), CurrentContextState)
             assert runtime.contexts.history_loads(parked) == 0
+
+
+async def test_channel_replays_old_step_updates_without_loading_context_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "instance"
+    with pytest.MonkeyPatch.context() as first_host:
+        async with scripted_inference(root, first_host, ()) as inference:
+            async with open_lane_host(root) as host:
+                personal_id = await permitted_personal_context(host)
+                (workspace,) = await _hand_off(
+                    host,
+                    inference,
+                    personal_id,
+                    "Open a replay workspace.",
+                    _OPEN_HELD,
+                    1,
+                    _PARK,
+                )
+                runtime = host_server_state(host.app).services.runtime
+                assert isinstance(runtime, ContextHostRuntime)
+                channel = operator_channel_id(workspace)
+                before = await runtime.current(workspace)
+                cursor = encode_message_log_cursor(
+                    before.log_position, context_id=workspace, channel_id=channel
+                )
+                inference.enqueue_response(
+                    execute_python_turn("Working on it.", "print('working')")
+                )
+                inference.enqueue_response(
+                    execute_python_turn("Still working.", "print('another step')")
+                )
+                inference.enqueue_response(_PARK_AGAIN)
+                posted_id = await post_directed_message(
+                    host, str(workspace), "Replay this input."
+                )
+                next_step = before.next_step_seq()
+                state = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=str(workspace),
+                    predicate=lambda current: _parked(current)
+                    and current.next_step_seq() >= next_step + 3,
+                    what="three replay Steps followed by a parked workspace",
+                )
+                first = next(step for step in state.steps if step.seq == next_step)
+                assert posted_id in first.inbox_message_ids
+                assert first.terminal_message_id is not None
+                started = await runtime.get_message(workspace, first.started_message_id)
+                exited = await runtime.get_message(workspace, first.terminal_message_id)
+                assert started is not None and exited is not None
+                expected = [started[0], exited[0]]
+
+    dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
+
+    async def dispatch_other_contexts(
+        dispatcher: ContextConversationDispatcher, context_id: ContextId
+    ) -> None:
+        # Observe replay's history reads independently of the workspace's
+        # background wake check, which can also request its complete history.
+        if context_id != workspace:
+            await dispatch(dispatcher, context_id)
+
+    monkeypatch.setattr(
+        ContextConversationDispatcher,
+        "dispatch_pending_context_conversation",
+        dispatch_other_contexts,
+    )
+    async with scripted_inference(root, monkeypatch, ()):
+        async with open_lane_host(root) as host:
+            runtime = host_server_state(host.app).services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            current = await runtime.current(workspace)
+            assert isinstance(current, CurrentContextState)
+            assert first.step_id not in {step.step_id for step in current.current_steps}
+            path = f"/api/v1/contexts/{workspace}/channels/{channel}/events"
+            observed = []
+            async with serve_http_app(host.app) as base_url:
+                async with served_app_client(
+                    base_url, token=http_app_token(host.app)
+                ) as client:
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        async with client.stream(
+                            "GET", path, params={"after_cursor": cursor}
+                        ) as response:
+                            assert response.status_code == 200
+                            event_position = None
+                            async for line in response.aiter_lines():
+                                if line.startswith("id: "):
+                                    event_position, _ = decode_message_log_checkpoint(
+                                        MessageLogCursor(line.removeprefix("id: ")),
+                                        context_id=workspace,
+                                        channel_id=channel,
+                                    )
+                                if (
+                                    line.startswith("data: ")
+                                    and event_position in expected
+                                ):
+                                    assert (
+                                        json.loads(line.removeprefix("data: "))[
+                                            "message_id"
+                                        ]
+                                        == posted_id
+                                    )
+                                    observed.append(event_position)
+                                    if len(observed) == 2:
+                                        break
+            assert observed == expected
+            assert runtime.contexts.history_loads(workspace) == 0

@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "context-wake-read-evidence"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete Host responsiveness work after a live restart reproduced whole-history hydration in the pending-input wake observer."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized diagnosing and completing Host startup and responsiveness improvements, with live Instance verification after delivery."
+
+[change.contract]
+version = 1
+approved_base = "895af2a5d704892ca421ed6724073abd1379f5c1" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Reopening the Host does not load a Context's complete history merely to dismiss Handle readiness notifications whose outcomes already were read."
+acceptance = [
+    "Use canonical operation-result-read evidence, including evidence no longer in the current partition.",
+    "Preserve unread-result wake, wait binding, retry, and reopened child settlement behavior.",
+    "Verify that replaying only previously read notifications does not load the Context's history, and retain existing notification delivery.",
+    "Compare the same live Instance after a restart, including observer responsiveness and watchdog stacks.",
+]
+
+[change.contract.autonomy]
+allowed = ["Implement and verify a bounded wake evidence path using existing owner and storage boundaries"]
+requires_confirmation = ["Change or remove production history"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Resolve the already-read readiness case from current and targeted persisted operation facts before any full-history fallback. Preserve the canonical scheduler's decision for evidence that still needs history."

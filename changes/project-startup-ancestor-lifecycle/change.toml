@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "project-startup-ancestor-lifecycle"
+
+[change.source]
+kind = "human_direction"
+summary = "Reduce startup overhead in the Context ancestor repair pass."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized investigating startup delay and delivering measured improvements."
+
+[change.contract]
+version = 1
+approved_base = "e41bd7ce3d7d7201e96326b7ed36889591664180" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Startup checks parent Context lifecycle from validated metadata and opens only parents that require repair."
+acceptance = ["An open parent with a provisioned child can stay dormant during the closed-ancestor repair pass.", "A closed parent with an open child retains the existing repair, ordering and startup readiness behavior.", "The probe preserves recorded identity and acknowledgement checks and handles unavailable Context owners through the existing policy."]
+
+[change.contract.autonomy]
+allowed = ["Narrow the parent lifecycle read and verify startup behavior in temporary Instances"]
+requires_confirmation = ["Change Context closure semantics, durable history, or readiness requirements"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use the existing validated current-partition reader under the startup admission hold, open parents that require closure repair, and exercise both the dormant and repair paths."

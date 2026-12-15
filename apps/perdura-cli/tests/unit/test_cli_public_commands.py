@@ -330,6 +330,11 @@ def test_cli_start_passes_a_stdin_lifeline_on_to_the_host(
 
 
 def _checkout_plan(checkout: Path, *, git: str) -> cli.CliUpdatePlan:
+    manifest = checkout / "packages" / "perdura" / "pyproject.toml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        "[project]\nname = 'perdura'\nversion = '1.0.0'\n", encoding="utf-8"
+    )
     bash = shutil.which("bash")
     if bash is None:
         raise RuntimeError("CLI update behavior test requires bash")
@@ -405,6 +410,7 @@ def test_cli_update_check_unknown_exits_nonzero_without_an_upgrade_path(
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PERDURA_INSTANCE_DIR", str(tmp_path / "instance"))
+    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: None)
     monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(
         cli_update,
@@ -432,6 +438,7 @@ def test_cli_update_check_unpublished_exits_zero_without_an_upgrade_path(
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PERDURA_INSTANCE_DIR", str(tmp_path / "instance"))
+    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: None)
     monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "0.1.0")
     unpublished = _summary(ProductUpdateStatus.UNPUBLISHED)
     unpublished = unpublished.model_copy(update={"latest_product_version": None})
