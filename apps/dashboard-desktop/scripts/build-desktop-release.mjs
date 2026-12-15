@@ -613,7 +613,17 @@ print(json.dumps({"origin": holder.listen_origin, "token": token.read(), "tokenP
     return { port: Number(listener.port), ...readiness, instance_lock_released: true, ...(modelTask ? { model_task: modelTask } : {}) };
   } finally {
     if (child !== undefined) await stopChild(child);
-    await rm(smokeRoot, { recursive: true, force: true });
+    try {
+      await rm(smokeRoot, { recursive: true, force: true });
+    } catch (error) {
+      if (error.code !== "EACCES" && error.code !== "EPERM") throw error;
+      capture(launch.program, [
+        "-c",
+        "import sys; from pathlib import Path; from perdura.infra.runtime.execution.task_environment_cache import remove_tree; remove_tree(Path(sys.argv[1]))",
+        smokeRoot,
+      ], { env: smokeEnvironment });
+      await rm(smokeRoot, { recursive: true, force: true });
+    }
   }
 }
 
