@@ -402,6 +402,8 @@ Releases use the accepted public commit.
    installed Runtime smoke result. Only `tagged: true` is suitable for release;
    an untagged build is a rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
    and carries verified license material and notices.
+   The bundled Runtime preserves files listed in the retained distributions'
+   wheel records so the installed Host can construct sealed Task environments.
 5. Create a **draft** GitHub Release for the tag. Use the changelog entry as
    its description, attach `Perdura_X.Y.Z_aarch64.dmg`, and include
    its SHA-256, exact commit, CI URL, supported platforms, unsigned-app status,

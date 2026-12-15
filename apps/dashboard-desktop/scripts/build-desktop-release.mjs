@@ -54,15 +54,9 @@ export function bundledRuntimeLaunch(appPath) {
   };
 }
 
-// Test suites and build-only tooling that nothing in the bundled Runtime
-// imports. Directories named `tests`/`test` are removed anywhere in
-// site-packages except where a package ships them as public API.
-const SITE_PACKAGES_TEST_DIRECTORY_NAMES = new Set(["tests", "test"]);
-const SITE_PACKAGES_KEPT_TEST_DIRECTORIES = new Set([
-  "future/backports/test",
-  "future/moves/test",
-]);
-const SITE_PACKAGES_REMOVED_ENTRIES = ["PyObjCTest", "Cython", "pyximport", "pip", "cython.py"];
+// The installed Runtime seeds Task environments from wheel RECORD files.
+// Retained distributions must keep everything they record, including tests.
+const SITE_PACKAGES_REMOVED_ENTRIES = ["Cython", "pyximport", "pip", "cython.py"];
 const SITE_PACKAGES_REMOVED_METADATA = /^(cython|pip)-[^/]+\.dist-info$/iu;
 const SITE_PACKAGES_REMOVED_BYTECODE = /^cython\..*\.pyc$/iu;
 const STDLIB_REMOVED_ENTRIES = ["test"];
@@ -83,27 +77,7 @@ async function stdlibRoot(runtimeRoot) {
   return join(lib, version);
 }
 
-async function removeTestDirectories(sitePackages, relative, removed) {
-  const directory = join(sitePackages, relative);
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (!entry.isDirectory()) {
-      continue;
-    }
-    const child = relative === "" ? entry.name : `${relative}/${entry.name}`;
-    if (
-      SITE_PACKAGES_TEST_DIRECTORY_NAMES.has(entry.name) &&
-      !SITE_PACKAGES_KEPT_TEST_DIRECTORIES.has(child)
-    ) {
-      await rm(join(sitePackages, child), { recursive: true, force: true });
-      removed.push(`site-packages/${child}`);
-      continue;
-    }
-    if (!entry.name.endsWith(".dist-info")) await removeTestDirectories(sitePackages, child, removed);
-  }
-}
-
-// Removes the bundled interpreter's test suites and build-only tooling.
-// Python sources and compiled bytecode of everything else stay.
+// Removes the standard library's test suite and whole build-only distributions.
 export async function pruneRuntimeTree(runtimeRoot) {
   const stdlib = await stdlibRoot(runtimeRoot);
   const sitePackages = join(stdlib, "site-packages");
@@ -136,7 +110,6 @@ export async function pruneRuntimeTree(runtimeRoot) {
       removed.push(`bin/${entry}`);
     }
   }
-  await removeTestDirectories(sitePackages, "", removed);
   return removed;
 }
 
