@@ -27,7 +27,7 @@ _SUPERVISOR_PREFIX = "cli-supervisor-"
 
 
 def _supervisor_lock_path(instance_root: Path) -> Path:
-    return instance_lock_path(instance_root).with_suffix(".supervisor.lock")
+    return instance_lock_path(instance_root).with_suffix(".lock.supervisor")
 
 
 def supervisor_lock(instance_root: Path) -> InstanceLock:

@@ -131,6 +131,17 @@ async def test_host_stop_releases_the_instance_lock_with_live_sse(
                                     str(instance_dir),
                                     "stop",
                                 ]
+                                other = await anyio.run_process(
+                                    [
+                                        *command[:4],
+                                        str(tmp_path / "instance.supervisor"),
+                                        "stop",
+                                    ],
+                                    env=environment,
+                                    check=False,
+                                )
+                                assert other.returncode == 0, other.stderr
+                                assert process.returncode is None
                                 stopped = await anyio.run_process(
                                     command, env=environment, check=False
                                 )
