@@ -11,6 +11,10 @@ on:
         description: Expected SHA-256 of the reviewed DMG
         required: true
         type: string
+      model:
+        description: OpenAI model for the optional first Task check
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -53,12 +57,17 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
           EXPECTED_SHA256: ${{ inputs.sha256 }}
+          RELEASE_SMOKE_MODEL: ${{ inputs.model }}
+          RELEASE_SMOKE_CREDENTIAL: ${{ inputs.model != '' && secrets.PERDURA_RELEASE_OPENAI_API_KEY || '' }}
         run: |
           set -euo pipefail
           mise exec -- node --input-type=module - "$RUNNER_TEMP/Perdura.dmg" "${RELEASE_TAG#v}" "$EXPECTED_SHA256" <<'JS' | tee "$RUNNER_TEMP/desktop-install-smoke.json"
           import { verifyInstalledDesktopDmg } from "./apps/dashboard-desktop/scripts/build-desktop-release.mjs";
           const [, , dmgPath, version, sha256] = process.argv;
-          const { smoke } = await verifyInstalledDesktopDmg(dmgPath, version);
+          const { RELEASE_SMOKE_MODEL: model, RELEASE_SMOKE_CREDENTIAL: apiKey } = process.env;
+          const modelAcceptance = model ? { model, apiKey } : undefined;
+          delete process.env.RELEASE_SMOKE_CREDENTIAL;
+          const { smoke } = await verifyInstalledDesktopDmg(dmgPath, version, undefined, modelAcceptance);
           console.log(JSON.stringify({ version, sha256, ...smoke }));
           JS
 

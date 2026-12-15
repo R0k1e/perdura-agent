@@ -6,12 +6,12 @@
 // stdout is one JSON line naming the asset and its SHA-256; progress and child
 // output go to stderr. Nothing is signed, notarized, or uploaded.
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   NOTICES_FILE_NAME,
@@ -171,7 +171,7 @@ async function withMountedDesktopDmg(dmgPath, inspect) {
   }
 }
 
-export async function verifyInstalledDesktopDmg(dmgPath, version, expectedLicenses) {
+export async function verifyInstalledDesktopDmg(dmgPath, version, expectedLicenses, modelAcceptance) {
   const installRoot = await mkdtemp(join(tmpdir(), "perdura-desktop-install-"));
   const applications = join(installRoot, "Applications");
   const appName = "Perdura.app";
@@ -186,14 +186,33 @@ export async function verifyInstalledDesktopDmg(dmgPath, version, expectedLicens
       await run("ditto", [mountedApp, installedApp], { timeout: 120_000 });
       return material;
     });
+    await verifyRuntimeLinks(installedApp);
     const info = join(installedApp, "Contents/Info.plist");
     const installedVersion = capture("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", info]).trim();
     if (installedVersion !== version) {
       throw new Error(`installed App version ${installedVersion} does not match ${version}`);
     }
-    return { licenses, smoke: await smokeBundledRuntime(installedApp, version) };
+    return { licenses, smoke: await smokeBundledRuntime(installedApp, version, modelAcceptance) };
   } finally {
     await rm(installRoot, { recursive: true, force: true });
+  }
+}
+
+async function verifyRuntimeLinks(appPath) {
+  const runtime = join(await realpath(appPath), "Contents/Resources/runtime");
+  if (await realpath(runtime) !== runtime) {
+    throw new Error("Installed Runtime root must be a directory inside the bundle");
+  }
+  for (const entry of await readdir(runtime, { recursive: true, withFileTypes: true })) {
+    if (!entry.isSymbolicLink()) continue;
+    const link = join(entry.parentPath, entry.name);
+    if (isAbsolute(await readlink(link))) {
+      throw new Error(`Installed Runtime contains an absolute link: ${relative(runtime, link)}`);
+    }
+    const target = relative(runtime, await realpath(link));
+    if (target === ".." || target.startsWith("../") || isAbsolute(target)) {
+      throw new Error(`Installed Runtime link leaves the bundle: ${relative(runtime, link)}`);
+    }
   }
 }
 
@@ -452,10 +471,10 @@ export function assertBundledInterpreter(appPath, version) {
   }
 }
 
-async function writeDesktopDmg(appPath, dmgPath) {
+export async function writeDesktopDmg(appPath, dmgPath) {
   const stage = await mkdtemp(join(tmpdir(), "perdura-desktop-dmg-"));
   try {
-    await cp(appPath, join(stage, "Perdura.app"), { recursive: true });
+    await cp(appPath, join(stage, "Perdura.app"), { recursive: true, verbatimSymlinks: true });
     await symlink("/Applications", join(stage, "Applications"));
     await mkdir(dirname(dmgPath), { recursive: true });
     const udzo = `${dmgPath}.udzo.dmg`;
@@ -496,24 +515,55 @@ export function smokeStartupReadiness(health, responseOk) {
   return { profile: health.profile, runtime_phase: runtimePhase.status };
 }
 
-export async function smokeBundledRuntime(appPath, version) {
+function runModelCommand(program, args, options, label, input) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const process = execFile(program, args, options, (error, stdout) => {
+      if (error) {
+        rejectPromise(new Error(`Installed Runtime ${label} failed (code=${error.code ?? "unknown"})`));
+        return;
+      }
+      try {
+        resolvePromise(JSON.parse(stdout));
+      } catch {
+        rejectPromise(new Error(`Installed Runtime ${label} returned invalid JSON`));
+      }
+    });
+    process.stdin.on("error", rejectPromise);
+    process.stdin.end(input);
+  });
+}
+
+export async function smokeBundledRuntime(appPath, version, modelAcceptance) {
   const launch = bundledRuntimeLaunch(appPath);
   assertBundledInterpreter(appPath, version);
 
   const smokeRoot = await mkdtemp(join(tmpdir(), "perdura-desktop-smoke-"));
   const instanceRoot = join(smokeRoot, "instance");
   const smokeEnvironment = { PATH: launch.path, HOME: smokeRoot, TMPDIR: smokeRoot };
-  const child = spawn(
-    launch.program,
-    ["-m", "perdura", "--instance", instanceRoot, "start", "--port", "0", "--no-open", "--stop-on-stdin-eof"],
-    {
-      cwd: smokeRoot,
-      env: smokeEnvironment,
-      stdio: ["pipe", "pipe", "pipe"],
-    },
-  );
+  const command = ["-m", "perdura", "--instance", instanceRoot];
+  const commandOptions = { cwd: smokeRoot, env: smokeEnvironment, timeout: SMOKE_READY_TIMEOUT_MS };
+  const modelId = "release-smoke";
+  let child;
   let output = "";
   try {
+    if (modelAcceptance !== undefined) {
+      if (!modelAcceptance.model?.trim() || !modelAcceptance.apiKey?.trim()) {
+        throw new Error("Installed model acceptance requires a model and a dedicated API key");
+      }
+      const configured = await runModelCommand(launch.program, [
+        ...command, "provider", "set", "--protocol", "openai", "--model", modelAcceptance.model,
+        "--model-id", modelId, "--api-key-stdin", "--default",
+        ...(modelAcceptance.apiBase ? ["--api-base", modelAcceptance.apiBase] : []),
+      ], commandOptions, "model setup", `${modelAcceptance.apiKey}\n`);
+      if (configured.default_model_id !== modelId) {
+        throw new Error("Installed Runtime did not select the configured model");
+      }
+    }
+    child = spawn(
+      launch.program,
+      [...command, "start", "--port", "0", "--no-open", "--stop-on-stdin-eof"],
+      { cwd: smokeRoot, env: smokeEnvironment, stdio: ["pipe", "pipe", "pipe"] },
+    );
     await new Promise((resolvePromise, rejectPromise) => {
       const timer = setTimeout(
         () => rejectPromise(new Error(`bundled Runtime was not ready in time\n${redactSignInCode(output)}`)),
@@ -537,7 +587,7 @@ export async function smokeBundledRuntime(appPath, version) {
         rejectPromise(error);
       });
     });
-    const { origin, token } = JSON.parse(capture(launch.program, [
+    const { origin, token, tokenPath } = JSON.parse(capture(launch.program, [
       "-c",
       `import json
 import sys
@@ -548,7 +598,8 @@ root = Path(sys.argv[1])
 holder = InstanceLock.read_live_holder(instance_lock_path(root))
 if holder is None or holder.listen_origin is None:
     raise RuntimeError("Installed Host has no bound listener")
-print(json.dumps({"origin": holder.listen_origin, "token": InstanceApiToken(root).read()}))`,
+token = InstanceApiToken(root)
+print(json.dumps({"origin": holder.listen_origin, "token": token.read(), "tokenPath": str(token.path)}))`,
       instanceRoot,
     ], { cwd: smokeRoot, env: smokeEnvironment }));
     const listener = new URL(origin);
@@ -563,6 +614,18 @@ print(json.dumps({"origin": holder.listen_origin, "token": InstanceApiToken(root
     });
     const health = await response.json();
     const readiness = smokeStartupReadiness(health, response.ok);
+    let modelTask;
+    if (modelAcceptance !== undefined) {
+      const result = await runModelCommand(launch.program, [
+        "-m", "perdura", "run", "Compute 6 * 7. Return only the integer result as the Task output.",
+        "--name", "Installation smoke Task", "--model", modelId, "--mcp-servers", "[]", "--non-interactive",
+        "--connect", origin, "--api-token-file", tokenPath,
+      ], commandOptions, "known-answer Task");
+      if (result.status !== "returned" || result.output !== 42) {
+        throw new Error("Installed Runtime did not return 42 from the known-answer Task");
+      }
+      modelTask = { model: modelAcceptance.model, status: result.status, output: result.output };
+    }
     if (!(await stopChild(child))) {
       throw new Error("Installed Runtime did not exit cleanly on stdin EOF");
     }
@@ -574,9 +637,9 @@ print(json.dumps({"origin": holder.listen_origin, "token": InstanceApiToken(root
     if (lockState !== "not_held") {
       throw new Error("Installed Runtime held its Instance lock after exit");
     }
-    return { port: Number(listener.port), ...readiness, instance_lock_released: true };
+    return { port: Number(listener.port), ...readiness, instance_lock_released: true, ...(modelTask ? { model_task: modelTask } : {}) };
   } finally {
-    await stopChild(child);
+    if (child !== undefined) await stopChild(child);
     await rm(smokeRoot, { recursive: true, force: true });
   }
 }

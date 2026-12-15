@@ -394,7 +394,8 @@ Releases use the accepted public commit.
 
    The builder attaches the final disk image read-only, verifies its license
    material, and copies the App to a temporary Applications directory. After
-   detaching, it checks the installed bundle version and runs the authenticated
+   detaching, it checks that Runtime links remain relative and resolve inside
+   the installation. It checks the bundle version and runs the authenticated
    Runtime smoke from the copy. It uses the Host's bound loopback address,
    closes its standard-input lifeline, and checks that it exits and releases
    the Instance lock. The JSON result names the commit, asset, SHA-256, and
@@ -416,7 +417,11 @@ Releases use the accepted public commit.
    records; the build smoke alone does not establish installation acceptance.
 7. Review and publish the Release. Run the read-only **Desktop install smoke**
    workflow with the tag and digest to install and check the uploaded image on
-   a fresh runner. Download the published asset, compare
+   a fresh runner. To also verify the first Task there, supply the OpenAI model
+   as the workflow's `model` input and configure a dedicated
+   `PERDURA_RELEASE_OPENAI_API_KEY` Actions secret. The installed Runtime uses
+   that key only for the temporary Instance and the workflow retains the
+   checked Task result. Download the published asset, compare
    its checksum, and repeat the installation acceptance against those actual
    uploaded bytes. Confirm the repository, tag, installation links, and asset
    are publicly accessible before announcing the release.
