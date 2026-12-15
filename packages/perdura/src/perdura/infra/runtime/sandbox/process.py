@@ -2080,41 +2080,43 @@ class SandboxProcess:
             probe.register(receiver, selectors.EVENT_READ)
             readable = probe.select(0)
         if not readable:
-            # The stderr logger starts only after the export, so this child's
-            # own report of why it stopped -- a bwrap or constructor error --
-            # is still unread in its pipe.
-            stderr_snippet = await bootstrap.read_stderr_snippet()
-            self._record_boot_error(
-                code=SandboxBootErrorCode.EXITED_BEFORE_CONNECTION,
-                reason=(
-                    "Sandbox subprocess exited before exporting its bootstrap "
-                    f"view with rc={bootstrap.returncode}"
-                ),
-                observed_condition=(
-                    "child process exited before exporting its bootstrap view"
-                ),
-                bounded_stderr=stderr_snippet or None,
-                child_returncode=bootstrap.returncode,
+            raise await self._bootstrap_exit_error(bootstrap)
+
+    async def _bootstrap_exit_error(
+        self, bootstrap: ManagedProcess
+    ) -> SandboxCrashError | TaskEnvironmentUnavailable:
+        # The exporter can close its socket before the broker reports the exit.
+        returncode = await bootstrap.wait()
+        # The stderr logger starts only after the export. The child's report is
+        # still unread in its pipe.
+        stderr_snippet = await bootstrap.read_stderr_snippet()
+        self._record_boot_error(
+            code=SandboxBootErrorCode.EXITED_BEFORE_CONNECTION,
+            reason=(
+                "Sandbox subprocess exited before exporting its bootstrap "
+                f"view with rc={returncode}"
+            ),
+            observed_condition="child process exited before exporting its bootstrap view",
+            bounded_stderr=stderr_snippet or None,
+            child_returncode=returncode,
+        )
+        script = self._bootstrap_script
+        if returncode == RUNTIME_UNIMPORTABLE_EXIT_CODE or (
+            script is not None and not await anyio.Path(script).is_file()
+        ):
+            # Neither an unimportable runtime nor a missing script can start on retry.
+            return TaskEnvironmentUnavailable(
+                "the sandbox runtime cannot start its bootstrap; "
+                f"returncode={returncode!r}\n"
+                f"stderr: {stderr_snippet or '(empty)'}"
             )
-            script = self._bootstrap_script
-            if bootstrap.returncode == RUNTIME_UNIMPORTABLE_EXIT_CODE or (
-                script is not None and not await anyio.Path(script).is_file()
-            ):
-                # A runtime without its bootstrap script fails in Python
-                # before any bootstrap code can report it. Either way no
-                # retry of this launch can start the runtime.
-                raise TaskEnvironmentUnavailable(
-                    "the sandbox runtime cannot start its bootstrap; "
-                    f"returncode={bootstrap.returncode!r}\n"
-                    f"stderr: {stderr_snippet or '(empty)'}"
-                )
-            raise SandboxCrashError(
-                "sandbox child exited before exporting its bootstrap view "
-                f"task_id={self._runtime_identity!r} "
-                f"returncode={bootstrap.returncode!r}\n"
-                f"stderr: {stderr_snippet or '(empty)'}",
-                returncode=bootstrap.returncode,
-            )
+        return SandboxCrashError(
+            "sandbox child exited before exporting its bootstrap view "
+            f"task_id={self._runtime_identity!r} "
+            f"returncode={returncode!r}\n"
+            f"stderr: {stderr_snippet or '(empty)'}",
+            returncode=returncode,
+        )
 
     async def _spawn_bootstrap(
         self, cmd: list[str], env: dict[str, str]
@@ -2177,7 +2179,12 @@ class SandboxProcess:
                 self._silence_timeout if self._silence_timeout > 0 else None
             ):
                 await self._bootstrap_view_or_exit(receiver, self._bootstrap)
-                observation = receive_bootstrap_view(receiver, process=self._bootstrap)
+                try:
+                    observation = receive_bootstrap_view(
+                        receiver, process=self._bootstrap
+                    )
+                except ConnectionResetError as error:
+                    raise await self._bootstrap_exit_error(self._bootstrap) from error
             if spare is not None and not seatbelt_confines(self._bootstrap.pid):
                 # The spare exports its view only after confining itself; one
                 # that did not is never given the Task.
