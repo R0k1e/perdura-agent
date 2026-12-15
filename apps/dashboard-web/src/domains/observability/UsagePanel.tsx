@@ -105,6 +105,32 @@ function ModelUsageRows({ rows }: { rows: UsageViewOutput["by_model"] }) {
   </Grid>;
 }
 
+function CacheByStepMode({ rows }: { rows: UsageViewOutput["by_step_mode"] }) {
+  if (!rows?.length) return null;
+  const rate = (value: number | null) =>
+    value === null ? "—" : fmtPercent(value);
+  return (
+    <Grid columns="single" gap="tight" className="observability-subpanel">
+      <Cluster gap="normal" className="panel-title">
+        <Gauge size={16} />
+        <h3>{t("observability.usage.byStepModeTitle")}</h3>
+      </Cluster>
+      {rows.map((row) => (
+        <Row align="center" gap="normal" className="quiet-row" key={row.mode}>
+          <span>{t(`observability.usage.stepMode.${row.mode}`)}</span>
+          <code>
+            {t("observability.usage.stepModeRates", {
+              count: fmtNum(row.inference_count),
+              hit: rate(row.cache_hit_rate),
+              write: rate(row.cache_write_rate),
+            })}
+          </code>
+        </Row>
+      ))}
+    </Grid>
+  );
+}
+
 function UsageContent({ view }: { view: UsageViewOutput }) {
   const summary = view.summary;
   return (
@@ -181,6 +207,7 @@ function UsageContent({ view }: { view: UsageViewOutput }) {
           />
         )}
       </Grid>
+      <CacheByStepMode rows={view.by_step_mode} />
       <PrefixStabilityPanel rows={view.unstable_prefixes} />
     </>
   );
