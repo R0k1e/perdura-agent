@@ -62,6 +62,11 @@ parents) were checked through, and the definitions digest and position the
 typed decode was checked through. A later open checks only the rows after
 those positions; changed definitions decode the whole history once.
 
+Before serving, closed-ancestor reconciliation reads the validated lifecycle
+metadata of provisioned parents. It checks the Context's directory ownership
+and opening acknowledgement. The repair opens a parent only when it is
+closed and eligible for the existing descendant cascade.
+
 Completing a public-API creation at Host start reads whether its activation
 committed, which the current record states, so it loads no history. After a
 restart, each runtime path serving a reopened Context reads current state

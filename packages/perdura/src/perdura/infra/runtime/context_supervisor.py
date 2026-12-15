@@ -14,6 +14,7 @@ import anyio
 from anyio import to_thread
 from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -448,6 +449,37 @@ class ContextSupervisor:
         history, and the complete state afterwards.
         """
         return (await self._owner(self._entry(context_id))).state
+
+    async def read_startup_lifecycle(self, context_id: ContextId) -> ContextLifecycle:
+        """Read the recorded lifecycle for startup reconciliation without opening an owner."""
+        self._group()
+        entry = self._entry(context_id)
+        opening = self._open_locks.setdefault(context_id, anyio.Lock())
+        async with opening:
+            if context_id in self._quiescing:
+                raise ContextRuntimeUnavailableError(context_id)
+            if context_id in self._unavailable:
+                raise self._unavailable_error(context_id) from self._unavailable[
+                    context_id
+                ]
+            actor = self._actors.get(context_id)
+            if actor is not None:
+                return actor.state.record.lifecycle
+            try:
+                materialization = await to_thread.run_sync(
+                    partial(
+                        read_current_state_partitions,
+                        context_store_path(self._instance_root, context_id),
+                        scope=MessageScope.CONTEXT,
+                        partitions=(CONTEXT_METADATA.partition,),
+                    )
+                )
+                metadata = read_context_metadata(materialization)
+                require_context_metadata_owner(metadata, entry)
+            except Exception as error:
+                self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
+                raise self._unavailable_error(context_id) from error
+            return metadata.lifecycle
 
     def history_loads(self, context_id: ContextId) -> int:
         """How many times this Host loaded the Context's history.

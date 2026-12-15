@@ -6,7 +6,7 @@ identity derived from the closing Context's revision, so a retry or restart
 submits the same Commands.
 """
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from perdura.abi.context import ContextLifecycle
@@ -148,7 +148,9 @@ class ContextRunClosing:
             )
         await self._execution.start(context_id)
 
-    async def repair_closed_ancestors(self) -> None:
+    async def repair_closed_ancestors(
+        self, read_lifecycle: Callable[[ContextId], Awaitable[ContextLifecycle]]
+    ) -> None:
         """Close every open Context found under a closed one, once, at Host start.
 
         Data written before closing cascaded can hold a CLOSED parent with an
@@ -164,19 +166,20 @@ class ContextRunClosing:
                 if entry.phase is ContextProvisioningPhase.READY
             )
             for entry in directory.entries:
-                # Only a Context with a provisioned child can hold an open one;
-                # the pass opens no other owner.
+                # Only a Context with a provisioned child can hold an open one.
                 if (
                     entry.phase is not ContextProvisioningPhase.READY
                     or entry.intent.context_id not in parents
                 ):
                     continue
                 try:
-                    state = await self._contexts.current(entry.intent.context_id)
-                    if state.record.lifecycle is ContextLifecycle.CLOSED:
+                    context_id = entry.intent.context_id
+                    if await read_lifecycle(context_id) is ContextLifecycle.CLOSED:
+                        state = await self._contexts.current(context_id)
+                        if state.record.lifecycle is not ContextLifecycle.CLOSED:
+                            continue
                         await self.close_open_descendants_held(
-                            entry.intent.context_id,
-                            closing_revision=state.record.revision,
+                            context_id, closing_revision=state.record.revision
                         )
                 except ContextRuntimeUnavailableError:
                     # A quarantined owner stays unavailable as before; its
