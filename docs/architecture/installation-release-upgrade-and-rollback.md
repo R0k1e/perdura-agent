@@ -418,8 +418,14 @@ Releases use the accepted public commit.
    starting the Host, and completing a Task. Retain OS/hardware, checksum,
    startup time, Task/result, and setup/completion evidence with the release
    records; the build smoke alone does not establish installation acceptance.
+   **Desktop install smoke** also accepts `asset_source: candidate` and the
+   reviewed tag. Its first job builds the tagged DMG and saves the image and
+   build receipt as temporary Actions artifacts. Its separate installation job
+   checks the same image's SHA-256, runs the installed Runtime and verifies
+   shutdown. Use the downloaded artifact's recorded SHA-256 if attaching that
+   image to the draft by hand.
 7. Review and publish the Release. Run the read-only **Desktop install smoke**
-   workflow with the tag and digest to install and check the uploaded image on
+   workflow with `asset_source: published`, the tag and digest to check the uploaded image on
    a fresh runner. To also verify the first Task there, supply the OpenAI model
    as the workflow's `model` input and configure a dedicated
    `PERDURA_RELEASE_OPENAI_API_KEY` Actions secret. The installed Runtime uses
