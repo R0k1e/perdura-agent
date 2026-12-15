@@ -130,7 +130,11 @@ from perdura.kernel.communication.transform import (
     projected_attachments,
 )
 from perdura.kernel.context.messages import ConversationInputAssigned, RunAdmitted
-from perdura.kernel.context.state import ContextHistoryNotLoaded, ContextState
+from perdura.kernel.context.state import (
+    ContextHistoryNotLoaded,
+    ContextState,
+    CurrentContextState,
+)
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
@@ -484,8 +488,9 @@ def channel_message_view(
                 else next(
                     (
                         step.step_id
-                        for step in reversed(state.steps_of(delivery.run_id))
-                        if message.message_id in step.inbox_message_ids
+                        for step in reversed(state.steps)
+                        if step.run_id == delivery.run_id
+                        and message.message_id in step.inbox_message_ids
                     ),
                     None,
                 )
@@ -1109,8 +1114,12 @@ class ChannelUseCases:
                             data=channel_message_view(
                                 posted,
                                 state=state,
-                                receiving_steps=await self._replay_receiving_steps(
-                                    call, state, posted.message_id, history
+                                receiving_steps=(
+                                    await self._replay_receiving_steps(
+                                        call, state, posted.message_id, history
+                                    )
+                                    if isinstance(state, CurrentContextState)
+                                    else None
                                 ),
                             ),
                             cursor=encode_message_log_cursor(

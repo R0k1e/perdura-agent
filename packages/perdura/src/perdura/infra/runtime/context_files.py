@@ -96,9 +96,9 @@ class LocalContextFileRuntime:
         return await self._reads.current(call_context, context_id)
 
     async def read_replay_step(
-        self, call: BoundaryCallContext, context_id: ContextId, step_id: StepId
+        self, call_context: BoundaryCallContext, context_id: ContextId, step_id: StepId
     ) -> StepProjectionFacts:
-        return await self._reads.read_replay_step(call, context_id, step_id)
+        return await self._reads.read_replay_step(call_context, context_id, step_id)
 
     async def require_context_access_held(self, context_id: ContextId) -> None:
         await self._configurations.require_context_access_held(context_id)
