@@ -68,6 +68,7 @@ def test_cli_help_invalid_command_and_status_are_publicly_stable(
         "dashboard",
         "api-token",
         "start",
+        "stop",
         "run",
         "session",
         "export",

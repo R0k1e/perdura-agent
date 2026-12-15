@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 import typer
 from perdura.abi.execution.process_environment import capture_host_execution_snapshot
+from perdura.cli.composition.stop import supervisor_lock
 from perdura.cli.host_supervisor import (
     HostLaunch,
     SupervisedHost,
@@ -181,9 +182,10 @@ def start_cli_application_host(
 
     # Supervision allocates nothing the startup pause protects.
     release_process_startup()
-    supervised = supervise_host(
-        host_command, hand_on_stdin=stop_on_stdin_eof, on_host_died=record_death
-    )
+    with supervisor_lock(instance_dir):
+        supervised = supervise_host(
+            host_command, hand_on_stdin=stop_on_stdin_eof, on_host_died=record_death
+        )
     if supervised.end is SupervisionEnd.RESTART_LOOP:
         raise SystemExit(_restart_loop_statement(instance_dir, supervised))
     return supervised.exit_status
