@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from functools import partial
 
 import anyio
+from anyio import to_thread
 from loguru import logger
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.actor.domain_command import (
@@ -76,6 +77,7 @@ class ContextActor:
         shutdown_timeout_seconds: float,
         stop_clock: SharedStopClock | None = None,
         history_loaded: Callable[[ContextState], Awaitable[None]] | None = None,
+        history_load_slots: anyio.Semaphore | None = None,
     ) -> None:
         if not commands.is_closed:
             raise ValueError("ContextActor requires a closed Command registry")
@@ -87,6 +89,7 @@ class ContextActor:
         if not isinstance(initial_state, CurrentContextState):
             self._prepare_writer_indexes(initial_state)
         self._history_loaded = history_loaded
+        self._history_load_slots = history_load_slots or anyio.Semaphore(1)
         # Held while history loads and while a Command runs, so a load never
         # installs over a newer committed state.
         self._writer = anyio.Lock()
@@ -134,7 +137,12 @@ class ContextActor:
         current = self.state
         if not isinstance(current, CurrentContextState):
             return current
-        complete = assemble_context_state(await self._message_log.read_complete_state())
+        # Limit the lifetime of complete materializations across Context owners.
+        # The writer stays held, and cancellation joins the worker before a
+        # following caller can retry the unpublished load.
+        async with self._history_load_slots:
+            materialization = await self._message_log.read_complete_state()
+            complete = await to_thread.run_sync(assemble_context_state, materialization)
         if complete.current_view() != current:
             raise ValueError("Context history does not extend its current state")
         self._prepare_writer_indexes(complete)
