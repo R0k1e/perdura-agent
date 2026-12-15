@@ -74,6 +74,43 @@ def test_a_blank_instance_passes_when_runtime_phase_is_ok() -> None:
     assert verdict["result"] == {"profile": "startup", "runtime_phase": "ok"}
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Node prunes a synthetic Runtime tree under pytest's temporary directory.",
+)
+def test_runtime_pruning_keeps_files_in_retained_wheel_records(tmp_path: Path) -> None:
+    stdlib = tmp_path / "python" / "lib" / "python3.13"
+    site = stdlib / "site-packages"
+    package_file = site / "certifi" / "tests" / "__init__.py"
+    package_file.parent.mkdir(parents=True)
+    package_file.write_bytes(b"")
+    record = site / "certifi-1.0.dist-info" / "RECORD"
+    record.parent.mkdir()
+    installed = "certifi/tests/__init__.py,,0\n"
+    record.write_text(installed, encoding="utf-8")
+    stdlib_test = stdlib / "test" / "test_fixture.py"
+    stdlib_test.parent.mkdir()
+    stdlib_test.write_bytes(b"")
+
+    subprocess.run(  # noqa: S603
+        [
+            _node(),
+            "--input-type=module",
+            "-e",
+            f"import {{ pruneRuntimeTree }} from {_SMOKE_MODULE}; "
+            "await pruneRuntimeTree(process.argv[1]);",
+            str(tmp_path),
+        ],
+        check=True,
+        capture_output=True,
+        env=subprocess_environment(),
+    )
+
+    assert record.read_text(encoding="utf-8") == installed
+    assert package_file.read_bytes() == b""
+    assert not stdlib_test.exists()
+
+
 @pytest.mark.parametrize(
     "health, response_ok",
     (

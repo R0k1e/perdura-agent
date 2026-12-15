@@ -13,9 +13,11 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from perdura.abi.execution.driver_spec import LlmDriverSpec
+from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.observability import (
     UsageHistoryBucketView,
     UsageModelRowView,
+    UsageStepModeView,
     UsageSummaryView,
     UsageUnstablePrefixRowView,
     UsageView,
@@ -49,6 +51,8 @@ class InferenceObservation:
     context_id: ContextId
     run_id: RunId
     step_seq: int
+    step_mode: StepMode
+    reported_usage: UsageMetrics
     timestamp: float
     provider: str
     model_name: str
@@ -120,6 +124,7 @@ async def build_usage_view(
         ),
         history=tuple(_build_usage_history_views(entries)),
         by_model=tuple(_build_usage_by_model_views(entries)),
+        by_step_mode=_build_usage_step_mode_views(entries),
         unstable_prefixes=tuple(
             _build_usage_unstable_prefix_views(
                 entries,
@@ -127,6 +132,47 @@ async def build_usage_view(
             )
         ),
     )
+
+
+def _build_usage_step_mode_views(
+    entries: list[InferenceObservation],
+) -> tuple[UsageStepModeView, ...]:
+    groups: dict[StepMode, list[UsageMetrics]] = defaultdict(list)
+    for entry in entries:
+        groups[entry.step_mode].append(entry.reported_usage)
+    return tuple(
+        UsageStepModeView(
+            mode=mode,
+            inference_count=len(groups[mode]),
+            cache_hit_rate=_reported_cache_rate(
+                tuple(
+                    (usage.input_tokens, usage.cached_input_tokens)
+                    for usage in groups[mode]
+                )
+            ),
+            cache_write_rate=_reported_cache_rate(
+                tuple(
+                    (usage.input_tokens, usage.cache_write_input_tokens)
+                    for usage in groups[mode]
+                )
+            ),
+        )
+        for mode in StepMode
+        if mode in groups
+    )
+
+
+def _reported_cache_rate(
+    counts: tuple[tuple[int | None, int | None], ...],
+) -> float | None:
+    # Use identical observations for the numerator and denominator.
+    paired = tuple(
+        (inputs, cached)
+        for inputs, cached in counts
+        if inputs is not None and cached is not None
+    )
+    inputs = sum(inputs for inputs, _ in paired)
+    return sum(cached for _, cached in paired) / inputs if inputs else None
 
 
 def _build_usage_summary_view(
@@ -418,6 +464,8 @@ async def _load_inference_observations(
                     context_id=selected_context_id,
                     run_id=record.run_id,
                     step_seq=int(step.seq),
+                    step_mode=step.mode,
+                    reported_usage=usage,
                     timestamp=record.terminal_at,
                     provider=provider,
                     model_name=model_name,

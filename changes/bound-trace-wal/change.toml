@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "bound-trace-wal"
+
+[change.source]
+kind = "human_direction"
+summary = "Reduce retained diagnostics WAL allocation and close read snapshots when requests stop waiting."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized diagnosis and implementation of the observed diagnostics disk growth."
+
+[change.contract]
+version = 1
+approved_base = "56a49df229e109687db00c8abe7f8a49f105d904" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Trace capture recycles oversized checkpointed WAL files while keeping diagnostics available."
+acceptance = ["Finish reads within a connection-thread operation so request cancellation cannot retain an outstanding cursor.", "Recycle the WAL after pinned readers leave without forcing their cancellation.", "Preserve trace reads, retention policy and the storage format."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate bounded diagnostics WAL recycling"]
+requires_confirmation = ["Delete Instance history", "Change the storage revision"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Bind SQLite cursor and WAL recycling lifetime to the trace read and writer operations."

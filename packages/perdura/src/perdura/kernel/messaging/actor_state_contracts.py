@@ -100,11 +100,7 @@ class ActorStatePartitionContract[PayloadT: BaseModel](BaseModel):
         self,
         materialization: ActorCurrentStateMaterialization,
     ) -> tuple[ActorStateStoredRecord, ...]:
-        return tuple(
-            record
-            for record in materialization.records
-            if record.partition is self.partition
-        )
+        return materialization.records_for_partition(self.partition)
 
     def decode(
         self,

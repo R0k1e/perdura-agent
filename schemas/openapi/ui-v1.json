@@ -28149,6 +28149,47 @@
         "title": "UsageModelRowView",
         "type": "object"
       },
+      "UsageStepModeView": {
+        "properties": {
+          "cache_hit_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Hit Rate"
+          },
+          "cache_write_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Rate"
+          },
+          "inference_count": {
+            "title": "Inference Count",
+            "type": "integer"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/StepMode"
+          }
+        },
+        "required": [
+          "mode",
+          "inference_count",
+          "cache_hit_rate",
+          "cache_write_rate"
+        ],
+        "title": "UsageStepModeView",
+        "type": "object"
+      },
       "UsageSummaryView": {
         "properties": {
           "cache_hit_rate": {
@@ -28325,6 +28366,14 @@
               "$ref": "#/components/schemas/UsageModelRowView"
             },
             "title": "By Model",
+            "type": "array"
+          },
+          "by_step_mode": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UsageStepModeView"
+            },
+            "title": "By Step Mode",
             "type": "array"
           },
           "history": {

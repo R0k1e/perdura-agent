@@ -3,7 +3,7 @@
 import { act } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CodeBlock } from "./CodeBlock";
 
 declare global {
@@ -53,6 +53,30 @@ describe("CodeBlock", () => {
     const { container, root } = await render(<CodeBlock code={"x = 1"} language="python" />);
     expect(container.querySelector(".code-block-copy")).not.toBeNull();
     await act(async () => root.unmount());
+  });
+
+  it("folds an overflowing preview while preserving the source and wrap control", async () => {
+    const source = "print('kept')\n".repeat(40);
+    const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
+    const scrollHeight = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(640);
+    const { container, root } = await render(<CodeBlock code={source} foldLong wrapToggle />);
+    try {
+      const disclosure = container.querySelector<HTMLButtonElement>("button[aria-controls]");
+      const block = container.querySelector(".code-block");
+      expect(disclosure?.getAttribute("aria-expanded")).toBe("false");
+      expect(block?.classList).toContain("is-folded");
+      expect(container.querySelector(".code-block-wrap")).not.toBeNull();
+      await act(async () => disclosure?.click());
+      expect(disclosure?.getAttribute("aria-expanded")).toBe("true");
+      expect(block?.classList).not.toContain("is-folded");
+      expect(container.querySelector(".code-block-pre")?.textContent).toBe(source);
+      await act(async () => disclosure?.click());
+      expect(block?.classList).toContain("is-folded");
+    } finally {
+      await act(async () => root.unmount());
+      height.mockRestore();
+      scrollHeight.mockRestore();
+    }
   });
 
   // A raise: the line that raised is marked, only lines that never started are

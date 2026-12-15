@@ -99,6 +99,9 @@ The CLI root reads one command declaration table. Selecting a command, its
 nested help or its completion resolves that command's existing Typer definition
 through CLI composition resolution; root help constructs no command implementation
 or SDK client. Remote SDK transport resolves when a command connects.
+The supervisor and Dashboard attachment resolve the CLI startup composition.
+The HTTP serving composition loads in the Host process and when
+`--check-and-stop` opens an Instance directly.
 Local CLI connections acquire the Instance operator token from its owner-only
 file; an explicit remote connection requires `--api-token-file`. The owner can
 locate that file with `perdura api-token path` and replace its credential with

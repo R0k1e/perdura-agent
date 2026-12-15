@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left, bisect_right
 from hashlib import sha256
 from typing import NewType, Self
 
@@ -256,6 +257,17 @@ class ActorCurrentStateMaterialization(BaseModel):
     # stay in the root, so the root and its digest are still checked whole.
     omitted_partitions: tuple[ActorStatePartition, ...] = ()
 
+    def records_for_partition(
+        self, partition: ActorStatePartition
+    ) -> tuple[ActorStateStoredRecord, ...]:
+        """Locate a single partition in the validated partition/ordinal order."""
+        records = self.records
+        first = bisect_left(records, partition.value, key=_record_partition_name)
+        last = bisect_right(
+            records, partition.value, lo=first, key=_record_partition_name
+        )
+        return records[first:last]
+
     @model_validator(mode="after")
     def _validate_materialization(self) -> Self:
         if self.root is None:
@@ -350,6 +362,10 @@ class ActorCurrentStateMaterialization(BaseModel):
                 f"root; records={ahead!r} root_position={self.root.position}"
             )
         return self
+
+
+def _record_partition_name(record: ActorStateStoredRecord) -> str:
+    return record.partition.value
 
 
 def digest_partition_rows(
