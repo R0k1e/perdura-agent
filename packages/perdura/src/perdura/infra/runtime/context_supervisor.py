@@ -48,6 +48,7 @@ from perdura.infra.persistence.context.layout import (
     context_store_path,
 )
 from perdura.infra.persistence.message_log.current_state_record import (
+    CurrentStateRecordMissing,
     read_current_state_partitions,
     read_current_state_record,
     read_result_read_records,
@@ -143,7 +144,7 @@ from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
-from perdura.kernel.operation.records import NativeOperationState
+from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.projections import StepProjectionFacts
@@ -491,6 +492,30 @@ class ContextSupervisor:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
                 raise self._unavailable_error(context_id) from error
             return metadata.lifecycle
+
+    async def read_goal_creator_operation(
+        self, context_id: ContextId, operation_id: OperationId
+    ) -> NativeOperationRecord:
+        await self._owner(self._entry(context_id))
+        try:
+            record = await to_thread.run_sync(
+                partial(
+                    read_current_state_record,
+                    context_store_path(self._instance_root, context_id),
+                    scope=MessageScope.CONTEXT,
+                    owner_id=ActorStateOwnerId(str(context_id)),
+                    partition=CONTEXT_OPERATION.partition,
+                    record_key=actor_state_record_key(str(operation_id)),
+                )
+            )
+        except CurrentStateRecordMissing as error:
+            raise LookupError(
+                f"No creator Operation with operation_id={operation_id!r}"
+            ) from error
+        operation = CONTEXT_OPERATION.decode_record(record)
+        if operation.context_id != context_id:
+            raise ValueError("Creator Operation belongs to another Context")
+        return operation
 
     async def read_replay_step(
         self, context_id: ContextId, step_id: StepId

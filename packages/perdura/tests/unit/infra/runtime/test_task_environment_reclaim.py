@@ -247,6 +247,9 @@ class _Snapshots:
     async def current(self, context_id: ContextId) -> ContextState:
         return (await self.snapshot(context_id)).current_view()
 
+    async def read_goal_creator_operation(self, context_id, operation_id):
+        raise AssertionError("This Context has no creator Operation to read")
+
     async def snapshot(self, context_id: ContextId) -> ContextState:
         assert _clone_is_present(self.runtime_root)
         assert self.provider.released
