@@ -56,7 +56,7 @@ from perdura.kernel.context.conversation import (
     RunCommunicationOrigin,
 )
 from perdura.kernel.context.conversation_projection import (
-    is_finished_blocking_approval_reply,
+    is_completed_blocking_approval_reply,
     reconcile_settled_conversation_input,
 )
 from perdura.kernel.context.definitions import ADMIT_CONVERSATION_RUN
@@ -82,7 +82,10 @@ from perdura.primitive.identities import (
 )
 
 
-def test_an_answer_cannot_automatically_admit_another_run_for_the_same_origin() -> None:
+@pytest.mark.parametrize("waits_for_decision", (True, False))
+def test_an_answer_cannot_automatically_admit_another_run_for_the_same_origin(
+    waits_for_decision: bool,
+) -> None:
     state = resolve_native_approval(
         ApprovalDecision.APPROVE,
         (
@@ -100,13 +103,14 @@ def test_an_answer_cannot_automatically_admit_another_run_for_the_same_origin() 
                 reason="Control transport",
             ),
         ),
+        waits_for_decision=waits_for_decision,
     ).after
     owner_id = state.conversation_inputs[0].assigned_run_id
     assert owner_id is not None
     reply = state.communication.posted_message(
         state.conversation_inputs[0].source_message_id
     )
-    assert not is_finished_blocking_approval_reply(state, reply)
+    assert not is_completed_blocking_approval_reply(state, reply)
 
     def fail_receiver(current: ContextState, run_id: RunId) -> ContextState:
         failed = current.run(run_id).model_copy(
@@ -157,8 +161,11 @@ def test_an_answer_cannot_automatically_admit_another_run_for_the_same_origin() 
         ),
     )
     pending = state.conversation_inputs[0]
+    assert is_completed_blocking_approval_reply(state, reply) == waits_for_decision
+    if waits_for_decision:
+        assert pending.assigned_run_id == owner_id
+        return
     assert pending.assigned_run_id is None
-    assert is_finished_blocking_approval_reply(state, reply)
     definition = next(item for item in commands if item.name == ADMIT_CONVERSATION_RUN)
 
     def admission(identity: str, current: ContextState) -> AdmitConversationRun:

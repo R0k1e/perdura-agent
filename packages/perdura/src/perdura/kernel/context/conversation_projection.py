@@ -51,10 +51,10 @@ def conversation_origin_was_admitted(
     return state.has_conversation_origin(origin)
 
 
-def is_finished_blocking_approval_reply(
+def is_completed_blocking_approval_reply(
     state: ContextState, posted: PostedCommunicationMessage
 ) -> bool:
-    """Whether the reply belongs only to an already finished blocking call."""
+    """Whether the reply belongs only to an successfully completed blocking call."""
     if (
         not isinstance(posted.content, InteractionResponseContent)
         or posted.reply_to is None
@@ -67,8 +67,7 @@ def is_finished_blocking_approval_reply(
         and isinstance(request.content.request, ApprovalRequest)
         and request.content.request.waits_for_decision
         and request.content.run_id is not None
-        and state.run(request.content.run_id).phase
-        in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED}
+        and state.run(request.content.run_id).phase is RunPhase.SUCCEEDED
     )
 
 
@@ -291,6 +290,8 @@ def reconcile_settled_conversation_input(
             )
             in interaction_answer_reads(state.operations, run_id=run_id)
         ):
+            continue
+        if posted is not None and is_completed_blocking_approval_reply(state, posted):
             continue
         replacements[item.message_id] = item.model_copy(
             update={"assigned_run_id": None}
