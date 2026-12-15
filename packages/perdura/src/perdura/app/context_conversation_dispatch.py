@@ -48,10 +48,12 @@ from perdura.kernel.context.definitions import (
     ASSIGN_CONVERSATION_INPUT,
 )
 from perdura.kernel.context.execution_input import (
+    WakeReadinessEvidence,
     holds_input_to_judge,
     pending_context_event_origins,
     pending_context_wake_deliveries,
     prove_read_readiness,
+    settled_goal_holds_all_pending_input,
 )
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
@@ -92,6 +94,13 @@ from perdura.primitive.identities import (
 
 class ContextWakeActorPort(ContextCommandActorPort, Protocol):
     async def read_result_read_evidence(
+        self,
+        context_id: ContextId,
+        through: LogPosition,
+        operation_ids: frozenset[OperationId],
+    ) -> NativeOperationState: ...
+
+    async def read_child_readiness_operations(
         self,
         context_id: ContextId,
         through: LogPosition,
@@ -144,14 +153,19 @@ class ContextConversationDispatcher:
                 run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
                 for run in state.runs
             ):
-                already_read: frozenset[MessageId] = frozenset()
-                if isinstance(state, CurrentContextState) and holds_input_to_judge(
-                    state
+                settled_holds_input = settled_goal_holds_all_pending_input(state)
+                readiness: WakeReadinessEvidence | None = None
+                if (
+                    not settled_holds_input
+                    and isinstance(state, CurrentContextState)
+                    and holds_input_to_judge(state)
                 ):
-                    already_read = await prove_read_readiness(
-                        state, self._contexts.read_result_read_evidence
+                    readiness = await prove_read_readiness(
+                        state,
+                        self._contexts.read_result_read_evidence,
+                        self._contexts.read_child_readiness_operations,
                     )
-                    if not already_read:
+                    if readiness is None:
                         state = await self._contexts.snapshot(context_id)
                 conversations = {
                     item.message_id
@@ -159,14 +173,20 @@ class ContextConversationDispatcher:
                     if item.channel_id is not None
                 }
                 triggered = {run.invocation.wake_message_id for run in state.runs}
-                eligible = {
-                    item.message_id: item
-                    for item in pending_context_wake_deliveries(
-                        state, self._definitions(context_id), already_read=already_read
-                    )
-                    if not state.inbox.has_consumed(item.message_id)
-                    and item.message_id not in conversations | triggered
-                }
+                eligible = (
+                    {}
+                    if settled_holds_input
+                    else {
+                        item.message_id: item
+                        for item in pending_context_wake_deliveries(
+                            state,
+                            self._definitions(context_id),
+                            readiness=readiness,
+                        )
+                        if not state.inbox.has_consumed(item.message_id)
+                        and item.message_id not in conversations | triggered
+                    }
+                )
                 wake = min(
                     eligible.values(), key=lambda item: int(item.position), default=None
                 )

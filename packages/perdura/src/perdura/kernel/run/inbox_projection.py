@@ -468,6 +468,8 @@ def deliverable_among(
     state: DeliverableInboxState,
     run: RunRecord,
     pending: tuple[RunInboxDelivery, ...],
+    *,
+    readiness_operations: OperationState | None = None,
 ) -> tuple[RunInboxDelivery, ...]:
     """Which of some of one Task's pending deliveries it can still be given.
 
@@ -489,7 +491,12 @@ def deliverable_among(
     return tuple(
         delivery
         for delivery in pending
-        if not _delivery_is_stale(state, delivery, interaction_reads=interaction_reads)
+        if not _delivery_is_stale(
+            state,
+            delivery,
+            interaction_reads=interaction_reads,
+            readiness_operations=readiness_operations,
+        )
     )
 
 
@@ -514,6 +521,7 @@ def _delivery_is_stale(
     delivery: RunInboxDelivery,
     *,
     interaction_reads: frozenset[tuple[MessageId, MessageId]],
+    readiness_operations: OperationState | None = None,
 ) -> bool:
     """Whether one pending delivery is no longer news to its Task.
 
@@ -548,10 +556,13 @@ def _delivery_is_stale(
         if _a_newer_readiness_arrived(state.inbox, frame, str(ready.operation_id)):
             return True
         # A read before a restated outcome existed did not read it.
+        operations = (
+            state.operations if readiness_operations is None else readiness_operations
+        )
         return not restates_a_settlement(
-            ready, frame.meta.caused_by, state.operations
+            ready, frame.meta.caused_by, operations
         ) and operation_result_was_read(
-            state.operations,
+            operations,
             operation_id=str(ready.operation_id),
         )
     if (
