@@ -38,6 +38,7 @@ from perdura.app.context_actor_access import (
     require_context_metadata_owner,
     require_context_store_owner,
 )
+from perdura.app.context_builtin_upgrade import ContextBuiltinSnapshot
 from perdura.app.receipt_buckets import ReceiptBuckets
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.infra.persistence.context.layout import (
@@ -81,8 +82,12 @@ from perdura.kernel.context.current_state import (
     read_context_metadata,
 )
 from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_DEFINITION_PIN,
     CONTEXT_METADATA,
     CONTEXT_PERMISSION_RULE,
+    CONTEXT_PLUGIN_BINDING,
+    CONTEXT_PLUGIN_CONFIGURATION,
+    CONTEXT_PLUGIN_DISABLEMENT,
 )
 from perdura.kernel.context.definitions import OPEN_CONTEXT
 from perdura.kernel.context.models import (
@@ -473,6 +478,42 @@ class ContextSupervisor:
         await self._owner(self._entry(context_id))
         return await self._logs[context_id].message_positions(
             identities, through=through
+        )
+
+    async def read_builtin_snapshot(
+        self, context_id: ContextId
+    ) -> ContextBuiltinSnapshot:
+        self._group()
+        entry = self._entry(context_id)
+        materialization = await to_thread.run_sync(
+            partial(
+                read_current_state_partitions,
+                context_store_path(self._instance_root, context_id),
+                scope=MessageScope.CONTEXT,
+                partitions=(
+                    CONTEXT_METADATA.partition,
+                    CONTEXT_PLUGIN_BINDING.partition,
+                    CONTEXT_PLUGIN_CONFIGURATION.partition,
+                    CONTEXT_PLUGIN_DISABLEMENT.partition,
+                    CONTEXT_DEFINITION_PIN.partition,
+                ),
+            )
+        )
+        metadata = read_context_metadata(materialization)
+        require_context_metadata_owner(metadata, entry)
+        root = materialization.root
+        if root is None:
+            raise ValueError("Builtin snapshot requires a Context current-state root")
+        return ContextBuiltinSnapshot(
+            metadata=metadata,
+            log_position=root.position,
+            bindings=CONTEXT_PLUGIN_BINDING.payloads(materialization),
+            configurations=CONTEXT_PLUGIN_CONFIGURATION.payloads(materialization),
+            disabled_plugins=tuple(
+                item.name
+                for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
+            ),
+            definition_pins=CONTEXT_DEFINITION_PIN.payloads(materialization),
         )
 
     async def read_stored_permission_rules(
