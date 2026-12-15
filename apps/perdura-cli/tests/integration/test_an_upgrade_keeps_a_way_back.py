@@ -111,7 +111,7 @@ from pathlib import Path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.abi.notice.message_definition import MessageScope
 
-original_open = SQLiteMessageLog.open
+original_open = SQLiteMessageLog.open_with_state
 
 async def refuse_to_open(cls, path, **kwargs):
     if kwargs.get("scope") is MessageScope.CONTEXT:
@@ -119,7 +119,7 @@ async def refuse_to_open(cls, path, **kwargs):
         raise RuntimeError("fixture Context definitions are unavailable")
     return await original_open(path, **kwargs)
 
-SQLiteMessageLog.open = classmethod(refuse_to_open)
+SQLiteMessageLog.open_with_state = classmethod(refuse_to_open)
 
 from perdura.__main__ import main
 
