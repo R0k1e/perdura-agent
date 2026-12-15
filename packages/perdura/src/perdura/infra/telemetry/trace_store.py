@@ -383,9 +383,9 @@ class KernelTraceStore:
             WHERE singleton = 1
             """
         )
-        if not state_rows:
+        state_row = next(iter(state_rows), None)
+        if state_row is None:
             return TraceRetentionState(history_known=False)
-        state_row = state_rows[0]
 
         if run_id is not None and context_id is not None:
             count_sql = (
@@ -406,10 +406,11 @@ class KernelTraceStore:
             )
             count_parameters = ()
         count_rows = await conn.execute_fetchall(count_sql, count_parameters)
+        count_row = next(iter(count_rows), None)
         return TraceRetentionState(
             history_known=bool(state_row[2]),
             retention_max_traces=int(state_row[0]),
-            pruned_trace_count=int(count_rows[0][0]) if count_rows else 0,
+            pruned_trace_count=int(count_row[0]) if count_row is not None else 0,
         )
 
     async def list_run_spans(
