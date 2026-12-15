@@ -850,6 +850,7 @@ def test_source_install_retries_an_attestation_refusal_with_scoped_mise(
         ),
     )
     assert old_mise.read_bytes() == old_contents
+    assert not list((home / ".cache" / "perdura-install").glob("mise-retry.*"))
     declarations = tomllib.loads((checkout / "mise.toml").read_text())["tools"]
     expected = f"install --yes python@{declarations['python']} uv@{declarations['uv']}"
     assert [

@@ -28,6 +28,7 @@ PROJECT_PYTHON=""
 PROJECT_UV=""
 PROJECT_NODE=""
 PROJECT_NPM=""
+MISE_RETRY_DIR=""
 CLI_SELECTED=0
 SANDBOX_STATEMENT=""
 SANDBOX_NEXT_ACTION=""
@@ -367,21 +368,13 @@ report_toolchain_download_failure() {
 }
 
 retry_toolchain_install_with_bootstrapped_mise() {
-  local installer_bin="${PERDURA_CACHE_DIR}/bin"
-  local candidate
-  mkdir -p "${installer_bin}" || return 1
-  candidate="$(mktemp "${installer_bin}/mise.XXXXXX")" || return 1
+  MISE_RETRY_DIR="$(mktemp -d "${PERDURA_CACHE_DIR}/mise-retry.XXXXXX")" || return 1
+  local candidate="${MISE_RETRY_DIR}/mise"
   log "Retrying toolchain verification with a freshly bootstrapped Mise in the installer cache."
-  if ! curl "${CURL_RETRY_ARGS[@]}" -LsSf "${MISE_INSTALL_URL}" |
-    MISE_INSTALL_PATH="${candidate}" sh; then
-    rm -f -- "${candidate}"
-    return 1
-  fi
-  if [[ ! -x "${candidate}" ]] || ! mv -f -- "${candidate}" "${installer_bin}/mise"; then
-    rm -f -- "${candidate}"
-    return 1
-  fi
-  export PATH="${installer_bin}:${PATH}"
+  curl "${CURL_RETRY_ARGS[@]}" -LsSf "${MISE_INSTALL_URL}" |
+    MISE_INSTALL_PATH="${candidate}" sh || return 1
+  [[ -x "${candidate}" ]] || return 1
+  export PATH="${MISE_RETRY_DIR}:${PATH}"
   mise -C "${REPO_ROOT}" install --yes "$@"
 }
 
@@ -688,8 +681,12 @@ print_next_steps() {
   echo "  PERDURA_INSTANCE_DIR=${quoted_instance_dir} perdura remote-access setup"
 }
 
-report_source_install_failure() {
+finish_source_install() {
   local exit_status="$1"
+  if [[ -n "${MISE_RETRY_DIR}" ]]; then
+    rm -f -- "${MISE_RETRY_DIR}/mise" || true
+    rmdir -- "${MISE_RETRY_DIR}" || true
+  fi
   if (( exit_status == 0 )); then
     return
   fi
@@ -789,7 +786,7 @@ record_created_home_directories \
   "${UV_TOOL_BIN_DIR}" \
   "${PERDURA_CACHE_DIR%/*}" \
   "${HOME}/.local/share"
-trap 'report_source_install_failure "$?"' EXIT
+trap 'finish_source_install "$?"' EXIT
 install_local_source
 log "Installation completed"
 log "Restart any running Perdura Host before using this installation, then reload or update its Dashboard clients."
