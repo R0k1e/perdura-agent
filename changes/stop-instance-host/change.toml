@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "stop-instance-host"
+
+[change.source]
+kind = "human_direction"
+summary = "Provide a scoped command to stop the selected Perdura Instance and its Host supervisor."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized stopping the Host and completing the confirmed CLI stop work."
+
+[change.contract]
+version = 1
+approved_base = "56a49df229e109687db00c8abe7f8a49f105d904" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "perdura stop gracefully ends supervision for the selected Instance."
+acceptance = ["Bind the stop request to the exact live supervisor for this Instance, including during restart backoff.", "Wait for the supervisor to exit and verify release of the Host lock.", "Repeated stop succeeds when already stopped, and an unverified owner is reported without signaling it."]
+
+[change.contract.autonomy]
+allowed = ["Implement and test stop in isolated Instances"]
+requires_confirmation = ["Stop shared services that are not owned by the selected Instance"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use an Instance-specific supervision claim and the existing graceful signal path."
