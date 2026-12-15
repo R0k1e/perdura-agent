@@ -85,6 +85,12 @@ def _plane_schema_endpoint(plane: HttpPlane) -> Callable[[], dict[str, object]]:
     return read_plane_schema
 
 
+def dashboard_contract_identity() -> str:
+    return hashlib.sha256(
+        plane_openapi_document(HttpPlane.DASHBOARD).encode("utf-8")
+    ).hexdigest()
+
+
 def create_app(
     *,
     lifespan_context: Callable[[Starlette], AbstractAsyncContextManager[None]],
@@ -98,9 +104,7 @@ def create_app(
         lifespan=lifespan_context,
     )
     app.state.live_stream_lifetime = LiveStreamLifetime()
-    dashboard_contract = hashlib.sha256(
-        plane_openapi_document(HttpPlane.DASHBOARD).encode("utf-8")
-    ).hexdigest()
+    dashboard_contract = dashboard_contract_identity()
     app.state.dashboard_contract_identity = dashboard_contract
     app.add_middleware(
         HttpPlanePolicyMiddleware,

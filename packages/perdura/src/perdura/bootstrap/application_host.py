@@ -1502,6 +1502,7 @@ async def _open_context_services(
         )
         async with contexts.running():
             # Before any owner opens, so no Context composes an obsolete pin.
+            repin_started = monotonic()
             await ContextBuiltinRepin(
                 runtime=contexts,
                 catalog=runtime,
@@ -1509,6 +1510,10 @@ async def _open_context_services(
                 diagnostics=runtime_diagnostic_sink,
                 clock=runtime.command_time,
             ).repin_all()
+            logger.info(
+                "[startup] Context Builtin rebinding took {:.3f} s",
+                monotonic() - repin_started,
+            )
             intent = personal_context_intent(
                 state=runtime.state,
                 context_id=ContextId(uuid4().hex),
@@ -1518,6 +1523,7 @@ async def _open_context_services(
             )
             await provisioner.create(intent)
             security = runtime.host_security()
+            migration_started = monotonic()
             await migrate_stored_permission_rules(
                 contexts=contexts,
                 instance=runtime,
@@ -1526,6 +1532,10 @@ async def _open_context_services(
                 timeout_seconds=(
                     bootstrap.runtime.step_execution.runtime_operation_timeout_seconds
                 ),
+            )
+            logger.info(
+                "[startup] Context permission migration took {:.3f} s",
+                monotonic() - migration_started,
             )
             yield ContextServices(
                 service=context_service,

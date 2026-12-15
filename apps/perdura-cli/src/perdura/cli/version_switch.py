@@ -38,6 +38,10 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
     restore_upgrade_snapshot,
     take_upgrade_snapshot,
 )
+from perdura.infra.resource.dashboard_assets import (
+    DASHBOARD_ASSETS_DIR,
+    dashboard_bundle_issue,
+)
 from perdura.infra.runtime.instance_lock import InstanceLockUnavailable
 
 PREVIOUS_VERSION_REF = "refs/perdura/previous-version"
@@ -50,6 +54,7 @@ _INTERRUPTED_EXIT_CODE = 130
 @unique
 class VersionSwitch(StrEnum):
     UPDATE = "update"
+    REPAIR = "repair"
     ROLLBACK = "rollback"
 
 
@@ -307,11 +312,20 @@ def _take_snapshot(instance_root: Path, start_revision: str) -> bool:
     return True
 
 
+def installed_dashboard_issue() -> str | None:
+    from perdura.api.http.app import (  # noqa: PLC0415 - avoid loading HTTP routes for unrelated CLI commands.
+        dashboard_contract_identity,
+    )
+
+    return dashboard_bundle_issue(DASHBOARD_ASSETS_DIR, dashboard_contract_identity())
+
+
 def switch_source_version(
     checkout: SourceCheckout,
     *,
     instance_root: Path,
     switch: VersionSwitch,
+    repair_dashboard: bool = False,
 ) -> int:
     """Run one update or rollback of the checkout for the selected Instance."""
 
@@ -348,15 +362,15 @@ def switch_source_version(
         return 1
     installation_changed = False
     try:
-        if target_revision is None:
+        if switch is VersionSwitch.UPDATE:
             _run_step(checkout.pull_command(), "pulling the checkout")
-        else:
+        elif target_revision is not None:
             _run_step(
                 checkout.git_command("reset", "--keep", target_revision),
                 f"moving the checkout to {_short(target_revision)}",
             )
         reached_revision = _revision(checkout)
-        if reached_revision == start_revision:
+        if reached_revision == start_revision and not repair_dashboard:
             discard_upgrade_snapshot(instance_root)
             _say("The checkout is already current; nothing to reinstall.")
             return 0
@@ -380,6 +394,12 @@ def switch_source_version(
         )
         return _INTERRUPTED_EXIT_CODE
     discard_upgrade_snapshot(instance_root)
+    if reached_revision == start_revision:
+        _say(
+            f"Reinstalled {_short(reached_revision)} and verified the Dashboard and Instance."
+        )
+        _say("Start Perdura with: perdura start")
+        return 0
     _run_step(
         checkout.git_command("update-ref", PREVIOUS_VERSION_REF, start_revision),
         "recording the previous version",
@@ -400,6 +420,7 @@ __all__ = [
     "StepFailed",
     "VersionSwitch",
     "confirm_installed_host",
+    "installed_dashboard_issue",
     "previous_version",
     "switch_source_version",
 ]
