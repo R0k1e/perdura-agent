@@ -336,9 +336,9 @@ class KernelTraceStore:
                     _CONTEXT_RUN_TRACE_SUMMARY_SQL,
                     (str(selected_context), str(selected_run), limit),
                 )
-        cursor = await conn.execute(sql, parameters)
-        rows = await cursor.fetchall()
-        await cursor.close()
+        # Keep the statement on the SQLite thread through its last row. A
+        # cancelled Dashboard request cannot strand a cursor on this connection.
+        rows = await conn.execute_fetchall(sql, parameters)
         return [
             TraceSummary(
                 trace_id=str(row[0]),
@@ -376,15 +376,14 @@ class KernelTraceStore:
         if not self._has_spans:
             return TraceRetentionState(history_known=True)
         conn = self._require_connection("read retention state")
-        state_cursor = await conn.execute(
+        state_rows = await conn.execute_fetchall(
             """
             SELECT retention_max_traces, pruned_trace_count, history_known
             FROM trace_retention_state
             WHERE singleton = 1
             """
         )
-        state_row = await state_cursor.fetchone()
-        await state_cursor.close()
+        state_row = next(iter(state_rows), None)
         if state_row is None:
             return TraceRetentionState(history_known=False)
 
@@ -406,13 +405,12 @@ class KernelTraceStore:
                 "FROM trace_retention_prunes"
             )
             count_parameters = ()
-        count_cursor = await conn.execute(count_sql, count_parameters)
-        count_row = await count_cursor.fetchone()
-        await count_cursor.close()
+        count_rows = await conn.execute_fetchall(count_sql, count_parameters)
+        count_row = next(iter(count_rows), None)
         return TraceRetentionState(
             history_known=bool(state_row[2]),
             retention_max_traces=int(state_row[0]),
-            pruned_trace_count=int(count_row[0] if count_row is not None else 0),
+            pruned_trace_count=int(count_row[0]) if count_row is not None else 0,
         )
 
     async def list_run_spans(
@@ -487,11 +485,9 @@ class KernelTraceStore:
             # The caller's whole ceiling, not the remaining room. Traces
             # already admitted for an earlier Context can sit at the front of
             # this Context's newest rows.
-            cursor = await conn.execute(
+            rows = await conn.execute_fetchall(
                 _CONTEXT_TRACE_IDS_SQL, (str(context_id), limit)
             )
-            rows = await cursor.fetchall()
-            await cursor.close()
             for row in rows:
                 trace_id = str(row[0])
                 if trace_id in seen:
@@ -512,9 +508,7 @@ class KernelTraceStore:
         if not self._has_spans:
             return []
         conn = self._require_connection(operation)
-        cursor = await conn.execute(sql, parameters)
-        rows = await cursor.fetchall()
-        await cursor.close()
+        rows = await conn.execute_fetchall(sql, parameters)
         return [_span_record(row) for row in rows]
 
     def _require_connection(self, operation: str) -> aiosqlite.Connection:
