@@ -280,6 +280,7 @@ class ContextSupervisor:
         self._task_group: TaskGroup | None = None
         self._opened_once = False
         self._history_loads: dict[ContextId, int] = {}
+        self._history_load_slots = anyio.Semaphore(1)
 
     def _shutdown_limit(self) -> float:
         """Seconds left for this owner on the shared stop clock.
@@ -1101,6 +1102,7 @@ class ContextSupervisor:
                 shutdown_timeout_seconds=self._shutdown_timeout_seconds,
                 stop_clock=self._stop_clock,
                 history_loaded=history_loaded,
+                history_load_slots=self._history_load_slots,
             )
             async with actor.running():
                 self._actors[context_id] = actor
