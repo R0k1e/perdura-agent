@@ -531,6 +531,16 @@ export async function smokeBundledRuntime(appPath, version, modelAcceptance) {
       if (configured.default_model_id !== modelId) {
         throw new Error("Installed Runtime did not select the configured model");
       }
+    } else {
+      capture(launch.program, [
+        "-c",
+        `import sys
+from pathlib import Path
+import anyio
+from perdura.infra.runtime.execution.task_environment import publish_shared_task_environment
+anyio.run(publish_shared_task_environment, Path(sys.argv[1]))`,
+        join(smokeRoot, "task-environment-probe"),
+      ], commandOptions);
     }
     child = spawn(
       launch.program,
@@ -610,7 +620,13 @@ print(json.dumps({"origin": holder.listen_origin, "token": token.read(), "tokenP
     if (lockState !== "not_held") {
       throw new Error("Installed Runtime held its Instance lock after exit");
     }
-    return { port: Number(listener.port), ...readiness, instance_lock_released: true, ...(modelTask ? { model_task: modelTask } : {}) };
+    return {
+      port: Number(listener.port),
+      ...readiness,
+      task_environment: "ok",
+      instance_lock_released: true,
+      ...(modelTask ? { model_task: modelTask } : {}),
+    };
   } finally {
     if (child !== undefined) await stopChild(child);
     try {

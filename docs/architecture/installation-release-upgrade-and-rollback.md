@@ -398,7 +398,8 @@ Releases use the accepted public commit.
    the installation. It checks the bundle version and runs the authenticated
    Runtime smoke from the copy. It uses the Host's bound loopback address,
    closes its standard-input lifeline, and checks that it exits and releases
-   the Instance lock. The JSON result names the commit, asset, SHA-256, and
+   the Instance lock. It builds a sealed Task environment when no model
+   is configured for the smoke. The JSON result names the commit, asset, SHA-256, and
    installed Runtime smoke result. Only `tagged: true` is suitable for release;
    an untagged build is a rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
    and carries verified license material and notices.
