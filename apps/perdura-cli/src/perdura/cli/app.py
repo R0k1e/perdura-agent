@@ -19,6 +19,7 @@ from perdura.cli.compositions import (
     RUN_APPLICATION_HOST,
     RUN_STATUS,
     START_APPLICATION_HOST,
+    STOP_APPLICATION_HOST,
     UPDATE_SUMMARY,
 )
 from perdura.cli.context import CliDependencies, CliInvocationFactory
@@ -238,6 +239,12 @@ def start_command(
         stop_on_stdin_eof=stop_on_stdin_eof,
         open_browser=open_browser,
     )
+
+
+@app.command("stop")
+def stop_command(context: typer.Context) -> int:
+    """Stop the Host supervisor for this Instance and wait for shutdown."""
+    return _dependencies(context).compositions.resolve(STOP_APPLICATION_HOST)()
 
 
 @app.command("status")

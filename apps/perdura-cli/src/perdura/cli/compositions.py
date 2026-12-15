@@ -60,6 +60,11 @@ START_APPLICATION_HOST = CliCompositionReference(
     attribute="start_cli_application_host",
     interface=StartApplicationHost,
 )
+STOP_APPLICATION_HOST = CliCompositionReference(
+    module="perdura.cli.composition.stop",
+    attribute="stop_selected_host",
+    interface=ExitCodeOperation,
+)
 RUN_APPLICATION_HOST = CliCompositionReference(
     module="perdura.cli.composition.startup",
     attribute="run_application_host",
@@ -165,6 +170,7 @@ __all__ = [
     "RUN_APPLICATION_HOST",
     "RUN_STATUS",
     "START_APPLICATION_HOST",
+    "STOP_APPLICATION_HOST",
     "TRAJECTORY_EXPORT",
     "UNINSTALL",
     "UPDATE_SUMMARY",

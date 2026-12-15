@@ -35,7 +35,7 @@ from perdura.primitive.identities import LogPosition
 from perdura.primitive.json import canonical_json
 
 from .result_blobs import RESULT_BODY_PARTITIONS, hydrate_result_payload
-from .schema import readonly_uri
+from .schema import readonly_uri, validate_existing_store
 
 CURRENT_STATE_ROOT_QUERY = """
 SELECT scope, owner_id, position, root_sha256
@@ -236,6 +236,36 @@ def read_current_state_on(
         ),
         omitted_partitions=omitted_partitions,
     )
+
+
+def read_current_state_partitions(
+    path: Path,
+    *,
+    scope: MessageScope,
+    partitions: tuple[ActorStatePartition, ...],
+) -> ActorCurrentStateMaterialization:
+    """Read selected current partitions without opening a log or loading history."""
+    scope_partitions = {
+        MessageScope.INSTANCE: INSTANCE_STATE_PARTITIONS,
+        MessageScope.CONTEXT: CONTEXT_STATE_PARTITIONS,
+    }[scope]
+    validate_existing_store(path)
+    connection = sqlite3.connect(readonly_uri(path), uri=True)
+    try:
+        connection.execute("BEGIN")
+        return read_current_state_on(
+            connection,
+            path=path,
+            scope=scope,
+            omitted_partitions=tuple(
+                sorted(
+                    set(scope_partitions).difference(partitions),
+                    key=lambda item: item.value,
+                )
+            ),
+        )
+    finally:
+        connection.close()
 
 
 def read_current_state_record(
