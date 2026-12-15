@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "cache-usage-modes"
+
+[change.source]
+kind = "human_direction"
+summary = "Show cache read and write rates by Step mode in the Dashboard diagnostics."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized completing the confirmed cache diagnostics work and delivering it after validation."
+
+[change.contract]
+version = 1
+approved_base = "56a49df229e109687db00c8abe7f8a49f105d904" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Usage diagnostics separate cache reads and writes for normal, maintenance, and compression Steps."
+acceptance = ["Group by the recorded Step mode within the existing usage scope.", "Compute both rates against input tokens for the same group.", "Render the counts and rates in Dashboard usage diagnostics."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate the diagnostic read model and presentation"]
+requires_confirmation = ["Alter provider pricing or cache policy"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the existing usage projection and Dashboard panel."

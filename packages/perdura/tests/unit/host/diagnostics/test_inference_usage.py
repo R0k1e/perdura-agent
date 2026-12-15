@@ -8,6 +8,7 @@ from helpers.conversation_state import conversation_of
 from helpers.long_context_history import long_context
 from helpers.mock_provider import execute_python_completion
 from helpers.step_prompts import step_prompt_state
+from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -206,6 +207,7 @@ def _operation(
     *,
     input_tokens: int,
     cached_input_tokens: int,
+    cache_write_input_tokens: int | None = None,
     base: str = "base",
     terminal_at: float = 2.0,
     extra_sections: tuple[AgentDataPlaneSection, ...] = (),
@@ -216,6 +218,7 @@ def _operation(
         usage=UsageMetrics(
             input_tokens=input_tokens,
             cached_input_tokens=cached_input_tokens,
+            cache_write_input_tokens=cache_write_input_tokens,
             output_tokens=10,
             total_tokens=input_tokens + 10,
             total_cost=0.0,
@@ -306,9 +309,22 @@ def _resolve_model(model_id: str) -> tuple[str, str]:
     return "openai", "gpt-5.5"
 
 
-def _cache_runtime(specs: tuple[tuple[int, str], ...]) -> _Runtime:
+def _cache_runtime(
+    specs: tuple[tuple[int, str], ...],
+    *,
+    modes: tuple[StepMode, ...] | None = None,
+    cache_writes: tuple[int | None, ...] | None = None,
+) -> _Runtime:
     operations = tuple(
-        _operation(index, input_tokens=100, cached_input_tokens=cached, base=prefix)
+        _operation(
+            index,
+            input_tokens=100,
+            cached_input_tokens=cached,
+            base=prefix,
+            cache_write_input_tokens=None
+            if cache_writes is None
+            else cache_writes[index],
+        )
         for index, (cached, prefix) in enumerate(specs)
     )
     steps = tuple(
@@ -317,6 +333,7 @@ def _cache_runtime(specs: tuple[tuple[int, str], ...]) -> _Runtime:
             context_id=_CONTEXT_ID,
             run_id=_RUN_ID,
             seq=StepSeq(index),
+            mode=StepMode.NORMAL if modes is None else modes[index],
             attempt=AttemptOrdinal(1),
             started_message_id=MessageId(f"cache-start-{index}"),
             started_at=OccurredAt(1),
@@ -348,6 +365,32 @@ async def test_dashboard_observability_uses_committed_operations_and_stable_pref
     assert view.unstable_prefixes[0].stable_prefix_fingerprint_count == 2
     assert view.unstable_prefixes[0].context_id == _CONTEXT_ID
     assert view.unstable_prefixes[0].run_id == _RUN_ID
+
+
+@pytest.mark.anyio
+async def test_cache_rates_group_by_step_mode_and_use_reported_counts() -> None:
+    view = await build_usage_view(
+        _cache_runtime(
+            ((20, "base"), (40, "base"), (80, "base"), (0, "base")),
+            modes=(
+                StepMode.NORMAL,
+                StepMode.NORMAL,
+                StepMode.MAINTENANCE,
+                StepMode.COMPRESSION,
+            ),
+            cache_writes=(10, None, 0, None),
+        ),
+        _resolve_model,
+        unstable_prefix_limit=20,
+    )
+    assert [
+        (item.mode, item.inference_count, item.cache_hit_rate, item.cache_write_rate)
+        for item in view.by_step_mode
+    ] == [
+        (StepMode.NORMAL, 2, 0.3, 0.1),
+        (StepMode.MAINTENANCE, 1, 0.8, 0.0),
+        (StepMode.COMPRESSION, 1, 0.0, None),
+    ]
 
 
 @pytest.mark.anyio

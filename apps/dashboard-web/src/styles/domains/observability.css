@@ -726,6 +726,30 @@ button.observability-target:hover {
   min-height: 0;
   overflow-y: auto;
 }
+.usage-mode-table {
+  inline-size: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-mode-table th,
+.usage-mode-table td {
+  padding-block: var(--spacing-tight);
+  text-align: end;
+}
+
+.usage-mode-table th:first-child {
+  text-align: start;
+}
+
+.usage-mode-table thead {
+  color: var(--text-secondary);
+  border-block-end: 1px solid var(--line);
+}
+
+.usage-mode-table tbody th {
+  font-weight: var(--weight-regular);
+}
+
 .usage-history {
   padding: 0;
   list-style: none;
