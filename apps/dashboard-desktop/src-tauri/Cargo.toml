@@ -1,6 +1,6 @@
 [package]
 name = "perdura-dashboard-desktop"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 repository = "https://github.com/R0k1e/perdura-agent"
 homepage = "https://github.com/R0k1e/perdura-agent"
