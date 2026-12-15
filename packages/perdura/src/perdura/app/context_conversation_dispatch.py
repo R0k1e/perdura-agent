@@ -3,6 +3,7 @@
 import json
 from collections.abc import Callable
 from hashlib import sha256
+from typing import Protocol
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
@@ -50,13 +51,14 @@ from perdura.kernel.context.execution_input import (
     holds_input_to_judge,
     pending_context_event_origins,
     pending_context_wake_deliveries,
+    prove_read_readiness,
 )
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
     ContextMessageReceived,
     ReceiveContextMessage,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
@@ -67,6 +69,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.run.final_failure import awaits_system_recovery
 from perdura.kernel.run.inbox_models import RunInboxFrame
 from perdura.kernel.run.maintenance_round import (
@@ -78,6 +81,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -86,11 +90,20 @@ from perdura.primitive.identities import (
 )
 
 
+class ContextWakeActorPort(ContextCommandActorPort, Protocol):
+    async def read_result_read_evidence(
+        self,
+        context_id: ContextId,
+        through: LogPosition,
+        operation_ids: frozenset[OperationId],
+    ) -> NativeOperationState: ...
+
+
 class ContextConversationDispatcher:
     def __init__(
         self,
         *,
-        contexts: ContextCommandActorPort,
+        contexts: ContextWakeActorPort,
         definitions: Callable[[ContextId], EffectiveMessageDefinitionRegistry],
         commands: ContextCommandAdmission,
         configurations: ContextRuntimeQueries,
@@ -127,14 +140,19 @@ class ContextConversationDispatcher:
                 await self._configurations.require_context_access_held(context_id)
             except ContextAccessDenied:
                 return
-            if holds_input_to_judge(state):
-                # A restarted Context opens with current state; deciding
-                # whether its pending input wakes it reads its history.
-                state = await self._contexts.snapshot(context_id)
             if not any(
                 run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
                 for run in state.runs
             ):
+                already_read: frozenset[MessageId] = frozenset()
+                if isinstance(state, CurrentContextState) and holds_input_to_judge(
+                    state
+                ):
+                    already_read = await prove_read_readiness(
+                        state, self._contexts.read_result_read_evidence
+                    )
+                    if not already_read:
+                        state = await self._contexts.snapshot(context_id)
                 conversations = {
                     item.message_id
                     for item in state.conversation_inputs
@@ -144,7 +162,7 @@ class ContextConversationDispatcher:
                 eligible = {
                     item.message_id: item
                     for item in pending_context_wake_deliveries(
-                        state, self._definitions(context_id)
+                        state, self._definitions(context_id), already_read=already_read
                     )
                     if not state.inbox.has_consumed(item.message_id)
                     and item.message_id not in conversations | triggered

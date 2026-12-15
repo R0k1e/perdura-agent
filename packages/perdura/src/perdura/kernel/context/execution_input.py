@@ -1,19 +1,35 @@
 """Carry deliverable Context input using the canonical mailbox consumption rule."""
 
+from collections.abc import Awaitable, Callable
+
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
+from perdura.abi.tool.handle_ready import ContextGoalIdentity
 from perdura.kernel.context.conversation import ContextConversationInput
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.execution.step_report_body import STEP_REPORT
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.operation.handle_ready import (
+    HANDLE_READY,
+    HANDLE_READY_DECODABLE_VERSIONS,
+    decode_handle_ready,
+)
+from perdura.kernel.operation.records import NativeOperationState
+from perdura.kernel.operation.result_read import operation_result_was_read
 from perdura.kernel.run.inbox_models import RunInboxDelivery
 from perdura.kernel.run.inbox_projection import (
     deliverable_among,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import RunId
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OperationId,
+    RunId,
+)
 
 
 def holds_input_to_judge(state: ContextState) -> bool:
@@ -32,6 +48,58 @@ def holds_input_to_judge(state: ContextState) -> bool:
     ) or any(item.assigned_run_id is None for item in state.conversation_inputs)
 
 
+def _readiness_read_candidates(state: ContextState) -> dict[MessageId, OperationId]:
+    """Only the case where every input requiring history is a result readiness."""
+    if any(item.assigned_run_id is None for item in state.conversation_inputs):
+        return {}
+    candidates: dict[MessageId, OperationId] = {}
+    for _, item in state.inbox.unread_first_deliveries():
+        frame = state.inbox.frame(item.message_id)
+        if frame.meta.name == STEP_REPORT:
+            continue
+        if (
+            frame.meta.name != HANDLE_READY
+            or frame.schema_version not in HANDLE_READY_DECODABLE_VERSIONS
+        ):
+            return {}
+        ready = decode_handle_ready(frame.payload, schema_version=frame.schema_version)
+        if isinstance(ready.identity, ContextGoalIdentity):
+            # A reopened child's later outcome is not covered by a prior read.
+            return {}
+        candidates[item.message_id] = ready.operation_id
+    return candidates
+
+
+async def prove_read_readiness(
+    state: CurrentContextState,
+    read_evidence: Callable[
+        [ContextId, LogPosition, frozenset[OperationId]],
+        Awaitable[NativeOperationState],
+    ],
+) -> frozenset[MessageId]:
+    """Prove that every readiness needing history can be skipped for wake."""
+    candidates = _readiness_read_candidates(state)
+    if not candidates:
+        return frozenset()
+    unresolved = frozenset(
+        operation_id
+        for operation_id in candidates.values()
+        if not operation_result_was_read(
+            state.current_operations, operation_id=str(operation_id)
+        )
+    )
+    if unresolved:
+        evidence = await read_evidence(
+            state.record.context_id, state.log_position, unresolved
+        )
+        if not all(
+            operation_result_was_read(evidence, operation_id=str(operation_id))
+            for operation_id in unresolved
+        ):
+            return frozenset()
+    return frozenset(candidates)
+
+
 def pending_context_event_origins(
     state: ContextState,
     definitions: EffectiveMessageDefinitionRegistry,
@@ -48,7 +116,9 @@ def pending_context_event_origins(
     )
 
 
-def pending_context_deliveries(state: ContextState) -> tuple[RunInboxDelivery, ...]:
+def pending_context_deliveries(
+    state: ContextState, *, already_read: frozenset[MessageId] = frozenset()
+) -> tuple[RunInboxDelivery, ...]:
     """Read each pending Message through its first receiver's delivery rules.
 
     Only Messages no Run consumed are read, each once, however many Runs it
@@ -56,7 +126,8 @@ def pending_context_deliveries(state: ContextState) -> tuple[RunInboxDelivery, .
     """
     by_run: dict[RunId, list[tuple[int, RunInboxDelivery]]] = {}
     for position, item in state.inbox.unread_first_deliveries():
-        by_run.setdefault(item.run_id, []).append((position, item))
+        if item.message_id not in already_read:
+            by_run.setdefault(item.run_id, []).append((position, item))
     deliverable: list[tuple[int, RunInboxDelivery]] = []
     for run_id, positioned in by_run.items():
         kept = {
@@ -72,12 +143,14 @@ def pending_context_deliveries(state: ContextState) -> tuple[RunInboxDelivery, .
 def pending_context_wake_deliveries(
     state: ContextState,
     definitions: EffectiveMessageDefinitionRegistry,
+    *,
+    already_read: frozenset[MessageId] = frozenset(),
 ) -> tuple[RunInboxDelivery, ...]:
     """Pending inputs whose arrival still admits an execution in current state."""
 
     return tuple(
         item
-        for item in pending_context_deliveries(state)
+        for item in pending_context_deliveries(state, already_read=already_read)
         if context_input_wakes(state, item.message_id, definitions, run_id=item.run_id)
     )
 
