@@ -999,7 +999,8 @@ class ContextState(BaseModel):
                     raise ValueError("An untyped Context return carries no value")
 
     def _require_definition_pins(self) -> None:
-        if len(set(self.definition_pins)) != len(self.definition_pins):
+        pins = set(self.definition_pins)
+        if len(pins) != len(self.definition_pins):
             raise ValueError("Context definition pins must be unique")
         required_bindings = (
             *self.record.declarations.plugin_bindings,
@@ -1011,7 +1012,7 @@ class ContextState(BaseModel):
             ),
         )
         if any(
-            ContextDefinitionPin.from_binding(binding) not in self.definition_pins
+            ContextDefinitionPin.from_binding(binding) not in pins
             for binding in required_bindings
         ):
             raise ValueError(
