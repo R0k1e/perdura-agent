@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "desktop-installed-smoke"
+
+[change.source]
+kind = "human_direction"
+summary = "Automate installed Apple Silicon disk image smoke coverage for release candidates."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized automating release installation validation and completing the release follow-up work."
+
+[change.contract]
+version = 1
+approved_base = "56a49df229e109687db00c8abe7f8a49f105d904" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The release build runs the bundled Runtime smoke from a copy installed from its final disk image."
+acceptance = ["Attach the final disk image read-only and copy the App to a temporary Applications directory.", "Detach before executing the Runtime smoke.", "Report verified Runtime health from the installed copy and clean the temporary copy."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate the automated installed artifact smoke"]
+requires_confirmation = ["Relax the existing clean-account real-model acceptance gate"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reuse the disk image mount verification and bundled Runtime smoke."
