@@ -13,6 +13,7 @@
   permission behavior. Declining a card returns an explicit declined result.
 - Improve Anthropic prompt cache reuse, reduce repeated execution-state writes,
   and report the duration and ownership of Host event-loop stalls.
+- Update the transitive filelock dependency to address the release dependency audit.
 
 ## [0.1.0]
 
