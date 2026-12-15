@@ -1,4 +1,4 @@
-"""A Host SIGTERM settles, without an ERROR record, while a Dashboard stream is open.
+"""A Host stop settles, without an ERROR record, while a Dashboard stream is open.
 
 The public stop path is `perdura start` on a temporary Instance. An open
 Dashboard SSE connection used to spend the full shutdown deadline draining
@@ -27,6 +27,11 @@ from perdura.infra.runtime.instance_lock import InstanceLock, instance_lock_path
 from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 from perdura.primitive.logging import HOST_LOG_RELATIVE_PATH
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [
     pytest.mark.usefixtures("dashboard_release_input"),
     pytest.mark.contract_family("cli.public"),
@@ -40,8 +45,14 @@ _ERROR_LEVEL_FIELD = "| ERROR    |"
 _STREAM_PATH = "/ui-api/v1/projections/events"
 
 
-async def test_host_sigterm_releases_the_instance_lock_with_live_sse(
+@local_launch_effect(
+    LaunchEffect.PREPARED_RUNTIME,
+    reason="Starts and stops the prepared Perdura CLI with fixed arguments and test-owned Instances and port.",
+)
+@pytest.mark.parametrize("stop_with_cli", [False, True], ids=["signal", "cli"])
+async def test_host_stop_releases_the_instance_lock_with_live_sse(
     tmp_path: Path,
+    stop_with_cli: bool,
 ) -> None:
     home = tmp_path / "home"
     home.mkdir()
@@ -49,6 +60,11 @@ async def test_host_sigterm_releases_the_instance_lock_with_live_sse(
     port = reserve_local_port()
     lock_path = instance_lock_path(instance_dir)
     temporary = Path(tempfile.mkdtemp(prefix="hst", dir=tempfile.gettempdir()))
+    environment = host_subprocess_environment(
+        HOME=str(home),
+        PERDURA_INSTANCE_DIR=str(instance_dir),
+        TMPDIR=str(temporary),
+    )
     process = await anyio.open_process(
         [
             sys.executable,
@@ -61,11 +77,7 @@ async def test_host_sigterm_releases_the_instance_lock_with_live_sse(
             "--port",
             str(port),
         ],
-        env=host_subprocess_environment(
-            HOME=str(home),
-            PERDURA_INSTANCE_DIR=str(instance_dir),
-            TMPDIR=str(temporary),
-        ),
+        env=environment,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
@@ -116,14 +128,40 @@ async def test_host_sigterm_releases_the_instance_lock_with_live_sse(
 
                     async with anyio.create_task_group() as task_group:
                         task_group.start_soon(_hold_stream)
-                        os.kill(process.pid, signal.SIGTERM)
                         with anyio.move_on_after(
                             HOST_STOP_DEADLINE_SECONDS
                         ) as cancel_scope:
+                            if stop_with_cli:
+                                command = [
+                                    sys.executable,
+                                    "-m",
+                                    "perdura",
+                                    "--instance",
+                                    str(instance_dir),
+                                    "stop",
+                                ]
+                                other = await anyio.run_process(
+                                    [
+                                        *command[:4],
+                                        str(tmp_path / "instance.supervisor"),
+                                        "stop",
+                                    ],
+                                    env=environment,
+                                    check=False,
+                                )
+                                assert other.returncode == 0, other.stderr
+                                assert process.returncode is None
+                                stopped = await anyio.run_process(
+                                    command, env=environment, check=False
+                                )
+                                assert stopped.returncode == 0, stopped.stderr
+                                assert b"Perdura is stopped." in stopped.stdout
+                            else:
+                                os.kill(process.pid, signal.SIGTERM)
                             await process.wait()
                         task_group.cancel_scope.cancel()
             assert not cancel_scope.cancel_called, (
-                "the Host did not settle after SIGTERM while a Dashboard stream "
+                "the Host did not settle while a Dashboard stream "
                 f"was open; output_tail={bytes(received[-4000:])!r}"
             )
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -133,6 +171,11 @@ async def test_host_sigterm_releases_the_instance_lock_with_live_sse(
                 received[-4000:]
             )
             assert InstanceLock.read_live_holder(lock_path) is None
+            if stop_with_cli:
+                repeated = await anyio.run_process(
+                    command, env=environment, check=False
+                )
+                assert repeated.returncode == 0, repeated.stderr
         host_log = (instance_dir / HOST_LOG_RELATIVE_PATH).read_text(encoding="utf-8")
         assert _SHUTDOWN_COMPLETE in host_log, host_log[-4000:]
         assert _RESOURCES_RELEASED in host_log, host_log[-4000:]

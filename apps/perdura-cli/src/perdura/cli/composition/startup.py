@@ -21,6 +21,7 @@ from perdura.bootstrap.http_server import (
     run_server_on_hosts,
 )
 from perdura.cli.browser_launch import launch_dashboard_when_ready
+from perdura.cli.composition.stop import supervisor_lock
 from perdura.cli.host_supervisor import (
     HostLaunch,
     SupervisedHost,
@@ -210,9 +211,10 @@ def start_cli_application_host(
 
     # Supervision allocates nothing the startup pause protects.
     release_process_startup()
-    supervised = supervise_host(
-        host_command, hand_on_stdin=stop_on_stdin_eof, on_host_died=record_death
-    )
+    with supervisor_lock(instance_dir):
+        supervised = supervise_host(
+            host_command, hand_on_stdin=stop_on_stdin_eof, on_host_died=record_death
+        )
     if supervised.end is SupervisionEnd.RESTART_LOOP:
         raise SystemExit(_restart_loop_statement(instance_dir, supervised))
     return supervised.exit_status
