@@ -338,11 +338,12 @@ class LoopWatchdog:
                     heartbeat_recovered=generation_changed,
                     context_id=context_id,
                 )
-                self._log_recovery(
-                    observed_last_beat,
-                    self._wait_for_heartbeat(observed_generation),
-                    context_id=context_id,
-                )
+                if not generation_changed:
+                    self._log_recovery(
+                        observed_last_beat,
+                        self._wait_for_heartbeat(observed_generation),
+                        context_id=context_id,
+                    )
                 continue
             if generation_changed:
                 self._log_recovered_heartbeat(
