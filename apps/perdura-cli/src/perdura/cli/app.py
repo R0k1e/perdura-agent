@@ -15,6 +15,7 @@ from perdura.cli.command_declarations import DeclaredCommandGroup
 from perdura.cli.compositions import (
     ATTACH_TO_RUNNING_HOST,
     CLI_VERSION,
+    DASHBOARD_INSTALLATION_CHECK,
     RUN_APPLICATION_HOST,
     RUN_STATUS,
     START_APPLICATION_HOST,
@@ -210,6 +211,11 @@ def start_command(
     # never restarted and never attaches to another Host. A supervised child
     # is the Host its supervisor started.
     if host_launch is not None or check_and_stop:
+        issue = dependencies.compositions.resolve(DASHBOARD_INSTALLATION_CHECK)()
+        if issue is not None:
+            typer.echo(f"{issue} Reinstall Perdura with its Dashboard build.", err=True)
+            if check_and_stop:
+                return 1
         configure_process_logging(instance_dir=dependencies.store_root)
         return dependencies.compositions.resolve(RUN_APPLICATION_HOST)(
             port=port,
@@ -339,15 +345,23 @@ def run_update(
     )
     plan = resolve_cli_update_plan()
     _print_update_summary(summary, plan)
-    if summary.status is ProductUpdateStatus.UNKNOWN:
-        return 1
-    if summary.status is ProductUpdateStatus.UNPUBLISHED:
-        return 0
+    issue = (
+        dependencies.compositions.resolve(DASHBOARD_INSTALLATION_CHECK)()
+        if plan is not None
+        else None
+    )
+    if issue is not None:
+        typer.echo(f"Local installation: {issue}")
     if check_only:
-        _print_guided_upgrade(summary.guided_upgrade)
-        return 0
-    if summary.status is ProductUpdateStatus.UP_TO_DATE:
-        return 0
+        if summary.status in (
+            ProductUpdateStatus.AVAILABLE,
+            ProductUpdateStatus.UP_TO_DATE,
+        ):
+            _print_guided_upgrade(summary.guided_upgrade)
+        return int(summary.status is ProductUpdateStatus.UNKNOWN or issue is not None)
+    pull_release = summary.status is ProductUpdateStatus.AVAILABLE
+    if not pull_release and issue is None:
+        return int(summary.status is ProductUpdateStatus.UNKNOWN)
     if plan is None:
         _print_guided_upgrade(summary.guided_upgrade)
         return 1
@@ -356,7 +370,8 @@ def run_update(
     return switch_source_version(
         plan.checkout,
         instance_root=dependencies.store_root,
-        switch=VersionSwitch.UPDATE,
+        switch=VersionSwitch.UPDATE if pull_release else VersionSwitch.REPAIR,
+        repair_dashboard=issue is not None,
     )
 
 

@@ -364,7 +364,7 @@ export const settings = {
   permissions: {
     title: "Permissions",
     presets: {
-      auto: "Auto",
+      auto: "Workspace writable",
       readOnly: "Read-only",
       unattended: "Unattended",
       fullAccess: "Full access",
@@ -381,8 +381,8 @@ export const settings = {
       never: "Never",
     },
     network: "Network",
-    networkHelp: "When off, web access, downloads, the browser and command-line network access each need your approval first; under Unattended they are refused outright.",
-    presetsHelp: "Auto: reads and writes the workspace, asks you before going beyond it. Read-only: reads only, asks you before going beyond it. Unattended: reads and writes the workspace, refuses anything beyond it without bothering you. Full access: no limits and no questions.",
+    networkHelp: "When network is off, network access requires authorization; without applicable authorization, it prompts you or is refused outright according to the current approval setting.",
+    presetsHelp: "Workspace writable: can read unprotected paths and write to the workspace and other sandbox-writable locations; asks you when an out-of-bounds operation has no applicable authorization. Read-only: can read unprotected paths; except in sandbox-writable locations such as the Agent private directory and temporary directories, asks you when a write or other out-of-bounds operation has no applicable authorization. Unattended: can read unprotected paths and write to the workspace and other sandbox-writable locations; refuses an out-of-bounds operation outright, without asking, when it has no applicable authorization. Full access: file reads and writes are not restricted by sandbox paths; running commands outside the sandbox, installing or enabling plugins, and network access while network is off are still refused outright, without asking, when there is no applicable authorization.",
     alwaysAllow: "Permanently allowed actions",
     alwaysAllowHelp: "Actions beyond the workspace that you chose \"Always allow\" for on an approval card are listed here. They are allowed straight away whatever the approval policy is, and you can revoke them at any time.",
     alwaysAllowEmpty: "No actions are permanently allowed yet.",

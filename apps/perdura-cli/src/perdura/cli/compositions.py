@@ -130,6 +130,18 @@ UNINSTALL = CliCompositionReference(
     attribute="uninstall_selected",
     interface=UninstallOperation,
 )
+
+
+@runtime_checkable
+class DashboardInstallationCheck(Protocol):
+    def __call__(self) -> str | None: ...
+
+
+DASHBOARD_INSTALLATION_CHECK = CliCompositionReference(
+    module="perdura.cli.composition.update",
+    attribute="installed_dashboard_issue",
+    interface=DashboardInstallationCheck,
+)
 UPDATE_SUMMARY = CliCompositionReference(
     module="perdura.cli.composition.update",
     attribute="build_cli_product_update_summary",
@@ -141,6 +153,7 @@ __all__ = [
     "API_TOKEN_ROTATE",
     "ATTACH_TO_RUNNING_HOST",
     "CLI_VERSION",
+    "DASHBOARD_INSTALLATION_CHECK",
     "DIAGNOSE",
     "OPEN_RECORDED_DIAGNOSTICS",
     "OPEN_RUNNING_DASHBOARD",

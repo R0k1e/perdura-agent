@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from perdura.bootstrap.http_server import installed_dashboard_issue
 from perdura.contracts.update_surface import ProductSurfaceKind
 from perdura.infra.update_surface import build_product_update_summary
 
@@ -20,4 +21,4 @@ def build_cli_product_update_summary(
     )
 
 
-__all__ = ["build_cli_product_update_summary"]
+__all__ = ["build_cli_product_update_summary", "installed_dashboard_issue"]

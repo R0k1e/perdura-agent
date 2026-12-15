@@ -50,6 +50,7 @@ _INTERRUPTED_EXIT_CODE = 130
 @unique
 class VersionSwitch(StrEnum):
     UPDATE = "update"
+    REPAIR = "repair"
     ROLLBACK = "rollback"
 
 
@@ -312,6 +313,7 @@ def switch_source_version(
     *,
     instance_root: Path,
     switch: VersionSwitch,
+    repair_dashboard: bool = False,
 ) -> int:
     """Run one update or rollback of the checkout for the selected Instance."""
 
@@ -348,15 +350,15 @@ def switch_source_version(
         return 1
     installation_changed = False
     try:
-        if target_revision is None:
+        if switch is VersionSwitch.UPDATE:
             _run_step(checkout.pull_command(), "pulling the checkout")
-        else:
+        elif target_revision is not None:
             _run_step(
                 checkout.git_command("reset", "--keep", target_revision),
                 f"moving the checkout to {_short(target_revision)}",
             )
         reached_revision = _revision(checkout)
-        if reached_revision == start_revision:
+        if reached_revision == start_revision and not repair_dashboard:
             discard_upgrade_snapshot(instance_root)
             _say("The checkout is already current; nothing to reinstall.")
             return 0
@@ -380,6 +382,12 @@ def switch_source_version(
         )
         return _INTERRUPTED_EXIT_CODE
     discard_upgrade_snapshot(instance_root)
+    if reached_revision == start_revision:
+        _say(
+            f"Reinstalled {_short(reached_revision)} and verified the Dashboard and Instance."
+        )
+        _say("Start Perdura with: perdura start")
+        return 0
     _run_step(
         checkout.git_command("update-ref", PREVIOUS_VERSION_REF, start_revision),
         "recording the previous version",

@@ -1402,7 +1402,7 @@ try {
  }
  await go("?center=settings&section=permissions");await center();
  const presets=page.getByRole("radiogroup",{name:"权限",exact:true});await presets.waitFor();
- for(const label of ["只读","无人值守","完全访问","自动"]) {
+ for(const label of ["只读","无人值守","完全访问","工作区可写"]) {
    const choice=presets.getByRole("radio",{name:label,exact:true});await choice.click();
    await page.waitForFunction(label=>Array.from(document.querySelectorAll('[role="radio"][aria-checked="true"]')).some(node=>node.textContent===label),label);
    check(width+" instance preset saves "+label,await choice.getAttribute("aria-checked")==="true");
@@ -1416,7 +1416,7 @@ try {
  check(width+" instance Always allow can be revoked",await page.locator(".permission-allow-list li").count()===0);await capture("permissions-instance");
  const selectCategory=openSection;
  await selectCategory("执行");await page.locator(".setting-row").first().waitFor();await selectCategory("权限");await presets.waitFor();
- check(width+" instance settings survive navigation",await presets.getByRole("radio",{name:"自动",exact:true}).getAttribute("aria-checked")==="true" && await network.isChecked() && await page.locator(".permission-allow-list li").count()===0);
+ check(width+" instance settings survive navigation",await presets.getByRole("radio",{name:"工作区可写",exact:true}).getAttribute("aria-checked")==="true" && await network.isChecked() && await page.locator(".permission-allow-list li").count()===0);
  await go("?center=work&connection=local&context=supplier&page=settings&section=execution");await center();await page.locator(".setting-row").first().waitFor();
  const settingsScroll=page.locator(".product-page").filter({has:page.locator(".settings-layout")});
  const settingsOverflow=await settingsScroll.evaluate(node=>node.scrollHeight-node.clientHeight);

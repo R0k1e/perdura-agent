@@ -441,11 +441,16 @@ source checkout and the selected Instance:
    copied through the SQLite backup API, with the commit to return to.
 2. It moves the checkout, a fast-forward pull for an update or a keeping reset
    to the recorded previous commit for a rollback, and reruns the source
-   installer. When the pull leaves the commit unchanged it drops the snapshot
-   and stops.
+   installer. When the pull leaves the commit unchanged and the Dashboard
+   bundle is compatible, it drops the snapshot and stops. A missing or
+   incompatible Dashboard bundle triggers a reinstall at the same revision
+   even when the release lookup does not offer a newer version. A same-revision
+   repair preserves the previous-version ref. The update check also reports a
+   local Dashboard incompatibility.
 3. It runs the installed `.venv-production` launcher's
    `perdura start --check-and-stop --port 0` on the Instance, holding its
-   standard-input lifeline. Port 0 lets the system assign a free port, so a
+   standard-input lifeline. The installed Host first checks that its Dashboard
+   shell and OpenAPI identity are present and compatible. Port 0 lets the system assign a free port, so a
    Host of another Instance, or anything else listening on
    `PERDURA_DASHBOARD_PORT` or 8420, cannot fail the check. That start never
    attaches to another Host. Once its Host is ready, which follows the

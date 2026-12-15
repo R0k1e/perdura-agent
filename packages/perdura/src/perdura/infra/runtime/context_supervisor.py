@@ -470,7 +470,7 @@ class ContextSupervisor:
         self._group()
         entry = self._entry(context_id)
         artifacts = await self._artifacts.build()
-        log = await SQLiteMessageLog.open_read_only(
+        log, materialization = await SQLiteMessageLog.open_read_only_with_state(
             context_store_path(self._instance_root, context_id),
             definitions=artifacts.message_definitions,
             scope=MessageScope.CONTEXT,
@@ -478,7 +478,7 @@ class ContextSupervisor:
             validate_history=False,
         )
         try:
-            state = assemble_current_context_state(await log.read_current_state())
+            state = assemble_current_context_state(materialization)
             require_context_store_owner(state, entry)
             return state
         finally:
