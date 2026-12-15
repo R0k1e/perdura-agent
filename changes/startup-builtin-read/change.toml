@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "startup-builtin-read"
+
+[change.source]
+kind = "human_direction"
+summary = "Reduce Instance restart latency by screening Builtin bindings without reading unrelated Context state."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized the startup recovery refactor and delivery of verified changes."
+
+[change.contract]
+version = 1
+approved_base = "1bfb7af7e40edc9f0c529608a4abfc3078b1b434" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "No-op Builtin startup checks read only plugin metadata from the Context store."
+acceptance = ["Preserve ownership, inheritance, declaration ordering and pinned identities.", "Commit upgrades through the fully validated owner writer.", "A child reads committed parent bindings after an upgrade."]
+
+[change.contract.autonomy]
+allowed = ["Implement, validate and integrate the scoped recovery optimization"]
+requires_confirmation = ["Discard canonical Instance data"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read a coherent projection and refresh it when the owner commits a change."

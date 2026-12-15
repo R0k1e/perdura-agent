@@ -11,6 +11,7 @@ The change of execution identity is a canonical fact; history is unchanged.
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Protocol
 
 from loguru import logger
@@ -39,15 +40,13 @@ from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.registry_contracts import PluginPackageRegistration
 from perdura.kernel.context.models import (
     ContextDefinitionPin,
+    ContextMetadata,
     ContextPluginConfiguration,
-    ContextRecord,
 )
 from perdura.kernel.context.plugin_commands import (
     ContextBuiltinPluginUpgrade,
     UpgradeContextBuiltinPlugins,
-    apply_context_plugin_edit,
 )
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -60,6 +59,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     PluginContentDigest,
@@ -71,8 +71,20 @@ from perdura.primitive.json import canonical_json
 UPGRADE_CONTEXT_BUILTIN_PLUGINS = CommandName("context.upgrade_builtin_plugins")
 
 
+@dataclass(frozen=True, slots=True)
+class ContextBuiltinSnapshot:
+    metadata: ContextMetadata
+    log_position: LogPosition
+    bindings: tuple[PluginBinding, ...]
+    configurations: tuple[ContextPluginConfiguration, ...]
+    disabled_plugins: tuple[PluginName, ...]
+    definition_pins: tuple[ContextDefinitionPin, ...]
+
+
 class ContextBuiltinRepinRuntime(Protocol):
-    async def read_stored_state(self, context_id: ContextId) -> ContextState: ...
+    async def read_builtin_snapshot(
+        self, context_id: ContextId
+    ) -> ContextBuiltinSnapshot: ...
     async def repin_builtins(
         self, context_id: ContextId, command: Command
     ) -> AppendReceipt: ...
@@ -84,9 +96,6 @@ class RuntimeDiagnosticSink(Protocol):
 
 class _ConfigurationNotRetained(ValueError):
     """The shipped Builtin does not accept the retained configuration unchanged."""
-
-
-type StoredPluginOwner = tuple[ContextRecord, tuple[ContextDefinitionPin, ...]]
 
 
 class ContextBuiltinRepin:
@@ -111,13 +120,13 @@ class ContextBuiltinRepin:
         shipped = {
             item.manifest.name: item for item in self._registry.list_plugin_packages()
         }
-        owners: dict[ContextId, StoredPluginOwner] = {}
+        owners: dict[ContextId, ContextBuiltinSnapshot] = {}
         for entry in self._catalog.state.contexts.entries:
             if entry.phase is not ContextProvisioningPhase.READY:
                 continue
             context_id = entry.intent.context_id
-            state = await self._runtime.read_stored_state(context_id)
-            if state.record.opened_message_id is not None:
+            state = await self._runtime.read_builtin_snapshot(context_id)
+            if state.metadata.opened_message_id is not None:
                 try:
                     state = await self._repin(state, shipped, owners)
                 except Exception as error:
@@ -126,15 +135,15 @@ class ContextBuiltinRepin:
                     logger.opt(exception=error).error(
                         "Context Builtin re-pin failed: context_id={}", context_id
                     )
-            owners[context_id] = (state.record, state.definition_pins)
+            owners[context_id] = state
 
     async def _repin(
         self,
-        state: ContextState,
+        state: ContextBuiltinSnapshot,
         shipped: dict[PluginName, PluginPackageRegistration],
-        owners: dict[ContextId, StoredPluginOwner],
-    ) -> ContextState:
-        context_id = state.record.context_id
+        owners: dict[ContextId, ContextBuiltinSnapshot],
+    ) -> ContextBuiltinSnapshot:
+        context_id = state.metadata.context_id
         command_id = derive_ingress_command_id(
             IdempotencyKey(f"builtin-repin:{context_id}:{int(state.log_position)}"),
             UPGRADE_CONTEXT_BUILTIN_PLUGINS,
@@ -145,10 +154,9 @@ class ContextBuiltinRepin:
         inherited_configurations: list[ContextPluginConfiguration] = []
         retained: list[str] = []
         catalog = self._catalog.state.plugins
-        declarations = state.record.declarations
-        local_names = frozenset(item.name for item in declarations.plugin_bindings)
-        configured = {item.name: item for item in declarations.plugin_configurations}
-        for binding in sorted(declarations.plugin_bindings, key=lambda item: item.name):
+        local_names = frozenset(item.name for item in state.bindings)
+        configured = {item.name: item for item in state.configurations}
+        for binding in sorted(state.bindings, key=lambda item: item.name):
             package = shipped.get(binding.name)
             if package is None and catalog.resolves_to_no_package(
                 binding.name, binding.version, builtin_names=frozenset(shipped)
@@ -188,10 +196,10 @@ class ContextBuiltinRepin:
             if (
                 package is None
                 or name in local_names
-                or name in declarations.disabled_plugins
+                or name in state.disabled_plugins
                 or original.config.content_digest == package.content_digest
                 or not _inherits_repin(
-                    state.record.parent_context_id,
+                    state.metadata.parent_context_id,
                     name,
                     original.config.content_digest,
                     package,
@@ -224,7 +232,7 @@ class ContextBuiltinRepin:
             return state
         payload = UpgradeContextBuiltinPlugins(
             context_id=context_id,
-            expected_revision=state.record.revision,
+            expected_revision=state.metadata.revision,
             expected_log_position=int(state.log_position),
             upgrades=tuple(upgrades),
             releases=tuple(releases),
@@ -237,7 +245,6 @@ class ContextBuiltinRepin:
                 component_id=RuntimeComponentId("context-builtin-repin"),
             ),
         )
-        candidate = apply_context_plugin_edit(state, payload, message_id)
         await self._runtime.repin_builtins(
             context_id,
             Command(
@@ -254,7 +261,7 @@ class ContextBuiltinRepin:
             [str(item.name) for item in inherited_configurations],
             [str(item.name) for item in releases],
         )
-        return candidate
+        return await self._runtime.read_builtin_snapshot(context_id)
 
     def _configuration(
         self,
@@ -306,17 +313,16 @@ def _inherits_repin(
     name: PluginName,
     previous_digest: PluginContentDigest,
     package: PluginPackageRegistration,
-    owners: dict[ContextId, StoredPluginOwner],
+    owners: dict[ContextId, ContextBuiltinSnapshot],
 ) -> bool:
     while parent_id is not None:
         owner = owners.get(parent_id)
         if owner is None:
             return False
-        parent, pins = owner
-        if name in parent.declarations.disabled_plugins:
+        if name in owner.disabled_plugins:
             return False
         binding = next(
-            (item for item in parent.declarations.plugin_bindings if item.name == name),
+            (item for item in owner.bindings if item.name == name),
             None,
         )
         if binding is not None:
@@ -325,8 +331,8 @@ def _inherits_repin(
                 and binding.version == package.manifest.version
                 and any(
                     pin.name == name and pin.content_digest == previous_digest
-                    for pin in pins
+                    for pin in owner.definition_pins
                 )
             )
-        parent_id = parent.parent_context_id
+        parent_id = owner.metadata.parent_context_id
     return False
