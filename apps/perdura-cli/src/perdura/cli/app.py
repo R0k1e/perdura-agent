@@ -349,7 +349,11 @@ def run_update(
     if issue is not None:
         typer.echo(f"Local installation: {issue}")
     if check_only:
-        _print_guided_upgrade(summary.guided_upgrade)
+        if summary.status in (
+            ProductUpdateStatus.AVAILABLE,
+            ProductUpdateStatus.UP_TO_DATE,
+        ):
+            _print_guided_upgrade(summary.guided_upgrade)
         return int(summary.status is ProductUpdateStatus.UNKNOWN or issue is not None)
     pull_release = summary.status is ProductUpdateStatus.AVAILABLE
     if not pull_release and issue is None:
