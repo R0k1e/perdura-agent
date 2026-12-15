@@ -48,6 +48,7 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
+    read_current_state_record,
 )
 from perdura.infra.persistence.message_log.projection import ProjectionBasis
 from perdura.infra.persistence.message_log.sqlite import (
@@ -88,6 +89,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
     CONTEXT_PLUGIN_DISABLEMENT,
+    CONTEXT_STEP,
 )
 from perdura.kernel.context.definitions import OPEN_CONTEXT
 from perdura.kernel.context.models import (
@@ -103,7 +105,10 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.actor_current_state import (
+    ActorStateOwnerId,
+    actor_state_record_key,
+)
 from perdura.kernel.messaging.command import (
     ActorScope,
     Command,
@@ -137,6 +142,7 @@ from perdura.kernel.messaging.presentation_registry import (
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
+from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     CommandId,
@@ -145,6 +151,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RuntimeComponentId,
+    StepId,
 )
 from pydantic import ValidationError
 from returns.result import Failure
@@ -448,6 +455,25 @@ class ContextSupervisor:
         history, and the complete state afterwards.
         """
         return (await self._owner(self._entry(context_id))).state
+
+    async def read_replay_step(
+        self, context_id: ContextId, step_id: StepId
+    ) -> StepProjectionFacts:
+        await self._owner(self._entry(context_id))
+        record = await to_thread.run_sync(
+            partial(
+                read_current_state_record,
+                context_store_path(self._instance_root, context_id),
+                scope=MessageScope.CONTEXT,
+                owner_id=ActorStateOwnerId(str(context_id)),
+                partition=CONTEXT_STEP.partition,
+                record_key=actor_state_record_key(str(step_id)),
+            )
+        )
+        step = CONTEXT_STEP.decode_record(record)
+        if step.context_id != context_id:
+            raise ValueError("Replay Step belongs to another Context")
+        return step
 
     def history_loads(self, context_id: ContextId) -> int:
         """How many times this Host loaded the Context's history.

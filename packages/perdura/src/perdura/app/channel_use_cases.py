@@ -130,7 +130,7 @@ from perdura.kernel.communication.transform import (
     projected_attachments,
 )
 from perdura.kernel.context.messages import ConversationInputAssigned, RunAdmitted
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextHistoryNotLoaded, ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
@@ -154,6 +154,7 @@ from perdura.kernel.run.messages import (
     StepStarted,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
@@ -198,7 +199,11 @@ def _failed_run(message: Message) -> RunId | None:
 
 
 def _channel_delivery_updates(
-    state: ContextState, channel_id: ChannelId, at: LogPosition, message: Message
+    state: ContextState,
+    channel_id: ChannelId,
+    at: LogPosition,
+    message: Message,
+    step: StepProjectionFacts | None,
 ) -> list[PostedCommunicationMessage]:
     affected = {
         delivery.message_id for delivery in state.inbox.deliveries_at_log_position(at)
@@ -216,14 +221,17 @@ def _channel_delivery_updates(
         origin = payload.run.invocation.communication_origin
         if origin is not None:
             affected.add(origin.message_id)
-    if isinstance(payload, StepStarted):
-        step = state.find_step(payload.step.step_id)
-        if step is not None and step.started_message_id == message.meta.id:
-            affected.update(step.inbox_message_ids)
-    if isinstance(payload, StepExitRecorded):
-        step = state.find_step(payload.step_id)
-        if step is not None and step.terminal_message_id == message.meta.id:
-            affected.update(step.inbox_message_ids)
+    if step is not None and (
+        (
+            isinstance(payload, StepStarted)
+            and step.started_message_id == message.meta.id
+        )
+        or (
+            isinstance(payload, StepExitRecorded)
+            and step.terminal_message_id == message.meta.id
+        )
+    ):
+        affected.update(step.inbox_message_ids)
 
     index = communication_index(state.communication)
     positions = sorted(
@@ -278,6 +286,9 @@ class ContextCommunicationRuntime(Protocol):
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextState: ...
+    async def read_replay_step(
+        self, call_context: BoundaryCallContext, context_id: ContextId, step_id: StepId
+    ) -> StepProjectionFacts: ...
     async def require_context_access_held(self, context_id: ContextId) -> None: ...
     async def submit(
         self, call_context: MutationCallContext, context_id: ContextId, command: Command
@@ -402,7 +413,10 @@ def endpoint_identity(
 
 
 def channel_message_view(
-    message: PostedCommunicationMessage, *, state: ContextState
+    message: PostedCommunicationMessage,
+    *,
+    state: ContextState,
+    receiving_steps: Mapping[RunId, StepId | None] | None = None,
 ) -> ChannelMessageView:
     sender = endpoint_identity(state, message.sender_endpoint_id)
     parent = (
@@ -462,15 +476,20 @@ def channel_message_view(
         raise ValueError("Unsupported communication content")
     deliveries = []
     for delivery in state.inbox.deliveries_of_message(message.message_id):
-        receiving_steps = tuple(
-            step
-            for step in state.steps
-            if step.run_id == delivery.run_id
-            and message.message_id in step.inbox_message_ids
-        )
         step_id = delivery.reserved_by_step_id
-        if receiving_steps and delivery.phase is not RunInboxDeliveryPhase.PENDING:
-            step_id = receiving_steps[-1].step_id
+        if delivery.phase is not RunInboxDeliveryPhase.PENDING:
+            step_id = (
+                receiving_steps.get(delivery.run_id)
+                if receiving_steps is not None
+                else next(
+                    (
+                        step.step_id
+                        for step in reversed(state.steps_of(delivery.run_id))
+                        if message.message_id in step.inbox_message_ids
+                    ),
+                    None,
+                )
+            ) or step_id
         deliveries.append(
             ChannelRunInboxDeliveryView(
                 context_id=state.record.context_id,
@@ -980,6 +999,47 @@ class ChannelUseCases:
 
         return await boundary_result(execute)
 
+    async def _replay_step(
+        self,
+        call: BoundaryCallContext,
+        state: ContextState,
+        step_id: StepId,
+        history: dict[StepId, StepProjectionFacts],
+    ) -> StepProjectionFacts | None:
+        try:
+            return state.find_step(step_id)
+        except ContextHistoryNotLoaded:
+            if step_id not in history:
+                history[step_id] = await self._runtime.read_replay_step(
+                    call, state.record.context_id, step_id
+                )
+            return history[step_id]
+
+    async def _replay_receiving_steps(
+        self,
+        call: BoundaryCallContext,
+        state: ContextState,
+        message_id: MessageId,
+        history: dict[StepId, StepProjectionFacts],
+    ) -> dict[RunId, StepId | None]:
+        receiving_steps: dict[RunId, StepId | None] = {}
+        for delivery in state.inbox.deliveries_of_message(message_id):
+            run_id = delivery.run_id
+            if (
+                delivery.phase is RunInboxDeliveryPhase.PENDING
+                or run_id in receiving_steps
+            ):
+                continue
+            receiving_steps[run_id] = None
+            for step_id in reversed(state.run(run_id).step_ids):
+                step = await self._replay_step(call, state, step_id, history)
+                if step is None or step.run_id != run_id:
+                    raise ValueError("Replay Step does not belong to its recorded Run")
+                if message_id in step.inbox_message_ids:
+                    receiving_steps[run_id] = step_id
+                    break
+        return receiving_steps
+
     async def _stream(
         self,
         call: BoundaryCallContext,
@@ -1005,9 +1065,10 @@ class ChannelUseCases:
                     if timeout.cancel_called:
                         yield ChannelEvent(kind=ChannelEventKind.KEEPALIVE)
                     continue
+                history: dict[StepId, StepProjectionFacts] = {}
                 for at, _, message in page:
                     cursor = at
-                    state = await self._runtime.snapshot(call, context_id)
+                    state = await self._runtime.current(call, context_id)
                     channel_reader(state, channel_id)
                     if message.meta.name == MESSAGE_POSTED:
                         posted = state.communication.posted_message(message.meta.id)
@@ -1023,8 +1084,16 @@ class ChannelUseCases:
                             )
                             changed.append(thread.root)
                     else:
+                        run_id, step_id = _message_execution(message)
+                        step = (
+                            None
+                            if step_id is None
+                            else await self._replay_step(call, state, step_id, history)
+                        )
+                        if step is not None and step.run_id != run_id:
+                            raise ValueError("Replay event belongs to another Run")
                         changed = _channel_delivery_updates(
-                            state, channel_id, at, message
+                            state, channel_id, at, message, step
                         )
                     for index, posted in enumerate(changed):
                         if (
@@ -1037,7 +1106,13 @@ class ChannelUseCases:
                             kind=ChannelEventKind.MESSAGE
                             if message.meta.name == MESSAGE_POSTED and index == 0
                             else ChannelEventKind.MESSAGE_UPDATED,
-                            data=channel_message_view(posted, state=state),
+                            data=channel_message_view(
+                                posted,
+                                state=state,
+                                receiving_steps=await self._replay_receiving_steps(
+                                    call, state, posted.message_id, history
+                                ),
+                            ),
                             cursor=encode_message_log_cursor(
                                 at,
                                 context_id=context_id,
