@@ -485,7 +485,7 @@ class ContextConversationDispatcher:
                 continue
             _, version, source_message = positioned
             for receiver_id in targets:
-                receiver = await self._contexts.snapshot(receiver_id)
+                receiver = await self._contexts.current(receiver_id)
                 if receiver.record.lifecycle is not ContextLifecycle.OPEN or any(
                     item.source_context_id == source_context_id
                     and item.source_message_id == posted.message_id
