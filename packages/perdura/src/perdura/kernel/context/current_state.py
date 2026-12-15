@@ -500,6 +500,25 @@ CONTEXT_HISTORY_PARTITIONS = (
 )
 
 
+def read_context_metadata(
+    materialization: ActorCurrentStateMaterialization,
+) -> ContextMetadata:
+    root = materialization.root
+    if root is None or root.scope is not MessageScope.CONTEXT:
+        raise ValueError("Current-state root does not describe a Context")
+    metadata = CONTEXT_METADATA.singleton(materialization)
+    if metadata.model_fields_set != set(ContextMetadata.model_fields):
+        raise ValueError("Persisted Context metadata must have the exact current shape")
+    signature = metadata.goal_signature
+    if signature.model_fields_set != set(type(signature).model_fields):
+        raise ValueError(
+            "Persisted Context goal signature must have the exact current shape"
+        )
+    if str(metadata.context_id) != root.owner_id:
+        raise ValueError("Context metadata identity differs from its persisted owner")
+    return metadata
+
+
 class _CurrentFields(TypedDict):
     log_position: LogPosition
     record: ContextRecord
@@ -533,16 +552,7 @@ def _current_fields(
     partitions = tuple(descriptor.partition for descriptor in root.partitions)
     if not accepts_partition_catalog(partitions, CONTEXT_STATE_PARTITIONS):
         raise ValueError("Context current-state partitions do not match this format")
-    metadata = CONTEXT_METADATA.singleton(materialization)
-    if metadata.model_fields_set != set(ContextMetadata.model_fields):
-        raise ValueError("Persisted Context metadata must have the exact current shape")
-    signature = metadata.goal_signature
-    if signature.model_fields_set != set(type(signature).model_fields):
-        raise ValueError(
-            "Persisted Context goal signature must have the exact current shape"
-        )
-    if str(metadata.context_id) != root.owner_id:
-        raise ValueError("Context metadata identity differs from its persisted owner")
+    metadata = read_context_metadata(materialization)
     declarations = ContextDeclarations(
         settings=CONTEXT_SETTINGS.singleton(materialization),
         resource_grants=CONTEXT_RESOURCE_GRANT.payloads(materialization),
