@@ -379,6 +379,9 @@ class _ChannelAccess:
             raise KeyError(context_id)
         return self.state
 
+    async def current(self, call_context, context_id: ContextId) -> ContextState:
+        return await self.snapshot(call_context, context_id)
+
     def subscribe(self, context_id: ContextId) -> _WakeSubscription:
         if context_id != _OWNER_CONTEXT:
             raise KeyError(context_id)
