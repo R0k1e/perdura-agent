@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+import pytest
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleObservation,
@@ -40,13 +41,14 @@ def _row(
     details: dict[str, JsonValue] | None = None,
     operation: AgentDataPlaneHandleOperation | None = None,
     lifecycle_kind: HandleLifecycleKind = HandleLifecycleKind.DURABLE_CONTROL,
+    handle_type: str = "ShellInvocationHandle",
 ) -> AgentDataPlaneHandleObservation:
     return AgentDataPlaneHandleObservation(
         public_path="handle",
-        handle_type="ShellInvocationHandle",
+        handle_type=handle_type,
         lifecycle_kind=lifecycle_kind,
         state=HandleStateResult(
-            kind="ShellInvocationHandle",
+            kind=handle_type,
             identity=identity,
             reference=reference,
             session=session,
@@ -103,3 +105,17 @@ def test_an_agent_row_states_pause_only_while_paused() -> None:
     paused = _stated(_row({}, details={"goal": "Collect", "paused": True}))
     assert active.keys() == paused.keys() - {"paused"}
     assert paused["paused"] == "True"
+
+
+@pytest.mark.parametrize("phase", ["completed", "cancelled"])
+def test_a_finished_work_item_keeps_its_callable_name_and_phase(phase: str) -> None:
+    detail = {"goal": "Ship the result", "done_when": ["Acceptance passed"]}
+    active = _row(
+        {}, handle_type="WorkItemHandle", details={"phase": "active", **detail}
+    )
+    finished = _row(
+        {}, handle_type="WorkItemHandle", details={"phase": phase, **detail}
+    )
+    assert _stated(active)["goal"] == '"Ship the result"'
+    assert _stated(finished) == {"phase": phase, "reference": "present"}
+    assert finished.state.details["done_when"] == ["Acceptance passed"]

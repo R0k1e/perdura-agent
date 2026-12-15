@@ -20,8 +20,10 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneHandleOperation,
     AgentDataPlaneNamespaceObservation,
 )
+from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.observation_render import to_single_line
 from perdura.kernel.execution.variable_memory import is_oversized_resident_variable
+from perdura.kernel.execution.work_item_public_name import WORK_ITEM_HANDLE_TYPE
 from perdura.primitive.text import keep_rows, omission_comment, whole_at
 from pydantic import BaseModel, ConfigDict, JsonValue
 
@@ -243,9 +245,16 @@ def _handle_row_pairs(handle: AgentDataPlaneHandleObservation) -> list[str]:
         if operation.deadline_seconds is not None:
             pairs.append(f"deadline={operation.deadline_seconds}s")
         pairs.append(f"read={str(operation.read).lower()}")
+    details = handle.state.details
+    phase = details.get("phase")
+    if handle.handle_type == WORK_ITEM_HANDLE_TYPE and phase in (
+        WorkPhase.COMPLETED,
+        WorkPhase.CANCELLED,
+    ):
+        details = {"phase": phase}
     pairs.extend(
         f"{key}={_render_handle_state_value(value)}"
-        for key, value in handle.state.details.items()
+        for key, value in details.items()
         if key != "paused" or value is True
     )
     states = handle.state.states()
@@ -362,9 +371,9 @@ def render_handles_section(
     ``clip`` instead.
 
     A Handle that names a recorded Operation states that Operation beside its
-    id and its declared projection. A finished Handle states one fact
-    (``_finished_handle_pairs``). Every other Handle states its declared
-    projection.
+    id and its declared projection. A completed or cancelled WorkItem keeps
+    its public name, phase and reference state here. Its other details remain
+    available through the Handle state read.
 
     The one exception: an entry whose ``public_path`` names an element of a
     container listed in ``flat_handle_container_public_paths`` -- a list,
