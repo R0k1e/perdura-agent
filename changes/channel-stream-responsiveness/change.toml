@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "channel-stream-responsiveness"
+
+[change.source]
+kind = "human_direction"
+summary = "Investigate and reduce Host and Dashboard stalls while opening and replaying Context channel streams."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized startup and responsiveness fixes and completion of the current work items."
+
+[change.contract]
+version = 1
+approved_base = "29445def288300a89c45b4790d4ede18afedaee0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Connecting and waiting on a Context channel stream uses current state and preserves stream authorization and cursors."
+acceptance = ["Open a channel of a previously dormant Context and receive idle stream events without loading its historical Steps and Operations.", "Preserve rejection of unauthorized channels and cursors ahead of the source log.", "Retain delivery, replay, reply, and update semantics when events arrive."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Processing pending channel events does not monopolize the Host event loop as Context history grows."
+acceptance = ["Use representative retained Context history to measure responsiveness during opening and replay.", "Preserve response ordering and persisted message identity across cursor resume.", "Reuse existing typed state and Message Log boundaries."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate channel stream responsiveness with isolated Instances"]
+requires_confirmation = ["Delete or rewrite production history"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Trace the online stream against the Context owner and existing state materializations, remove unnecessary history activation and repeated event projection work, and validate the HTTP stream under load."
