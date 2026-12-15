@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,39 @@ from perdura.infra.telemetry import trace_store
 from perdura.infra.telemetry.sqlite_span_exporter import SQLiteSpanExporter
 from perdura.infra.telemetry.trace_store import KernelTraceStore
 from perdura.primitive.identities import ContextId, RunId
+
+
+def test_trace_wal_recycles_oversized_allocation_after_the_reader_leaves(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "traces.db"
+    wal = path.with_suffix(".db-wal")
+    retained_bytes = 4 * 1024 * 1024
+    exporter = SQLiteSpanExporter(path, retention_max_traces=10)
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("wal-recycling")
+    try:
+        with tracer.start_as_current_span("seed"):
+            pass
+        with closing(sqlite3.connect(path)) as reader:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT COUNT(*) FROM spans").fetchone() == (1,)
+            with tracer.start_as_current_span(
+                "large", attributes={"padding": "x" * (retained_bytes + 4096)}
+            ):
+                pass
+            assert wal.stat().st_size > retained_bytes
+            assert reader.execute("SELECT COUNT(*) FROM spans").fetchone() == (1,)
+            reader.rollback()
+            with tracer.start_as_current_span("checkpoint"):
+                pass
+            with tracer.start_as_current_span("recycle"):
+                pass
+            assert wal.stat().st_size <= retained_bytes
+            assert reader.execute("SELECT COUNT(*) FROM spans").fetchone() == (4,)
+    finally:
+        provider.shutdown()
 
 
 async def test_trace_writer_persists_concurrent_spans(
