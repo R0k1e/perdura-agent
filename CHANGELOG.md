@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.2] - 2026-12-16
+
+- Source updates repair stale installed version metadata and a missing or
+  incompatible Dashboard, even when the checkout is already current.
+  Update checks honor GitHub's retry window when requests are rate limited.
+- The source installer retries a GitHub artifact attestation refusal with
+  an installer-scoped Mise bootstrap and the same pinned toolchain.
+- Host startup and Channel replay read less retained Context history.
+  Use `perdura stop` to stop the Host for the selected Instance.
+- The Apple Silicon DMG includes the Runtime needed to prepare a Task
+  environment after installation. The desktop CI check can verify the
+  same candidate image on a separate runner before publication.
+- Long Dashboard code blocks can wrap and fold. Runtime diagnostics
+  report Agent prompt cache activity by Step type.
+
 ## [0.1.1] - 2026-12-15
 
 - Source updates detect missing or incompatible Dashboard builds and repair them
