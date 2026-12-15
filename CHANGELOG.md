@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.1] - 2026-12-15
+
+- Source updates detect missing or incompatible Dashboard builds and repair them
+  even when the checkout is already current. The upgrade check verifies the
+  installed Dashboard contract before opening the Instance.
+- Host startup reuses validated Context state. Debug logs time Builtin rebinding
+  and permission migration, and early sandbox exits retain the launcher status
+  and stderr. The supervisor also recovers from broker loss.
+- Permission cards show the script being approved and scope the approval to its
+  content. Dashboard settings explain the Workspace writable preset and network
+  permission behavior. Declining a card returns an explicit declined result.
+- Improve Anthropic prompt cache reuse, reduce repeated execution-state writes,
+  and report the duration and ownership of Host event-loop stalls.
+
 ## [0.1.0]
 
 First public release of Perdura Agent for macOS.
