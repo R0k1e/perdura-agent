@@ -380,19 +380,23 @@ retry_toolchain_install_with_bootstrapped_mise() {
 
 install_pinned_toolchains() {
   local install_log
+  local diagnostics
+  local result=0
   mkdir -p "${PERDURA_CACHE_DIR}" || return 1
   install_log="$(mktemp "${PERDURA_CACHE_DIR}/toolchain-install.XXXXXX")" || return 1
-  if mise -C "${REPO_ROOT}" install --yes "$@" 2>&1 | tee "${install_log}" >&2; then
-    rm -f -- "${install_log}"
+  mise -C "${REPO_ROOT}" install --yes "$@" 2>"${install_log}" || result=$?
+  cat "${install_log}" >&2
+  diagnostics="$(<"${install_log}")"
+  rm -f -- "${install_log}"
+  if (( result == 0 )); then
     return 0
   fi
-  if grep -Fq 'GitHub artifact attestations verification failed' "${install_log}"; then
-    rm -f -- "${install_log}"
-    retry_toolchain_install_with_bootstrapped_mise "$@"
-    return $?
-  fi
-  rm -f -- "${install_log}"
-  return 1
+  case "${diagnostics}" in
+    *'GitHub artifact attestations verification failed'*)
+      retry_toolchain_install_with_bootstrapped_mise "$@"
+      ;;
+    *) return "${result}" ;;
+  esac
 }
 
 install_repo_toolchains() {
