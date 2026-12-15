@@ -1945,7 +1945,9 @@ async def _open_instance_runtime_capabilities(
                     create_task_group() as context_tasks,
                 ):
                     await context_deletion.resume()
-                    await run_closing.repair_closed_ancestors()
+                    await run_closing.repair_closed_ancestors(
+                        context.actors.read_startup_lifecycle
+                    )
                     context_tasks.start_soon(residencies.run)
                     context_tasks.start_soon(webhook_deliveries.run)
                     context_tasks.start_soon(tree_discard.run)
