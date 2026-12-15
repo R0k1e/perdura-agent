@@ -679,6 +679,29 @@ class SQLiteMessageLog:
         installed the exact definitions pinned by that state.
         """
 
+        log, _ = await cls.open_read_only_with_state(
+            path,
+            definitions=definitions,
+            scope=scope,
+            owner_id=owner_id,
+            validate_history=validate_history,
+            owner_database=owner_database,
+        )
+        return log
+
+    @classmethod
+    async def open_read_only_with_state(
+        cls,
+        path: Path,
+        *,
+        definitions: EffectiveMessageDefinitionRegistry,
+        scope: MessageScope,
+        owner_id: ActorStateOwnerId,
+        validate_history: bool = True,
+        owner_database: Path | None = None,
+    ) -> tuple[SQLiteMessageLog, ActorCurrentStateMaterialization]:
+        """Return the same validated materialization used to admit the snapshot."""
+
         if not isinstance(definitions, EffectiveMessageDefinitionRegistry):
             raise DefinitionRegistryNotClosedError(
                 "SQLiteMessageLog.open_read_only: expected the closed stable "
@@ -710,7 +733,8 @@ class SQLiteMessageLog:
             if validate_history:
                 await message_log._validate_typed_history()
             # Opening checks every current record; history records are not read.
-            root = (await message_log.read_current_state()).root
+            materialization = await message_log.read_current_state()
+            root = materialization.root
             if root is None or root.owner_id != owner_id:
                 raise ActorCurrentStateInvalid(
                     path=resolved_path,
@@ -721,7 +745,7 @@ class SQLiteMessageLog:
                         f"stored_owner={None if root is None else root.owner_id!r}"
                     ),
                 )
-            return message_log
+            return message_log, materialization
         except BaseException as failure:
             if connection is not None:
                 await shielded_close_after_failure(connection, failure)
