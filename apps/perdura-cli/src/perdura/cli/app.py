@@ -15,6 +15,7 @@ from perdura.cli.command_declarations import DeclaredCommandGroup
 from perdura.cli.compositions import (
     ATTACH_TO_RUNNING_HOST,
     CLI_VERSION,
+    DASHBOARD_INSTALLATION_CHECK,
     RUN_APPLICATION_HOST,
     RUN_STATUS,
     START_APPLICATION_HOST,
@@ -27,7 +28,6 @@ from perdura.cli.protocol_stdout import reserve_protocol_stdout
 from perdura.cli.version_switch import (
     SourceCheckout,
     VersionSwitch,
-    installed_dashboard_issue,
     switch_source_version,
 )
 from perdura.contracts.dashboard.access import DEFAULT_DASHBOARD_PORT
@@ -211,7 +211,7 @@ def start_command(
     # never restarted and never attaches to another Host. A supervised child
     # is the Host its supervisor started.
     if host_launch is not None or check_and_stop:
-        issue = installed_dashboard_issue()
+        issue = dependencies.compositions.resolve(DASHBOARD_INSTALLATION_CHECK)()
         if issue is not None:
             typer.echo(f"{issue} Reinstall Perdura with its Dashboard build.", err=True)
             if check_and_stop:
@@ -345,7 +345,11 @@ def run_update(
     )
     plan = resolve_cli_update_plan()
     _print_update_summary(summary, plan)
-    issue = installed_dashboard_issue() if plan is not None else None
+    issue = (
+        dependencies.compositions.resolve(DASHBOARD_INSTALLATION_CHECK)()
+        if plan is not None
+        else None
+    )
     if issue is not None:
         typer.echo(f"Local installation: {issue}")
     if check_only:

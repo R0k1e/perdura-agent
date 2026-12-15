@@ -38,10 +38,6 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
     restore_upgrade_snapshot,
     take_upgrade_snapshot,
 )
-from perdura.infra.resource.dashboard_assets import (
-    DASHBOARD_ASSETS_DIR,
-    dashboard_bundle_issue,
-)
 from perdura.infra.runtime.instance_lock import InstanceLockUnavailable
 
 PREVIOUS_VERSION_REF = "refs/perdura/previous-version"
@@ -312,14 +308,6 @@ def _take_snapshot(instance_root: Path, start_revision: str) -> bool:
     return True
 
 
-def installed_dashboard_issue() -> str | None:
-    from perdura.api.http.app import (  # noqa: PLC0415 - avoid loading HTTP routes for unrelated CLI commands.
-        dashboard_contract_identity,
-    )
-
-    return dashboard_bundle_issue(DASHBOARD_ASSETS_DIR, dashboard_contract_identity())
-
-
 def switch_source_version(
     checkout: SourceCheckout,
     *,
@@ -420,7 +408,6 @@ __all__ = [
     "StepFailed",
     "VersionSwitch",
     "confirm_installed_host",
-    "installed_dashboard_issue",
     "previous_version",
     "switch_source_version",
 ]

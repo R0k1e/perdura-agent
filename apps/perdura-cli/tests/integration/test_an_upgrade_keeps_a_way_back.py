@@ -395,7 +395,7 @@ def test_a_stale_dashboard_is_reinstalled_at_the_same_revision(
         ),
     )
     monkeypatch.setattr(
-        cli, "installed_dashboard_issue", lambda: "Dashboard contract mismatch"
+        cli_update, "installed_dashboard_issue", lambda: "Dashboard contract mismatch"
     )
 
     assert _update(source_fixture, "--check") == 1
