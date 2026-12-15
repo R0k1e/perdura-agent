@@ -48,6 +48,7 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
+    read_result_read_records,
 )
 from perdura.infra.persistence.message_log.projection import ProjectionBasis
 from perdura.infra.persistence.message_log.sqlite import (
@@ -84,6 +85,7 @@ from perdura.kernel.context.current_state import (
 from perdura.kernel.context.current_state_contracts import (
     CONTEXT_DEFINITION_PIN,
     CONTEXT_METADATA,
+    CONTEXT_OPERATION,
     CONTEXT_PERMISSION_RULE,
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
@@ -135,6 +137,7 @@ from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
+from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.primitive.durable_io import make_directories
@@ -144,6 +147,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
+    OperationId,
     RuntimeComponentId,
 )
 from pydantic import ValidationError
@@ -448,6 +452,29 @@ class ContextSupervisor:
         history, and the complete state afterwards.
         """
         return (await self._owner(self._entry(context_id))).state
+
+    async def read_result_read_evidence(
+        self,
+        context_id: ContextId,
+        through: LogPosition,
+        operation_ids: frozenset[OperationId],
+    ) -> NativeOperationState:
+        await self._owner(self._entry(context_id))
+        records = await to_thread.run_sync(
+            partial(
+                read_result_read_records,
+                context_store_path(self._instance_root, context_id),
+                owner_id=ActorStateOwnerId(str(context_id)),
+                through=through,
+                operation_ids=operation_ids,
+            )
+        )
+        operations = tuple(
+            CONTEXT_OPERATION.decode_record(record) for record in records
+        )
+        if any(operation.context_id != context_id for operation in operations):
+            raise ValueError("Result read evidence belongs to another Context")
+        return NativeOperationState(operations=operations)
 
     def history_loads(self, context_id: ContextId) -> int:
         """How many times this Host loaded the Context's history.
