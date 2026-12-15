@@ -41,6 +41,7 @@ from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.conversation_projection import (
     conversation_candidate_runs,
     conversation_origin_was_admitted,
+    is_completed_blocking_approval_reply,
 )
 from perdura.kernel.context.definitions import (
     ADMIT_CONVERSATION_RUN,
@@ -318,6 +319,8 @@ class ContextConversationDispatcher:
                     )
                 )
                 posted = current.communication.posted_message(actual.source_message_id)
+                if is_completed_blocking_approval_reply(current, posted):
+                    continue
                 candidates = conversation_candidate_runs(current, posted)
                 if len(candidates) > 1 or (
                     not candidates
