@@ -33,6 +33,7 @@ from perdura.app.settings_use_cases import (
     InstanceSettingsRuntime,
     remember_always_allow,
 )
+from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.permissions import always_allow_from_rules
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.context.state import ContextState
@@ -59,6 +60,10 @@ class _ContextRules(Protocol):
     def resident_state(self, context_id: ContextId) -> ContextState: ...
 
     async def read_stored_state(self, context_id: ContextId) -> ContextState: ...
+
+    async def read_stored_permission_rules(
+        self, context_id: ContextId
+    ) -> tuple[ContextMetadata, tuple[ObjectPermissionRule, ...]]: ...
 
     async def submit(
         self,
@@ -130,7 +135,16 @@ async def _migrate_context(
     instance_private_root: PurePath | None,
     timeout_seconds: float,
 ) -> None:
-    state = await _load_state(contexts, context_id)
+    try:
+        state = contexts.resident_state(context_id)
+    except ContextRuntimeUnavailableError:
+        _, candidate_rules = await contexts.read_stored_permission_rules(context_id)
+        if not always_allow_from_rules(
+            candidate_rules, home=home, instance_private_root=instance_private_root
+        ):
+            return
+        # Promoting a grant requires an intact Context, not just intact rules.
+        state = await contexts.read_stored_state(context_id)
     record = state.record
     rules = record.declarations.permissions.rules
     if not rules:
@@ -172,10 +186,3 @@ async def _migrate_context(
         ),
         deadline=create_local_deadline(timeout_seconds),
     )
-
-
-async def _load_state(contexts: _ContextRules, context_id: ContextId) -> ContextState:
-    try:
-        return contexts.resident_state(context_id)
-    except ContextRuntimeUnavailableError:
-        return await contexts.read_stored_state(context_id)
