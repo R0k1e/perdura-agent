@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "shell-stream-order-fixture"
+
+[change.source]
+kind = "human_direction"
+summary = "Resolve the remote integration failure blocking the approved release."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized completing release checks and resolving delivery failures."
+
+[change.contract]
+version = 1
+approved_base = "ec999d870040f4cec6800c2a05f264d5df3a7b2d" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The shell fixture establishes the observed order of all interleaved stream writes."
+acceptance = ["The test preserves live and final stdout, stderr, and order assertions."]
+
+[change.contract.autonomy]
+allowed = []
+requires_confirmation = []
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Gate the final stdout write on observation of the preceding stderr lines."
