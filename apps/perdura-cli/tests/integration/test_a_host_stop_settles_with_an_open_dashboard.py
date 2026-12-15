@@ -27,6 +27,11 @@ from perdura.infra.runtime.instance_lock import InstanceLock, instance_lock_path
 from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
 from perdura.primitive.logging import HOST_LOG_RELATIVE_PATH
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = [
     pytest.mark.usefixtures("dashboard_release_input"),
     pytest.mark.contract_family("cli.public"),
@@ -40,6 +45,10 @@ _ERROR_LEVEL_FIELD = "| ERROR    |"
 _STREAM_PATH = "/ui-api/v1/projections/events"
 
 
+@local_launch_effect(
+    LaunchEffect.PREPARED_RUNTIME,
+    reason="Starts and stops the prepared Perdura CLI with fixed arguments and test-owned Instances and port.",
+)
 @pytest.mark.parametrize("stop_with_cli", [False, True], ids=["signal", "cli"])
 async def test_host_stop_releases_the_instance_lock_with_live_sse(
     tmp_path: Path,
