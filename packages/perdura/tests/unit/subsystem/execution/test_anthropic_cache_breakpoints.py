@@ -355,10 +355,8 @@ def test_an_opted_in_claude_route_marks_only_its_routing_prefix_for_an_hour() ->
             "type": "ephemeral",
             "ttl": "1h",
         }
-        assert all(
-            blocks[position][1]["cache_control"] == EPHEMERAL
-            for position in positions[1:]
-        )
+        blocks[positions[0]][1]["cache_control"] = EPHEMERAL
+        assert _wire_blocks(long_route) == _wire_blocks(baseline)
 
 
 def test_an_existing_short_marker_before_routing_keeps_routing_short() -> None:
