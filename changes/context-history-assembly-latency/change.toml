@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "context-history-assembly-latency"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete production-measured startup and Host responsiveness fixes."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized completing measured startup and Host responsiveness fixes and verifying behavior on the live Instance."
+
+[change.contract]
+version = 1
+approved_base = "ec999d870040f4cec6800c2a05f264d5df3a7b2d" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Lazy Context history assembly leaves the Host event loop responsive while unrelated requests are served."
+acceptance = [
+  "Concurrent callers join one owner load while Context writes stay ordered and the current view remains available.",
+  "Complete history is published only after current-state validation and the existing history-load callback.",
+  "Failed or cancelled loads leave a valid current state or a fully published history without detached assembly.",
+  "A live restart and unchanged replay workload measure readiness and post-startup event-loop delay.",
+]
+
+[change.contract.autonomy]
+allowed = ["Bound concurrent history materializations per Host and move CPU-heavy assembly to a worker while preserving the Context writer boundary."]
+requires_confirmation = ["Change the production storage format or admission guarantees."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Exercise the existing lazy history promotion under contention and verify the published state, load count and failure behavior."
