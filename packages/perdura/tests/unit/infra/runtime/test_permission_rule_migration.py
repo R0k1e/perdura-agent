@@ -3,6 +3,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
@@ -50,19 +51,31 @@ def _rule(path: str, level: PermissionLevel, name: str) -> ObjectPermissionRule:
 
 
 class _Contexts:
-    def __init__(self, state: object) -> None:
+    def __init__(self, state: SimpleNamespace) -> None:
         self.state = state
+        self.resident = True
+        self.full_reads = 0
         self.commands: list[object] = []
 
     def resident_state(self, context_id: ContextId) -> object:
         del context_id
-        if self.state is None:
+        if not self.resident:
             raise ContextRuntimeUnavailableError(_CONTEXT)
         return self.state
 
     async def read_stored_state(self, context_id: ContextId) -> object:
-        del context_id
-        raise AssertionError("resident state is enough")
+        assert context_id == _CONTEXT
+        assert not self.resident
+        self.full_reads += 1
+        return self.state
+
+    async def read_stored_permission_rules(
+        self, context_id: ContextId
+    ) -> tuple[object, tuple[ObjectPermissionRule, ...]]:
+        assert context_id == _CONTEXT
+        assert not self.resident
+        record = self.state.record
+        return record, record.declarations.permissions.rules
 
     async def submit(
         self,
@@ -115,12 +128,15 @@ async def _migrate(instance: _Instance) -> None:
     )
 
 
-async def test_a_leaving_rule_is_stored_and_then_cleared() -> None:
+@pytest.mark.parametrize("resident", [True, False])
+async def test_a_leaving_rule_is_stored_and_then_cleared(resident: bool) -> None:
     instance = _Instance(
         (_rule("/srv/notes.txt", PermissionLevel.READ_WRITE, "outside"),),
         open_=True,
     )
+    instance._contexts.resident = resident
     await _migrate(instance)
+    assert instance._contexts.full_reads == int(not resident)
     assert len(instance.commands) == 1
     stored = instance.commands[0]
     assert isinstance(stored, Command)
@@ -137,12 +153,15 @@ async def test_a_leaving_rule_is_stored_and_then_cleared() -> None:
     assert cleared.data.context_id == _CONTEXT
 
 
-async def test_a_denial_is_not_an_allow_and_is_not_rewritten() -> None:
+@pytest.mark.parametrize("resident", [True, False])
+async def test_a_denial_is_not_an_allow_and_is_not_rewritten(resident: bool) -> None:
     instance = _Instance(
         (_rule(str(_HOME / ".ssh"), PermissionLevel.NONE, "denial"),),
         open_=True,
     )
+    instance._contexts.resident = resident
     await _migrate(instance)
+    assert instance._contexts.full_reads == 0
     assert instance.commands == []
     assert instance._contexts.commands == []
 
