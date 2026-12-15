@@ -1,6 +1,6 @@
 import { Row } from "@/primitives/StyleUtilities";
 import { CopySimple, TextAlignLeft } from "@phosphor-icons/react";
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { createLowlight } from "lowlight";
 import python from "highlight.js/lib/languages/python";
@@ -28,7 +28,7 @@ export type CodeLanguage = "python" | "json" | "bash" | "css" | "ini" | "javascr
 
 const lowlight = createLowlight({ python, json, bash, css, ini, javascript, markdown, typescript, xml, yaml });
 
-function highlightedNodes(code: string, language: CodeLanguage | undefined): ReactNode {
+function highlightedNodes(code: string, language: string | undefined): ReactNode {
   if (language === undefined || !lowlight.registered(language)) {
     return code;
   }
@@ -48,6 +48,7 @@ export function CodeBlock({
   lineNumbers = false,
   headerTools = false,
   wrapToggle = false,
+  foldLong = false,
 }: {
   code: string;
   /**
@@ -61,7 +62,7 @@ export function CodeBlock({
    * marked `is-unrun`. `null`/`undefined` marks nothing.
    */
   executedLineCount?: number | null;
-  language?: CodeLanguage;
+  language?: string;
   /** Numbers each line from one. The numbers are drawn, so a copy stays the exact source. */
   lineNumbers?: boolean;
   headerTools?: boolean;
@@ -71,9 +72,16 @@ export function CodeBlock({
    * line keeps one number on its first row.
    */
   wrapToggle?: boolean;
+  /** Starts with a bounded preview and offers expansion when it overflows. */
+  foldLong?: boolean;
 }) {
   const { copied, copy } = useCopyToClipboard();
   const preRef = useRef<HTMLPreElement | null>(null);
+  const preId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  const folded = foldLong && !expanded;
+  const toolbar = wrapToggle || foldLong;
   const hasBoundary = executedLineCount !== null && executedLineCount !== undefined;
   const reachedLine = hasBoundary ? executedLineCount + 1 : null;
   const located = highlightedLine ?? null;
@@ -94,6 +102,20 @@ export function CodeBlock({
     document.addEventListener("keydown", keydown);
     return () => document.removeEventListener("keydown", keydown);
   }, [wrapToggle]);
+  useEffect(() => {
+    const pre = preRef.current;
+    if (!folded || pre === null) return;
+    const source = pre.firstElementChild;
+    if (source === null) return;
+    const measure = () => setOverflows(pre.scrollHeight > pre.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(pre);
+    observer.observe(source);
+    return () => observer.disconnect();
+  }, [code, folded, wrap]);
+
   const copyButton = (
     <Button
       aria-label={t("primitives.codeBlock.copyButton")}
@@ -105,7 +127,7 @@ export function CodeBlock({
       <CopySimple size={15} />
     </Button>
   );
-  const classes = ["code-block", headerTools ? "code-block--document" : null, lineNumbers ? "code-block--numbered" : null, wrapToggle ? "code-block--toolbar" : null, wrap ? "is-wrapped" : null]
+  const classes = ["code-block", headerTools ? "code-block--document" : null, lineNumbers ? "code-block--numbered" : null, toolbar ? "code-block--toolbar" : null, wrap ? "is-wrapped" : null, folded ? "is-folded" : null]
     .filter((value): value is string => value !== null)
     .join(" ");
 
@@ -120,12 +142,24 @@ export function CodeBlock({
     <TextAlignLeft size={15} />
   </Button>;
 
+  const foldButton = foldLong && (expanded || overflows) ? (
+    <Button
+      aria-controls={preId}
+      aria-expanded={expanded}
+      onClick={() => setExpanded(current => !current)}
+      size="sm"
+      variant="link"
+    >
+      {t(expanded ? "primitives.clampedBlock.showLess" : "primitives.clampedBlock.showAll")}
+    </Button>
+  ) : null;
+
   return (
     <div className={classes}>
       {headerTools ? <DialogHeaderTool>
-        <Row className="code-block-document-tools">{wrapToggle ? wrapButton : null}<PreviewCopyMenu text={code} label={t("primitives.codeBlock.copyButton")} /></Row>
-      </DialogHeaderTool> : wrapToggle ? <Row gap="tight" justify="end" className="code-block-toolbar">{wrapButton}{copyButton}</Row> : copyButton}
-      <pre className="code-block-pre" ref={preRef}>
+        <Row className="code-block-document-tools">{foldButton}{wrapToggle ? wrapButton : null}<PreviewCopyMenu text={code} label={t("primitives.codeBlock.copyButton")} /></Row>
+      </DialogHeaderTool> : toolbar ? <Row gap="tight" justify="end" className="code-block-toolbar">{foldButton}{wrapToggle ? wrapButton : null}{copyButton}</Row> : copyButton}
+      <pre className="code-block-pre" id={preId} ref={preRef}>
         <code>
           {!perLine
             ? highlightedNodes(code, language)

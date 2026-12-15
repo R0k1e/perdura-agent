@@ -119,7 +119,8 @@ describe("MarkdownBlock", () => {
     const node = await render(SOURCE_SAMPLE);
 
     expect(sourceToggleButton(node)).toBeNull();
-    expect(node.querySelector(".code-block-pre")).toBeNull();
+    expect(node.querySelector(".code-block-pre")?.textContent).toBe("print('hi')\n");
+    expect(node.querySelector(".code-block-wrap")).not.toBeNull();
   });
 
   it("switches a toggled block to source text identical to what was given it", async () => {
@@ -147,7 +148,7 @@ describe("MarkdownBlock", () => {
 
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(node.querySelector("h1")?.textContent).toBe("Heading");
-    expect(node.querySelector(".code-block-pre")).toBeNull();
+    expect(node.querySelector(".code-block-pre")?.textContent).toBe("print('hi')\n");
   });
 
   it("sourceOnly renders the exact source text with no toggle control at all", async () => {

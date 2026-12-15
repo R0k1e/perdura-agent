@@ -56,12 +56,16 @@
   padding: var(--space-inline-code-block) var(--space-inline-code-inline);
 }
 
-.markdown-block pre {
+.markdown-block pre:not(.code-block-pre) {
   padding: var(--spacing-normal) var(--spacing-normal);
   overflow-x: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface-muted);
+}
+
+.markdown-block .code-block-pre code {
+  font-size: inherit;
 }
 
 .markdown-block pre code {
@@ -138,7 +142,8 @@
 .markdown-block li + li {
   margin-top: var(--reading-list-item-gap);
 }
-.markdown-block pre {
+.markdown-block pre:not(.code-block-pre),
+.markdown-block > .code-block {
   margin: 0 0 var(--reading-block-gap);
 }
 .markdown-table {
