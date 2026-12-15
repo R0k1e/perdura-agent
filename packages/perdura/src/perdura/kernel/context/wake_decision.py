@@ -1,6 +1,8 @@
 """Decide pending input wakes against the state at a scheduling boundary."""
 
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import OperationState
+from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.endpoint import context_endpoint_id
@@ -41,6 +43,10 @@ _ENDED_EXECUTION_PHASES = frozenset(
 )
 
 
+def message_reopens_settled_goal(name: MessageName) -> bool:
+    return name in _REOPENS_A_SETTLED_GOAL
+
+
 def settled_goal_holds_input(state: ContextState) -> bool:
     """Whether only a message or a goal revision can admit work now.
 
@@ -72,6 +78,7 @@ def context_input_wakes(
     definitions: EffectiveMessageDefinitionRegistry,
     *,
     run_id: RunId | None = None,
+    readiness_operations: OperationState | None = None,
 ) -> bool:
     """One current-state decision for park, Step and Context execution admission.
 
@@ -82,7 +89,7 @@ def context_input_wakes(
 
     frame = state.inbox.frame(message_id)
     name = frame.meta.name
-    if settled_goal_holds_input(state) and name not in _REOPENS_A_SETTLED_GOAL:
+    if settled_goal_holds_input(state) and not message_reopens_settled_goal(name):
         return False
     if name == CONTEXT_MESSAGE_RECEIVED:
         received = next(
@@ -110,7 +117,10 @@ def context_input_wakes(
         # Personal hears every outcome of a workspace it opened: a restated
         # readiness wakes it as the first one did.
         ready = decode_handle_ready(frame.payload, schema_version=frame.schema_version)
-        if restates_a_settlement(ready, frame.meta.caused_by, state.operations) and (
+        operations = (
+            state.operations if readiness_operations is None else readiness_operations
+        )
+        if restates_a_settlement(ready, frame.meta.caused_by, operations) and (
             not state.runs or state.runs[-1].phase in _ENDED_EXECUTION_PHASES
         ):
             return False

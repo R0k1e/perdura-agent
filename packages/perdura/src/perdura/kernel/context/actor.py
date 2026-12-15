@@ -167,7 +167,6 @@ class ContextActor:
 
     async def _process(self, request: ActorRequest[Command, AppendReceipt]) -> None:
         async with self._writer:
-            await self._complete_locked()
             receipt, committed = await self._commit(request.input)
         await request.reply(receipt)
         self._publish(committed)
@@ -192,6 +191,7 @@ class ContextActor:
             install_state=self._install_state,
             committed_state=self._committed_state,
             reduced_message_projector=finish_context_message,
+            prepare_state_for_new_command=self._complete_locked,
         )
 
     def _publish(self, committed: CommittedDomainBatch | None) -> None:

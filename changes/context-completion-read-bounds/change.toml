@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "context-completion-read-bounds"
+
+[change.source]
+kind = "human_direction"
+summary = "Remove remaining Host responsiveness costs observed after warm startup."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized completing measured Host startup and responsiveness corrections and verifying the results on the live Instance."
+
+[change.contract]
+version = 1
+approved_base = "b3b1d6061aa0c7ad5518b3fdcbbc93ef00b22b95" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Goal completion reads the exact creator Operation without loading unrelated creator history, and Context admission reuses its definition pin membership set."
+acceptance = ["Preserve creator Operation ownership, readiness, and failure behavior.", "Keep duplicate and missing definition pin validation.", "Verify a completed child whose creator has already received its outcome does not load unrelated creator history."]
+
+[change.contract.autonomy]
+allowed = ["Implement and verify these measured Host responsiveness corrections"]
+requires_confirmation = ["Modify or delete production history"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use the existing validated keyed storage reader for creator Operations and reuse definition pins already indexed by ownership validation."

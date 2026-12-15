@@ -270,6 +270,10 @@ def read_current_state_partitions(
         connection.close()
 
 
+class CurrentStateRecordMissing(ValueError):
+    """A checked current-state root has no record under the requested key."""
+
+
 def read_current_state_record(
     path: Path,
     *,
@@ -325,7 +329,7 @@ def read_current_state_record(
             f"stored_owner={root.owner_id!r}"
         )
     if record_row is None:
-        raise ValueError(
+        raise CurrentStateRecordMissing(
             "read_current_state_record: record is absent; "
             f"path={path} partition={partition.value!r} record_key={record_key!r}"
         )
