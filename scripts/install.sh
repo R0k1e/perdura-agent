@@ -366,6 +366,42 @@ report_toolchain_download_failure() {
   log "Behind a proxy, set HTTPS_PROXY before running the installer." >&2
 }
 
+retry_toolchain_install_with_bootstrapped_mise() {
+  local installer_bin="${PERDURA_CACHE_DIR}/bin"
+  local candidate
+  mkdir -p "${installer_bin}" || return 1
+  candidate="$(mktemp "${installer_bin}/mise.XXXXXX")" || return 1
+  log "Retrying toolchain verification with a freshly bootstrapped Mise in the installer cache."
+  if ! curl "${CURL_RETRY_ARGS[@]}" -LsSf "${MISE_INSTALL_URL}" |
+    MISE_INSTALL_PATH="${candidate}" sh; then
+    rm -f -- "${candidate}"
+    return 1
+  fi
+  if [[ ! -x "${candidate}" ]] || ! mv -f -- "${candidate}" "${installer_bin}/mise"; then
+    rm -f -- "${candidate}"
+    return 1
+  fi
+  export PATH="${installer_bin}:${PATH}"
+  mise -C "${REPO_ROOT}" install --yes "$@"
+}
+
+install_pinned_toolchains() {
+  local install_log
+  mkdir -p "${PERDURA_CACHE_DIR}" || return 1
+  install_log="$(mktemp "${PERDURA_CACHE_DIR}/toolchain-install.XXXXXX")" || return 1
+  if mise -C "${REPO_ROOT}" install --yes "$@" 2>&1 | tee "${install_log}" >&2; then
+    rm -f -- "${install_log}"
+    return 0
+  fi
+  if grep -Fq 'GitHub artifact attestations verification failed' "${install_log}"; then
+    rm -f -- "${install_log}"
+    retry_toolchain_install_with_bootstrapped_mise "$@"
+    return $?
+  fi
+  rm -f -- "${install_log}"
+  return 1
+}
+
 install_repo_toolchains() {
   if [[ "${REPO_TOOLCHAINS_INSTALLED}" == "1" ]]; then
     return
@@ -390,7 +426,7 @@ install_repo_toolchains() {
     return 1
   }
   log "Installing source runtime toolchains from ${REPO_ROOT}/mise.toml: ${tool_specs[*]}"
-  mise -C "${REPO_ROOT}" install --yes "${tool_specs[@]}" || {
+  install_pinned_toolchains "${tool_specs[@]}" || {
     report_toolchain_download_failure
     return 1
   }

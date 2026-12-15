@@ -794,6 +794,81 @@ def test_a_failed_toolchain_download_ends_in_a_next_step(tmp_path: Path) -> None
         assert needed_name in result.stderr
 
 
+@pytest.mark.parametrize("retry_accepts", [True, False])
+@local_launch_effect(
+    LaunchEffect.RECORDING,
+    reason="A local bootstrap fixture installs a recording Mise that can accept or refuse the retried pinned tools.",
+)
+def test_source_install_retries_an_attestation_refusal_with_scoped_mise(
+    tmp_path: Path, retry_accepts: bool
+) -> None:
+    checkout = _source_checkout(tmp_path)
+    candidate = checkout / ".venv-production" / "bin" / "perdura"
+    candidate.symlink_to(REPOSITORY_ROOT / ".venv" / "bin" / "perdura")
+    home = tmp_path / "home"
+    home.mkdir()
+    old_bin = tmp_path / "old-bin"
+    old_bin.mkdir()
+    old_mise = old_bin / "mise"
+    old_mise.write_text(
+        '#!/bin/sh\nset -eu\nshift 2\nprintf "%s\\n" "$*" >> "$PERDURA_TEST_TOOL_LOG"\n'
+        "echo 'GitHub artifact attestations verification failed' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    old_mise.chmod(0o755)
+    old_contents = old_mise.read_bytes()
+    fixture_bin = tmp_path / "fixture-bin"
+    fixture_bin.mkdir()
+    _, host_path, uv_executable = _uv_boundary()
+    _write_fake_mise(fixture_bin, uv_executable)
+    bootstrap = tmp_path / "bootstrap.sh"
+    bootstrap.write_text(
+        '#!/bin/sh\nset -eu\nprintf \'#!/bin/sh\\nexec "%s" "$@"\\n\' '
+        '"$PERDURA_TEST_RECOVERY_MISE" > "$MISE_INSTALL_PATH"\n'
+        'chmod 755 "$MISE_INSTALL_PATH"\n',
+        encoding="utf-8",
+    )
+    tool_log = tmp_path / "tool-log"
+    result = subprocess.run(
+        ("bash", "scripts/install.sh", "--skip-dashboard"),
+        cwd=checkout,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS,
+        env=subprocess_environment(
+            also_forwarding=TASK_ENVIRONMENT_SEED_ENV_ALLOWLIST,
+            PATH=f"{old_bin}:{host_path}",
+            HOME=str(home),
+            MISE_INSTALL_URL=bootstrap.as_uri(),
+            PERDURA_TEST_UV=str(uv_executable),
+            PERDURA_TEST_PYTHON=sys.executable,
+            PERDURA_TEST_TOOL_LOG=str(tool_log),
+            PERDURA_TEST_TOOLCHAIN_EXIT="0" if retry_accepts else "1",
+            PERDURA_TEST_RECOVERY_MISE=str(fixture_bin / "mise"),
+            UV_NO_SYNC="1",
+        ),
+    )
+    assert old_mise.read_bytes() == old_contents
+    declarations = tomllib.loads((checkout / "mise.toml").read_text())["tools"]
+    expected = f"install --yes python@{declarations['python']} uv@{declarations['uv']}"
+    assert [
+        line
+        for line in tool_log.read_text().splitlines()
+        if line.startswith("install ")
+    ] == [
+        expected,
+        expected,
+    ]
+    launcher = home / ".local" / "bin" / "perdura"
+    if retry_accepts:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert launcher.resolve() == candidate.resolve()
+    else:
+        assert result.returncode != 0
+        assert not launcher.exists()
+
+
 @pytest.mark.parametrize(
     ("declaration", "version", "skip_dashboard", "succeeds"),
     [
