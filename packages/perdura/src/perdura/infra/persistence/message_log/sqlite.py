@@ -476,6 +476,58 @@ class SQLiteMessageLog:
     ) -> SQLiteMessageLog:
         """Open an exact current store, optionally refusing absent storage."""
 
+        message_log, _ = await cls._open(
+            path,
+            definitions=definitions,
+            scope=scope,
+            owner_id=owner_id,
+            validate_history=validate_history,
+            existing_only=existing_only,
+            retain_state=False,
+        )
+        return message_log
+
+    @classmethod
+    async def open_with_state(
+        cls,
+        path: Path,
+        *,
+        definitions: EffectiveMessageDefinitionRegistry,
+        scope: MessageScope,
+        owner_id: ActorStateOwnerId,
+        validate_history: bool = True,
+    ) -> tuple[SQLiteMessageLog, ActorCurrentStateMaterialization]:
+        """Return the validated materialization used to admit the writable owner."""
+
+        message_log, materialization = await cls._open(
+            path,
+            definitions=definitions,
+            scope=scope,
+            owner_id=owner_id,
+            validate_history=validate_history,
+            existing_only=False,
+            retain_state=True,
+        )
+        if materialization is None:
+            try:
+                materialization = await message_log.read_current_state()
+            except BaseException as failure:
+                await shielded_close_after_failure(message_log._connection, failure)
+                raise
+        return message_log, materialization
+
+    @classmethod
+    async def _open(
+        cls,
+        path: Path,
+        *,
+        definitions: EffectiveMessageDefinitionRegistry,
+        scope: MessageScope,
+        owner_id: ActorStateOwnerId,
+        validate_history: bool,
+        existing_only: bool,
+        retain_state: bool,
+    ) -> tuple[SQLiteMessageLog, ActorCurrentStateMaterialization | None]:
         if not isinstance(definitions, EffectiveMessageDefinitionRegistry):
             raise DefinitionRegistryNotClosedError(
                 "SQLiteMessageLog.open: expected the closed stable effective "
@@ -485,12 +537,13 @@ class SQLiteMessageLog:
         resolved_path = path.parent.resolve() / path.name
         if not existing_only and not resolved_path.exists():
             try:
-                return await cls.create_exclusive(
+                message_log = await cls.create_exclusive(
                     resolved_path,
                     definitions=definitions,
                     scope=scope,
                     owner_id=owner_id,
                 )
+                return message_log, None
             except MessageLogStoreAlreadyExists:
                 pass
             except MessageLogOperationFailed as error:
@@ -538,7 +591,8 @@ class SQLiteMessageLog:
             if validate_history:
                 await message_log._validate_typed_history()
             # Opening checks every current record; history records are not read.
-            root = (await message_log.read_current_state()).root
+            materialization = await message_log.read_current_state()
+            root = materialization.root
             if root is None or root.owner_id != owner_id:
                 raise ActorCurrentStateInvalid(
                     path=resolved_path,
@@ -549,6 +603,8 @@ class SQLiteMessageLog:
                         f"stored_owner={None if root is None else root.owner_id!r}"
                     ),
                 )
+            if not retain_state:
+                materialization = None
             with translate_sqlite_errors(
                 location="SQLiteMessageLog.open",
                 path=resolved_path,
@@ -559,7 +615,7 @@ class SQLiteMessageLog:
         except BaseException as failure:
             await shielded_close_after_failure(connection, failure)
             raise
-        return message_log
+        return message_log, materialization
 
     @classmethod
     async def create_exclusive(

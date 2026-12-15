@@ -1023,8 +1023,9 @@ class ContextSupervisor:
                     owner_id=owner_id,
                     initial_plan=plan_initial_context_state(initial),
                 )
+                materialization = None
             except MessageLogStoreAlreadyExists:
-                log = await SQLiteMessageLog.open(
+                log, materialization = await SQLiteMessageLog.open_with_state(
                     path,
                     definitions=artifacts.message_definitions,
                     scope=MessageScope.CONTEXT,
@@ -1032,7 +1033,7 @@ class ContextSupervisor:
                     validate_history=False,
                 )
         else:
-            log = await SQLiteMessageLog.open(
+            log, materialization = await SQLiteMessageLog.open_with_state(
                 path,
                 definitions=artifacts.message_definitions,
                 scope=MessageScope.CONTEXT,
@@ -1052,7 +1053,10 @@ class ContextSupervisor:
 
         try:
             self._opening_steps[context_id] = _OpeningStep.RECORDS
-            recovered = assemble_current_context_state(await log.read_current_state())
+            if materialization is None:
+                materialization = await log.read_current_state()
+            recovered = assemble_current_context_state(materialization)
+            del materialization
             require_context_store_owner(recovered, entry)
             resource_store = ContentAddressedResourceStore(
                 context_resources_root(self._instance_root, context_id)
