@@ -1510,7 +1510,7 @@ async def _open_context_services(
                 diagnostics=runtime_diagnostic_sink,
                 clock=runtime.command_time,
             ).repin_all()
-            logger.info(
+            logger.debug(
                 "[startup] Context Builtin rebinding took {:.3f} s",
                 monotonic() - repin_started,
             )
@@ -1533,7 +1533,7 @@ async def _open_context_services(
                     bootstrap.runtime.step_execution.runtime_operation_timeout_seconds
                 ),
             )
-            logger.info(
+            logger.debug(
                 "[startup] Context permission migration took {:.3f} s",
                 monotonic() - migration_started,
             )
