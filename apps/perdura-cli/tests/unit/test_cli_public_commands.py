@@ -14,6 +14,7 @@ from perdura import __main__ as cli_entrypoint
 from perdura.app.update_models import GuidedUpgradePlan, ProductUpdateSummary
 from perdura.bootstrap.http_server import HostServed
 from perdura.cli import app as cli
+from perdura.cli.composition import serve_host
 from perdura.cli.composition import startup as cli_startup
 from perdura.cli.composition import status as cli_status
 from perdura.cli.composition import update as cli_update
@@ -188,9 +189,9 @@ def test_start_listens_on_the_environment_port_unless_one_is_chosen(
 ) -> None:
     monkeypatch.setenv("PERDURA_DASHBOARD_PORT", "8137")
     served: list[int] = []
-    monkeypatch.setattr(cli_startup, "install_faulthandler", lambda: None)
+    monkeypatch.setattr(serve_host, "install_faulthandler", lambda: None)
     monkeypatch.setattr(
-        cli_startup, "launch_dashboard_when_ready", lambda *_args, **_options: None
+        serve_host, "launch_dashboard_when_ready", lambda *_args, **_options: None
     )
 
     def serve(_hosts: tuple[str, ...], **options: object) -> HostServed:
@@ -199,7 +200,7 @@ def test_start_listens_on_the_environment_port_unless_one_is_chosen(
         served.append(port)
         return HostServed(report=None, restart=None)
 
-    monkeypatch.setattr(cli_startup, "run_server_on_hosts", serve)
+    monkeypatch.setattr(serve_host, "run_server_on_hosts", serve)
 
     # The supervised Host child is what listens.
     code = cli_entrypoint.main(

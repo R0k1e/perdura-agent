@@ -61,7 +61,7 @@ START_APPLICATION_HOST = CliCompositionReference(
     interface=StartApplicationHost,
 )
 RUN_APPLICATION_HOST = CliCompositionReference(
-    module="perdura.cli.composition.startup",
+    module="perdura.cli.composition.serve_host",
     attribute="run_application_host",
     interface=RunApplicationHost,
 )
