@@ -13,6 +13,7 @@ from perdura.abi.json import JsonObject
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
 from perdura.kernel.actor.log_advance import ContextChanges
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.models import ContextMetadata
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.resource_access import context_resource_access
@@ -179,15 +180,21 @@ def ready_context_entry(
 def require_context_store_owner(
     state: ContextState, entry: ContextDirectoryEntry
 ) -> None:
+    require_context_metadata_owner(state.record, entry)
+
+
+def require_context_metadata_owner(
+    metadata: ContextMetadata, entry: ContextDirectoryEntry
+) -> None:
     if (
-        state.record.context_id != entry.intent.context_id
-        or state.record.parent_context_id != entry.intent.parent_context_id
-        or state.record.provisioning_message_id != entry.provisioning_message_id
+        metadata.context_id != entry.intent.context_id
+        or metadata.parent_context_id != entry.intent.parent_context_id
+        or metadata.provisioning_message_id != entry.provisioning_message_id
     ):
         raise ValueError("Recovered Context does not match its Instance directory")
     if (
         entry.phase is ContextProvisioningPhase.READY
-        and state.record.opened_message_id != entry.opened_message_id
+        and metadata.opened_message_id != entry.opened_message_id
     ):
         raise ValueError("Recovered Context has a different opening acknowledgement")
 
