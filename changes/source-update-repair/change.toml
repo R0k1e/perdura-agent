@@ -8,7 +8,7 @@ summary = "Investigate the slow restart and disk growth, repair the source updat
 
 [change.approval]
 actor = "repository owner"
-recorded_at = 2026-12-15T04:05:32Z
+recorded_at = 2026-12-15
 statement = "Approved implementation, integration and delivery of the source update repair and startup diagnostics with the ready permissions copy change."
 
 [change.contract]
