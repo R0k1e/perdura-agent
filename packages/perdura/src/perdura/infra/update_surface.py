@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from http.client import HTTPSConnection
+from http.client import HTTPResponse, HTTPSConnection
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from importlib.resources import files as resource_files
@@ -21,7 +21,7 @@ from perdura.contracts.update_surface import (
     ProductSurfaceKind,
     ProductUpdateStatus,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 def _public_distribution_repository() -> str:
@@ -89,6 +89,7 @@ class ReleaseLookup(BaseModel):
     succeeded: bool
     latest_product_version: str | None
     detail: str
+    retry_after_seconds: int = Field(default=0, ge=0)
 
 
 class _RemoteReleaseEntry(BaseModel):
@@ -166,6 +167,42 @@ def _unpublished_lookup() -> ReleaseLookup:
     )
 
 
+def _nonnegative_header_int(response: HTTPResponse, name: str) -> int | None:
+    text = (response.getheader(name) or "").strip()
+    if not text.isascii() or not text.isdecimal():
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _rate_limit_lookup(response: HTTPResponse) -> ReleaseLookup | None:
+    if response.status not in (403, 429):
+        return None
+    retry_after = _nonnegative_header_int(response, "Retry-After")
+    quota_exhausted = response.getheader("X-RateLimit-Remaining") == "0"
+    if response.status == 403 and retry_after is None and not quota_exhausted:
+        return None
+
+    reset = (
+        _nonnegative_header_int(response, "X-RateLimit-Reset")
+        if quota_exhausted
+        else None
+    )
+    hold = max(
+        FAILED_RELEASE_LOOKUP_HOLD_SECONDS,
+        retry_after or 0,
+        0 if reset is None else reset - int(time.time()),
+    )
+    return ReleaseLookup(
+        succeeded=False,
+        latest_product_version=None,
+        detail=f"GitHub Releases rate limit (HTTP {response.status}). Wait at least {hold} seconds before checking again.",
+        retry_after_seconds=hold,
+    )
+
+
 def lookup_latest_release() -> ReleaseLookup:
     """Ask GitHub once for the latest published semantic-version release.
 
@@ -203,6 +240,9 @@ def lookup_latest_release() -> ReleaseLookup:
             if response.status == _NOT_FOUND_STATUS:
                 return _unpublished_lookup()
             if response.status >= 400:
+                rate_limit = _rate_limit_lookup(response)
+                if rate_limit is not None:
+                    return rate_limit
                 failure_detail = f"HTTP {response.status}"
                 repeatable = response.status >= _FIRST_SERVER_ERROR_STATUS
             else:
@@ -379,7 +419,7 @@ class RecentReleaseLookup:
     """The Runtime's update-summary provider, answering from a recent lookup.
 
     A successful lookup is reused for `RELEASE_LOOKUP_REUSE_SECONDS` and a
-    failed one for `FAILED_RELEASE_LOOKUP_HOLD_SECONDS`. A query that finds
+    failed one for at least `FAILED_RELEASE_LOOKUP_HOLD_SECONDS`. A query that finds
     the held result expired performs the next lookup; queries arriving while
     it runs wait for it and share its result.
     """
@@ -413,7 +453,7 @@ class RecentReleaseLookup:
             if held is not None and self._clock() - self._held_at < (
                 RELEASE_LOOKUP_REUSE_SECONDS
                 if held.succeeded
-                else FAILED_RELEASE_LOOKUP_HOLD_SECONDS
+                else max(FAILED_RELEASE_LOOKUP_HOLD_SECONDS, held.retry_after_seconds)
             ):
                 return held
             looked_up = await anyio.to_thread.run_sync(self._lookup)

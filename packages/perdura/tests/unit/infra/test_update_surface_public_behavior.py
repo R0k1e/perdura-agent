@@ -9,12 +9,20 @@ from perdura.infra import update_surface
 
 
 class _Response:
-    def __init__(self, status: int, payload: bytes) -> None:
+    def __init__(
+        self, status: int, payload: bytes, headers: dict[str, str] | None = None
+    ) -> None:
         self.status = status
         self._payload = payload
+        self._headers = {
+            key.casefold(): value for key, value in (headers or {}).items()
+        }
 
     def read(self) -> bytes:
         return self._payload
+
+    def getheader(self, name: str) -> str | None:
+        return self._headers.get(name.casefold())
 
 
 class _Connection:
@@ -327,6 +335,50 @@ async def test_a_failed_lookup_is_answered_for_fifteen_minutes_then_looked_up_ag
 
     assert failed.status == held.status == "unknown"
     assert recovered == "2.0.0"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "headers", "hold"),
+    [
+        (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2900"}, 1900),
+        (
+            429,
+            {
+                "Retry-After": "1800",
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": "2200",
+            },
+            1800,
+        ),
+        (429, {"Retry-After": "invalid"}, 900),
+    ],
+)
+async def test_a_rate_limited_update_check_respects_the_remote_retry_window(
+    monkeypatch: pytest.MonkeyPatch, status: int, headers: dict[str, str], hold: int
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(update_surface.time, "time", lambda: 1000.0)
+    monkeypatch.setattr(update_surface, "package_version", lambda _name: "1.0.0")
+    _Connection.response = _Response(status, b"{}", headers)
+    monkeypatch.setattr(update_surface, "HTTPSConnection", _Connection)
+    provider = update_surface.RecentReleaseLookup(clock=clock)
+
+    limited = await provider(
+        ProductSurfaceKind.WEB_BROWSER, current_backend_version=None
+    )
+    assert limited.status is ProductUpdateStatus.UNKNOWN
+    assert f"HTTP {status}" in limited.detail
+    assert str(hold) in limited.detail
+    _Connection.response = _Response(
+        200, b'[{"tag_name":"v2.0.0","draft":false,"prerelease":false}]'
+    )
+    clock.now += hold - 1
+    assert (
+        await provider(ProductSurfaceKind.WEB_BROWSER, current_backend_version=None)
+    ) == limited
+    clock.now += 1
+    assert await _latest(provider) == "2.0.0"
 
 
 @pytest.mark.anyio

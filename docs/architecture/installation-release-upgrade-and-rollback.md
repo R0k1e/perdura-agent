@@ -481,9 +481,10 @@ app or source checkout has opened the store, an older app is refused by the
 storage generation gate rather than rolled back.
 
 The Runtime answers product update-summary queries from its last successful
-GitHub release lookup or its last failure for the respective intervals
-declared in `infra/update_surface.py`. `perdura update` runs in its own process and looks up GitHub directly
-once per run.
+GitHub release lookup for six hours and from its last failed lookup for at
+least 15 minutes. A rate-limit response can extend the wait to honor GitHub's
+`Retry-After` and exhausted quota reset headers. `perdura update` runs in its
+own process and looks up GitHub directly once per run.
 
 The Runtime applies the same identity-first rule when handing a Host release to
 a recovered Context: the source-checkout or installed-release seed records the
