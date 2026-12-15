@@ -257,9 +257,18 @@ def test_a_cwd_under_a_path_mounted_root_binds_over_that_mount(
 
 
 def test_a_grant_under_shared_memory_lands_on_top_of_its_private_tmpfs(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     granted = "/dev/shm/granted-input"
+    host_access = os.access
+
+    def shared_memory_access(path: str, mode: int) -> bool:
+        # Model a searchable Linux shared-memory root even on hosts without it.
+        if path == "/dev/shm" and mode == os.X_OK:
+            return True
+        return host_access(path, mode)
+
+    monkeypatch.setattr(os, "access", shared_memory_access)
     argv = build_bwrap_cmd(
         ["tool"],
         tmp_path,
