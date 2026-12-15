@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "channel-replay-step-reads"
+
+[change.source]
+kind = "human_direction"
+summary = "Finish the remaining channel playback stall found by the live Host startup and responsiveness acceptance."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized completing the Host startup and responsiveness fixes, verifying the completed work on the live Instance, and delivering the fixes."
+
+[change.contract]
+version = 1
+approved_base = "895af2a5d704892ca421ed6724073abd1379f5c1" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Channel playback reads current communication state and the historical Step evidence it needs without opening full Context history."
+acceptance = ["A replay containing historical Step start and exit updates retains ordered message and cursor semantics without loading complete Context history.", "Authorization, Context ownership and refusal on corrupt historical evidence are preserved.", "Repeat the fixed-cursor live replay and measure caller latency and watchdog behavior after delivery."]
+
+[change.contract.autonomy]
+allowed = ["Implement and test bounded channel playback reads and deliver the approved responsiveness correction"]
+requires_confirmation = ["Delete or rewrite production history"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use current Context state for replay and fetch a checked historical Step record only when the event needs delivery evidence unavailable in current state."
