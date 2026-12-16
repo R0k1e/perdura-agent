@@ -289,7 +289,12 @@ class WorkItemHandle(BaseHandle):
             "work.await_completion", self._command_payload()
         )
         self._apply_work_item(value, operation="work.await_completion")
-        return work_item_state(self)
+        result = work_item_state(self)
+        if isinstance(value, dict) and isinstance(
+            message_id := value.get("terminal_message_id"), str
+        ):
+            result["terminal_message_id"] = message_id
+        return result
 
     def tool_result_data(self) -> dict[str, object]:
         return {

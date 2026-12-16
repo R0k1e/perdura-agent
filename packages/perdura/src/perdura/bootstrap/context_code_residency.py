@@ -68,7 +68,11 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.work.projection import project_work_item_handle_data
+from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
+from perdura.kernel.context.work.projection import (
+    project_work_item_handle_data,
+    project_work_terminal_fact,
+)
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import ContextId, OperationId, StepId, WorkItemId
@@ -103,7 +107,7 @@ class ContextCodeEffects:
                 if not isinstance(origin, CodeRunOperationOrigin):
                     raise PermissionError("WorkItem waiting requires a CodeRun claim")
                 target = WorkCompletionRequest.model_validate(request.arguments)
-                value = await self._await_work_completion(target, origin)
+                value = await self._await_work_completion(target, origin, operation_id)
             except (PermissionDeniedError, ValidationError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
@@ -149,12 +153,16 @@ class ContextCodeEffects:
             )
 
     async def _await_work_completion(
-        self, request: WorkCompletionRequest, origin: CodeRunOperationOrigin
+        self,
+        request: WorkCompletionRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
     ) -> JsonObject:
         if request.context_id != self.context_id:
             raise PermissionError("WorkItem belongs to another Context")
         runtime = self.runtime
         subscription = runtime.contexts.subscribe(self.context_id)
+        cursor = None
         try:
             while True:
                 async with runtime.coordinator.hold():
@@ -187,6 +195,32 @@ class ContextCodeEffects:
                     item = state.work.get(request.work_item_id)
                     if item is None or item.context_id != self.context_id:
                         raise PermissionError("WorkItem is unavailable in this Context")
+                    if cursor is None:
+                        operation = state.operations.require(operation_id)
+                        request_fact = await runtime.contexts.get_message(
+                            self.context_id, operation.request_message_id
+                        )
+                        if request_fact is None or operation.origin != origin:
+                            raise PermissionError(
+                                "WorkItem wait has no committed request"
+                            )
+                        cursor = request_fact[0]
+                    page = await runtime.contexts.read_after(
+                        self.context_id, cursor, limit=64
+                    )
+                    for _, _, message in page:
+                        fact = message.data
+                        if (
+                            isinstance(fact, (WorkCompleted, WorkCancelled))
+                            and fact.work_item_id == item.work_item_id
+                        ):
+                            return project_work_terminal_fact(
+                                state.work, message, state.results
+                            )
+                    if page:
+                        cursor = page[-1][0]
+                    if len(page) == 64:
+                        continue
                     if item.phase.is_terminal:
                         return project_work_item_handle_data(
                             state.work,

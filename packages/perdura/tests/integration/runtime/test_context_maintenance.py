@@ -33,6 +33,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
@@ -831,15 +832,31 @@ def _operator_work_wait_program(context_id: str) -> str:
         "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
         f"item = WorkItemHandle(context_id={context_id!r}, work_item_id='operator-review')\n"
         "outcome = await item\n"
-        "return outcome['phase']"
+        "return outcome['phase'], outcome['terminal_message_id']"
     )
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("reopen", [False, True])
 async def test_native_work_item_wait_releases_on_durable_completion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reopen: bool
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    coordinators: list[ContextAdmissionCoordinator] = []
+    open_residency = ContextCodeRuntimeFactory.__call__
+
+    @asynccontextmanager
+    async def observe_residency(
+        self: ContextCodeRuntimeFactory,
+        submission: CodeRunSubmission,
+        *,
+        file_policy: CurrentFilePolicy,
+    ) -> AsyncIterator[ResidentCodeRunExecutor]:
+        coordinators.append(self.runtime.coordinator)
+        async with open_residency(self, submission, file_policy=file_policy) as execute:
+            yield execute
+
+    monkeypatch.setattr(ContextCodeRuntimeFactory, "__call__", observe_residency)
     async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
@@ -907,15 +924,35 @@ async def test_native_work_item_wait_releases_on_durable_completion(
                 message_id=MessageId("complete-operator-review"),
                 occurred_at=OccurredAt(time()),
             )
-            await runtime.commands.submit(
-                owner,
-                Command(
-                    command_id=CommandId(str(completion.message_id)),
-                    name=COMPLETE_WORK,
-                    data=completion,
-                ),
-                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
-            )
+            # Keep the reader out until both transitions commit, so the test
+            # exercises the log even if the live WorkItem is already active again.
+            (coordinator,) = coordinators
+            async with coordinator.hold():
+                await runtime.commands.submit_held(
+                    owner,
+                    Command(
+                        command_id=CommandId(str(completion.message_id)),
+                        name=COMPLETE_WORK,
+                        data=completion,
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+                if reopen:
+                    await runtime.commands.submit_held(
+                        owner,
+                        Command(
+                            command_id=CommandId("reopen-operator-review"),
+                            name=START_WORK,
+                            data=StartWorkItem(
+                                work_item_id=work,
+                                message_id=MessageId("reopen-operator-review"),
+                                occurred_at=OccurredAt(time()),
+                            ),
+                        ),
+                        deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                    )
             settled = await wait_for_context_state(
                 server,
                 context_id=context,
@@ -929,7 +966,10 @@ async def test_native_work_item_wait_releases_on_durable_completion(
             )
             (code,) = settled.code_runs.settled
             assert code.outcome is CodeRunOutcome.SUCCEEDED
-            assert code.value_excerpt == "'completed'"
+            assert code.value_excerpt == "('completed', 'complete-operator-review')"
+            assert settled.work.require(work).phase.value == (
+                "active" if reopen else "completed"
+            )
             assert not settled.steps
 
             foreign = await post_directed_message(
