@@ -279,7 +279,11 @@ def native_inference_prompt(
             "Python work. A submission receipt confirms admission only; report a result "
             "only after it is available. To wait for an existing WorkItem, import "
             "WorkItemHandle from perdura.plugins.builtin.work.tools.work_handle, "
-            "construct it with its context_id and work_item_id, and await it."
+            "construct it with its context_id and work_item_id, and await it. "
+            "For a durable timer, call await events.subscribe with "
+            "events.source.timer.every(seconds, max_fires=...) and "
+            "events.action.code(program, arguments={...}). The program receives "
+            "args['input'] and args['event']."
             + (
                 " For Maintenance, edit the list in args['history'] and return the resulting list of strings."
                 if maintenance_input is not None

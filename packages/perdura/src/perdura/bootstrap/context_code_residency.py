@@ -9,6 +9,7 @@ from typing import Never
 
 from anyio import CancelScope
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.entropy import EntropyRequest
 from perdura.abi.execution.expected_failure import expected_syscall_error
@@ -25,6 +26,16 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.json import JsonObject
+from perdura.abi.plugin.events import (
+    REGISTER_EVENT_SUBSCRIPTION,
+    CodeActionSpec,
+    EventSubscription,
+    EventSubscriptionOrigin,
+    RegisterEventSubscription,
+    SubscriptionName,
+    TimerEverySource,
+    registered_subscription_id,
+)
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
     PermissionDeniedError,
@@ -74,8 +85,16 @@ from perdura.kernel.context.work.projection import (
     project_work_terminal_fact,
 )
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.primitive.durable_io import make_directories
-from perdura.primitive.identities import ContextId, OperationId, StepId, WorkItemId
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    OperationId,
+    StepId,
+    WorkItemId,
+)
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
@@ -84,6 +103,14 @@ class WorkCompletionRequest(BaseModel):
 
     context_id: ContextId
     work_item_id: WorkItemId = Field(min_length=1)
+
+
+class TimerCodeRegistration(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: TimerEverySource
+    action: CodeActionSpec
+    name: SubscriptionName = None
 
 
 @dataclass(frozen=True)
@@ -101,7 +128,22 @@ class ContextCodeEffects:
         deadline: LocalDeadline,
         step_index: int | None = None,
     ) -> RecordedSyscallOutcome:
-        del step_id, deadline, step_index
+        del step_id, step_index
+        if request.name == "event.register_subscription":
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("Timer registration requires a CodeRun claim")
+                registration = TimerCodeRegistration.model_validate(request.arguments)
+                value = await self._register_timer_code(
+                    registration, origin, operation_id, deadline
+                )
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
         if request.name == "work.await_completion":
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
@@ -151,6 +193,82 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=intent.host_result())
             )
+
+    async def _register_timer_code(
+        self,
+        registration: TimerCodeRegistration,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> str:
+        parsed = parse_agent_code(registration.action.program)
+        if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
+            raise ValueError(
+                parsed.error or "Timer Code action requires executable Python"
+            )
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            active = state.code_runs.active
+            if (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                or state.record.paused
+                or active is None
+                or active.claim_id != origin.claim_message_id
+                or active.goal_revision != state.code_runs.goal_revision.value
+            ):
+                raise PermissionError(
+                    "Timer registration requires a live CodeRun claim"
+                )
+            inference = state.code_runs.pending[0].inference_origin
+            if inference is None:
+                raise PermissionError(
+                    "Timer registration requires an originating conversation"
+                )
+            policy = await runtime.configurations.runtime_file_policy(state)
+            write = PermissionRequirement(
+                object=ContextPermissionObject(
+                    instance_id=policy.instance_id, context_id=self.context_id
+                ),
+                level=PermissionLevel.READ_WRITE,
+            )
+            decision = policy.resolve((write,), ownership=(write,))
+            if decision.denied:
+                raise PermissionDeniedError(
+                    decision.denied,
+                    writable_roots_only=decision.writable_roots_only,
+                    refusal=decision.refusal,
+                )
+            subscription_id = registered_subscription_id(str(operation_id))
+            command_id = CommandId(
+                derive_intent_digest("native-code.register-timer", str(operation_id))
+            )
+            await runtime.contexts.submit(
+                self.context_id,
+                Command(
+                    command_id=command_id,
+                    name=REGISTER_EVENT_SUBSCRIPTION,
+                    data=RegisterEventSubscription(
+                        subscription=EventSubscription(
+                            subscription_id=subscription_id,
+                            owner_context_id=self.context_id,
+                            registered_by_run_id=inference.run_id,
+                            source=registration.source,
+                            filesystem_source=None,
+                            action=registration.action.model_copy(
+                                update={"program": parsed.canonical_code}
+                            ),
+                            origin=EventSubscriptionOrigin.AGENT,
+                            name=registration.name,
+                        ),
+                        event_message_id=derive_message_id(command_id, 0),
+                        schedule_message_id=derive_message_id(command_id, 1),
+                        occurred_at=runtime.clock(),
+                    ),
+                ),
+                deadline=deadline,
+            )
+            return str(subscription_id)
 
     async def _await_work_completion(
         self,

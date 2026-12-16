@@ -928,7 +928,9 @@ Waiting or pausing ends the execution while retaining its Step report and
 check receipts for the Context's continuation. A fresh execution's next Step
 reads that evidence through the existing mailbox and conversation lineage.
 
-There is no Agent-visible Code Resource. Long-running isolated programs use
+The experimental native Runtime exposes the model's `code` submission and
+can run registered timer code in a Context-owned Python process.
+Legacy Step execution starts long-running isolated programs through
 `shell.spawn(...)` (Python via `input=`). Such a process does not
 see the Task environment; a program that needs packages runs with `uv run` in
 a uv project or environment the Agent keeps in `me.workspace`. That Handle records

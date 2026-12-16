@@ -295,9 +295,14 @@ The item's gist retains subscription identity, action text and canonical
 payload/header redaction. Fire, delivery and consumption are distinct facts;
 neither successful delivery nor an execution ending is a goal result.
 
-There is no Agent-visible Code action constructor. A historical CODE
-subscription still deserializes; when it fires, event activity reports
-`outcome_unknown` and starts no Code Resource.
+With the experimental native Runtime enabled, a conversation's CodeRun can
+register a timer using `events.source.timer.every`, `events.action.code`, and
+`events.subscribe`. The committed timer fire names one CodeRun for the owning
+Context. The action receives its static arguments in `args['input']` and the
+committed occurrence in `args['event']`. A Host reopening the Context checks
+retained firings against the CodeRun queue and its terminal facts before
+dispatch. A historical CODE subscription without a native conversation
+registration remains readable and reports `outcome_unknown`.
 
 The approved timer Spawn action binds the ordinary `session.spawn` call and
 acquires a fresh `shell.new_session()` receiver in the owning workspace on

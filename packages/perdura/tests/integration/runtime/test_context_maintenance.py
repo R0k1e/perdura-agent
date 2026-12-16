@@ -35,22 +35,12 @@ from perdura.abi.notice.message import (
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,
-    REGISTER_EVENT_SUBSCRIPTION,
-    CodeActionSpec,
-    EventSubscription,
-    EventSubscriptionOrigin,
     FireEventTimer,
-    RegisterEventSubscription,
-    TimerEverySource,
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
-from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
-from perdura.infra.runtime.python_value_repository import (
-    FilesystemPythonValueRepository,
-)
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -70,12 +60,6 @@ from perdura.kernel.context.work.models import (
     StartWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.execution.python_value import (
-    PythonValueProducer,
-    PythonValueProducerId,
-    PythonValueProducerKind,
-    PythonValueSlot,
-)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
@@ -87,7 +71,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RuntimeComponentId,
-    SubscriptionId,
     WorkItemId,
 )
 from perdura.sdk import (
@@ -1020,16 +1003,45 @@ async def test_native_event_code_dispatches_a_retained_fire_only_once_after_rest
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
-        tmp_path, monkeypatch, ("The job is registered.",)
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Register this invoice calculation.",
+                "subscription = await events.subscribe("
+                "source=events.source.timer.every(3600, max_fires=1), "
+                "action=events.action.code("
+                "\"return args['input']['amount'] + args['event']['fire_ordinal']\", "
+                "arguments={'amount': 41}), name='Invoice calculation')\n"
+                "return subscription",
+            ),
+            "The job is registered.",
+        ),
     ) as inference:
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             owner = ContextId(context)
-            await converse(host, context, "Register this background job")
-            runtime = host_server_state(host.app).services.runtime
+            anchor = await post_directed_message(
+                host, context, "Register this background job"
+            )
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            opening = runtime.resident_state(owner)
-            (registered_by,) = opening.runs
+            opening = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None)
+                    == "The job is registered."
+                    for message in snapshot.communication.messages
+                ),
+                what="the registration CodeRun and its receipt",
+            )
+            (registration,) = opening.code_runs.settled
+            assert registration.outcome is CodeRunOutcome.SUCCEEDED
+            (event,) = opening.events.subscriptions
+            assert event.subscription.name == "Invoice calculation"
             paused = (
                 await host.sdk.contexts.pause(
                     PublicContextId(context),
@@ -1039,46 +1051,6 @@ async def test_native_event_code_dispatches_a_retained_fire_only_once_after_rest
                     idempotency_key=IdempotencyKey("pause-before-code-event-fire"),
                 )
             ).unwrap()
-            values = FilesystemPythonValueRepository(
-                context_store_root(tmp_path, owner)
-            )
-            now = OccurredAt(time())
-            ref = values.write(
-                {"amount": 41},
-                producer=PythonValueProducer(
-                    kind=PythonValueProducerKind.EVENT,
-                    producer_id=PythonValueProducerId("invoice-event"),
-                ),
-                slot=PythonValueSlot.EVENT_CODE_ARGUMENTS,
-                created_at=now,
-            )
-            registration = RegisterEventSubscription(
-                subscription=EventSubscription(
-                    subscription_id=SubscriptionId("invoice-code-event"),
-                    owner_context_id=owner,
-                    registered_by_run_id=registered_by.invocation.run_id,
-                    source=TimerEverySource(seconds=3600, max_fires=1),
-                    filesystem_source=None,
-                    action=CodeActionSpec(
-                        name="Finish the invoice",
-                        program="return args['input']['amount'] + args['event']['fire_ordinal']",
-                        arguments_ref=ref,
-                    ),
-                    origin=EventSubscriptionOrigin.AGENT,
-                ),
-                event_message_id=MessageId("invoice-event-registered"),
-                schedule_message_id=MessageId("invoice-event-scheduled"),
-                occurred_at=now,
-            )
-            await runtime.commands.submit(
-                owner,
-                Command(
-                    command_id=CommandId("register-invoice-code-event"),
-                    name=REGISTER_EVENT_SUBSCRIPTION,
-                    data=registration,
-                ),
-                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
-            )
             schedule = runtime.resident_state(owner).schedules.schedules[-1]
             fire = Command(
                 command_id=CommandId("fire-invoice-code-event"),
@@ -1112,11 +1084,12 @@ async def test_native_event_code_dispatches_a_retained_fire_only_once_after_rest
             observed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
                 what="the retained event CodeRun to settle after restart",
             )
-            (code,) = observed.code_runs.settled
+            original, code = observed.code_runs.settled
+            assert original == registration
             assert code.outcome is CodeRunOutcome.SUCCEEDED
             assert code.value_excerpt == "42"
             assert not observed.steps
-            assert inference.request_count == 1
+            assert inference.request_count == 2
