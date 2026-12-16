@@ -36,6 +36,7 @@ from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
 )
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.maintenance_history import prepare_maintenance_history
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
@@ -45,6 +46,10 @@ from perdura.kernel.execution.agent_prompt import (
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
 from perdura.kernel.operation.deadline import create_local_deadline
+from perdura.kernel.run.maintenance_round import (
+    MaintainedContextHistory,
+    is_idle_maintenance,
+)
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import MessageId, OccurredAt
 from returns.result import Failure, Result
@@ -153,6 +158,7 @@ def native_inference_prompt(
     *,
     history_limit: int,
     reply_to: MessageId | None = None,
+    maintenance_input: MaintainedContextHistory | None = None,
 ) -> AgentPromptSnapshot:
     """Assemble the Context-owned input and visible Dashboard history."""
     owner = state.record.context_id
@@ -180,7 +186,11 @@ def native_inference_prompt(
                 first_visible = index + 1
                 break
     history: list[dict[str, str]] = []
-    for index in range(len(messages) - 1, first_visible - 1, -1):
+    for index in (
+        range(len(messages) - 1, first_visible - 1, -1)
+        if maintenance_input is None
+        else ()
+    ):
         message = messages[index]
         if len(history) >= history_limit:
             break
@@ -200,7 +210,9 @@ def native_inference_prompt(
         else:
             continue
         history.append({"role": role, "text": message.content.text})
-    if run.invocation.communication_origin is not None:
+    if maintenance_input is not None:
+        current = {"maintenance": maintenance_input.entries}
+    elif run.invocation.communication_origin is not None:
         if original is None or not isinstance(original.content, TextMessageContent):
             raise ValueError("Native inference requires its owned text input")
         current = {"user_message": original.content.text}
@@ -224,6 +236,11 @@ def native_inference_prompt(
             "Reply with text when you can answer directly. Use the code tool to queue "
             "Python work. A submission receipt confirms admission only; report a result "
             "only after it is available."
+            + (
+                " For Maintenance, edit the list in args['history'] and return the resulting list of strings."
+                if maintenance_input is not None
+                else ""
+            )
         ),
         context_prefix=ContextPrefix(),
         current_state=None,
@@ -298,7 +315,14 @@ class ContextCodeInferenceExecutor:
             retry=configured.retry,
         )
         goal_revision = state.code_runs.goal_revision.value
-        if run.invocation.communication_origin is not None:
+        maintenance_input = (
+            prepare_maintenance_history(state)
+            if is_idle_maintenance(run.invocation)
+            else None
+        )
+        if maintenance_input is not None:
+            reply_to = None
+        elif run.invocation.communication_origin is not None:
             reply_to = origin.input_message_id
         else:
             settlement = CodeRunSettlement.model_validate(
@@ -319,6 +343,7 @@ class ContextCodeInferenceExecutor:
                 origin,
                 history_limit=configured.code_context_keep_steps,
                 reply_to=reply_to,
+                maintenance_input=maintenance_input,
             ),
             inference_id=origin.operation_id,
             goal_revision=goal_revision,
@@ -333,6 +358,7 @@ class ContextCodeInferenceExecutor:
             ),
             reply_to=reply_to,
             inference_origin=origin,
+            maintenance_input=maintenance_input,
         )
         if isinstance(result, Failure):
             raise ValueError(f"Context inference failed: {result.failure().code}")

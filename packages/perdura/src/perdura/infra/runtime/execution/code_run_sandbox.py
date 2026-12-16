@@ -105,6 +105,33 @@ class ResidentCodeRunExecutor:
                 outcome=CodeRunOutcome.FAILED,
                 detail="Code runs must await handles through asyncio.",
             )
+        if submission.maintenance_input is not None:
+            projection = (
+                result.public_projection
+                if isinstance(result, SandboxFinishOutcome)
+                else None
+            )
+            entries = None if projection is None else projection.value
+            if (
+                not isinstance(entries, list)
+                or len(entries) > 128
+                or any(
+                    not isinstance(entry, str) or len(entry) > 24000
+                    for entry in entries
+                )
+            ):
+                return CodeRunSettlement(
+                    claim=claim,
+                    outcome=CodeRunOutcome.FAILED,
+                    detail="Maintenance must return a list of history strings.",
+                )
+            return CodeRunSettlement(
+                claim=claim,
+                outcome=CodeRunOutcome.SUCCEEDED,
+                maintenance_output=submission.maintenance_input.model_copy(
+                    update={"entries": tuple(entries)}
+                ),
+            )
         if isinstance(result, SandboxFinishOutcome):
             value = result.return_value
             if isinstance(value, PythonValueGraph):

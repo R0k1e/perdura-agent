@@ -5,6 +5,8 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message, MessageMeta, RuntimeMessageSource
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
@@ -41,7 +43,43 @@ class CommitMaintainedHistory(BaseModel):
     source: RuntimeMessageSource
 
 
-def _apply(state: ContextState, history: MaintainedContextHistory) -> ContextState:
+def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory | None:
+    previous = state.maintained_history
+    owner = context_endpoint_id(state.record.context_id)
+    if previous is not None:
+        channel = previous.channel_id
+    elif state.communication.messages:
+        channel = state.communication.messages[-1].channel_id
+    else:
+        return None
+    entries: list[str] = []
+    boundary = None
+    for message in reversed(state.communication.messages):
+        if message.channel_id != channel:
+            continue
+        if boundary is None:
+            boundary = message.message_id
+        if previous is not None and message.message_id == previous.through_message_id:
+            break
+        if isinstance(message.content, TextMessageContent):
+            role = "Assistant" if message.sender_endpoint_id == owner else "User"
+            entries.append(f"{role}: {message.content.text}"[:24000])
+            if len(entries) == 128:
+                break
+    if boundary is None:
+        return None
+    older = () if previous is None else previous.entries
+    return MaintainedContextHistory(
+        revision=1 if previous is None else previous.revision + 1,
+        channel_id=channel,
+        through_message_id=boundary,
+        entries=(*older, *reversed(entries))[-128:],
+    )
+
+
+def apply_maintained_history(
+    state: ContextState, history: MaintainedContextHistory
+) -> ContextState:
     previous = state.maintained_history
     if history.revision != (1 if previous is None else previous.revision + 1):
         raise ContextCommandRefused("Maintenance read an outdated history revision")
@@ -78,7 +116,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         raise ContextCommandRefused(
             "Editable history requires an active Maintenance execution"
         )
-    _apply(state, data.history)
+    apply_maintained_history(state, data.history)
     return (
         Message(
             meta=MessageMeta(
@@ -97,7 +135,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         message.data, MaintainedContextHistory
     ):
         raise ValueError("Expected a Context Maintenance history fact")
-    return _apply(state, message.data)
+    return apply_maintained_history(state, message.data)
 
 
 def maintained_history_command() -> CommandDefinition:

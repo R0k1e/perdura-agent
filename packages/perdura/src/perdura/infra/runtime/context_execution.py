@@ -69,6 +69,7 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalSignature
+from perdura.kernel.context.maintenance_history import prepare_maintenance_history
 from perdura.kernel.context.python_value_retention import (
     code_run_result_refs,
     retained_python_value_refs,
@@ -152,6 +153,7 @@ from perdura.kernel.run.interrupted_step_recovery import (
     plan_interrupted_step_recovery,
     settle_interrupted_operation,
 )
+from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
 from perdura.kernel.run.runtime_projection import (
     run_activation,
@@ -873,10 +875,15 @@ class ContextRunLoop:
         communication = invocation.communication_origin
         if communication is None:
             input_id = invocation.wake_message_id
-            if (
-                input_id is None
-                or not state.inbox.has_frame(input_id)
-                or state.inbox.frame(input_id).meta.name != CODE_RUN_SETTLED
+            if input_id is None or not (
+                (
+                    is_idle_maintenance(invocation)
+                    and prepare_maintenance_history(state) is not None
+                )
+                or (
+                    state.inbox.has_frame(input_id)
+                    and state.inbox.frame(input_id).meta.name == CODE_RUN_SETTLED
+                )
             ):
                 return None
         else:

@@ -31,6 +31,7 @@ from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -214,6 +215,7 @@ async def submit_model_code(
     completion: ModelCompletion,
     inference_origin: ContextInferenceOrigin | None = None,
     reply_to: MessageId | None = None,
+    maintenance_input: MaintainedContextHistory | None = None,
     occurred_at: OccurredAt,
     code_deadline: OccurredAt,
     admission_deadline: LocalDeadline,
@@ -236,6 +238,11 @@ async def submit_model_code(
     if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
         raise ValueError(parsed.error or "Code submission requires executable Python")
 
+    arguments = (
+        {}
+        if maintenance_input is None
+        else {"history": list(maintenance_input.entries)}
+    )
     command_id = _inference_submission_id(context_id, inference_id)
     code_run_id = CodeRunId(str(command_id))
     message_id = derive_message_id(command_id, 0)
@@ -254,11 +261,12 @@ async def submit_model_code(
                     context_id=context_id,
                     canonical_code=parsed.canonical_code,
                     inputs=CodeRuntimePreparation(
-                        args=PythonValueGraph(payload=dump_namespace({}))
+                        args=PythonValueGraph(payload=dump_namespace(arguments))
                     ),
                     deadline_at=code_deadline,
                     goal_revision=goal_revision,
                     inference_origin=inference_origin,
+                    maintenance_input=maintenance_input,
                     conversation_reply_to=reply_to,
                 ),
             ),

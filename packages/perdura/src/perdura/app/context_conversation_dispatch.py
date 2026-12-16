@@ -762,6 +762,7 @@ class ContextConversationDispatcher:
                 or state.record.paused
                 or state.record.goal_outcome is not None
                 or not state.runs
+                or state.code_runs.pending
                 or any(
                     run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
                     for run in state.runs
@@ -770,6 +771,11 @@ class ContextConversationDispatcher:
                 return None
             last = state.runs[-1]
             settlement = last.transition_message_id
+            native_conversation = (
+                last.phase is RunPhase.SUCCEEDED
+                and last.invocation.communication_origin is not None
+                and not last.step_ids
+            )
             if (
                 last.phase in {RunPhase.CANCELLED, RunPhase.PAUSED}
                 or is_idle_maintenance(last.invocation)
@@ -781,7 +787,10 @@ class ContextConversationDispatcher:
                     and last.settled_at <= state.record.control_occurred_at
                 )
                 or settlement is None
-                or not state.has_normal_steps_since_maintenance()
+                or (
+                    not native_conversation
+                    and not state.has_normal_steps_since_maintenance()
+                )
             ):
                 return None
             due_at = OccurredAt(

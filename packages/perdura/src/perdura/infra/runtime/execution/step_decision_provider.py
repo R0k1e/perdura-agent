@@ -74,6 +74,7 @@ from perdura.kernel.execution.step_sentences import (
     provider_failure_statement,
     step_sentence,
 )
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -253,6 +254,7 @@ class RegistryCodeInference:
         code_deadline: OccurredAt,
         reply_to: MessageId | None = None,
         inference_origin: ContextInferenceOrigin | None = None,
+        maintenance_input: MaintainedContextHistory | None = None,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         recorded = await read_model_inference(
             self.reader, context_id=self.context_id, inference_id=inference_id
@@ -294,6 +296,7 @@ class RegistryCodeInference:
                 goal_revision=goal_revision,
                 completion=completion,
                 inference_origin=inference_origin,
+                maintenance_input=maintenance_input,
                 reply_to=reply_to,
                 occurred_at=self.clock(),
                 code_deadline=code_deadline,

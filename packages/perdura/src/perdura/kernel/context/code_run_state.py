@@ -10,6 +10,7 @@ from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.execution.syscall import SyscallName
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -49,6 +50,7 @@ class CodeRunSubmission(BaseModel):
     deadline_at: OccurredAt
     goal_revision: int = Field(default=0, ge=0)
     inference_origin: ContextInferenceOrigin | None = None
+    maintenance_input: MaintainedContextHistory | None = None
     conversation_reply_to: MessageId | None = Field(
         default=None,
         validation_alias=AliasChoices("conversation_reply_to", "dashboard_reply_to"),
@@ -97,6 +99,7 @@ class CodeRunSettlement(BaseModel):
     decision: CodeDecisionRequest | None = None
     conversation_reply_to: MessageId | None = None
     value_excerpt: str | None = None
+    maintenance_output: MaintainedContextHistory | None = None
 
     @model_validator(mode="after")
     def _validate_decision(self) -> CodeRunSettlement:

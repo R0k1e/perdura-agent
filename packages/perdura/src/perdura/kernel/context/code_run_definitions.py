@@ -35,20 +35,28 @@ from perdura.kernel.communication.policy import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
+    CodeRunOutcome,
     CodeRunSettlement,
     CodeRunState,
     CodeRunSubmission,
     ContextInferenceOrigin,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.maintenance_history import (
+    MAINTAINED_HISTORY_COMMITTED,
+    apply_maintained_history,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
     default_fingerprint_projector,
 )
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.inbox_step_input import consume_message_deliveries
+from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.primitive.identities import (
+    CommandId,
     CommandName,
     ContextId,
     MessageId,
@@ -174,6 +182,17 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             raise ContextCommandRefused("Code submission belongs to a superseded goal")
         if fact.conversation_reply_to is not None:
             _require_reply_input(state, fact.conversation_reply_to)
+        if fact.maintenance_input is not None:
+            origin = fact.inference_origin
+            if (
+                origin is None
+                or not is_idle_maintenance(state.run(origin.run_id).invocation)
+                or fact.conversation_reply_to is not None
+            ):
+                raise ContextCommandRefused(
+                    "Maintenance code requires its own idle execution"
+                )
+            apply_maintained_history(state, fact.maintenance_input)
         if any(item.code_run_id == fact.code_run_id for item in queue.pending) or any(
             item.claim.code_run_id == fact.code_run_id for item in queue.settled
         ):
@@ -232,7 +251,10 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             isinstance(data, InferenceReplyRecorded)
             and data.inference_id != origin.operation_id
         )
-        or not state.inbox.has_frame(origin.input_message_id)
+        or (
+            not is_idle_maintenance(invocation)
+            and not state.inbox.has_frame(origin.input_message_id)
+        )
     ):
         raise ContextCommandRefused(
             "Inference result requires its exact queued execution and input"
@@ -319,6 +341,7 @@ def _operator_reply(
 def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     if not isinstance(state, ContextState):
         raise ValueError("Code run command requires Context state")
+    edits: tuple[Message, ...] = ()
     if isinstance(data, SubmitCodeRun):
         name = "code_run.submitted"
         fact = CodeRunSubmitted(
@@ -345,7 +368,43 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             if head is not None and head.inference_origin is not None
             else None
         )
-        fact = data.settlement.model_copy(update={"conversation_reply_to": anchor})
+        edit = data.settlement.maintenance_output
+        fact = data.settlement.model_copy(
+            update={"conversation_reply_to": anchor, "maintenance_output": None}
+        )
+        if edit is not None:
+            planned = None if head is None else head.maintenance_input
+            if (
+                planned is None
+                or planned.model_copy(update={"entries": edit.entries}) != edit
+                or fact.outcome is not CodeRunOutcome.SUCCEEDED
+            ):
+                raise ContextCommandRefused(
+                    "Maintenance output must match its claimed input"
+                )
+            try:
+                if fact.claim.goal_revision != state.code_runs.goal_revision.value:
+                    raise ContextCommandRefused(
+                        "Maintenance belongs to a superseded goal"
+                    )
+                apply_maintained_history(state, edit)
+            except ContextCommandRefused as error:
+                fact = fact.model_copy(
+                    update={"outcome": CodeRunOutcome.FAILED, "detail": str(error)}
+                )
+            else:
+                edits = (
+                    Message(
+                        meta=MessageMeta(
+                            id=derive_message_id(CommandId(str(data.message_id)), 1),
+                            name=MAINTAINED_HISTORY_COMMITTED,
+                            at=data.occurred_at,
+                            source=data.source,
+                            caused_by=data.message_id,
+                        ),
+                        data=edit,
+                    ),
+                )
     else:
         raise ValueError("Unknown code run command")
     replies = (
@@ -363,7 +422,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         data=fact,
     )
     _reduce(state, message)
-    return (message, *replies)
+    return (message, *replies, *edits)
 
 
 def code_run_command_definitions() -> tuple[CommandDefinition, ...]:
@@ -378,6 +437,8 @@ def code_run_command_definitions() -> tuple[CommandDefinition, ...]:
             emitted_message_names=(
                 (parse_message_name(name), MESSAGE_POSTED)
                 if command == RECORD_INFERENCE_REPLY
+                else (parse_message_name(name), MAINTAINED_HISTORY_COMMITTED)
+                if command == SETTLE_CODE_RUN
                 else (parse_message_name(name),)
             ),
         )

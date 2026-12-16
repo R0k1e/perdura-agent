@@ -125,6 +125,7 @@ from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.maintenance_history import prepare_maintenance_history
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
@@ -140,6 +141,7 @@ from perdura.kernel.execution.namespace_transport import decode_generation
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
+from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
@@ -1420,6 +1422,39 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             async def infer(
                 state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
             ) -> None:
+                if is_idle_maintenance(run.invocation):
+                    prepared = prepare_maintenance_history(state)
+                    assert prepared is not None
+                    now = OccurredAt(time.time())
+                    await submit_model_code(
+                        opened.commands,
+                        context_id=owner,
+                        inference_id=origin.operation_id,
+                        inference_origin=origin,
+                        maintenance_input=prepared,
+                        goal_revision=state.code_runs.goal_revision.value,
+                        completion=ModelCompletion(
+                            usage=UsageMetrics(),
+                            finish_reason="tool_calls",
+                            tool_calls=(
+                                ModelToolCall(
+                                    name="code",
+                                    call_id="edit-history",
+                                    arguments={
+                                        "code": "history = args['history']\nassert history\nhistory[:] = ['The invoice is still under review.']\nreturn history"
+                                    },
+                                ),
+                            ),
+                        ),
+                        occurred_at=now,
+                        code_deadline=OccurredAt(
+                            now + RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        admission_deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                    )
+                    return
                 assert state.code_runs.active is not None
                 assert not release.is_set()
                 if origin.input_message_id == route_anchor:
@@ -1598,6 +1633,16 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 finally:
                     await subscription.aclose()
                 assert not state.steps
+                subscription = contexts.subscribe(owner)
+                try:
+                    await opened.conversation.reconcile_idle_maintenance(
+                        owner, OccurredAt(time.time() + 3600), lambda *_: True
+                    )
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        while not (await contexts.current(owner)).maintained_history:
+                            await subscription.receive()
+                finally:
+                    await subscription.aclose()
             assert released.is_set()
         async with native_external_runs(root, recover=True) as recovered:
             state = await recovered.contexts.snapshot(owner)
@@ -1624,7 +1669,13 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert posted_reply.content == TextMessageContent(
                 kind=MessageContentKind.TEXT, text="Still working"
             )
-            settlement, judgment = state.code_runs.settled
+            settlement, judgment, maintenance = state.code_runs.settled
+            assert maintenance.outcome is CodeRunOutcome.SUCCEEDED
+            assert state.maintained_history is not None
+            assert state.maintained_history.entries == (
+                "The invoice is still under review.",
+            )
+            assert state.maintained_history.through_message_id == route_anchor
             for terminal in (settlement, judgment):
                 (entropy,) = tuple(
                     record
