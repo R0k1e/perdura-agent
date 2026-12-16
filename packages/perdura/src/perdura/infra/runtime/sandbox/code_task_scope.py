@@ -39,6 +39,7 @@ async def managed_code_tasks() -> AsyncIterator[None]:
         )
         if owned:
             tasks.add(task)
+            task.add_done_callback(tasks.discard)
         return task
 
     token = owning_scope.set(True)

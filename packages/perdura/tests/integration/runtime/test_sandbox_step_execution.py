@@ -592,6 +592,18 @@ async def test_only_prepared_managed_code_imports_native_asyncio(
         assert result["exit"] == "normal"
         assert namespace["values"] == [1, 2]
         assert namespace["drained"] is True
+        channel.messages.clear()
+        await _submit(
+            context,
+            namespace,
+            ToolMaps(),
+            code="values.append(await asyncio.sleep(0, result=sum(values)))",
+            step_id="asyncio-reuse",
+            seq=2,
+            submission_kind=SandboxSubmissionKind.CODE_RESOURCE,
+        )
+        assert channel.exec_result()["exit"] == "normal"
+        assert namespace["values"] == [1, 2, 3]
     else:
         assert result["exit"] == "failure"
         assert "asyncio" in str(result["reason"])
