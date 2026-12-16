@@ -133,7 +133,6 @@ from perdura.abi.tool.handle import (
     BaseHandle,
     CancellableMixin,
     HandleTool,
-    ResultCapability,
 )
 from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
@@ -243,7 +242,7 @@ DEFAULT_WEB_SEARCH_TIMEOUT_S = 120.0
 
 
 @builtin_handle
-class WebSearchHandle(CancellableMixin, ResultCapability, BaseHandle):
+class WebSearchHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one web search running in the background."""
 
     operation_id: OperationId = Field(frozen=True)
@@ -436,7 +435,7 @@ class WebResponseView(BaseModel):
 
 
 @builtin_handle
-class WebRequestHandle(CancellableMixin, ResultCapability, BaseHandle):
+class WebRequestHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one HTTP request running in the background."""
 
     operation_id: OperationId = Field(frozen=True)

@@ -7,9 +7,9 @@ from typing import ClassVar
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.tool.async_result import read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin, read_async_result
 from perdura.abi.tool.definition import ToolReturnKind
-from perdura.abi.tool.handle import BaseHandle, HandleTool, ResultCapability
+from perdura.abi.tool.handle import BaseHandle, HandleTool
 from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.specification import (
@@ -28,7 +28,7 @@ from pydantic import Field, TypeAdapter
 
 
 @builtin_handle
-class PackageHandle(ResultCapability, BaseHandle):
+class PackageHandle(AsyncResultMixin, BaseHandle):
     """One package command in this Run's environment."""
 
     operation_id: OperationId = Field(frozen=True)

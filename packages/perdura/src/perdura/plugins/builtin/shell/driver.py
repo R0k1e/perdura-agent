@@ -174,6 +174,7 @@ from perdura.abi.plugin.shell_runtime import (
 )
 from perdura.abi.plugin.upstream_error import upstream_error_text
 from perdura.abi.tool.async_result import (
+    AsyncResultMixin,
     read_async_result,
     result_state_for_operation_outcome,
 )
@@ -716,7 +717,7 @@ def _invocation_history_digest(
 
 
 @builtin_handle
-class ShellInvocationHandle(CancellableMixin, BaseHandle):
+class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle to a background shell command.
 
     Pure Pydantic value object.  No _proc / _shell_ref fields — the kernel-side

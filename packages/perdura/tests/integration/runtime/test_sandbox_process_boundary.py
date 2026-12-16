@@ -1932,8 +1932,28 @@ pytestmark = [
 ]
 
 
+@pytest.mark.parametrize(
+    ("handle_source", "result"),
+    [
+        pytest.param(
+            "from perdura.plugins.builtin.web.driver import WebDownloadHandle\n"
+            "handle = WebDownloadHandle(operation_id='shared-operation', download_id='download')",
+            "/tmp/download",
+            id="download",
+        ),
+        pytest.param(
+            "from perdura.plugins.builtin.shell.driver import ShellInvocationHandle\n"
+            "handle = ShellInvocationHandle(operation_id='shared-operation', invocation_id='shell')",
+            {"stdout": "42", "stderr": "", "exit_code": 0},
+            id="shell",
+        ),
+    ],
+)
 async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
-    tmp_path: Path, process_registry: ProcessRegistry
+    tmp_path: Path,
+    process_registry: ProcessRegistry,
+    handle_source: str,
+    result: str | dict[str, str | int],
 ) -> None:
     hub = ZMQHub()
     sandbox = await _live_sandbox(tmp_path / "code", hub, process_registry)
@@ -1956,7 +1976,9 @@ async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
             if window is None:
                 await release.wait()
             value = (
-                None if window == 0 else {"kind": "succeeded", "result": {"value": 42}}
+                None
+                if window == 0
+                else {"kind": "succeeded", "result": {"value": result}}
             )
             return SandboxSyscallReply(
                 operation_id=request.operation_id,
@@ -1973,12 +1995,10 @@ async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
                 token=SubmissionToken("two-handle-waiters"),
                 ordinal=0,
             ),
-            canonical_code="""\
+            canonical_code=f"""\
 import asyncio
 from perdura.abi.tool.async_result import HandleNotReady
-from perdura.plugins.builtin.web.driver import WebDownloadHandle
-
-handle = WebDownloadHandle(operation_id="shared-operation", download_id="download")
+{handle_source}
 
 async def wait(started):
     started.set()
@@ -2012,7 +2032,7 @@ return await second
             code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
         )
         assert isinstance(outcome, SandboxFinishOutcome), str(outcome)
-        assert materialize_python_value(outcome.return_value) == 42
+        assert materialize_python_value(outcome.return_value) == result
         assert [read.arguments["settle_seconds"] for read in reads] == [None, None, 0]
         assert {read.arguments["operation_id"] for read in reads} == {
             "shared-operation"
