@@ -50,8 +50,18 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
 from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
-from perdura.kernel.context.code_run_definitions import SETTLE_CODE_RUN, SettleCodeRun
-from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.kernel.context.code_run_definitions import (
+    CLAIM_CODE_RUN,
+    SETTLE_CODE_RUN,
+    ClaimCodeRun,
+    SettleCodeRun,
+)
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -191,6 +201,12 @@ class RunRuntimeFactory(Protocol):
     ) -> AbstractAsyncContextManager[PythonRuntimeActor]: ...
 
 
+class ExecuteCodeRun(Protocol):
+    async def __call__(
+        self, submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement: ...
+
+
 class RunFilesystemResolver(Protocol):
     async def __call__(self, *, run: RunRecord) -> ContextFilesystemProjection: ...
 
@@ -296,8 +312,10 @@ class ContextRunLoop:
         execution_config: StepExecutionConfig,
         residency_config: ResidencyConfig,
         residency_capacity: RunResidencyCapacity,
+        code_capacity: anyio.CapacityLimiter,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         project_effect_uncertainty: bool = True,
+        execute_code: ExecuteCodeRun | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
@@ -319,8 +337,10 @@ class ContextRunLoop:
         self._execution = execution_config
         self._residency = residency_config
         self._residency_capacity = residency_capacity
+        self._code_capacity = code_capacity
         self._operation_recovery = operation_recovery
         self._project_effect_uncertainty = project_effect_uncertainty
+        self._execute_code = execute_code
         self._transcript_presentation = transcript_presentation
         self._wake_send, self._wake_receive = anyio.create_memory_object_stream[None](1)
         self._unsubscribe_capacity = self._residency_capacity.subscribe(self._wake)
@@ -1287,11 +1307,10 @@ class ContextRunLoop:
         )
         return None
 
-    async def _recover_code_run(self, state: ContextState) -> None:
-        claim = state.code_runs.active
-        if claim is None:
-            return
-        command_id = derive_downstream_command_id(claim.claim_id, SETTLE_CODE_RUN)
+    async def _settle_code_run(self, settlement: CodeRunSettlement) -> None:
+        command_id = derive_downstream_command_id(
+            settlement.claim.claim_id, SETTLE_CODE_RUN
+        )
         message_id = derive_message_id(command_id, 0)
         await self._submit_retry(
             Command(
@@ -1301,14 +1320,83 @@ class ContextRunLoop:
                     message_id=message_id,
                     occurred_at=self._clock(),
                     source=_SOURCE,
-                    settlement=CodeRunSettlement(
-                        claim=claim,
-                        outcome=CodeRunOutcome.INTERRUPTED,
-                    ),
+                    settlement=settlement,
                 ),
             ),
             required_message_id=message_id,
         )
+
+    async def _claim_code_run(self, submission: CodeRunSubmission) -> CodeRunClaim:
+        command_id = derive_downstream_command_id(
+            MessageId(str(submission.code_run_id)), CLAIM_CODE_RUN
+        )
+        claim = CodeRunClaim(
+            code_run_id=submission.code_run_id,
+            context_id=self.context_id,
+            claim_id=derive_message_id(command_id, 0),
+        )
+        await self._submit_retry(
+            Command(
+                command_id=command_id,
+                name=CLAIM_CODE_RUN,
+                data=ClaimCodeRun(
+                    message_id=claim.claim_id,
+                    occurred_at=self._clock(),
+                    source=_SOURCE,
+                    claim=claim,
+                ),
+            ),
+            required_message_id=claim.claim_id,
+        )
+        return claim
+
+    async def _run_code_queue(self, execute: ExecuteCodeRun) -> None:
+        subscription = self._contexts.subscribe(self.context_id)
+        try:
+            while not self._stopping:
+                state = await self._contexts.current(self.context_id)
+                if state.record.lifecycle is not ContextLifecycle.OPEN:
+                    return
+                if not state.code_runs.pending:
+                    await subscription.receive()
+                    continue
+                async with self._code_capacity:
+                    if self._stopping:
+                        return
+                    submission = state.code_runs.pending[0]
+                    try:
+                        claim = await self._claim_code_run(submission)
+                    except ContextCommandRefused:
+                        current = await self._contexts.current(self.context_id)
+                        if current.record.lifecycle is not ContextLifecycle.OPEN:
+                            return
+                        raise
+                    remaining = float(submission.deadline_at - self._clock())
+                    try:
+                        if remaining <= 0:
+                            raise TimeoutError()
+                        with anyio.fail_after(remaining):
+                            settlement = await execute(submission, claim)
+                        if settlement.claim != claim:
+                            raise ValueError("Code executor returned another claim")
+                    except TimeoutError:
+                        settlement = CodeRunSettlement(
+                            claim=claim,
+                            outcome=CodeRunOutcome.FAILED,
+                            detail="Code run deadline elapsed",
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Code executor lost its claim: {}", claim.claim_id
+                        )
+                        settlement = CodeRunSettlement(
+                            claim=claim,
+                            outcome=CodeRunOutcome.INTERRUPTED,
+                        )
+                    await self._settle_code_run(settlement)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await subscription.aclose()
 
     async def _watch(self, subscription: ContextLogAdvanceSubscription) -> None:
         while True:
@@ -1356,10 +1444,15 @@ class ContextRunLoop:
                 # two Steps, lost nothing: reconciliation admits its next Step.
                 for command in recovery_commands:
                     await self._submit_retry(command)
-            await self._recover_code_run(state)
+            if (claim := state.code_runs.active) is not None:
+                await self._settle_code_run(
+                    CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.INTERRUPTED)
+                )
             async with anyio.create_task_group() as group:
                 self._group = group
                 group.start_soon(self._watch, subscription)
+                if self._execute_code is not None:
+                    group.start_soon(self._run_code_queue, self._execute_code)
                 task_status.started()
                 while True:
                     remaining = None
@@ -1471,6 +1564,7 @@ class ContextExecutionSupervisor:
         restart_policy: ObserverRestartPolicy = OBSERVER_RESTART_POLICY,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         project_effect_uncertainty: bool = True,
+        execute_code: ExecuteCodeRun | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
@@ -1492,11 +1586,13 @@ class ContextExecutionSupervisor:
         self._execution = execution_config
         self._operation_recovery = operation_recovery
         self._project_effect_uncertainty = project_effect_uncertainty
+        self._execute_code = execute_code
         self._transcript_presentation = transcript_presentation
         self._residency = residency_config
         self._residency_capacity = RunResidencyCapacity(
             residency_config.max_resident_tasks
         )
+        self._code_capacity = anyio.CapacityLimiter(residency_config.max_resident_tasks)
         self._loops: dict[ContextId, ContextRunLoop] = {}
         self._faults: dict[ContextId, Exception] = {}
         self._resource_releases: dict[ContextId, _ExecutionResourceRelease] = {}
@@ -1575,6 +1671,8 @@ class ContextExecutionSupervisor:
             execution_config=self._execution,
             residency_config=self._residency,
             residency_capacity=self._residency_capacity,
+            code_capacity=self._code_capacity,
+            execute_code=self._execute_code,
             operation_recovery=self._operation_recovery,
             project_effect_uncertainty=self._project_effect_uncertainty,
             transcript_presentation=self._transcript_presentation,

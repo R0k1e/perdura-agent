@@ -31,6 +31,11 @@ append receipt. A Context grants an exclusive claim for the queue head. Only
 that claim may settle the run. The current-state store retains pending entries,
 the active claim, and settled outcomes across Context reopen. The execution supervisor
 settles a recovered claim as interrupted before its loop reports ready.
+When an executor is supplied, a structured queue consumer in that loop
+subscribes before reading current state. It processes one claim at a time and
+shares a code capacity limit across Contexts, independently of the Run loop's
+residency slots. Stopping the loop cancels the consumer and joins it before
+releasing the Context subscription.
 
 ## Context provisioning and recovery
 

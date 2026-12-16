@@ -2704,3 +2704,85 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
         assert remaining.pending == pending[1:]
         assert remaining.active is None
         assert remaining.settled == (interruption,)
+
+
+async def test_a_running_code_claim_does_not_block_the_context_run_loop(
+    tmp_path: Path,
+) -> None:
+    entered = anyio.Event()
+    release = anyio.Event()
+    second_entered = anyio.Event()
+    first_id = CodeRunId("background-first")
+    claims: list[CodeRunClaim] = []
+
+    async def execute(
+        submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        claims.append(claim)
+        if submission.code_run_id == first_id:
+            entered.set()
+            await release.wait()
+        else:
+            second_entered.set()
+        return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
+
+    async with _context(tmp_path) as contexts:
+        worker = _Executor()
+        async with build_native_execution_supervisor(
+            contexts,
+            tmp_path,
+            _ActorFactory(worker),
+            _Completions(worker),
+            owner=_OWNER,
+            execute_code=execute,
+        ) as execution:
+            await execution.start(_OWNER)
+            for identity in (first_id, CodeRunId("background-second")):
+                now = OccurredAt(time())
+                await contexts.submit(
+                    _OWNER,
+                    Command(
+                        command_id=CommandId(f"submit-{identity}"),
+                        name=SUBMIT_CODE_RUN,
+                        data=SubmitCodeRun(
+                            message_id=MessageId(f"submitted-{identity}"),
+                            occurred_at=now,
+                            source=_SOURCE,
+                            submission=CodeRunSubmission(
+                                code_run_id=identity,
+                                context_id=_OWNER,
+                                canonical_code="return None",
+                                inputs=CodeRuntimePreparation(
+                                    args=encoded_python_value({})
+                                ),
+                                deadline_at=OccurredAt(
+                                    now + RUNTIME_OBSERVATION_BUDGET_SECONDS
+                                ),
+                            ),
+                        ),
+                    ),
+                    deadline=create_local_deadline(2),
+                )
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await entered.wait()
+            await _admit(contexts)
+            state = await _wait_for_run_phase(
+                contexts, RunId("run"), RunPhase.SUCCEEDED
+            )
+            assert state.code_runs.active == claims[0]
+            assert len(state.code_runs.pending) == 2
+            assert not second_entered.is_set()
+            subscription = contexts.subscribe(_OWNER)
+            try:
+                release.set()
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while True:
+                        queue = (await contexts.current(_OWNER)).code_runs
+                        if len(queue.settled) == 2:
+                            break
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+            assert second_entered.is_set()
+            assert tuple(item.claim for item in queue.settled) == tuple(claims)
+            assert not queue.pending
