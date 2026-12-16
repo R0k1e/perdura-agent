@@ -24,6 +24,7 @@ class CodeRunSubmission(BaseModel):
     canonical_code: str = Field(min_length=1)
     inputs: CodeRuntimePreparation
     deadline_at: OccurredAt
+    permission_goal_epoch: int = Field(default=0, ge=0)
 
 
 class CodeRunClaim(BaseModel):

@@ -33,13 +33,13 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="207c9fef00b530066b34b7a8b3aab47764aba5282efc895790c0e34f83f7ebd7"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_CODE_RUN_PENDING: PersistedStructure(
-        digest="04540b4d5f418d137a698e0ffab4136a90f7bf21f71965c7e3e2a7001389ee56"  # pragma: allowlist secret
+        digest="7089c648f6fede5243e5e49c165871702376d3bd9e614fc54c4f4a2a23bf8213"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_CODE_RUN_SETTLED: PersistedStructure(
         digest="c68f030d6e4cc43297b6b493d591d794d5b6e4c8b346e185598e48db8d80b7d7"  # pragma: allowlist secret
     ),
     MessageName("code_run.submitted"): PersistedStructure(
-        digest="04540b4d5f418d137a698e0ffab4136a90f7bf21f71965c7e3e2a7001389ee56"  # pragma: allowlist secret
+        digest="7089c648f6fede5243e5e49c165871702376d3bd9e614fc54c4f4a2a23bf8213"  # pragma: allowlist secret
     ),
     MessageName("code_run.claimed"): PersistedStructure(
         digest="207c9fef00b530066b34b7a8b3aab47764aba5282efc895790c0e34f83f7ebd7"  # pragma: allowlist secret

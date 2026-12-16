@@ -117,6 +117,10 @@ from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
+from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
+    ChangeContextMetadata,
+)
 from perdura.kernel.context.models import (
     ContextDeclarations,
 )
@@ -2792,7 +2796,7 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
         return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
 
     async with _context(tmp_path) as contexts:
-        worker = _Executor()
+        worker = _Executor(wait_first=True)
         async with build_native_execution_supervisor(
             contexts,
             tmp_path,
@@ -2821,6 +2825,7 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
                     contexts,
                     context_id=_OWNER,
                     inference_id=OperationId(f"inference-{value}"),
+                    permission_goal_epoch=0,
                     completion=completion,
                     occurred_at=now,
                     code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
@@ -2833,9 +2838,7 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await entered.wait()
             await _admit(contexts)
-            state = await _wait_for_run_phase(
-                contexts, RunId("run"), RunPhase.SUCCEEDED
-            )
+            state = await _wait_for_run_phase(contexts, RunId("run"), RunPhase.WAITING)
             assert state.code_runs.active == claims[0]
             assert tuple(item.code_run_id for item in state.code_runs.pending) == tuple(
                 accepted
@@ -2930,3 +2933,77 @@ async def test_code_judgment_is_a_durable_context_input(tmp_path: Path) -> None:
             frame.meta.id,
         )
         assert not pending_context_event_origins(admitted, definitions)
+
+
+async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
+    tmp_path: Path,
+) -> None:
+    invoked: list[CodeRunClaim] = []
+
+    async def execute(
+        submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        invoked.append(claim)
+        return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
+
+    async with _context(tmp_path) as contexts:
+        now = OccurredAt(time())
+        state = await contexts.current(_OWNER)
+        receipt = await submit_model_code(
+            contexts,
+            context_id=_OWNER,
+            inference_id=OperationId("pre-revision-inference"),
+            permission_goal_epoch=state.record.permission_goal_epoch,
+            completion=ModelCompletion(
+                finish_reason="tool_calls",
+                usage=UsageMetrics(),
+                tool_calls=(
+                    ModelToolCall(
+                        call_id="old-call", name="code", arguments={"code": "return 42"}
+                    ),
+                ),
+            ),
+            occurred_at=now,
+            code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            admission_deadline=create_local_deadline(2),
+        )
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId("revise-queued-code-goal"),
+                name=CHANGE_CONTEXT_METADATA,
+                data=ChangeContextMetadata(
+                    context_id=_OWNER,
+                    expected_revision=state.record.revision,
+                    goal="A different goal",
+                    message_id=MessageId("queued-code-goal-revised"),
+                    occurred_at=now,
+                    source=_SOURCE,
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+        worker = _Executor()
+        async with build_native_execution_supervisor(
+            contexts,
+            tmp_path,
+            _ActorFactory(worker),
+            _Completions(worker),
+            owner=_OWNER,
+            execute_code=execute,
+        ) as supervisor:
+            subscription = contexts.subscribe(_OWNER)
+            try:
+                await supervisor.start(_OWNER)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while True:
+                        current = await contexts.current(_OWNER)
+                        if current.code_runs.settled:
+                            break
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+    assert not invoked
+    (settlement,) = current.code_runs.settled
+    assert settlement.claim.code_run_id == receipt.code_run_id
+    assert settlement.outcome is CodeRunOutcome.CANCELLED
