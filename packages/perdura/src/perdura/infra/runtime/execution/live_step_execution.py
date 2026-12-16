@@ -56,7 +56,6 @@ from perdura.kernel.execution.agent_prompt import (
 from perdura.kernel.execution.agent_prompt_media import PromptContentSegment
 from perdura.kernel.execution.code_history_compression import (
     COMPRESSION_CODE_ERROR_LOCATION,
-    COMPRESSION_RESULT_ERROR_LOCATION,
     canonicalize_code_history_compression_code,
     code_history_compression_text,
 )
@@ -463,9 +462,10 @@ class LiveAgentStepExecution:
                 ),
             )
         return await self._execute_step(
-            prepared_execution,
-            preparation,
-            canonical_code,
+            step_id=prepared_execution.step_id,
+            step_index=prepared_execution.step_index,
+            runtime_context=preparation.portable_context(),
+            canonical_code=canonical_code,
             intent_summary=parsed_completion.summary,
             reasoning_content=decision.reasoning_content,
             reasoning_continuity=decision.reasoning_continuity,
@@ -707,10 +707,11 @@ class LiveAgentStepExecution:
 
     async def _execute_step(
         self,
-        execution: CommittedStepExecution,
-        preparation: StepRuntimePreparation,
-        canonical_code: str,
         *,
+        step_id: StepId,
+        step_index: StepSeq,
+        runtime_context: StepRuntimeContext,
+        canonical_code: str,
         intent_summary: str | None,
         reasoning_content: str | None,
         reasoning_continuity: ModelReasoningContinuity | None,
@@ -724,9 +725,9 @@ class LiveAgentStepExecution:
         logger.debug(
             "LiveAgentStepExecution stage=sandbox_execute operation=execute "
             "run_id={} step_id={} step_index={}",
-            execution.run.invocation.run_id,
-            execution.step_id,
-            execution.step_index,
+            self._run_id,
+            step_id,
+            step_index,
         )
         # Minted fresh here, from the compute phase's own budget, rather than
         # reusing the decision phase's (already possibly partially spent)
@@ -740,15 +741,15 @@ class LiveAgentStepExecution:
         )
         if self._continue_pre_effect is not None:
             await self._continue_pre_effect.continue_pre_effect_authorizations(
-                current_step_id=execution.step_id
+                current_step_id=step_id
             )
         try:
             with get_tracer().start_as_current_span("step.execute"):
                 report = await self._sandbox.execute(
-                    step_id=execution.step_id,
-                    step_index=execution.step_index,
+                    step_id=step_id,
+                    step_index=step_index,
                     canonical_code=canonical_code,
-                    runtime_context=preparation.portable_context(),
+                    runtime_context=runtime_context,
                     first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
                     syscall_handler=self._syscall_handler,
                     deadline=compute_deadline,
@@ -774,12 +775,12 @@ class LiveAgentStepExecution:
             logger.warning(
                 "LiveAgentStepExecution stage=sandbox_execute outcome=deadline_expired "
                 "run_id={} step_id={} step_index={} elapsed_ms={:.1f}",
-                execution.run.invocation.run_id,
-                execution.step_id,
-                execution.step_index,
+                self._run_id,
+                step_id,
+                step_index,
                 (time.perf_counter() - execution_started_at) * 1000,
             )
-            return await self._compute_deadline_failure(execution, deadline_kill)
+            return await self._compute_deadline_failure(step_id, deadline_kill)
         except SandboxComputeCeilingExceeded:
             raise
         except SandboxCrashError as crash:
@@ -789,25 +790,24 @@ class LiveAgentStepExecution:
             logger.warning(
                 "LiveAgentStepExecution stage=sandbox_execute outcome=sandbox_stopped "
                 "run_id={} step_id={} step_index={} elapsed_ms={:.1f}",
-                execution.run.invocation.run_id,
-                execution.step_id,
-                execution.step_index,
+                self._run_id,
+                step_id,
+                step_index,
                 (time.perf_counter() - execution_started_at) * 1000,
             )
-            await self._close_dead_sandbox(execution, stage="sandbox_execute")
+            await self._close_dead_sandbox(step_id, stage="sandbox_execute")
             return self._sandbox_death_report(
-                crash, await self._lost_process_facts(execution)
+                crash, await self._lost_process_facts(step_id)
             )
         logger.debug(
             "LiveAgentStepExecution stage=sandbox_execute outcome=ok "
             "run_id={} step_id={} step_index={} elapsed_ms={:.1f}",
-            execution.run.invocation.run_id,
-            execution.step_id,
-            execution.step_index,
+            self._run_id,
+            step_id,
+            step_index,
             (time.perf_counter() - execution_started_at) * 1000,
         )
         return self._finalize_execution_report(
-            execution,
             report,
             intent_summary=intent_summary,
             reasoning_content=reasoning_content,
@@ -816,11 +816,11 @@ class LiveAgentStepExecution:
 
     async def _compute_deadline_failure(
         self,
-        execution: CommittedStepExecution,
+        step_id: StepId,
         deadline_kill: SandboxExecDeadlineExceeded,
     ) -> StepExecutionReport:
-        await self._close_dead_sandbox(execution, stage="sandbox_execute")
-        lost = await self._lost_process_facts(execution)
+        await self._close_dead_sandbox(step_id, stage="sandbox_execute")
+        lost = await self._lost_process_facts(step_id)
         return StepExecutionReport(
             exit=StepFailedExit(
                 kind=StepExitKind.FAILED,
@@ -846,7 +846,6 @@ class LiveAgentStepExecution:
 
     def _finalize_execution_report(
         self,
-        execution: CommittedStepExecution,
         report: StepExecutionReport,
         *,
         intent_summary: str | None,
@@ -889,9 +888,7 @@ class LiveAgentStepExecution:
                     )
                 }
             )
-        if execution.mode is not StepMode.COMPRESSION:
-            return report
-        return _normalize_compaction_report(report, output_value=report.returned_string)
+        return report
 
     def _handle_state_source(self) -> HandleStateSource:
         """The authorities that answer for this Job's Handles, in asking order.
@@ -1044,14 +1041,14 @@ class LiveAgentStepExecution:
             execution.step_index,
             crash,
         )
-        await self._close_dead_sandbox(execution, stage=stage)
+        await self._close_dead_sandbox(execution.step_id, stage=stage)
         return self._sandbox_death_report(
-            crash, await self._lost_process_facts(execution)
+            crash, await self._lost_process_facts(execution.step_id)
         )
 
     async def _close_dead_sandbox(
         self,
-        execution: CommittedStepExecution,
+        step_id: StepId,
         *,
         stage: str,
     ) -> None:
@@ -1062,8 +1059,8 @@ class LiveAgentStepExecution:
                 "LiveAgentStepExecution stage={} outcome=dead_sandbox_close_failed "
                 "run_id={} step_id={}",
                 stage,
-                execution.run.invocation.run_id,
-                execution.step_id,
+                self._run_id,
+                step_id,
             )
         self._started = False
 
@@ -1107,9 +1104,7 @@ class LiveAgentStepExecution:
                 closed.append(resource)
         return tuple(closed)
 
-    async def _lost_process_facts(
-        self, execution: CommittedStepExecution
-    ) -> LostProcessFacts:
+    async def _lost_process_facts(self, step_id: StepId) -> LostProcessFacts:
         """What the Host knows about a Step whose process is gone."""
 
         closed = await self._release_unreferenced()
@@ -1117,7 +1112,7 @@ class LiveAgentStepExecution:
         return LostProcessFacts(
             restored_step_index=restored_step_index(state),
             closed_resources=closed,
-            operations=lost_step_operations(state.operations, execution.step_id),
+            operations=lost_step_operations(state.operations, step_id),
         )
 
     @staticmethod
@@ -1481,56 +1476,6 @@ def _parse_step_input(
     return parse_agent_completion(
         step_input,
         policy=policy,
-    )
-
-
-def _normalize_compaction_report(
-    report: StepExecutionReport,
-    *,
-    output_value: object,
-) -> StepExecutionReport:
-    """Convert the private return boundary into an ordinary continuing Step."""
-    if not isinstance(report.exit, StepCompletedExit):
-        return report
-    execution = report.execution
-    if (
-        not isinstance(output_value, str)
-        or output_value.strip() == ""
-        or execution is None
-        or execution.tool_calls
-    ):
-        return StepExecutionReport(
-            exit=StepFailedExit(
-                kind=StepExitKind.FAILED,
-                error=StepError(
-                    category=ErrorCategory.INPUT_VALIDATION,
-                    developer=DeveloperDiagnostic(
-                        summary=(
-                            "Compression must produce one non-empty string and "
-                            "no tool calls"
-                        )
-                    ),
-                    agent_sentence=step_sentence(StepSentence.COMPRESSION_RESULT),
-                    location=COMPRESSION_RESULT_ERROR_LOCATION,
-                ),
-            ),
-            transition=RunContinue(),
-            execution=execution,
-        )
-    compacted_output = StepOutput(value=None)
-    compacted_execution = execution.model_copy(
-        update={
-            "execution_result": compacted_output,
-            "code_history_compaction_result": output_value,
-        }
-    )
-    return StepExecutionReport(
-        exit=StepCompletedExit(
-            kind=StepExitKind.COMPLETED,
-            output=compacted_output,
-        ),
-        transition=RunContinue(),
-        execution=compacted_execution,
     )
 
 
