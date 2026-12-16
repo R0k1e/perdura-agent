@@ -57,6 +57,7 @@ jobs:
           mise install python uv node rust
           mise exec -- uv sync --locked --all-extras --dev
           mise exec -- npm ci
+          mise exec -- npm --silent --workspace perdura-dashboard-desktop run doctor:desktop
 
       - name: Build the reviewed DMG
         id: build
@@ -69,7 +70,7 @@ jobs:
           source_commit="$(git rev-parse HEAD)"
           stage="$RUNNER_TEMP/desktop-candidate"
           mkdir "$stage"
-          mise exec -- npm --silent --workspace perdura-dashboard-desktop run release:desktop -- \
+          mise exec -- node apps/dashboard-desktop/scripts/build-desktop-release.mjs \
             --tag "$RELEASE_TAG" > "$stage/build-receipt.json"
           asset=$(jq -ec --arg tag "$RELEASE_TAG" --arg commit "$source_commit" '
             select(.tagged == true and .tag == $tag and .commit == $commit) |
