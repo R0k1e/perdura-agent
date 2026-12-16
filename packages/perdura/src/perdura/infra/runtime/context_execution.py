@@ -1684,10 +1684,19 @@ class ContextRunLoop:
                             if running.cancel_called:
                                 await residency.aclose()
                                 execute = None
+                                current = await self._contexts.current(self.context_id)
+                                superseded = (
+                                    claim.goal_revision
+                                    != current.code_runs.goal_revision.value
+                                )
                                 settlement = CodeRunSettlement(
                                     claim=claim,
                                     outcome=CodeRunOutcome.CANCELLED,
-                                    detail="The operator cancelled this CodeRun",
+                                    detail=(
+                                        "The Context goal changed during this CodeRun"
+                                        if superseded
+                                        else "The operator cancelled this CodeRun"
+                                    ),
                                 )
                             if settlement.claim != claim:
                                 raise ValueError("Code executor returned another claim")
@@ -1728,6 +1737,14 @@ class ContextRunLoop:
             return
         revision, message_id, scope = active
         state = await self._contexts.current(self.context_id)
+        claim = state.code_runs.active
+        if (
+            claim is not None
+            and claim.goal_revision != state.code_runs.goal_revision.value
+        ):
+            if self._code_execution_scope is active:
+                scope.cancel()
+            return
         current_revision = state.record.control_revision
         if current_revision <= revision:
             return

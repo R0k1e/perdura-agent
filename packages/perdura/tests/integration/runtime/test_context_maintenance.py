@@ -1623,3 +1623,74 @@ async def test_managed_judgment_runs_without_another_user_message(
                 == 1
             )
             assert inference.request_count == 3
+
+
+@pytest.mark.anyio
+async def test_goal_change_cancels_an_active_code_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Start work under the first goal.",
+                "import asyncio\n"
+                "import os\n"
+                "os.urandom(7)\n"
+                "await asyncio.Event().wait()",
+            ),
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            owner = ContextId(context)
+            await post_directed_message(host, context, "Check the first invoice")
+            server = host_server_state(host.app)
+            running = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: snapshot.code_runs.active is not None
+                and any(
+                    operation.request.name == "entropy.bytes"
+                    and operation.outcome is OperationOutcome.SUCCEEDED
+                    for operation in snapshot.operations.operations
+                ),
+                what="the old code to reach its asynchronous wait",
+            )
+            assert running.code_runs.active is not None
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            await runtime.commands.submit(
+                owner,
+                Command(
+                    command_id=CommandId("supersede-running-invoice"),
+                    name=CHANGE_CONTEXT_METADATA,
+                    data=ChangeContextMetadata(
+                        context_id=owner,
+                        expected_revision=running.record.revision,
+                        goal="Check the replacement invoice.",
+                        message_id=MessageId("replacement-invoice-goal"),
+                        occurred_at=OccurredAt(time()),
+                        source=RuntimeMessageSource(
+                            kind=MessageSourceKind.RUNTIME,
+                            content_authority=MessageAuthority.RUNTIME,
+                            component_id=RuntimeComponentId("test"),
+                        ),
+                    ),
+                ),
+                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            )
+            stopped = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the superseded CodeRun to stop without an operator cancel",
+            )
+            (settled,) = stopped.code_runs.settled
+            assert settled.claim == running.code_runs.active
+            assert settled.outcome is CodeRunOutcome.CANCELLED
+            assert settled.detail == "The Context goal changed during this CodeRun"
+            assert not stopped.code_runs.pending
+            assert inference.request_count == 1
