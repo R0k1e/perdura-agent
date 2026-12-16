@@ -7,6 +7,7 @@ from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from time import time
+from unittest.mock import Mock
 
 import anyio
 import pytest
@@ -62,13 +63,22 @@ from perdura.app.context_step_admission import ContextStepAdmission
 from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import context_filesystem_roots
 from perdura.infra.runtime.context_execution import ContextRunLoop
-from perdura.infra.runtime.context_observer_supervisor import ObserverRestartPolicy
+from perdura.infra.runtime.context_observer_supervisor import (
+    OBSERVER_RESTART_POLICY,
+    ContextObserverSupervisor,
+    ConversationRunNaming,
+    EventSourceBindingRuntimePort,
+    ObserverQuarantine,
+    ObserverRestartPolicy,
+    OperationRecoveryCatchUp,
+)
 from perdura.infra.runtime.context_reference_inputs import ContextReferenceInputs
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import (
     ContextActorArtifacts,
     ContextSupervisor,
 )
+from perdura.infra.runtime.delivery_observer import DeliveryCatchUp
 from perdura.infra.runtime.execution.step_runtime_preparation import (
     BoundStepRuntimePreparationResolver,
 )
@@ -77,7 +87,14 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     demoted_namespace_generation_dir,
     namespace_generation_dir,
 )
-from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
+from perdura.infra.runtime.schedule_service import (
+    ScheduleReconciler,
+    SystemScheduleClock,
+)
+from perdura.infra.telemetry.runtime_diagnostics import (
+    BindableRuntimeDiagnosticSink,
+    RuntimeDiagnosticSink,
+)
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
@@ -3319,9 +3336,9 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                     inference_origin=origin,
                 )
 
-            for workspace, request in (
-                (second, second_request),
-                (first, first_request),
+            for workspace, request, anchor in (
+                (second, second_request, second_anchor),
+                (first, first_request, first_anchor),
             ):
                 current = await reopened.contexts.current(workspace)
                 (run,) = current.runs
@@ -3333,42 +3350,59 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                 )
                 assert submission.conversation_reply_to == request
                 worker = _Executor()
-                async with build_native_execution_supervisor(
-                    reopened.contexts,
-                    tmp_path,
-                    _ActorFactory(worker),
-                    _Completions(worker),
-                    owner=workspace,
-                    execute_code=execute,
-                    execute_inference=reply_to_outcome,
-                ) as supervisor:
-                    subscription = reopened.contexts.subscribe(workspace)
+                schedules = Mock(spec=ScheduleReconciler)
+                schedules.reconcile.return_value = None
+                naming = Mock(spec=ConversationRunNaming)
+                naming.in_flight.return_value = False
+                observer = ContextObserverSupervisor(
+                    subscription_factory=reopened.contexts.subscribe,
+                    schedule_reconciler=schedules,
+                    delivery_catch_up=Mock(spec=DeliveryCatchUp),
+                    schedule_clock=SystemScheduleClock(),
+                    operation_recovery=Mock(spec=OperationRecoveryCatchUp),
+                    source_bindings=Mock(spec=EventSourceBindingRuntimePort),
+                    conversations=reopened.conversation,
+                    naming=naming,
+                    diagnostics=Mock(spec=RuntimeDiagnosticSink),
+                    cleanup_timeout_seconds=2,
+                    restart_policy=OBSERVER_RESTART_POLICY,
+                    quarantine=ObserverQuarantine(),
+                )
+                async with (
+                    build_native_execution_supervisor(
+                        reopened.contexts,
+                        tmp_path,
+                        _ActorFactory(worker),
+                        _Completions(worker),
+                        owner=workspace,
+                        execute_code=execute,
+                        execute_inference=reply_to_outcome,
+                    ) as supervisor,
+                    observer,
+                ):
+                    await reopened.contexts.current(_OWNER)
+                    subscription = reopened.contexts.subscribe(_OWNER)
                     try:
+                        await observer.start(workspace)
                         await supervisor.start(workspace)
                         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                             while True:
-                                state = await reopened.contexts.current(workspace)
-                                if state.code_runs.settled:
-                                    break
-                                await subscription.receive()
-                            await reopened.conversation.dispatch_pending_context_conversation(
-                                workspace
-                            )
-                            while True:
-                                state = await reopened.contexts.current(workspace)
-                                if (
-                                    len(state.runs) == 2
-                                    and state.runs[-1].phase is RunPhase.SUCCEEDED
+                                personal = await reopened.contexts.current(_OWNER)
+                                if any(
+                                    item.reply_to == anchor
+                                    and item.sender_endpoint_id
+                                    == context_endpoint_id(_OWNER)
+                                    for item in personal.communication.messages
                                 ):
                                     break
                                 await subscription.receive()
                     finally:
                         await subscription.aclose()
+        else:
+            for workspace in (first, second, first):
                 await reopened.conversation.dispatch_pending_context_conversation(
                     workspace
                 )
-        for workspace in (first, second, first):
-            await reopened.conversation.dispatch_pending_context_conversation(workspace)
         personal = await reopened.contexts.current(_OWNER)
         replies = tuple(
             (item.reply_to, item.content.text)
