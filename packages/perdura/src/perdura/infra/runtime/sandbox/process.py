@@ -2962,6 +2962,18 @@ class SandboxProcess:
                         f"[sandbox.exec_block] submission_token={submission.token} sent, awaiting result..."
                     )
                     result = await pending_exec
+                    if (
+                        managed_code
+                        and result.captured_file_writes
+                        and self._on_syscall is not None
+                    ):
+                        # Legacy Step exit records its own trailing captures.
+                        # A CodeRun has only its committed claim and outcome.
+                        await self._on_syscall.record_resolved_writes(
+                            step_id=StepId(str(submission.token)),
+                            deadline_at=kill_at,
+                            writes=result.captured_file_writes,
+                        )
             except TimeoutError as error:
                 self.kill_process(reason="exec_step_deadline_expired")
                 raise SandboxExecDeadlineExceeded(

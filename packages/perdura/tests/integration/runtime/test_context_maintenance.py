@@ -335,7 +335,12 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
         tmp_path,
         monkeypatch,
         (
-            execute_python_turn("Compute and return twelve.", "return 3 * 4"),
+            execute_python_turn(
+                "Write the result to a file and return twelve.",
+                "from pathlib import Path\n"
+                "Path('native-progress.txt').write_text('12')\n"
+                "return 3 * 4",
+            ),
             "The result is 12.",
         ),
     ):
@@ -354,6 +359,15 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
             (code,) = observed.code_runs.settled
             assert code.outcome is CodeRunOutcome.SUCCEEDED
             assert code.value_excerpt == "12"
+            effects = observed.operations.recent_of_code_run(
+                code.claim.claim_id, limit=16
+            )
+            assert any(
+                "write" in effect.request.name
+                and effect.outcome is OperationOutcome.SUCCEEDED
+                and "native-progress.txt" in str(effect.request.arguments)
+                for effect in effects
+            )
             assert not observed.steps
 
 
