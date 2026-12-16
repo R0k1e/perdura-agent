@@ -1542,3 +1542,64 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 for op in settled.operations.operations
             )
             assert not settled.steps
+
+
+@pytest.mark.anyio
+async def test_managed_judgment_runs_without_another_user_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    final_text = "Use the approved invoice amount of 42."
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Request a judgment about the invoice.",
+                "amount = 42\nraise NeedsDecision('Choose the approved invoice amount')",
+            ),
+            execute_python_turn("Reuse the approved amount.", "return amount"),
+            final_text,
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            anchor = await post_directed_message(host, context, "Resolve the invoice")
+            settled = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None) == final_text
+                    for message in snapshot.communication.messages
+                ),
+                what="an automatic judgment and its result on the original request",
+            )
+            judgment, continuation = settled.code_runs.settled
+            assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
+            assert judgment.decision is not None
+            assert judgment.decision.reason == "Choose the approved invoice amount"
+            assert continuation.outcome is CodeRunOutcome.SUCCEEDED
+            assert continuation.value_excerpt == "42"
+            assert not settled.steps
+            assert inference.request_count == 3
+            decision_messages = inference.received_payloads[1]["messages"]
+            assert any(
+                "code_decision" in str(message["content"])
+                and judgment.decision.reason in str(message["content"])
+                for message in decision_messages
+            )
+        async with open_lane_host(tmp_path) as host:
+            runtime = host_server_state(host.app).services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            retained = await runtime.snapshot(ContextId(context))
+            assert retained.code_runs.settled == (judgment, continuation)
+            assert (
+                sum(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None) == final_text
+                    for message in retained.communication.messages
+                )
+                == 1
+            )
+            assert inference.request_count == 3
