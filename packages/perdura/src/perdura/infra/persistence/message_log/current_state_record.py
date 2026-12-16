@@ -218,15 +218,17 @@ def read_current_state_on(
                 f"Current-state root is absent outside a pristine store: {path}"
             )
         return ActorCurrentStateMaterialization(root=None, records=())
+    root = current_state_root(
+        tuple(root_row),
+        tuple(tuple(row) for row in descriptor_rows),
+        scope=scope,
+        high_water=high_water,
+        path=path,
+    )
+    declared = {descriptor.partition for descriptor in root.partitions}
     bodies: dict[HistoryBlob, bytes] = {}
     return ActorCurrentStateMaterialization(
-        root=current_state_root(
-            tuple(root_row),
-            tuple(tuple(row) for row in descriptor_rows),
-            scope=scope,
-            high_water=high_water,
-            path=path,
-        ),
+        root=root,
         records=tuple(
             _hydrate_record(
                 stored_record(tuple(row)),
@@ -236,7 +238,9 @@ def read_current_state_on(
             )
             for row in record_rows
         ),
-        omitted_partitions=omitted_partitions,
+        omitted_partitions=tuple(
+            partition for partition in omitted_partitions if partition in declared
+        ),
     )
 
 
