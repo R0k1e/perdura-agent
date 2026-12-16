@@ -5,7 +5,11 @@ from time import time
 
 import anyio
 import pytest
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.conversation_runs import (
+    converse,
+    personal_context_id,
+    post_directed_message,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -350,3 +354,90 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
             assert code.outcome is CodeRunOutcome.SUCCEEDED
             assert code.value_excerpt == "12"
             assert not observed.steps
+
+
+@pytest.mark.anyio
+async def test_native_host_routes_a_workspace_reply_back_to_personal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    opening = execute_python_turn(
+        "Keep the Workspace open for future work.",
+        "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
+        'action=events.action.msg(text="tick"))\nreturn True',
+    )
+    async with scripted_inference(tmp_path, monkeypatch, (opening,)) as inference:
+        async with open_lane_host(tmp_path) as host:
+            personal = await personal_context_id(host)
+            created = (
+                await host.sdk.contexts.create(
+                    ContextCreateRequest(
+                        goal="Review invoices",
+                        spec=ContextCreateSpec(
+                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("native-invoice-workspace"),
+                )
+            ).unwrap()
+            workspace = str(created.context_id)
+            server = host_server_state(host.app)
+            await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                what="the Workspace to complete opening",
+            )
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Delegate the invoice work.",
+                        f"await handoff({workspace!r}, 'Check invoice 42')\nreturn",
+                    ),
+                    "Invoice 42 was checked.",
+                    "Invoice 42 was checked.",
+                )
+            )
+            anchor = await post_directed_message(
+                host, personal, "Have the invoice workspace check invoice 42"
+            )
+            target = await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: any(
+                    getattr(message.content, "text", None) == "Invoice 42 was checked."
+                    for message in snapshot.communication.messages
+                ),
+                what="Workspace inference to answer the handoff",
+            )
+            (handoff,) = tuple(
+                message
+                for message in target.communication.messages
+                if getattr(message.content, "text", None) == "Check invoice 42"
+            )
+            assert any(
+                message.reply_to == handoff.message_id
+                and getattr(message.content, "text", None) == "Invoice 42 was checked."
+                for message in target.communication.messages
+            )
+            assert len(target.steps) == 1
+            observed = await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: sum(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None)
+                    == "Invoice 42 was checked."
+                    for message in snapshot.communication.messages
+                )
+                == 2,
+                what="the direct outcome and the forwarded Workspace reply",
+            )
+            assert not observed.steps
+            provider_messages = inference.received_payloads[0]["messages"]
+            assert any(
+                workspace in str(message.get("content"))
+                and "Review invoices" in str(message.get("content"))
+                for message in provider_messages
+            )

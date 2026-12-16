@@ -8,6 +8,7 @@ from secrets import token_hex
 from typing import Never
 
 from anyio import CancelScope
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.entropy import EntropyRequest
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
@@ -23,6 +24,8 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     RuntimeResourcePermissionObject,
 )
+from perdura.abi.tool.availability import AgentRole
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
@@ -56,6 +59,7 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import ContextId, OperationId, StepId
 
@@ -118,6 +122,31 @@ class ContextCodeEffects:
 class ContextCodeRuntimeFactory:
     runtime: ContextPythonRuntimeFactory
     conversations: ContextConversationDispatcher
+
+    async def workspace_routes(
+        self, personal_id: ContextId
+    ) -> tuple[dict[str, str], ...]:
+        entries = self.runtime.catalog.state.contexts.entries
+        routes: list[dict[str, str]] = []
+        for entry in entries:
+            intent = entry.intent
+            if (
+                entry.phase is not ContextProvisioningPhase.READY
+                or intent.parent_context_id != personal_id
+                or intent.layer is not AgentRole.WORKSPACE
+            ):
+                continue
+            try:
+                metadata = await self.runtime.contexts.read_routing_metadata(
+                    intent.context_id
+                )
+            except ContextRuntimeUnavailableError:
+                continue
+            if metadata.lifecycle is ContextLifecycle.OPEN:
+                routes.append(
+                    {"context_id": str(metadata.context_id), "goal": metadata.goal}
+                )
+        return tuple(routes)
 
     @asynccontextmanager
     async def __call__(

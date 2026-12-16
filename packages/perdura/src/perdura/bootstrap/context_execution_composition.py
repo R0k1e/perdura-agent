@@ -30,6 +30,7 @@ from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.settings_use_cases import SettingsUseCases
+from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
 from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
@@ -41,7 +42,6 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.context_execution import (
-    CodeRunRuntimeFactory,
     ContextExecutionSupervisor,
 )
 from perdura.infra.runtime.context_goal_value_transfer import (
@@ -271,7 +271,7 @@ def compose_context_execution_supervisor(
     execution_clock: Callable[[], OccurredAt],
     bootstrap: FinalBootstrapConfig,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
-    code_runtime_factory: CodeRunRuntimeFactory | None = None,
+    code_runtime_factory: ContextCodeRuntimeFactory | None = None,
 ) -> ContextExecutionSupervisor:
     execution = ContextExecutionSupervisor(
         contexts=context_actors,
@@ -290,6 +290,7 @@ def compose_context_execution_supervisor(
                 clock=execution_clock,
                 admission_deadline=execution_deadline,
                 execution=bootstrap.runtime.step_execution,
+                workspace_routes=code_runtime_factory.workspace_routes,
             )
             if code_runtime_factory is not None
             else None

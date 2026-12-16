@@ -1,7 +1,7 @@
 """Bind each Run's inference to its selected Plugin provider registrations."""
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,6 +10,7 @@ from perdura.abi.notice.agent_context import TimezonePolicy
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.provider import LLMMessage, ModelCompletion, ProviderError
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_submission import (
     CodeSubmissionReader,
     CodeSubmissionWriter,
@@ -51,7 +52,7 @@ from perdura.kernel.run.maintenance_round import (
     is_idle_maintenance,
 )
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import MessageId, OccurredAt
+from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from returns.result import Failure, Result
 
 
@@ -159,6 +160,7 @@ def native_inference_prompt(
     history_limit: int,
     reply_to: MessageId | None = None,
     maintenance_input: MaintainedContextHistory | None = None,
+    workspaces: tuple[dict[str, str], ...] = (),
 ) -> AgentPromptSnapshot:
     """Assemble the Context-owned input and visible Dashboard history."""
     owner = state.record.context_id
@@ -241,6 +243,13 @@ def native_inference_prompt(
                 if maintenance_input is not None
                 else ""
             )
+            + (
+                " Delegate to an existing workspace with await handoff(context_id, instruction)."
+                " Use a context_id from the workspace list. The workspace replies on the original conversation."
+                if state.record.layer is AgentRole.PERSONAL
+                and maintenance_input is None
+                else ""
+            )
         ),
         context_prefix=ContextPrefix(),
         current_state=None,
@@ -255,6 +264,7 @@ def native_inference_prompt(
                     if maintained is not None and first_visible
                     else {}
                 ),
+                **({"workspaces": workspaces} if workspaces else {}),
                 **current,
             },
             ensure_ascii=False,
@@ -286,6 +296,7 @@ class ContextCodeInferenceExecutor:
     clock: Callable[[], OccurredAt]
     admission_deadline: Callable[[], LocalDeadline]
     execution: StepExecutionConfig
+    workspace_routes: Callable[[ContextId], Awaitable[tuple[dict[str, str], ...]]]
 
     async def __call__(
         self, state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
@@ -335,6 +346,11 @@ class ContextCodeInferenceExecutor:
                 context_id=state.record.context_id,
                 code_run_id=settlement.claim.code_run_id,
             )
+        workspaces = (
+            await self.workspace_routes(state.record.context_id)
+            if state.record.layer is AgentRole.PERSONAL and maintenance_input is None
+            else ()
+        )
         result = await adapter.complete(
             model_id=model_id,
             snapshot=native_inference_prompt(
@@ -344,6 +360,7 @@ class ContextCodeInferenceExecutor:
                 history_limit=configured.code_context_keep_steps,
                 reply_to=reply_to,
                 maintenance_input=maintenance_input,
+                workspaces=workspaces,
             ),
             inference_id=origin.operation_id,
             goal_revision=goal_revision,

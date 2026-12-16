@@ -465,6 +465,10 @@ class ContextSupervisor:
 
     async def read_startup_lifecycle(self, context_id: ContextId) -> ContextLifecycle:
         """Read the recorded lifecycle for startup reconciliation without opening an owner."""
+        return (await self.read_routing_metadata(context_id)).lifecycle
+
+    async def read_routing_metadata(self, context_id: ContextId) -> ContextMetadata:
+        """Read current owner metadata without opening a Context for inference."""
         self._group()
         entry = self._entry(context_id)
         opening = self._open_locks.setdefault(context_id, anyio.Lock())
@@ -477,7 +481,7 @@ class ContextSupervisor:
                 ]
             actor = self._actors.get(context_id)
             if actor is not None:
-                return actor.state.record.lifecycle
+                return actor.state.record
             try:
                 materialization = await to_thread.run_sync(
                     partial(
@@ -492,7 +496,7 @@ class ContextSupervisor:
             except Exception as error:
                 self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
                 raise self._unavailable_error(context_id) from error
-            return metadata.lifecycle
+            return metadata
 
     async def read_goal_creator_operation(
         self, context_id: ContextId, operation_id: OperationId
