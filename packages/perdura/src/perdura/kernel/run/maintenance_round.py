@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Annotated
 
 from perdura.kernel.messaging.idempotency import derive_intent_digest
-from perdura.primitive.identities import ContextId, MessageId, RunId
+from perdura.primitive.identities import ChannelId, ContextId, MessageId, RunId
+from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
     from perdura.kernel.context.state import ContextState
@@ -33,3 +34,14 @@ def is_idle_maintenance(invocation: RunInvocation) -> bool:
     return settlement is not None and invocation.run_id == idle_maintenance_run_id(
         invocation.context_id, settlement
     )
+
+
+class MaintainedContextHistory(BaseModel):
+    """The Agent's derived notes and the conversation range they replace."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    revision: int = Field(ge=1)
+    channel_id: ChannelId
+    through_message_id: MessageId
+    entries: tuple[Annotated[str, Field(max_length=24000)], ...] = Field(max_length=128)

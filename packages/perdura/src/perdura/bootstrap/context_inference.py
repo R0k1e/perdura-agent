@@ -169,8 +169,19 @@ def native_inference_prompt(
         else original.sender_endpoint_id
     )
     before_input = run.invocation.communication_origin is None
+    maintained = state.maintained_history
+    messages = state.communication.messages
+    first_visible = 0
+    if maintained is not None and maintained.channel_id == channel:
+        for index, message in enumerate(messages):
+            if not before_input and message.message_id == origin.input_message_id:
+                break
+            if message.message_id == maintained.through_message_id:
+                first_visible = index + 1
+                break
     history: list[dict[str, str]] = []
-    for message in reversed(state.communication.messages):
+    for index in range(len(messages) - 1, first_visible - 1, -1):
+        message = messages[index]
         if len(history) >= history_limit:
             break
         if message.message_id == origin.input_message_id:
@@ -222,6 +233,11 @@ def native_inference_prompt(
             {
                 "goal": state.record.goal,
                 "conversation": list(reversed(history)),
+                **(
+                    {"maintained_history": maintained.entries}
+                    if maintained is not None and first_visible
+                    else {}
+                ),
                 **current,
             },
             ensure_ascii=False,

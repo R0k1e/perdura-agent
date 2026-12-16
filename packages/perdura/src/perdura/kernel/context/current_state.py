@@ -31,6 +31,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_DELIVERY_CIRCUIT,
     CONTEXT_EVENT_SUBSCRIPTION,
     CONTEXT_HISTORY_BLOB,
+    CONTEXT_MAINTAINED_HISTORY,
     CONTEXT_METADATA,
     CONTEXT_NAMESPACE_HEAD,
     CONTEXT_OPERATION,
@@ -98,6 +99,7 @@ from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_storage import StoredRun, configuration_ref
 from perdura.kernel.run.inbox_models import RunInboxState
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import RunNameEntry, RunRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
@@ -309,6 +311,16 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 read_segments=lambda state: (
                     CONTEXT_NAMESPACE_HEAD.segment(
                         () if state.namespace_head is None else (state.namespace_head,)
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_MAINTAINED_HISTORY.partition,
+                read_segments=lambda state: (
+                    CONTEXT_MAINTAINED_HISTORY.segment(
+                        ()
+                        if state.maintained_history is None
+                        else (state.maintained_history,)
                     ),
                 ),
             ),
@@ -563,6 +575,7 @@ class _CurrentFields(TypedDict):
     conversation: ConversationLineage
     run_names: tuple[RunNameEntry, ...]
     code_runs: CodeRunState
+    maintained_history: MaintainedContextHistory | None
     events: EventState
     inbox: RunInboxState
     results: ResultStore
@@ -633,6 +646,9 @@ def _current_fields(
         "namespace_head": _namespace_head(materialization),
         "conversation": _conversation(materialization),
         "run_names": CONTEXT_RUN_NAME.payloads(materialization),
+        "maintained_history": next(
+            iter(CONTEXT_MAINTAINED_HISTORY.payloads(materialization)), None
+        ),
         "code_runs": CodeRunState(
             goal_revision=(
                 CONTEXT_CODE_GOAL_REVISION.singleton(materialization)

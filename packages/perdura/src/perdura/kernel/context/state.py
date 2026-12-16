@@ -72,6 +72,7 @@ from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.inbox_models import RunInboxState
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import (
     MUTATING_RUN_PHASES,
     SETTLED_RUN_PHASES,
@@ -131,6 +132,7 @@ class ContextState(BaseModel):
     references: tuple[ReferenceRecord, ...] = ()
     definition_pins: tuple[ContextDefinitionPin, ...] = ()
     code_runs: CodeRunState = CodeRunState()
+    maintained_history: MaintainedContextHistory | None = None
     events: EventState = EventState()
     work: WorkState = WorkState()
     results: ResultStore = ResultStore()

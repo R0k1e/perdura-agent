@@ -62,6 +62,7 @@ from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
 from perdura.kernel.run.configuration_storage import StoredRun, configuration_ref
 from perdura.kernel.run.inbox_models import RunInboxDelivery, RunInboxFrame
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import RunNameEntry
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
@@ -74,6 +75,9 @@ def _policy_key(record: BaseModel) -> ActorStateRecordKey:
     )
 
 
+CONTEXT_MAINTAINED_HISTORY = singleton_partition_contract(
+    ActorStatePartition.CONTEXT_MAINTAINED_HISTORY, MaintainedContextHistory
+)
 CONTEXT_CODE_GOAL_REVISION = singleton_partition_contract(
     ActorStatePartition.CONTEXT_CODE_GOAL_REVISION, CodeGoalRevision
 )
@@ -330,6 +334,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_RUN_INBOX_DELIVERY,
             CONTEXT_WORK_ITEM,
             CONTEXT_RESULT_STORE,
+            CONTEXT_MAINTAINED_HISTORY,
             CONTEXT_CODE_GOAL_REVISION,
             CONTEXT_CODE_RUN_PENDING,
             CONTEXT_CODE_RUN_ACTIVE,

@@ -19,11 +19,35 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
+from perdura.abi.notice.message import (
+    MessageAuthority,
+    MessageSourceKind,
+    RuntimeMessageSource,
+)
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    PostCommunicationMessage,
+)
+from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
+from perdura.kernel.context.maintenance_history import (
+    COMMIT_MAINTAINED_HISTORY,
+    CommitMaintainedHistory,
+)
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.operation.deadline import create_local_deadline
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.special_requests import RunMaintenanceRequested
-from perdura.primitive.identities import ContextId, OccurredAt
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    MessageId,
+    OccurredAt,
+    RuntimeComponentId,
+)
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -171,6 +195,55 @@ async def test_idle_schedule_uses_outstanding_steps_once(
                 )
                 during = (await host.sdk.contexts.state(owner)).unwrap()
                 assert during.status is before.status
+                current = runtime.resident_state(context)
+                boundary = current.communication.messages[-1]
+                late_message = MessageId("maintenance-concurrent-message")
+                await runtime.commands.submit(
+                    context,
+                    Command(
+                        command_id=CommandId("maintenance-concurrent-message"),
+                        name=POST_MESSAGE,
+                        data=PostCommunicationMessage(
+                            channel_id=boundary.channel_id,
+                            sender_endpoint_id=context_endpoint_id(context),
+                            content=TextMessageContent(
+                                kind=MessageContentKind.TEXT,
+                                text="Arrived during Maintenance",
+                            ),
+                            attachments=(),
+                            message_id=late_message,
+                            occurred_at=OccurredAt(time()),
+                            reply_to=None,
+                            origin=None,
+                        ),
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+                maintained = MaintainedContextHistory(
+                    revision=1,
+                    channel_id=boundary.channel_id,
+                    through_message_id=boundary.message_id,
+                    entries=("The user asked to retain working names.",),
+                )
+                await runtime.commands.submit(
+                    context,
+                    Command(
+                        command_id=CommandId("maintenance-history-edit"),
+                        name=COMMIT_MAINTAINED_HISTORY,
+                        data=CommitMaintainedHistory(
+                            run_id=current.runs[-1].invocation.run_id,
+                            history=maintained,
+                            message_id=MessageId("maintenance-history-committed"),
+                            occurred_at=OccurredAt(time()),
+                            source=RuntimeMessageSource(
+                                kind=MessageSourceKind.RUNTIME,
+                                content_authority=MessageAuthority.RUNTIME,
+                                component_id=RuntimeComponentId("maintenance"),
+                            ),
+                        ),
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
             finally:
                 inference.release_first_response()
             settled = await wait_for_context_state(
@@ -179,6 +252,13 @@ async def test_idle_schedule_uses_outstanding_steps_once(
                 predicate=lambda snapshot: len(snapshot.runs) == 2
                 and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
                 what="the idle Maintenance execution to settle",
+            )
+            assert settled.maintained_history == maintained
+            assert settled.communication.posted_message(boundary.message_id) == boundary
+            assert settled.communication.posted_message(
+                late_message
+            ).content == TextMessageContent(
+                kind=MessageContentKind.TEXT, text="Arrived during Maintenance"
             )
             assert [step.mode for step in settled.steps] == [
                 StepMode.NORMAL,

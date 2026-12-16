@@ -29,6 +29,12 @@ class PersistedStructure(BaseModel):
 
 
 PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
+    ActorStatePartition.CONTEXT_MAINTAINED_HISTORY: PersistedStructure(
+        digest="c2e3ea33eb79fd91e15dd6fa55df209c67a438773fd59ace970efbf2802569d3"  # pragma: allowlist secret
+    ),
+    MessageName("context.maintenance.history_committed"): PersistedStructure(
+        digest="c2e3ea33eb79fd91e15dd6fa55df209c67a438773fd59ace970efbf2802569d3"  # pragma: allowlist secret
+    ),
     ActorStatePartition.CONTEXT_CODE_GOAL_REVISION: PersistedStructure(
         digest="ee37472e22b01ae92ba8bb3932978bbf05ebb7c2cedd004bf65ac00f87fc034d"  # pragma: allowlist secret
     ),
