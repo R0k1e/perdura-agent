@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar
-from typing import Any, TypedDict, Unpack
+from typing import Protocol, TypedDict, Unpack, cast
 
 
 class _TaskOptions(TypedDict, total=False):
@@ -15,17 +15,30 @@ class _TaskOptions(TypedDict, total=False):
     eager_start: bool
 
 
+class _TaskFactory(Protocol):
+    def __call__(
+        self,
+        event_loop: asyncio.AbstractEventLoop,
+        coroutine: Coroutine[object, object, object],
+        /,
+        **kwargs: Unpack[_TaskOptions],
+    ) -> asyncio.Future[object]: ...
+
+
 @asynccontextmanager
 async def managed_code_tasks() -> AsyncIterator[None]:
     """Drain Code-owned children before exposing the next namespace state."""
     loop = asyncio.get_running_loop()
-    previous_factory = loop.get_task_factory()
+    original_factory = loop.get_task_factory()
+    # asyncio forwards these keywords at runtime, including on 3.13, but
+    # the loop's task factory type does not declare all forwarded options.
+    previous_factory = cast("_TaskFactory | None", original_factory)
     owning_scope = ContextVar("managed_code_task_scope", default=False)
     tasks: set[asyncio.Future[object]] = set()
 
     def create_task(
         event_loop: asyncio.AbstractEventLoop,
-        coroutine: Coroutine[Any, Any, object],
+        coroutine: Coroutine[object, object, object],
         **kwargs: Unpack[_TaskOptions],
     ) -> asyncio.Future[object]:
         context = kwargs.get("context")
@@ -55,5 +68,5 @@ async def managed_code_tasks() -> AsyncIterator[None]:
                     task.cancel()
                 await asyncio.gather(*pending, return_exceptions=True)
         finally:
-            loop.set_task_factory(previous_factory)
+            loop.set_task_factory(original_factory)
             owning_scope.reset(token)

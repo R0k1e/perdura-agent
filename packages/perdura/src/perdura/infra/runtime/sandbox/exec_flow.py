@@ -754,7 +754,8 @@ async def _agent_exec_scope(ctx: SandboxProcessContext):
             recording_unawaited_calls(ctx.step_unawaited_calls),
         ):
             if ctx.patch.get("execution_mode") == "code":
-                async with managed_code_tasks():
+                task_scope = managed_code_tasks()
+                async with task_scope:
                     yield
             else:
                 yield
