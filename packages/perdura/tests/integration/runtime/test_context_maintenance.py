@@ -372,7 +372,7 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
 
 
 @pytest.mark.anyio
-async def test_native_host_routes_a_workspace_reply_back_to_personal(
+async def test_native_host_routes_after_workspace_changes_working_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
@@ -404,6 +404,41 @@ async def test_native_host_routes_a_workspace_reply_back_to_personal(
                 and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
                 what="the Workspace to complete opening",
             )
+            permission_path = f"/ui-api/v1/contexts/{workspace}/permissions"
+            permission_before = await host.http.get(permission_path)
+            assert permission_before.status_code == 200, permission_before.text
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Use the invoice working subdirectory.",
+                        "import os\nfrom pathlib import Path\n"
+                        "Path('invoices').mkdir()\nos.chdir('invoices')\n"
+                        "Path('cwd-proof.txt').write_text('ready')\n"
+                        "return Path.cwd().name",
+                    ),
+                    "The invoice directory is ready.",
+                )
+            )
+            move_id = await post_directed_message(
+                host, workspace, "Work from the invoice subdirectory"
+            )
+            moved = await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: any(
+                    message.reply_to == move_id
+                    and getattr(message.content, "text", None)
+                    == "The invoice directory is ready."
+                    for message in snapshot.communication.messages
+                ),
+                what="the Workspace Python process to change its working directory",
+            )
+            (changed_directory,) = moved.code_runs.settled
+            assert changed_directory.outcome is CodeRunOutcome.SUCCEEDED
+            assert changed_directory.value_excerpt == "'invoices'"
+            assert (
+                await host.http.get(permission_path)
+            ).json() == permission_before.json()
             inference.load(
                 (
                     execute_python_turn(
