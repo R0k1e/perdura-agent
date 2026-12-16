@@ -25,7 +25,11 @@ from perdura.abi.notice.agent_context import (
     AgentNamespaceUnrestoredReason,
 )
 from perdura.abi.plugin.ownership import contribution_owner_chain
-from perdura.abi.plugin.provider import ModelCompletion, ProviderErrorCode
+from perdura.abi.plugin.provider import (
+    ModelCompletion,
+    ModelReasoningContinuity,
+    ProviderErrorCode,
+)
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.plugin.resource_driver import HeldResource
 from perdura.app.recorded_step_decision import RecordedStepInputFailed
@@ -461,9 +465,10 @@ class LiveAgentStepExecution:
         return await self._execute_step(
             prepared_execution,
             preparation,
-            decision,
-            parsed_completion,
             canonical_code,
+            intent_summary=parsed_completion.summary,
+            reasoning_content=decision.reasoning_content,
+            reasoning_continuity=decision.reasoning_continuity,
         )
 
     async def _start_sandbox(
@@ -704,9 +709,11 @@ class LiveAgentStepExecution:
         self,
         execution: CommittedStepExecution,
         preparation: StepRuntimePreparation,
-        step_input: ModelCompletion,
-        parsed_completion: ParsedAgentCompletion,
         canonical_code: str,
+        *,
+        intent_summary: str | None,
+        reasoning_content: str | None,
+        reasoning_continuity: ModelReasoningContinuity | None,
     ) -> StepExecutionReport:
         cancelled = cancelled_step_report(
             self._context_state.resident_state(self._context_id).run(self._run_id)
@@ -799,8 +806,12 @@ class LiveAgentStepExecution:
             execution.step_index,
             (time.perf_counter() - execution_started_at) * 1000,
         )
-        return await self._finalize_execution_report(
-            execution, report, step_input, parsed_completion
+        return self._finalize_execution_report(
+            execution,
+            report,
+            intent_summary=intent_summary,
+            reasoning_content=reasoning_content,
+            reasoning_continuity=reasoning_continuity,
         )
 
     async def _compute_deadline_failure(
@@ -833,12 +844,14 @@ class LiveAgentStepExecution:
             execution=deadline_kill.execution,
         )
 
-    async def _finalize_execution_report(
+    def _finalize_execution_report(
         self,
         execution: CommittedStepExecution,
         report: StepExecutionReport,
-        step_input: ModelCompletion,
-        parsed_completion: ParsedAgentCompletion,
+        *,
+        intent_summary: str | None,
+        reasoning_content: str | None,
+        reasoning_continuity: ModelReasoningContinuity | None,
     ) -> StepExecutionReport:
         if isinstance(report.exit, StepFailedExit) and is_exec_deadline_stop_error(
             report.exit.error
@@ -862,19 +875,16 @@ class LiveAgentStepExecution:
                     )
                 }
             )
-        # The sandbox adapter builds StepExecutionRecord without the parsed
-        # completion in hand; attach the intent line here, the one place that
-        # holds both the record and the parse it came from. reasoning_content
-        # comes from step_input (the raw ModelCompletion), not
-        # parsed_completion, which carries no such field.
+        # The sandbox report carries execution evidence. Add the recorded
+        # decision metadata after compute returns.
         if report.execution is not None:
             report = report.model_copy(
                 update={
                     "execution": report.execution.model_copy(
                         update={
-                            "intent_summary": parsed_completion.summary,
-                            "reasoning_content": step_input.reasoning_content,
-                            "reasoning_continuity": step_input.reasoning_continuity,
+                            "intent_summary": intent_summary,
+                            "reasoning_content": reasoning_content,
+                            "reasoning_continuity": reasoning_continuity,
                         }
                     )
                 }
