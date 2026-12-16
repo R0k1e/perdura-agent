@@ -511,6 +511,14 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                         "Delegate the invoice work.",
                         _invoice_handoff_program(workspace),
                     ),
+                    execute_python_turn(
+                        "Complete the Workspace's own invoice WorkItem.",
+                        "item = await work.create('Invoice 42 work complete', "
+                        "done_when='Invoice 42 has been checked.')\n"
+                        "await item.start()\n"
+                        "await item.complete()\n"
+                        "return item.phase",
+                    ),
                     "Invoice 42 was checked.",
                 )
             )
@@ -537,6 +545,11 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                 for message in target.communication.messages
             )
             assert len(target.steps) == 1
+            (work_from_code,) = target.work.items
+            assert work_from_code.phase.value == "completed"
+            assert tuple(ref.message_id for ref in work_from_code.refs) == (
+                handoff.message_id,
+            )
             observed = await wait_for_context_state(
                 server,
                 context_id=personal,
@@ -547,13 +560,19 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                     for message in snapshot.communication.messages
                 )
                 == 1
+                and any(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None)
+                    == "Invoice 42 work complete"
+                    for message in snapshot.communication.messages
+                )
                 and bool(snapshot.code_runs.settled),
                 what="the forwarded Workspace reply and the settled handoff",
             )
             (delegation,) = observed.code_runs.settled
             assert delegation.outcome is CodeRunOutcome.SUCCEEDED
             assert delegation.conversation_reply_to is None
-            assert inference.request_count == 2
+            assert inference.request_count == 3
             assert not observed.steps
             provider_messages = inference.received_payloads[0]["messages"]
             assert any(
@@ -1452,3 +1471,42 @@ async def test_native_work_item_event_continues_after_restart(
             )
             assert firing["outcome"] == "succeeded"
             assert inference.request_count == 2
+
+
+@pytest.mark.anyio
+async def test_managed_python_creates_and_completes_its_work_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Record the review work and complete it.",
+                "item = await work.create('Review invoice', "
+                "done_when='Invoice 42 has been checked.')\n"
+                "await item.start()\n"
+                "await item.complete()\n"
+                "return item.phase",
+            ),
+            "Invoice 42 has been checked.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            anchor = await post_directed_message(host, context, "Check invoice 42")
+            settled = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the native WorkItem mutations to settle",
+            )
+            (code,) = settled.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, code.detail
+            assert code.value_excerpt == "'completed'"
+            (item,) = settled.work.items
+            assert item.phase.value == "completed"
+            assert item.origin is WorkItemOrigin.AGENT
+            assert tuple(ref.message_id for ref in item.refs) == (anchor,)
+            assert not settled.steps

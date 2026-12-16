@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import (
     Any,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
     Protocol,
@@ -117,6 +118,7 @@ from perdura.kernel.execution.return_not_taken import (
     value_row_text,
 )
 from perdura.kernel.execution.variable_memory import VariableMemoryReport
+from perdura.plugins.builtin.work.tools.work_tool_defs import WorkCreateTool
 from perdura.primitive.identities import StepId, StepSeq
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 
@@ -1688,6 +1690,7 @@ def _install_step_instrumentation(
 
             ns.update_kernel("handoff", handoff)
             ns.update_kernel("events", native_code_events(ctx))
+            ns.update_kernel("work", SimpleNamespace(create=WorkCreateTool()))
         ns.update_kernel("_FinishSignal", _FinishSignal)
         ns.update_kernel(_AGENT_FINISH_FACTORY, finish_factory)
         ns.update_kernel(
@@ -2337,8 +2340,10 @@ async def exec_step_flow(
     """
 
     ctx.exec_result_sent = False
-    original_events = (
-        ns._kernel_ns.get("events") if isinstance(ns, _SandboxNS) else None
+    managed_overrides = (
+        {name: ns._kernel_ns.get(name) for name in ("events", "work")}
+        if isinstance(ns, _SandboxNS)
+        else {}
     )
     try:
         await _run_step_flow(msg, ns, ctx, tool_maps)
@@ -2363,7 +2368,8 @@ async def exec_step_flow(
                 ns.delete_kernel("args")
                 ns.delete_kernel("NeedsDecision")
                 ns.delete_kernel("handoff")
-                if original_events is None:
-                    ns.delete_kernel("events")
-                else:
-                    ns.update_kernel("events", original_events)
+                for name, original in managed_overrides.items():
+                    if original is None:
+                        ns.delete_kernel(name)
+                    else:
+                        ns.update_kernel(name, original)

@@ -25,6 +25,7 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
+from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import (
     REGISTER_EVENT_SUBSCRIPTION,
@@ -80,7 +81,16 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
+from perdura.kernel.context.observation import active_agent_subscriptions
+from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
+from perdura.kernel.context.work.models import (
+    CompleteWorkItem,
+    CreateWorkItem,
+    StartWorkItem,
+    WorkCancelled,
+    WorkCompleted,
+)
+from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.projection import (
     project_work_item_handle_data,
     project_work_terminal_fact,
@@ -92,11 +102,22 @@ from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    MessageId,
     OperationId,
     StepId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+_WORK_ITEM_MUTATIONS = frozenset({CREATE_WORK, START_WORK, COMPLETE_WORK})
+
+
+class WorkCreationRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    goal: str = Field(min_length=1)
+    done_when: tuple[str, ...]
+    initial_refs: tuple[MessageId, ...] = ()
 
 
 class WorkCompletionRequest(BaseModel):
@@ -104,6 +125,11 @@ class WorkCompletionRequest(BaseModel):
 
     context_id: ContextId
     work_item_id: WorkItemId = Field(min_length=1)
+
+
+class WorkSettlementRequest(WorkCompletionRequest):
+    files: tuple[str, ...] = ()
+    title: str | None = None
 
 
 class NativeCodeRegistration(BaseModel):
@@ -141,6 +167,20 @@ class ContextCodeEffects:
                     registration, origin, operation_id, deadline
                 )
             except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if str(request.name) in _WORK_ITEM_MUTATIONS:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("WorkItem writes require a CodeRun claim")
+                value = await self._mutate_work_item(
+                    request, origin, operation_id, deadline
+                )
+            except (PermissionDeniedError, PermissionError, ValueError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
                         refusal, type(self).__name__, operation_id=operation_id
@@ -283,6 +323,124 @@ class ContextCodeEffects:
                 deadline=deadline,
             )
             return str(subscription_id)
+
+    async def _mutate_work_item(
+        self,
+        request: SyscallRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> JsonObject:
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            queue = state.code_runs
+            claim = queue.active
+            if (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                or state.record.paused
+                or claim is None
+                or claim.claim_id != origin.claim_message_id
+                or claim.goal_revision != queue.goal_revision.value
+                or state.operations.require(operation_id).origin != origin
+            ):
+                raise PermissionError("WorkItem writes require a live CodeRun claim")
+            policy = await runtime.configurations.runtime_file_policy(state)
+            write = PermissionRequirement(
+                object=ContextPermissionObject(
+                    instance_id=policy.instance_id, context_id=self.context_id
+                ),
+                level=PermissionLevel.READ_WRITE,
+            )
+            decision = policy.resolve((write,), ownership=(write,))
+            if decision.denied:
+                raise PermissionDeniedError(
+                    decision.denied,
+                    writable_roots_only=decision.writable_roots_only,
+                    refusal=decision.refusal,
+                )
+            command_id = CommandId(
+                derive_intent_digest("native-code.work-item", str(operation_id))
+            )
+            message_id = derive_message_id(command_id, 0)
+            at = runtime.clock()
+            data: CreateWorkItem | StartWorkItem | CompleteWorkItem
+            if request.name == "work.create":
+                creation = WorkCreationRequest.model_validate(request.arguments)
+                anchor = queue.pending[0].conversation_reply_to
+                refs = tuple(
+                    dict.fromkeys(
+                        (
+                            *creation.initial_refs,
+                            *((anchor,) if anchor is not None else ()),
+                        )
+                    )
+                )
+                for ref in refs:
+                    if await runtime.contexts.get_message(self.context_id, ref) is None:
+                        raise PermissionError(
+                            "WorkItem citation does not belong to this Context"
+                        )
+                name = CREATE_WORK
+                data = CreateWorkItem(
+                    work_item_id=WorkItemId(f"work:{operation_id}"),
+                    context_id=self.context_id,
+                    goal=creation.goal,
+                    done_when=validate_claim(creation.done_when),
+                    initial_refs=refs,
+                    origin=WorkItemOrigin.AGENT,
+                    message_id=message_id,
+                    occurred_at=at,
+                )
+            else:
+                target = (
+                    WorkSettlementRequest.model_validate(request.arguments)
+                    if request.name == "work.complete"
+                    else WorkCompletionRequest.model_validate(request.arguments)
+                )
+                if (
+                    target.context_id != self.context_id
+                    or state.work.get(target.work_item_id) is None
+                ):
+                    raise PermissionError("WorkItem is unavailable in this Context")
+                if isinstance(target, WorkSettlementRequest):
+                    if target.files:
+                        raise ValueError(
+                            "Managed CodeRun completion does not yet support file paths"
+                        )
+                    name = COMPLETE_WORK
+                    data = CompleteWorkItem(
+                        work_item_id=target.work_item_id,
+                        title=target.title,
+                        message_id=message_id,
+                        occurred_at=at,
+                    )
+                else:
+                    name = START_WORK
+                    data = StartWorkItem(
+                        work_item_id=target.work_item_id,
+                        message_id=message_id,
+                        occurred_at=at,
+                    )
+            await runtime.contexts.submit(
+                self.context_id,
+                Command(command_id=command_id, name=name, data=data),
+                deadline=deadline,
+            )
+            current = await runtime.contexts.current(self.context_id)
+            return {
+                **project_work_item_handle_data(
+                    current.work,
+                    data.work_item_id,
+                    user_timezone=None,
+                    ref_locations={},
+                    results=current.results,
+                ),
+                "active_subscriptions": [
+                    row.model_dump(mode="json")
+                    for row in active_agent_subscriptions(current)
+                ],
+            }
 
     async def _await_work_completion(
         self,

@@ -1349,6 +1349,14 @@ verify.CheckFailed with its report, or built-in argument errors; developer excep
 Personal follow-up messages to its workspace supplement that workspace goal.
 They retain Agent authority and grant neither permission nor approval.
 
+Managed Python exposes `await work.create(goal, done_when=...)`, then
+`await item.start()` and `await item.complete()` on the same WorkItem
+Handle. These calls use the active CodeRun claim and record the ordinary
+WorkItem transitions. Creation automatically cites the code submission's
+conversation input when present. Managed completion currently accepts
+evidence already in the WorkItem history and refuses file-path publication
+while that path still requires the Step publication reader.
+
 A WorkItem in an owned Workspace can cite a request routed from Personal.
 The Runtime uses that citation or the WorkItem's originating routed
 conversation to deliver its recorded completion on the original Personal
