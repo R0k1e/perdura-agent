@@ -42,6 +42,7 @@ from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
 )
 from perdura.abi.execution.python_value import PythonValueRef
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox import SandboxPeerCapability
 from perdura.abi.execution.sandbox_submission import (
     SandboxSubmission,
@@ -100,12 +101,14 @@ from perdura.kernel.communication.message_commands import (
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.config import SecurityConfig
+from perdura.kernel.context.code_run_definitions import ContextInferenceOrigin
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunId,
     CodeRunOutcome,
     CodeRunSubmission,
 )
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
@@ -1305,8 +1308,9 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     def unexpected_step(**kwargs: object) -> Never:
         raise AssertionError(f"Code submission opened a Step runtime: {kwargs.keys()}")
 
-    async def unexpected_completion(run: RunRecord) -> None:
-        raise AssertionError(f"Unexpected Run completion: {run.invocation.run_id}")
+    async def complete_inference(run: RunRecord) -> None:
+        assert run.phase is RunPhase.SUCCEEDED
+        assert not run.step_ids
 
     sandbox.set_syscall_handler(GatedEntropy())
     values = FilesystemPythonValueRepository(context_store_root(root, owner))
@@ -1317,13 +1321,44 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
         )
         async with native_external_runs(root) as opened:
             contexts = opened.contexts
+
+            committed_reply = anyio.Event()
+            inference_ids: list[OperationId] = []
+
+            async def infer(
+                state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+            ) -> None:
+                assert state.code_runs.active is not None
+                assert not release.is_set()
+                inference_ids.append(run.invocation.operation_id)
+                for _ in range(2):
+                    await record_model_reply(
+                        opened.commands,
+                        context_id=owner,
+                        inference_id=run.invocation.operation_id,
+                        goal_revision=state.code_runs.goal_revision.value,
+                        completion=ModelCompletion(
+                            content="Still working",
+                            finish_reason="stop",
+                            usage=UsageMetrics(),
+                        ),
+                        occurred_at=OccurredAt(time.time()),
+                        admission_deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        reply_to=origin.input_message_id,
+                        inference_origin=origin,
+                    )
+                committed_reply.set()
+
             async with build_native_execution_supervisor(
                 contexts,
                 root,
                 unexpected_step,
-                unexpected_completion,
+                complete_inference,
                 owner=owner,
                 execute_code=executor,
+                execute_inference=infer,
             ) as supervisor:
                 await supervisor.start(owner)
                 now = OccurredAt(time.time())
@@ -1384,23 +1419,14 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     ),
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
-                for _ in range(2):
-                    await record_model_reply(
-                        opened.commands,
-                        context_id=owner,
-                        inference_id=OperationId("inference-reply"),
-                        goal_revision=current.code_runs.goal_revision.value,
-                        completion=ModelCompletion(
-                            content="Still working",
-                            finish_reason="stop",
-                            usage=UsageMetrics(),
-                        ),
-                        occurred_at=OccurredAt(time.time()),
-                        admission_deadline=create_local_deadline(
-                            RUNTIME_OBSERVATION_BUDGET_SECONDS
-                        ),
-                        reply_to=anchor,
-                    )
+                await opened.conversation.dispatch_pending_context_conversation(owner)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await committed_reply.wait()
+                await opened.conversation.dispatch_pending_context_conversation(owner)
+                replied = await contexts.current(owner)
+                assert len(replied.runs) == 1
+                assert replied.runs[0].phase is RunPhase.SUCCEEDED
+                assert replied.inbox.has_consumed(anchor)
                 assert not release.is_set()
                 subscription = contexts.subscribe(owner)
                 try:
@@ -1427,7 +1453,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             reply = await read_model_inference(
                 recovered.contexts,
                 context_id=owner,
-                inference_id=OperationId("inference-reply"),
+                inference_id=inference_ids[0],
             )
             assert reply is not None
             assert reply.receipt is None

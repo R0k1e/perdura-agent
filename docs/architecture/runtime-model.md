@@ -48,6 +48,10 @@ Code submissions and claims capture the Context's code goal revision. An
 explicit goal change advances this revision and invalidates queued code and
 future effects from older claims. Normal conversation completion still expires
 the conversation's temporary grants, while the code goal revision stays fixed.
+When the loop has a Context inference executor, a Dashboard input or a code
+judgment wake can use its admitted Run as an inference envelope. The completion
+settles that Run and consumes its exact input in the same append as its reply
+or code submission. This path does not allocate a Python Step.
 
 ## Context provisioning and recovery
 

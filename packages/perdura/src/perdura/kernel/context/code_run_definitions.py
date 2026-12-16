@@ -3,6 +3,7 @@
 from typing import Annotated
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     ExternalProtocolData,
     Message,
@@ -36,12 +37,14 @@ from perdura.kernel.messaging.command import (
     CommandDefinition,
     default_fingerprint_projector,
 )
+from perdura.kernel.run.inbox_step_input import consume_message_deliveries
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
+    RunId,
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -60,7 +63,16 @@ class RecordCodeRunTransition(BaseModel):
     source: RuntimeMessageSource
 
 
+class ContextInferenceOrigin(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: RunId
+    operation_id: OperationId
+    input_message_id: MessageId
+
+
 class CodeRunSubmitted(CodeRunSubmission):
+    inference_origin: ContextInferenceOrigin | None = None
     provider_completion: Annotated[
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ] = None
@@ -72,6 +84,7 @@ class InferenceReplyRecorded(BaseModel):
     context_id: ContextId
     inference_id: OperationId
     goal_revision: int = Field(ge=0)
+    inference_origin: ContextInferenceOrigin | None = None
     provider_completion: Annotated[
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ]
@@ -91,6 +104,7 @@ class RecordInferenceReply(RecordCodeRunTransition):
 
 class SubmitCodeRun(RecordCodeRunTransition):
     submission: CodeRunSubmission
+    inference_origin: ContextInferenceOrigin | None = None
     provider_completion: Annotated[
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ] = None
@@ -118,7 +132,7 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
         return queue
     if isinstance(fact, CodeRunSubmitted):
         fact = CodeRunSubmission.model_validate(
-            fact.model_dump(exclude={"provider_completion"})
+            fact.model_dump(exclude={"provider_completion", "inference_origin"})
         )
         if fact.context_id != state.record.context_id:
             raise ContextCommandRefused("Code submission belongs to another Context")
@@ -160,7 +174,48 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
 def _reduce(state: BaseModel, message: Message) -> BaseModel:
     if not isinstance(state, ContextState):
         raise ValueError("Code run reducer requires Context state")
-    return state.model_copy(update={"code_runs": _transition(state, message.data)})
+    state = state.model_copy(update={"code_runs": _transition(state, message.data)})
+    data = message.data
+    if not isinstance(data, (CodeRunSubmitted, InferenceReplyRecorded)):
+        return state
+    origin = data.inference_origin
+    if origin is None:
+        return state
+    run = state.run(origin.run_id)
+    invocation = run.invocation
+    communication = invocation.communication_origin
+    expected_input = (
+        communication.message_id
+        if communication is not None
+        else invocation.wake_message_id
+    )
+    if (
+        run.phase is not RunPhase.QUEUED
+        or run.step_ids
+        or invocation.operation_id != origin.operation_id
+        or expected_input != origin.input_message_id
+        or (
+            isinstance(data, InferenceReplyRecorded)
+            and data.inference_id != origin.operation_id
+        )
+        or not state.inbox.has_frame(origin.input_message_id)
+    ):
+        raise ContextCommandRefused(
+            "Inference result requires its exact queued execution and input"
+        )
+    settled = run.model_copy(
+        update={
+            "phase": RunPhase.SUCCEEDED,
+            "transition_message_id": message.meta.id,
+            "transitioned_at": message.meta.at,
+            "settled_at": message.meta.at,
+        }
+    )
+    return state.with_execution(settled).model_copy(
+        update={
+            "inbox": consume_message_deliveries(state.inbox, origin.input_message_id)
+        }
+    )
 
 
 _SPECS = (
@@ -231,7 +286,7 @@ def _operator_reply(
         state.communication,
         resources=state.resources,
         resource_validator=validate_registered_context_resources,
-        delivery_planner=lambda _command, _state: (),
+        delivery_planner=lambda command, state: (),
     )
 
 
@@ -241,7 +296,9 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     if isinstance(data, SubmitCodeRun):
         name = "code_run.submitted"
         fact = CodeRunSubmitted(
-            **data.submission.model_dump(), provider_completion=data.provider_completion
+            **data.submission.model_dump(),
+            provider_completion=data.provider_completion,
+            inference_origin=data.inference_origin,
         )
         if data.occurred_at >= data.submission.deadline_at:
             raise ContextCommandRefused("Code submission deadline already elapsed")
@@ -260,24 +317,22 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         fact = data.settlement
     else:
         raise ValueError("Unknown code run command")
-    _transition(state, fact)
     replies = (
         _operator_reply(state, data, data.anchor)
         if isinstance(data, RecordInferenceReply) and data.anchor is not None
         else ()
     )
-    return (
-        Message(
-            meta=MessageMeta(
-                id=data.message_id,
-                name=parse_message_name(name),
-                at=data.occurred_at,
-                source=data.source,
-            ),
-            data=fact,
+    message = Message(
+        meta=MessageMeta(
+            id=data.message_id,
+            name=parse_message_name(name),
+            at=data.occurred_at,
+            source=data.source,
         ),
-        *replies,
+        data=fact,
     )
+    _reduce(state, message)
+    return (message, *replies)
 
 
 def code_run_command_definitions() -> tuple[CommandDefinition, ...]:

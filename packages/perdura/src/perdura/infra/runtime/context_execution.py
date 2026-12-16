@@ -25,6 +25,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -49,14 +50,17 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     SETTLE_CODE_RUN,
     ClaimCodeRun,
+    ContextInferenceOrigin,
     SettleCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
@@ -210,6 +214,12 @@ class ExecuteCodeRun(Protocol):
     ) -> CodeRunSettlement: ...
 
 
+class ExecuteContextInference(Protocol):
+    async def __call__(
+        self, state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+    ) -> None: ...
+
+
 class RunFilesystemResolver(Protocol):
     async def __call__(self, *, run: RunRecord) -> ContextFilesystemProjection: ...
 
@@ -319,6 +329,7 @@ class ContextRunLoop:
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         project_effect_uncertainty: bool = True,
         execute_code: ExecuteCodeRun | None = None,
+        execute_inference: ExecuteContextInference | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
@@ -344,6 +355,7 @@ class ContextRunLoop:
         self._operation_recovery = operation_recovery
         self._project_effect_uncertainty = project_effect_uncertainty
         self._execute_code = execute_code
+        self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._wake_send, self._wake_receive = anyio.create_memory_object_stream[None](1)
         self._unsubscribe_capacity = self._residency_capacity.subscribe(self._wake)
@@ -847,6 +859,54 @@ class ContextRunLoop:
             )
         return True
 
+    def _inference_origin(
+        self, state: ContextState, run: RunRecord
+    ) -> ContextInferenceOrigin | None:
+        invocation = run.invocation
+        communication = invocation.communication_origin
+        if communication is None:
+            input_id = invocation.wake_message_id
+            if (
+                input_id is None
+                or not state.inbox.has_frame(input_id)
+                or state.inbox.frame(input_id).meta.name != CODE_RUN_SETTLED
+            ):
+                return None
+        else:
+            input_id = communication.message_id
+            if communication.source_context_id != self.context_id:
+                return None
+            posted = state.communication.posted_message(input_id)
+            if posted.channel_id != operator_channel_id(
+                self.context_id
+            ) or posted.sender_endpoint_id != dashboard_endpoint_id(self.context_id):
+                return None
+        return ContextInferenceOrigin(
+            run_id=invocation.run_id,
+            operation_id=invocation.operation_id,
+            input_message_id=input_id,
+        )
+
+    async def _dispatch_context_inference(
+        self,
+        execute: ExecuteContextInference,
+        state: ContextState,
+        run: RunRecord,
+        origin: ContextInferenceOrigin,
+    ) -> None:
+        try:
+            await execute(state, run, origin)
+            current = await self._contexts.current(self.context_id)
+            if current.run(run.invocation.run_id).phase not in SETTLED_RUN_PHASES:
+                raise ValueError(
+                    "Inference returned without settling its queued execution"
+                )
+        except Exception as error:
+            await self._fail(run, error)
+        finally:
+            self._dispatching = None
+            self._wake()
+
     async def _dispatch(
         self,
         state: ContextState,
@@ -1211,6 +1271,25 @@ class ContextRunLoop:
                 if len(queued) != 1:
                     raise ValueError("A Context admits one execution at a time")
                 selected = queued[0]
+                execute = self._execute_inference
+                origin = (
+                    None if execute is None else self._inference_origin(state, selected)
+                )
+                if execute is not None and origin is not None:
+                    group = self._group
+                    if group is None:
+                        raise RuntimeError("Context inference has no lifetime")
+                    if self._stopping or provider_stop_marked():
+                        return None
+                    self._dispatching = origin.input_message_id
+                    group.start_soon(
+                        self._dispatch_context_inference,
+                        execute,
+                        state,
+                        selected,
+                        origin,
+                    )
+                    return None
                 try:
                     await self._start(selected, state.record.goal_signature)
                 except Exception as error:
@@ -1598,6 +1677,7 @@ class ContextExecutionSupervisor:
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         project_effect_uncertainty: bool = True,
         execute_code: ExecuteCodeRun | None = None,
+        execute_inference: ExecuteContextInference | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
         ),
@@ -1620,6 +1700,7 @@ class ContextExecutionSupervisor:
         self._operation_recovery = operation_recovery
         self._project_effect_uncertainty = project_effect_uncertainty
         self._execute_code = execute_code
+        self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._residency = residency_config
         self._residency_capacity = RunResidencyCapacity(
@@ -1706,6 +1787,7 @@ class ContextExecutionSupervisor:
             residency_capacity=self._residency_capacity,
             code_capacity=self._code_capacity,
             execute_code=self._execute_code,
+            execute_inference=self._execute_inference,
             operation_recovery=self._operation_recovery,
             project_effect_uncertainty=self._project_effect_uncertainty,
             transcript_presentation=self._transcript_presentation,

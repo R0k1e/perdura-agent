@@ -42,7 +42,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="56f71042c2a3e7064cc20b4f1af5924ea4507ce7b8906dd8a6b5406b15d38838"  # pragma: allowlist secret
     ),
     MessageName("code_run.submitted"): PersistedStructure(
-        digest="89ff6cb2ad19eeb4333c49228637464c30ee81ecac7884d08cdae2b78d029d8c"  # pragma: allowlist secret
+        digest="714965b3b1afbd018a40892fbcbc9a15010f8d63684f5e618de88b0e1665c83e"  # pragma: allowlist secret
     ),
     MessageName("code_run.claimed"): PersistedStructure(
         digest="e908894b18fccbd51ef4cfb3af0f76073132c1c45c23e429baa3165424b552ae"  # pragma: allowlist secret
@@ -51,7 +51,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="56f71042c2a3e7064cc20b4f1af5924ea4507ce7b8906dd8a6b5406b15d38838"  # pragma: allowlist secret
     ),
     MessageName("inference.reply_recorded"): PersistedStructure(
-        digest="64f51db9a48d4ffc255d031be7a6c59a355d58a6f5374c79ec9c5e59a54330c3"  # pragma: allowlist secret
+        digest="544de6f55760fa2e9095c4f8c176f0b07b61aeadc6065e6bd695ecf45ea0e828"  # pragma: allowlist secret
     ),
     MessageName("result.version_published"): PersistedStructure(
         digest="572af82f8dad9d0724f63acec7d4ece0aa4c9e8fd270306fe5d661b9da064c7e"  # pragma: allowlist secret

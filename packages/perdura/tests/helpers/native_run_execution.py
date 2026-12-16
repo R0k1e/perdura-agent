@@ -20,6 +20,7 @@ from perdura.infra.runtime.context_execution import (
     AdmitRunStep,
     ContextExecutionSupervisor,
     ExecuteCodeRun,
+    ExecuteContextInference,
     ExecutionConfigurations,
     ExecutionContexts,
     RunCompletion,
@@ -213,6 +214,7 @@ def build_native_execution_supervisor(
     operation_recovery: InterruptedOperationRecovery | None = None,
     project_effect_uncertainty: bool = True,
     execute_code: ExecuteCodeRun | None = None,
+    execute_inference: ExecuteContextInference | None = None,
 ) -> ContextExecutionSupervisor:
     def planner(*, context_id: ContextId) -> CurrentStateRunContinuationPlanner:
         return CurrentStateRunContinuationPlanner(
@@ -287,6 +289,7 @@ def build_native_execution_supervisor(
         restart_policy=restart_policy,
         project_effect_uncertainty=project_effect_uncertainty,
         execute_code=execute_code,
+        execute_inference=execute_inference,
         **(
             {}
             if operation_recovery is None

@@ -48,6 +48,7 @@ from perdura.infra.runtime.execution.output_limit_code import (
 )
 from perdura.infra.runtime.inference.retry import _inference_deadline_error
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
+from perdura.kernel.context.code_run_definitions import ContextInferenceOrigin
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     AgentProviderMessage,
@@ -251,6 +252,7 @@ class RegistryCodeInference:
         admission_deadline: LocalDeadline,
         code_deadline: OccurredAt,
         reply_to: MessageId | None = None,
+        inference_origin: ContextInferenceOrigin | None = None,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         recorded = await read_model_inference(
             self.reader, context_id=self.context_id, inference_id=inference_id
@@ -291,6 +293,7 @@ class RegistryCodeInference:
                 inference_id=inference_id,
                 goal_revision=goal_revision,
                 completion=completion,
+                inference_origin=inference_origin,
                 occurred_at=self.clock(),
                 code_deadline=code_deadline,
                 admission_deadline=admission_deadline,
@@ -302,6 +305,7 @@ class RegistryCodeInference:
                 inference_id=inference_id,
                 goal_revision=goal_revision,
                 completion=completion,
+                inference_origin=inference_origin,
                 occurred_at=self.clock(),
                 admission_deadline=admission_deadline,
                 reply_to=reply_to,

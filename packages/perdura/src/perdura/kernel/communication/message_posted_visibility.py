@@ -13,6 +13,7 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibilityContext,
     WakeWhen,
 )
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import MessageAddressing
 
@@ -53,7 +54,9 @@ def _wakes_non_sender(
         location="communication.message_posted_visibility.wakes_non_sender",
     )
     origin = payload.origin
-    return origin is None or (origin.context_id, origin.run_id) != (
+    if origin is None:
+        return payload.sender_endpoint_id != context_endpoint_id(context.context_id)
+    return (origin.context_id, origin.run_id) != (
         context.context_id,
         context.run_id,
     )
