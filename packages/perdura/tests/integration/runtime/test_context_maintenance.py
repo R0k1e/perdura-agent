@@ -427,18 +427,26 @@ def _invoice_handoff_program(workspace_id: str) -> str:
 
 
 @pytest.mark.anyio
-async def test_native_host_routes_after_workspace_changes_working_directory(
+async def test_native_host_routes_interleaved_workspace_results_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    paused_delivery: ContextId | None = None
+    paused_deliveries: set[ContextId] = set()
+    delayed_reply_owner: ContextId | None = None
+    second_report = "Independent invoice verification report"
     dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
 
     async def pause_result_delivery(
         dispatcher: ContextConversationDispatcher, context_id: ContextId
     ) -> None:
-        if context_id != paused_delivery:
-            await dispatch(dispatcher, context_id)
+        if context_id in paused_deliveries:
+            return
+        if context_id == delayed_reply_owner and any(
+            getattr(message.content, "text", None) == second_report
+            for message in runtime.resident_state(context_id).communication.messages
+        ):
+            return
+        await dispatch(dispatcher, context_id)
 
     monkeypatch.setattr(
         ContextConversationDispatcher,
@@ -620,7 +628,7 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
             runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
             owner = ContextId(workspace)
-            paused_delivery = owner
+            paused_deliveries.add(owner)
             work = WorkItemId("verify-invoice-result")
             at = OccurredAt(time())
             source = runtime.resources(owner)
@@ -685,7 +693,59 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                 ).communication.messages
             )
 
-        paused_delivery = None
+            inference.load((opening,))
+            second = (
+                await host.sdk.contexts.create(
+                    ContextCreateRequest(
+                        goal="Independently review invoices",
+                        spec=ContextCreateSpec(
+                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("native-second-invoice-workspace"),
+                )
+            ).unwrap()
+            second_owner = second.context_id
+            await wait_for_context_state(
+                server,
+                context_id=str(second_owner),
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                what="the second Workspace to complete opening",
+            )
+            delayed_reply_owner = second_owner
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Delegate the independent invoice check.",
+                        _invoice_handoff_program(str(second_owner)),
+                    ),
+                    second_report,
+                )
+            )
+            second_anchor = await post_directed_message(
+                host,
+                personal,
+                "Have the second workspace independently check invoice 42",
+            )
+            await wait_for_context_state(
+                server,
+                context_id=str(second_owner),
+                predicate=lambda snapshot: any(
+                    getattr(message.content, "text", None) == second_report
+                    for message in snapshot.communication.messages
+                ),
+                what="the second Workspace to persist its reply",
+            )
+            assert not any(
+                getattr(message.content, "text", None) == second_report
+                for message in runtime.resident_state(
+                    ContextId(personal)
+                ).communication.messages
+            )
+
+        paused_deliveries.clear()
+        delayed_reply_owner = None
         async with open_lane_host(tmp_path) as host:
             server = host_server_state(host.app)
             result = await wait_for_context_state(
@@ -695,6 +755,11 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                     message.reply_to == anchor
                     and getattr(message.content, "text", None)
                     == "Invoice verification report"
+                    for message in snapshot.communication.messages
+                )
+                and any(
+                    message.reply_to == second_anchor
+                    and getattr(message.content, "text", None) == second_report
                     for message in snapshot.communication.messages
                 ),
                 what="the background result on the original Personal request",
@@ -717,16 +782,20 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
             await runtime.conversations.dispatch_pending_context_conversation(
                 ContextId(workspace)
             )
-            projected = runtime.resident_state(ContextId(personal))
-            assert (
-                sum(
-                    getattr(message.content, "text", None)
-                    == "Invoice verification report"
-                    for message in projected.communication.messages
-                )
-                == 1
+            await runtime.conversations.dispatch_pending_context_conversation(
+                second_owner
             )
-            assert inference.request_count == 1
+            projected = runtime.resident_state(ContextId(personal))
+            for title, expected_anchor in (
+                ("Invoice verification report", anchor),
+                (second_report, second_anchor),
+            ):
+                assert [
+                    message.reply_to
+                    for message in projected.communication.messages
+                    if getattr(message.content, "text", None) == title
+                ] == [expected_anchor]
+            assert inference.request_count == 2
 
 
 @pytest.mark.anyio
