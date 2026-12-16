@@ -17,6 +17,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.code_run_state import CodeRunSettlement
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
     RunCommunicationOrigin,
@@ -107,6 +108,11 @@ def project_conversation_input(
     message: Message,
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> ContextState:
+    if (
+        isinstance(message.data, CodeRunSettlement)
+        and message.data.decision is not None
+    ):
+        return _own_input(state, position=position, message=message)
     if isinstance(message.data, (SyscallSucceeded, SyscallSettledInError)):
         notice = message.data.spawn_notice
         if notice is not None and notice.context_id == state.record.context_id:

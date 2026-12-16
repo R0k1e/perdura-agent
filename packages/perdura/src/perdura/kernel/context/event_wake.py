@@ -17,6 +17,7 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import WakeNever, WakePolicy
 from perdura.kernel.context.change import CONTEXT_CHANGED
+from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.execution.step_report import STEP_REPORT
@@ -43,6 +44,7 @@ class EventWakeMode(StrEnum):
 _NOT_AN_EVENT: frozenset[MessageName] = frozenset(
     {
         MESSAGE_POSTED,
+        CODE_RUN_SETTLED,
         CONTEXT_METADATA_CHANGED,
         CONTEXT_CHANGED,
         STEP_REPORT,

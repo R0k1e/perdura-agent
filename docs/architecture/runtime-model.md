@@ -40,6 +40,10 @@ A resident executor gives each sandbox submission the committed claim identity.
 A returned Python value is stored in the Context's value repository and the
 settlement holds its reference. Value pruning coordinates with claims so an
 uncommitted result stays available to the active executor.
+A CodeRun settlement requesting judgment also becomes an input in its owning
+Context. The ordinary wake dispatcher uses the settlement Message as the
+admission identity, so reconciliation after restart can admit an unconsumed
+request and recognizes one that already admitted a Run.
 
 ## Context provisioning and recovery
 

@@ -27,7 +27,11 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.context.code_run_state import CodeRunState
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunSettlement,
+    CodeRunState,
+)
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
     RunCommunicationOrigin,
@@ -902,6 +906,16 @@ class ContextState(BaseModel):
                 ) != str(self.record.context_id):
                     raise ValueError(
                         "Source input requires the source fact of its own Context"
+                    )
+            elif frame.meta.name == CODE_RUN_SETTLED:
+                settled = CodeRunSettlement.model_validate(frame.payload)
+                if (
+                    settled.decision is None
+                    or settled.claim.context_id != self.record.context_id
+                    or settled not in self.code_runs.settled
+                ):
+                    raise ValueError(
+                        "Code decision input requires its owning settlement"
                     )
             elif frame.meta.name == parse_message_name("event.timer_missed"):
                 if not isinstance(frame.payload, dict) or frame.payload.get(

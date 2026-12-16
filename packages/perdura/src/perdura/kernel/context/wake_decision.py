@@ -12,6 +12,7 @@ from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
 )
 from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.state import ContextState
@@ -36,7 +37,12 @@ from perdura.kernel.run.wait_message_view import (
 from perdura.primitive.identities import MessageId, RunId
 
 _REOPENS_A_SETTLED_GOAL = frozenset(
-    {MESSAGE_POSTED, CONTEXT_MESSAGE_RECEIVED, CONTEXT_METADATA_CHANGED}
+    {
+        MESSAGE_POSTED,
+        CONTEXT_MESSAGE_RECEIVED,
+        CONTEXT_METADATA_CHANGED,
+        CODE_RUN_SETTLED,
+    }
 )
 _ENDED_EXECUTION_PHASES = frozenset(
     {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED}

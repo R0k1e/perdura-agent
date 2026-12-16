@@ -83,6 +83,8 @@ from perdura.kernel.context.code_run_definitions import (
     SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeDecisionRequest,
     CodeRunClaim,
     CodeRunId,
     CodeRunOutcome,
@@ -96,6 +98,7 @@ from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
 )
+from perdura.kernel.context.execution_input import pending_context_event_origins
 from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
     build_context_filesystem_projection,
@@ -2786,3 +2789,78 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
             assert second_entered.is_set()
             assert tuple(item.claim for item in queue.settled) == tuple(claims)
             assert not queue.pending
+
+
+async def test_code_judgment_is_a_durable_context_input(tmp_path: Path) -> None:
+    now = OccurredAt(time())
+    command = Command(
+        command_id=CommandId("submit-judgment"),
+        name=SUBMIT_CODE_RUN,
+        data=SubmitCodeRun(
+            message_id=MessageId("submitted-judgment"),
+            occurred_at=now,
+            source=_SOURCE,
+            submission=CodeRunSubmission(
+                code_run_id=CodeRunId("judgment"),
+                context_id=_OWNER,
+                canonical_code="raise NeedsDecision('Pick a revision')",
+                inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                deadline_at=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            ),
+        ),
+    )
+
+    async def execute(
+        submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        assert submission.code_run_id == claim.code_run_id
+        return CodeRunSettlement(
+            claim=claim,
+            outcome=CodeRunOutcome.NEEDS_DECISION,
+            decision=CodeDecisionRequest(reason="Pick a revision"),
+        )
+
+    async with native_external_runs(tmp_path) as opened:
+        contexts = opened.contexts
+        worker = _Executor()
+        async with build_native_execution_supervisor(
+            contexts,
+            tmp_path,
+            _ActorFactory(worker),
+            _Completions(worker),
+            owner=_OWNER,
+            execute_code=execute,
+        ) as execution:
+            await execution.start(_OWNER)
+            subscription = contexts.subscribe(_OWNER)
+            try:
+                await contexts.submit(
+                    _OWNER, command, deadline=create_local_deadline(2)
+                )
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while True:
+                        state = await contexts.current(_OWNER)
+                        if state.code_runs.settled:
+                            break
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+
+    async with native_external_runs(tmp_path, recover=True) as opened:
+        contexts = opened.contexts
+        await contexts.submit(_OWNER, command, deadline=create_local_deadline(2))
+        state = await contexts.snapshot(_OWNER)
+        definitions = contexts.artifacts_for(_OWNER).message_definitions
+        items = pending_context_event_origins(state, definitions)
+        assert len(items) == 1
+        frame = state.inbox.frame(items[0].message_id)
+        assert frame.meta.name == CODE_RUN_SETTLED
+        assert len(state.code_runs.settled) == 1
+
+        for _ in range(2):
+            await opened.conversation.dispatch_pending_context_conversation(_OWNER)
+        admitted = await contexts.snapshot(_OWNER)
+        assert tuple(run.invocation.wake_message_id for run in admitted.runs) == (
+            frame.meta.id,
+        )
+        assert not pending_context_event_origins(admitted, definitions)

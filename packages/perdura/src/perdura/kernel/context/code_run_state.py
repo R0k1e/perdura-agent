@@ -1,15 +1,19 @@
 """Durable code queue owned by one Context."""
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from enum import StrEnum
 from typing import NewType
 
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
+from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CodeRunId = NewType("CodeRunId", str)
+CODE_RUN_SETTLED = parse_message_name("code_run.settled")
 
 
 class CodeRunSubmission(BaseModel):
@@ -61,6 +65,14 @@ class CodeRunSettlement(BaseModel):
     detail: str = ""
     result: PythonValueRef | HandleResultRef | None = None
     decision: CodeDecisionRequest | None = None
+
+    @model_validator(mode="after")
+    def _validate_decision(self) -> CodeRunSettlement:
+        if (self.outcome is CodeRunOutcome.NEEDS_DECISION) != (
+            self.decision is not None
+        ):
+            raise ValueError("A CodeRun judgment outcome requires its decision request")
+        return self
 
 
 class CodeRunState(BaseModel):
