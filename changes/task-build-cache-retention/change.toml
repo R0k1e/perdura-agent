@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "task-build-cache-retention"
+
+[change.source]
+kind = "human_direction"
+summary = "Reduce the measured production Instance footprint through Task build-cache reclamation."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized implementing and delivering measured startup and disk footprint improvements."
+
+[change.contract]
+version = 1
+approved_base = "045d3b96d036c4dcee5944e4076989e387fa1632" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An Instance reclaims excess rebuildable Task build inputs even when it reuses an existing sealed runtime."
+acceptance = [
+  "A build holds a stable shared lease over both uv and workspace-wheel use, and cleanup skips the inputs while any build holds that lease.",
+  "The Instance applies a bounded default retention policy to build inputs at an existing Task cache enforcement boundary, including a reused runtime.",
+  "The current sealed runtime and Context environments remain available; explicitly shared cache roots are exempt from Host reclamation.",
+  "A measured warm reuse and cold rebuild run a real Task after reclamation, recording retained allocation and elapsed time.",
+]
+
+[change.contract.autonomy]
+allowed = ["Reuse the existing Task cache owner and enforcement boundary, choose the measured default budget, and cover concurrent builds with focused tests."]
+requires_confirmation = ["Change the persistent Instance format or reclaim retained Context and workspace state."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Lease build inputs through installation, enforce retention through the Task cache owner, and verify warm and cold paths plus concurrent cleanup."

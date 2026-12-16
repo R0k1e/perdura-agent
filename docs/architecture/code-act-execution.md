@@ -504,14 +504,17 @@ waiter takes over, and a build that fails or stalls is reported once, as
 `TaskEnvironmentUnavailable`, to the waiters queued behind it. That fault is
 classified `SANDBOX_FAILED`, so the system-recovery restart replaces the
 attempt.
-After a build publishes, an Instance-owned root keeps the current identity and
+After a build publishes or a Host first reuses a sealed runtime, an
+Instance-owned root keeps the current identity and
 the most recently used others up to `runtime.residency.task_environment_cache_keep`,
 skipping an entry whose build lock or reader lease is held. Removal renames the
 unused entry off its stable path and deletes it there while that lease is held
 exclusively, so a path a reader still imports is never replaced by a different
-tree. It runs `uv cache clean` on its uv
-build cache when `uv cache size` exceeds
-`runtime.residency.task_environment_uv_cache_max_bytes`. A root shared through
+tree. The uv cache and workspace wheel store share a build-input lease held
+through installation. When their combined size exceeds
+`runtime.residency.task_environment_uv_cache_max_bytes` (128 MiB by default),
+the Host tries the lease exclusively, detaches both rebuildable trees and
+removes the detached paths. A root shared through
 `PERDURA_TASK_ENVIRONMENT_CACHE_DIR` is never evicted.
 `SealedRuntime` proves an entry -- metadata refusals and a real import probe of
 the bootstrap -- at most once per identity per process, and again only if its

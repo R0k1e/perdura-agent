@@ -14,7 +14,12 @@ import os
 import sys
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    ExitStack,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import MethodType
@@ -101,6 +106,9 @@ class _ExistingInterpreter:
 
     def __init__(self, uv_cache: Path):
         self.uv_cache = uv_cache
+
+    def hold_build_inputs(self) -> AbstractAsyncContextManager[None]:
+        return nullcontext()
 
     async def entry(self) -> Path:
         return Path(sys.executable).resolve().parent.parent
