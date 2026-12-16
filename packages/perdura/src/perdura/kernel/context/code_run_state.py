@@ -128,6 +128,7 @@ class CodeRunState(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     goal_revision: CodeGoalRevision = CodeGoalRevision(value=0)
+    uses_stored_goal_revision: bool = False
     pending: tuple[CodeRunSubmission, ...] = ()
     active: CodeRunClaim | None = None
     settled: tuple[CodeRunSettlement, ...] = ()

@@ -48,6 +48,11 @@ Code submissions and claims capture the Context's code goal revision. An
 explicit goal change advances this revision and invalidates queued code and
 future effects from older claims. Normal conversation completion still expires
 the conversation's temporary grants, while the code goal revision stays fixed.
+A store without an existing code goal revision partition reconstructs the
+revision from committed goal edits. The latest accepted code submission or
+inference reply can supply the starting revision for the edits after it. This
+preserves revisions from earlier experimental Hosts and keeps goal edits in a
+legacy Context from introducing a new current-state partition.
 When the loop has a Context inference executor, a Dashboard input or a code
 judgment wake can use its admitted Run as an inference envelope. The completion
 settles that Run and consumes its exact input in the same append as its reply

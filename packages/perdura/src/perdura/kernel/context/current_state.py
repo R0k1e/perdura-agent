@@ -329,7 +329,7 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 read_segments=lambda state: (
                     CONTEXT_CODE_GOAL_REVISION.segment(
                         (state.code_runs.goal_revision,)
-                        if state.code_runs.goal_revision.value > 0
+                        if state.code_runs.uses_stored_goal_revision
                         else (),
                     ),
                 ),
@@ -667,8 +667,10 @@ def _current_fields(
             goal_revision=(
                 CONTEXT_CODE_GOAL_REVISION.singleton(materialization)
                 if CONTEXT_CODE_GOAL_REVISION.partition in partitions
-                else CodeGoalRevision(value=0)
+                else CodeGoalRevision(value=materialization.context_goal_revision)
             ),
+            uses_stored_goal_revision=CONTEXT_CODE_GOAL_REVISION.partition
+            in partitions,
             pending=CONTEXT_CODE_RUN_PENDING.payloads(materialization),
             active=claims[0] if claims else None,
             settled=CONTEXT_CODE_RUN_SETTLED.payloads(materialization),

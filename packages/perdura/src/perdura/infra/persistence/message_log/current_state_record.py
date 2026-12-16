@@ -16,6 +16,10 @@ from pathlib import Path
 
 from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.kernel.context.metadata_commands import (
+    CONTEXT_METADATA_CHANGED,
+    ContextMetadataChanged,
+)
 from perdura.kernel.messaging.actor_current_state import (
     ActorCurrentStateMaterialization,
     ActorCurrentStateRoot,
@@ -36,6 +40,7 @@ from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.primitive.identities import LogPosition, OperationId
 from perdura.primitive.json import canonical_json
 
+from .payload_bytes import decode_payload_bytes
 from .result_blobs import RESULT_BODY_PARTITIONS, hydrate_result_payload
 from .schema import readonly_uri, validate_existing_store
 
@@ -241,6 +246,55 @@ def read_current_state_on(
         omitted_partitions=tuple(
             partition for partition in omitted_partitions if partition in declared
         ),
+        context_goal_revision=(
+            _context_goal_revision(connection, through=high_water)
+            if scope is MessageScope.CONTEXT
+            and ActorStatePartition.CONTEXT_CODE_GOAL_REVISION not in declared
+            else 0
+        ),
+    )
+
+
+def _context_goal_revision(
+    connection: sqlite3.Connection, *, through: LogPosition
+) -> int:
+    # Earlier experimental Hosts started from zero on a legacy store. Their
+    # accepted native submissions and replies retain the version they saw.
+    # Count later goal changes from that version, or from Context creation
+    # when this store has never accepted native work.
+    anchor = connection.execute(
+        """
+        WITH anchors(seq) AS (
+            SELECT max(seq) FROM message_log
+            WHERE name = 'code_run.submitted' AND seq <= ?
+            UNION ALL
+            SELECT max(seq) FROM message_log
+            WHERE name = 'inference.reply_recorded' AND seq <= ?
+        )
+        SELECT seq, data_json FROM message_log
+        WHERE seq = (SELECT max(seq) FROM anchors)
+        """,
+        (through, through),
+    ).fetchone()
+    position, revision = (0, 0)
+    if anchor is not None:
+        position = anchor[0]
+        payload = json.loads(decode_payload_bytes(anchor[1]))
+        if not isinstance(payload, dict):
+            raise ValueError("Native submission or reply payload is invalid")
+        revision = payload.get("goal_revision", 0)
+        if type(revision) is not int or revision < 0:
+            raise ValueError("Native goal revision is invalid")
+    edits = connection.execute(
+        "SELECT data_json FROM message_log WHERE name = ? AND seq > ? AND seq <= ?",
+        (str(CONTEXT_METADATA_CHANGED), position, through),
+    )
+    return revision + sum(
+        ContextMetadataChanged.model_validate_json(
+            decode_payload_bytes(frame)
+        ).previous_goal
+        is not None
+        for (frame,) in edits
     )
 
 

@@ -32,6 +32,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
@@ -45,6 +46,10 @@ from perdura.abi.result_reference import PublicationFile
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
+from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.current_state_record import (
+    read_current_state_partitions,
+)
 from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
@@ -80,6 +85,7 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import WorkCancellationReason
+from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
@@ -109,6 +115,56 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 )
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
+
+
+@pytest.mark.anyio
+async def test_default_goal_edits_keep_the_legacy_partition_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
+    async with open_lane_host(tmp_path) as host:
+        created = await host.http.post(
+            "/ui-api/v1/contexts",
+            json={"name": "Review invoices"},
+            headers={"Idempotency-Key": "legacy-goal-workspace"},
+        )
+        assert created.status_code == 200, created.text
+        owner = ContextId(created.json()["context_id"])
+        runtime = host_server_state(host.app).services.runtime
+        assert isinstance(runtime, ContextHostRuntime)
+        for key, edit in (
+            ("first-goal", {"goal": "Check invoice 42"}),
+            ("title-only", {"title": "Invoice review"}),
+            ("second-goal", {"goal": "Check invoice 43"}),
+        ):
+            state = await runtime.contexts.current(owner)
+            changed = await host.http.patch(
+                f"/ui-api/v1/contexts/{owner}",
+                json={"expected_revision": state.record.revision, **edit},
+                headers={"Idempotency-Key": key},
+            )
+            assert changed.status_code == 200, changed.text
+        assert (
+            await runtime.contexts.current(owner)
+        ).code_runs.goal_revision.value == 2
+
+    materialization = read_current_state_partitions(
+        context_store_path(tmp_path, owner),
+        scope=MessageScope.CONTEXT,
+        partitions=(ActorStatePartition.CONTEXT_METADATA,),
+    )
+    assert materialization.root is not None
+    assert ActorStatePartition.CONTEXT_CODE_GOAL_REVISION not in {
+        item.partition for item in materialization.root.partitions
+    }
+
+    async with open_lane_host(tmp_path) as host:
+        runtime = host_server_state(host.app).services.runtime
+        assert isinstance(runtime, ContextHostRuntime)
+        reopened = await runtime.contexts.current(owner)
+        assert reopened.record.goal == "Check invoice 43"
+        assert reopened.code_runs.goal_revision.value == 2
+
 
 _NORMAL = execute_python_turn(
     "Answering the incoming message.",
