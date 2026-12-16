@@ -68,6 +68,7 @@ from perdura.app.code_run_submission import (
     record_model_reply,
     submit_model_code,
 )
+from perdura.bootstrap.context_inference import native_inference_prompt
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_runtime_root,
@@ -1330,6 +1331,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             ) -> None:
                 assert state.code_runs.active is not None
                 assert not release.is_set()
+                prompt = native_inference_prompt(state, run, origin, history_limit=3)
+                assert (
+                    json.loads(prompt.current_mailbox_content)["user_message"]
+                    == "How is the task going?"
+                )
+                assert prompt.current_inbox_message_ids == (origin.input_message_id,)
                 inference_ids.append(run.invocation.operation_id)
                 for _ in range(2):
                     await record_model_reply(

@@ -31,6 +31,7 @@ from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.settings_use_cases import SettingsUseCases
 from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
+from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.bootstrap.context_run_completion import CompleteContextRun
 from perdura.infra.persistence.context.layout import context_plugin_data_root
@@ -39,7 +40,10 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
 from perdura.infra.process.managed_process import ProcessRegistry
-from perdura.infra.runtime.context_execution import ContextExecutionSupervisor
+from perdura.infra.runtime.context_execution import (
+    ContextExecutionSupervisor,
+    ExecuteCodeRun,
+)
 from perdura.infra.runtime.context_goal_value_transfer import (
     FilesystemGoalResultTransfer,
 )
@@ -265,11 +269,29 @@ def compose_context_execution_supervisor(
     execution_clock: Callable[[], OccurredAt],
     bootstrap: FinalBootstrapConfig,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
+    execute_code: ExecuteCodeRun | None = None,
 ) -> ContextExecutionSupervisor:
     execution = ContextExecutionSupervisor(
         contexts=context_actors,
         configurations=context_configurations,
         runtime_factory=python_runtime,
+        execute_code=execute_code,
+        execute_inference=(
+            ContextCodeInferenceExecutor(
+                configurations=context_configurations,
+                inference=python_runtime.inference,
+                secret_values=python_runtime.secret_values,
+                diagnostics=runtime_diagnostic_sink,
+                capture=python_runtime.capture,
+                writer=execution_authorities.commands,
+                reader=context_actors,
+                clock=execution_clock,
+                admission_deadline=execution_deadline,
+                execution=bootstrap.runtime.step_execution,
+            )
+            if execute_code is not None
+            else None
+        ),
         projection_factory=projection,
         continuation_planner_factory=continuation_planner,
         retained_front=retained_front,

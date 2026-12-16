@@ -1,25 +1,43 @@
 """Bind each Run's inference to its selected Plugin provider registrations."""
 
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.notice.agent_context import TimezonePolicy
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.provider import LLMMessage, ModelCompletion, ProviderError
+from perdura.app.code_run_submission import CodeSubmissionReader, CodeSubmissionWriter
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
+    RegistryCodeInference,
     RegistryStepLlm,
 )
 from perdura.infra.runtime.inference.registry import LLMRegistry
 from perdura.infra.telemetry.otel import CompletionCaptureConfig
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.context.code_run_definitions import ContextInferenceOrigin
+from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunSettlement
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_prompt import (
+    AGENT_PROMPT_CONTRACT_VERSION,
+    AgentPromptSnapshot,
+    ContextPrefix,
+)
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
+from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import RunRecord
-from returns.result import Result
+from perdura.primitive.identities import OccurredAt
+from returns.result import Failure, Result
 
 
 @dataclass(frozen=True)
@@ -116,3 +134,156 @@ class RunNamingInference:
             context_id=run.invocation.context_id,
             run_id=run.invocation.run_id,
         )
+
+
+def native_inference_prompt(
+    state: ContextState,
+    run: RunRecord,
+    origin: ContextInferenceOrigin,
+    *,
+    history_limit: int,
+) -> AgentPromptSnapshot:
+    """Assemble the Context-owned input and visible Dashboard history."""
+    owner = state.record.context_id
+    dashboard_channel = operator_channel_id(owner)
+    context_endpoint = context_endpoint_id(owner)
+    dashboard_endpoint = dashboard_endpoint_id(owner)
+    before_input = run.invocation.communication_origin is None
+    history: list[dict[str, str]] = []
+    for message in reversed(state.communication.messages):
+        if len(history) >= history_limit:
+            break
+        if message.message_id == origin.input_message_id:
+            before_input = True
+            continue
+        if (
+            not before_input
+            or message.channel_id != dashboard_channel
+            or not isinstance(message.content, TextMessageContent)
+        ):
+            continue
+        if message.sender_endpoint_id == context_endpoint:
+            role = "assistant"
+        elif message.sender_endpoint_id == dashboard_endpoint:
+            role = "user"
+        else:
+            continue
+        history.append({"role": role, "text": message.content.text})
+    if run.invocation.communication_origin is not None:
+        original = state.communication.posted_message(origin.input_message_id)
+        if (
+            original.channel_id != dashboard_channel
+            or original.sender_endpoint_id != dashboard_endpoint
+        ):
+            raise ValueError("Conversation inference requires its Dashboard input")
+        if not isinstance(original.content, TextMessageContent):
+            raise ValueError("Native inference requires a text Dashboard input")
+        current = {"user_message": original.content.text}
+    else:
+        frame = state.inbox.frame(origin.input_message_id)
+        if frame.meta.name != CODE_RUN_SETTLED:
+            raise ValueError("Native inference wake requires a code judgment")
+        settlement = CodeRunSettlement.model_validate(frame.payload)
+        if settlement.decision is None:
+            raise ValueError("Code settlement has no judgment request")
+        current = {"code_decision": settlement.decision.model_dump(mode="json")}
+    return AgentPromptSnapshot(
+        contract_version=AGENT_PROMPT_CONTRACT_VERSION,
+        static_prompt_content=(
+            "You are the agent responsible for this Context. Answer in the user's language. "
+            "Reply with text when you can answer directly. Use the code tool to queue "
+            "Python work. A submission receipt confirms admission only; report a result "
+            "only after it is available."
+        ),
+        context_prefix=ContextPrefix(),
+        current_state=None,
+        retained_turns=(),
+        definition_change_pending=False,
+        current_mailbox_content=json.dumps(
+            {
+                "goal": state.record.goal,
+                "conversation": list(reversed(history)),
+                **current,
+            },
+            ensure_ascii=False,
+        ),
+        observation_is_call_result=False,
+        current_step_index=None,
+        current_inbox_message_ids=(origin.input_message_id,),
+        timezone_policy=TimezonePolicy(
+            user_timezone=run.configuration.settings.user_timezone
+        ),
+        current_visible_messages=None,
+        window_policy=None,
+        namespace_observation=None,
+        dashboard_assembly=None,
+    )
+
+
+@dataclass(frozen=True)
+class ContextCodeInferenceExecutor:
+    """Resolve the configured Provider and complete an admitted native inference."""
+
+    configurations: ContextRuntimeQueries
+    inference: Callable[[], SystemRuntimeConfig]
+    secret_values: Callable[[], Mapping[str, str]]
+    diagnostics: RuntimeDiagnosticSink
+    capture: CompletionCaptureConfig
+    writer: CodeSubmissionWriter
+    reader: CodeSubmissionReader
+    clock: Callable[[], OccurredAt]
+    admission_deadline: Callable[[], LocalDeadline]
+    execution: StepExecutionConfig
+
+    async def __call__(
+        self, state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+    ) -> None:
+        model_id = run.effective_model_id
+        if model_id is None:
+            raise ValueError("Context inference has no selected model")
+        configured = self.inference()
+        registry = self.configurations.runtime_for(run.configuration).registry
+        adapter = RegistryCodeInference(
+            registry=LLMRegistry(
+                config_reader=self.inference,
+                provider_registry=registry.provider_registry,
+                secret_values_reader=self.secret_values,
+                diagnostic_sink=self.diagnostics,
+                capture=self.capture,
+            ),
+            context_id=state.record.context_id,
+            chain=contribution_owner_chain(
+                context_lineage=tuple(
+                    item.context_id for item in run.configuration.lineage
+                )
+            ),
+            writer=self.writer,
+            reader=self.reader,
+            clock=self.clock,
+            retry=configured.retry,
+        )
+        result = await adapter.complete(
+            model_id=model_id,
+            snapshot=native_inference_prompt(
+                state, run, origin, history_limit=configured.code_context_keep_steps
+            ),
+            inference_id=origin.operation_id,
+            goal_revision=state.code_runs.goal_revision.value,
+            deadline=create_local_deadline(
+                self.execution.decision_phase_timeout_seconds
+            ),
+            admission_deadline=self.admission_deadline(),
+            code_deadline=OccurredAt(
+                self.clock()
+                + self.execution.decision_phase_timeout_seconds
+                + self.execution.runtime_operation_timeout_seconds
+            ),
+            reply_to=(
+                origin.input_message_id
+                if run.invocation.communication_origin is not None
+                else None
+            ),
+            inference_origin=origin,
+        )
+        if isinstance(result, Failure):
+            raise ValueError(f"Context inference failed: {result.failure().code}")
