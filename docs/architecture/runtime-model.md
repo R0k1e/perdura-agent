@@ -36,6 +36,10 @@ subscribes before reading current state. It processes one claim at a time and
 shares a code capacity limit across Contexts, independently of the Run loop's
 residency slots. Stopping the loop cancels the consumer and joins it before
 releasing the Context subscription.
+A resident executor gives each sandbox submission the committed claim identity.
+A returned Python value is stored in the Context's value repository and the
+settlement holds its reference. Value pruning coordinates with claims so an
+uncommitted result stays available to the active executor.
 
 ## Context provisioning and recovery
 

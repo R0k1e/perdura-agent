@@ -66,7 +66,10 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalSignature
-from perdura.kernel.context.python_value_retention import retained_python_value_refs
+from perdura.kernel.context.python_value_retention import (
+    code_run_result_refs,
+    retained_python_value_refs,
+)
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.execution.directives import (
     ExecuteCommittedStep,
@@ -347,6 +350,7 @@ class ContextRunLoop:
         self._resident: _ResidentRun | None = None
         self._leases: set[RunId] = set()
         self._resident_lock = anyio.Lock()
+        self._code_value_lock = anyio.Lock()
         self._dispatching: MessageId | None = None
         self._refused_command: CommandId | None = None
         self._consecutive_refusals = 0
@@ -1250,9 +1254,15 @@ class ContextRunLoop:
         )
         self._values_unpruned = False
         try:
-            removed = await to_thread.run_sync(
-                repository.prune, retained_python_value_refs(state)
-            )
+            async with self._code_value_lock:
+                current = await self._contexts.current(self.context_id)
+                if current.code_runs.active is not None:
+                    self._values_unpruned = True
+                    return
+                retained = retained_python_value_refs(state) | code_run_result_refs(
+                    current
+                )
+                removed = await to_thread.run_sync(repository.prune, retained)
         except (OSError, PythonValueCorrupt) as error:
             # The store is left as found; the next settlement retries.
             logger.warning(
@@ -1365,7 +1375,8 @@ class ContextRunLoop:
                         return
                     submission = state.code_runs.pending[0]
                     try:
-                        claim = await self._claim_code_run(submission)
+                        async with self._code_value_lock:
+                            claim = await self._claim_code_run(submission)
                     except ContextCommandRefused:
                         current = await self._contexts.current(self.context_id)
                         if current.record.lifecycle is not ContextLifecycle.OPEN:

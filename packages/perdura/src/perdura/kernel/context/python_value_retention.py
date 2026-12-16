@@ -33,12 +33,20 @@ def invocation_request_value_refs(
     )
 
 
+def code_run_result_refs(state: ContextState) -> frozenset[PythonValueRef]:
+    return frozenset(
+        item.result
+        for item in state.code_runs.settled
+        if isinstance(item.result, PythonValueRef)
+    )
+
+
 def retained_python_value_refs(
     state: ContextState,
 ) -> frozenset[PythonValueRef]:
     """Collect typed refs reachable from one recovered canonical Context state."""
 
-    retained: set[PythonValueRef] = set()
+    retained: set[PythonValueRef] = set(code_run_result_refs(state))
     signature = state.record.goal_signature
     if signature.arguments is not None:
         retained.add(signature.arguments)

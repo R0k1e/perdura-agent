@@ -1,0 +1,120 @@
+"""Execute committed CodeRuns on an already bound resident sandbox."""
+
+from collections.abc import Callable
+from functools import partial
+from typing import Protocol
+
+from anyio import to_thread
+from perdura.abi.execution.sandbox_submission import (
+    SandboxSubmission,
+    SandboxSubmissionKind,
+    SubmissionToken,
+)
+from perdura.infra.runtime.execution.sandbox_step_adapter import (
+    SandboxFailedOutcome,
+    SandboxFinishOutcome,
+    SandboxStepOutcome,
+    SandboxWaitOutcome,
+)
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.python_value import (
+    PythonValueGraph,
+    PythonValueProducer,
+    PythonValueProducerId,
+    PythonValueProducerKind,
+    PythonValueRepository,
+    PythonValueSlot,
+)
+from perdura.primitive.identities import ContextId, OccurredAt
+from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
+
+
+class CodeRunSandbox(Protocol):
+    async def exec_block(
+        self,
+        *,
+        submission: SandboxSubmission,
+        canonical_code: str,
+        first_operation_ordinal: int,
+        deadline_at: OccurredAt,
+        kill_at: OccurredAt,
+        code_preparation: CodeRuntimePreparation,
+    ) -> SandboxStepOutcome: ...
+
+
+class ResidentCodeRunExecutor:
+    """Convert sandbox results into Context-owned settlement data."""
+
+    def __init__(
+        self,
+        context_id: ContextId,
+        process: CodeRunSandbox,
+        values: PythonValueRepository,
+        clock: Callable[[], OccurredAt],
+    ) -> None:
+        self._context_id = context_id
+        self._process = process
+        self._values = values
+        self._clock = clock
+        self._ordinal = 0
+
+    async def __call__(
+        self, submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        if (
+            submission.context_id != self._context_id
+            or claim.context_id != self._context_id
+            or claim.code_run_id != submission.code_run_id
+        ):
+            raise ValueError("Code claim does not belong to this resident executor")
+        ordinal = self._ordinal
+        self._ordinal += 1
+        result = await self._process.exec_block(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken(str(claim.claim_id)),
+                ordinal=ordinal,
+            ),
+            canonical_code=submission.canonical_code,
+            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
+            deadline_at=submission.deadline_at,
+            kill_at=submission.deadline_at,
+            code_preparation=submission.inputs,
+        )
+        if isinstance(result, SandboxFailedOutcome):
+            return CodeRunSettlement(
+                claim=claim,
+                outcome=CodeRunOutcome.FAILED,
+                detail=result.step_error.agent_sentence,
+            )
+        if isinstance(result, SandboxWaitOutcome):
+            return CodeRunSettlement(
+                claim=claim,
+                outcome=CodeRunOutcome.FAILED,
+                detail="Code runs must await handles through asyncio.",
+            )
+        if isinstance(result, SandboxFinishOutcome):
+            value = result.return_value
+            if isinstance(value, PythonValueGraph):
+                value = await to_thread.run_sync(
+                    partial(
+                        self._values.write,
+                        value,
+                        producer=PythonValueProducer(
+                            kind=PythonValueProducerKind.CODE_RUN,
+                            producer_id=PythonValueProducerId(str(claim.claim_id)),
+                        ),
+                        slot=PythonValueSlot.CODE_RETURN_VALUE,
+                        created_at=self._clock(),
+                    )
+                )
+            return CodeRunSettlement(
+                claim=claim, outcome=CodeRunOutcome.SUCCEEDED, result=value
+            )
+        return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)

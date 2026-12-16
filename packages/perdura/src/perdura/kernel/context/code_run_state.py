@@ -3,6 +3,7 @@
 from enum import StrEnum
 from typing import NewType
 
+from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from pydantic import BaseModel, ConfigDict, Field
@@ -42,6 +43,7 @@ class CodeRunSettlement(BaseModel):
     claim: CodeRunClaim
     outcome: CodeRunOutcome
     detail: str = ""
+    result: PythonValueRef | HandleResultRef | None = None
 
 
 class CodeRunState(BaseModel):

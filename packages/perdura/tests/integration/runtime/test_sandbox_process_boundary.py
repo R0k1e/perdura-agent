@@ -39,6 +39,7 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     ResolvedProcessBoundary,
 )
+from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.sandbox import SandboxPeerCapability
 from perdura.abi.execution.sandbox_submission import (
     SandboxSubmission,
@@ -62,7 +63,11 @@ from perdura.infra.persistence.context.layout import (
     sandbox_patch_config_path,
 )
 from perdura.infra.process.managed_process import ProcessRegistry
+from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxFinishOutcome
+from perdura.infra.runtime.python_value_repository import (
+    FilesystemPythonValueRepository,
+)
 from perdura.infra.runtime.sandbox import process as sandbox_module
 from perdura.infra.runtime.sandbox.blob_store import decode_uid, open_shared_memory
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
@@ -77,6 +82,12 @@ from perdura.infra.runtime.sandbox.process import (
 from perdura.infra.runtime.sandbox.python_value import materialize_python_value
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.kernel.config import SecurityConfig
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunOutcome,
+    CodeRunSubmission,
+)
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
@@ -1315,6 +1326,28 @@ async def test_managed_code_reuses_one_live_python_process(
             kill_at=deadline,
         )
         assert "inputs cleared" in following_step.text_output
+        values = FilesystemPythonValueRepository(tmp_path / "values")
+        execute = ResidentCodeRunExecutor(
+            _CONTEXT_ID, sandbox, values, lambda: OccurredAt(time.time())
+        )
+        identity = CodeRunId("read-resident-values")
+        settlement = await execute(
+            CodeRunSubmission(
+                context_id=_CONTEXT_ID,
+                code_run_id=identity,
+                canonical_code="return sum(values) * args['factor']",
+                inputs=CodeRuntimePreparation(args=encoded_python_value({"factor": 2})),
+                deadline_at=deadline,
+            ),
+            CodeRunClaim(
+                context_id=_CONTEXT_ID,
+                code_run_id=identity,
+                claim_id=MessageId("read-resident-values-claimed"),
+            ),
+        )
+        assert settlement.outcome is CodeRunOutcome.SUCCEEDED
+        assert isinstance(settlement.result, PythonValueRef)
+        assert materialize_python_value(values.read(settlement.result)) == 84
         assert sandbox.pid == pid
     finally:
         await sandbox.aclose()

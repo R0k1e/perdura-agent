@@ -84,6 +84,7 @@ class PythonValueProducerKind(StrEnum):
     EVENT = "event"
     STEP = "step"
     TEXT_CONTENT = "text_content"
+    CODE_RUN = "code_run"
 
 
 @unique
