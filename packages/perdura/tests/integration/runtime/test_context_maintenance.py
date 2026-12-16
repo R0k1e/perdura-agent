@@ -32,11 +32,13 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,
     FireEventTimer,
 )
+from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.result_reference import PublicationFile
@@ -52,6 +54,7 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
+from perdura.kernel.context.code_run_definitions import InferenceReplyRecorded
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSubmission
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.maintenance_history import (
@@ -876,6 +879,7 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
         inference.load(
             ("The status and payment date are available.", "The status is approved.")
         )
+        inference.cached_input_tokens = 6
         async with open_lane_host(tmp_path) as host:
             await converse(host, context_id, "Summarize the current invoice")
             await converse(host, context_id, "What is the approved status?")
@@ -893,6 +897,22 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
             assert mailbox
             assert summary in prefix
             assert second.startswith(prefix + mailbox)
+            recovered = host_server_state(host.app).services.runtime
+            assert isinstance(recovered, ContextHostRuntime)
+            replies = await recovered.read_by_name(
+                context,
+                parse_message_name("inference.reply_recorded"),
+                after=LogPosition(0),
+                limit=16,
+            )
+            usage = [
+                ModelCompletion.model_validate(message.data.provider_completion).usage
+                for _, _, message in replies
+                if isinstance(message.data, InferenceReplyRecorded)
+            ]
+            assert [row.cached_input_tokens for row in usage] == [None, None, 6, 6]
+            assert all(row.input_tokens == 10 for row in usage)
+            assert all(row.cache_write_input_tokens is None for row in usage)
 
 
 @pytest.mark.anyio

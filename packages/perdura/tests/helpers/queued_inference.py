@@ -658,6 +658,7 @@ class QueuedInferenceServer:
         # per four request characters, so the context budget sees a prompt
         # that grows as its conversation grows.
         self.measures_request_size = measures_request_size
+        self.cached_input_tokens: int | None = None
         self.request_count = 0
         self._request_observation_lock = threading.Lock()
         # Not `requests`: image and recording subclasses already own that name
@@ -1108,11 +1109,7 @@ class QueuedInferenceServer:
                                     ),
                                 }
                             ],
-                            "usage": {
-                                "prompt_tokens": outer.input_tokens(request_payload),
-                                "completion_tokens": 5,
-                                "total_tokens": 15,
-                            },
+                            "usage": outer.chat_usage(request_payload),
                         }
                     ).encode()
                     self.send_response(200)
@@ -1157,11 +1154,7 @@ class QueuedInferenceServer:
                             ),
                         }
                     ],
-                    "usage": {
-                        "prompt_tokens": outer.input_tokens(request_payload),
-                        "completion_tokens": 5,
-                        "total_tokens": 15,
-                    },
+                    "usage": outer.chat_usage(request_payload),
                 }
                 body = (
                     f"data: {json.dumps(payload)}\n\n"
@@ -1205,6 +1198,17 @@ class QueuedInferenceServer:
         if not self.measures_request_size:
             return 10
         return max(10, len(json.dumps(request_payload)) // 4)
+
+    def chat_usage(self, request_payload: object) -> dict[str, object]:
+        inputs = self.input_tokens(request_payload)
+        usage: dict[str, object] = {
+            "prompt_tokens": inputs,
+            "completion_tokens": 5,
+            "total_tokens": inputs + 5,
+        }
+        if self.cached_input_tokens is not None:
+            usage["prompt_tokens_details"] = {"cached_tokens": self.cached_input_tokens}
+        return usage
 
     def _select_response(self) -> ScriptedTurn:
         """Take the next scripted turn. Called only with the queue non-empty.
