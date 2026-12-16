@@ -18,7 +18,7 @@ acceptance = ["A cold current-state Context with historical operation-backed act
 [[change.contract.requirements]]
 id = "REQ-002"
 outcome = "A frozen code history prefix remains applicable after later raw history entries are appended."
-acceptance = ["The observed one-entry advance preserves the uncompressed tail and permits Step exit."]
+acceptance = ["The observed one-entry advance preserves the uncompressed tail and permits Step exit.", "An unusable frozen prefix preserves current history and records a terminal Compression Step."]
 
 [change.contract.autonomy]
 allowed = ["Implement and validate the recovery fixes and restore the live Host."]
