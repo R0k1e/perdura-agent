@@ -2861,18 +2861,10 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         subscription = self.contexts.subscribe(prepared.owner_context_id)
         try:
             if prepared.settle_seconds is None:
-                await self._wait_for_operation(
-                    prepared.operation_id,
-                    subscription,
-                    context_id=prepared.owner_context_id,
-                )
+                await self._wait_for_operation(prepared, subscription)
             else:
                 with anyio.move_on_after(settle_seconds):
-                    await self._wait_for_operation(
-                        prepared.operation_id,
-                        subscription,
-                        context_id=prepared.owner_context_id,
-                    )
+                    await self._wait_for_operation(prepared, subscription)
         finally:
             with anyio.CancelScope(shield=True):
                 await subscription.aclose()
@@ -3097,21 +3089,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     async def _wait_for_operation(
         self,
-        operation_id: OperationId,
+        prepared: _PreparedOperationResult,
         subscription: ContextLogAdvanceSubscription,
-        *,
-        context_id: ContextId,
-    ) -> OperationRecord:
+    ) -> None:
         while True:
             async with self.coordinator.hold():
-                state = (
-                    await self.access.snapshot(self.caller)
-                    if context_id == self.context_id
-                    else await self.contexts.snapshot(context_id)
-                )
-                record = state.operations.require(operation_id)
+                record = await self._authorized_operation_result_held(prepared)
             if record.outcome is not None:
-                return record
+                return
             await subscription.receive()
 
     def _web_transfer_source_arguments(self, state: ContextState) -> JsonObject:
