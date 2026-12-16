@@ -286,14 +286,22 @@ def apply_code_history_compaction(
             "apply_code_history_compaction: source range must start at Step 0; "
             f"received={int(source_range.start_step_index)}"
         )
-    compactable_prefix = state.raw_tail[:compactable_count]
-    expected_end = compactable_prefix[-1].step_index
-    if source_range.end_step_index != expected_end:
+    expected_end = source_range.end_step_index
+    # The admitted plan owns the end of its source. A later window advance
+    # can append entries while that plan is pending.
+    compacted_count = next(
+        (
+            index
+            for index, entry in enumerate(state.raw_tail[:compactable_count], 1)
+            if entry.step_index == expected_end
+        ),
+        None,
+    )
+    if compacted_count is None:
         raise ValueError(
-            "apply_code_history_compaction: source range end must equal the final "
-            "compacted raw Step index; "
-            f"expected={int(expected_end)} "
-            f"received={int(source_range.end_step_index)}"
+            "apply_code_history_compaction: source range end must identify a "
+            "compactable raw Step; "
+            f"received={int(expected_end)}"
         )
     if (
         state.compacted_until_step_index is not None
@@ -307,7 +315,7 @@ def apply_code_history_compaction(
     return CodeHistoryState(
         compacted_text=result.range_anchored_intent_index,
         compacted_until_step_index=expected_end,
-        raw_tail=state.raw_tail[compactable_count:],
+        raw_tail=state.raw_tail[compacted_count:],
         compacted_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
     )
 

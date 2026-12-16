@@ -1,0 +1,35 @@
+[change]
+schema_version = 2
+id = "host-home-compaction-recovery"
+
+[change.source]
+kind = "human_direction"
+summary = "Restore the live Dashboard and Compression Step settlement before continuing desktop delivery."
+
+[change.contract]
+version = 1
+approved_base = "af2dbe0900f9beba9397425f6a2c217db5beda0e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Home activity reads the history its projection needs."
+acceptance = ["A cold current-state Context with historical operation-backed activity leaves the workspace list available."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "A frozen code history prefix remains applicable after later raw history entries are appended."
+acceptance = ["The observed one-entry advance preserves the uncompressed tail and permits Step exit."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate the recovery fixes and restore the live Host."]
+requires_confirmation = []
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized prioritizing recovery of the Dashboard and task execution."
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001", "REQ-002"]
+action = "Correct the history read and frozen prefix contracts, validate, and deliver the recovery."
