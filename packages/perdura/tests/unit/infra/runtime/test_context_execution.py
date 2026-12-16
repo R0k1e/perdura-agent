@@ -2867,7 +2867,10 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
             assert not queue.pending
 
 
-async def test_code_judgment_is_a_durable_context_input(tmp_path: Path) -> None:
+@pytest.mark.parametrize("revise_goal", [False, True])
+async def test_code_judgment_is_a_durable_context_input(
+    tmp_path: Path, revise_goal: bool
+) -> None:
     now = OccurredAt(time())
     command = Command(
         command_id=CommandId("submit-judgment"),
@@ -2933,13 +2936,37 @@ async def test_code_judgment_is_a_durable_context_input(tmp_path: Path) -> None:
         assert frame.meta.name == CODE_RUN_SETTLED
         assert len(state.code_runs.settled) == 1
 
+        if revise_goal:
+            await contexts.submit(
+                _OWNER,
+                Command(
+                    command_id=CommandId("revise-before-code-judgment"),
+                    name=CHANGE_CONTEXT_METADATA,
+                    data=ChangeContextMetadata(
+                        context_id=_OWNER,
+                        expected_revision=state.record.revision,
+                        goal="A different goal",
+                        message_id=MessageId("code-judgment-goal-revised"),
+                        occurred_at=OccurredAt(time()),
+                        source=_SOURCE,
+                    ),
+                ),
+                deadline=create_local_deadline(2),
+            )
         for _ in range(2):
             await opened.conversation.dispatch_pending_context_conversation(_OWNER)
         admitted = await contexts.snapshot(_OWNER)
-        assert tuple(run.invocation.wake_message_id for run in admitted.runs) == (
-            frame.meta.id,
+        judgment_wakes = tuple(
+            run
+            for run in admitted.runs
+            if run.invocation.wake_message_id == frame.meta.id
         )
-        assert not pending_context_event_origins(admitted, definitions)
+        assert len(judgment_wakes) == (0 if revise_goal else 1)
+        assert admitted.code_runs.settled == state.code_runs.settled
+        assert all(
+            item.message_id != frame.meta.id
+            for item in pending_context_event_origins(admitted, definitions)
+        )
 
 
 async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(

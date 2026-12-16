@@ -273,12 +273,15 @@ class ContextCodeInferenceExecutor:
             clock=self.clock,
             retry=configured.retry,
         )
+        goal_revision = state.code_runs.goal_revision.value
         if run.invocation.communication_origin is not None:
             reply_to = origin.input_message_id
         else:
             settlement = CodeRunSettlement.model_validate(
                 state.inbox.frame(origin.input_message_id).payload
             )
+            if settlement.claim.goal_revision != goal_revision:
+                raise ValueError("Code judgment belongs to a superseded goal")
             reply_to = await read_code_reply_anchor(
                 self.reader,
                 context_id=state.record.context_id,
@@ -294,7 +297,7 @@ class ContextCodeInferenceExecutor:
                 reply_to=reply_to,
             ),
             inference_id=origin.operation_id,
-            goal_revision=state.code_runs.goal_revision.value,
+            goal_revision=goal_revision,
             deadline=create_local_deadline(
                 self.execution.decision_phase_timeout_seconds
             ),

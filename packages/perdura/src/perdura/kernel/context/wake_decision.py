@@ -12,7 +12,7 @@ from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED
+from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunSettlement
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.state import ContextState
@@ -97,6 +97,10 @@ def context_input_wakes(
     name = frame.meta.name
     if settled_goal_holds_input(state) and not message_reopens_settled_goal(name):
         return False
+    if name == CODE_RUN_SETTLED:
+        settlement = CodeRunSettlement.model_validate(frame.payload)
+        if settlement.claim.goal_revision != state.code_runs.goal_revision.value:
+            return False
     if name == CONTEXT_MESSAGE_RECEIVED:
         received = next(
             item for item in state.conversation_inputs if item.message_id == message_id
