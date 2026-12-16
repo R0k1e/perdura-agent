@@ -32,6 +32,7 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
+from perdura.kernel.context.code_run_state import CodeRunOutcome
 from perdura.kernel.context.maintenance_history import (
     COMMIT_MAINTAINED_HISTORY,
     CommitMaintainedHistory,
@@ -318,3 +319,34 @@ async def test_a_settled_goal_runs_no_idle_maintenance(
             after = runtime.resident_state(context)
             assert len(after.runs) == len(settled.runs)
             assert [step.mode for step in after.steps] == [StepMode.NORMAL]
+
+
+@pytest.mark.anyio
+async def test_host_runs_code_submissions_in_the_native_context_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn("Compute and return twelve.", "return 3 * 4"),
+            "The result is 12.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Compute 3 times 4")
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    getattr(item.content, "text", None) == "The result is 12."
+                    for item in snapshot.communication.messages
+                ),
+                what="the CodeRun reply from the production Host",
+            )
+            (code,) = observed.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED
+            assert code.value_excerpt == "12"
+            assert not observed.steps

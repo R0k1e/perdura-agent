@@ -133,6 +133,7 @@ from perdura.bootstrap.context_background_services import (
     compose_context_lifecycle_services,
     compose_context_observers,
 )
+from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.bootstrap.context_execution_composition import (
     compose_context_continuation,
     compose_context_execution_supervisor,
@@ -274,7 +275,9 @@ from perdura.infra.runtime.execution.network_routes import (
     RunSessionNetworkRouteResolver,
     no_run_session_network_routes,
 )
-from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
+from perdura.infra.runtime.execution.run_sandbox_profile import (
+    ContextRunSandboxProfileResolver,
+)
 from perdura.infra.runtime.execution.subscription_shell_launch import (
     SubscriptionShellLaunchFactory,
 )
@@ -1375,7 +1378,7 @@ async def _open_context_services(
     builtin_context_artifacts: LoadedPluginMessageArtifacts,
     shutdown_deadline: float,
     shutdown_clock: ShutdownClock | None = None,
-    sandbox_profile: RunSandboxProfileResolver,
+    sandbox_profile: ContextRunSandboxProfileResolver,
     package_roots: PluginPackageRootStore,
     goal_grants: GoalApprovalGrants,
 ) -> AsyncIterator[ContextServices]:
@@ -1831,6 +1834,13 @@ async def _open_instance_runtime_capabilities(
                     execution_clock=execution_clock,
                     bootstrap=bootstrap,
                     runtime_diagnostic_sink=runtime_diagnostic_sink,
+                    code_runtime_factory=(
+                        ContextCodeRuntimeFactory(
+                            python_runtime, context.runtime.conversations
+                        )
+                        if os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME") == "1"
+                        else None
+                    ),
                 )
                 context_shell = ContextShellExecutor(
                     runtime=context.runtime,

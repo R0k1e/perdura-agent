@@ -69,9 +69,11 @@ from perdura.infra.runtime.execution.run_gateway_session_admission import (
 from perdura.infra.runtime.execution.run_owned_operation_factory import (
     NativeRunOwnedOperationBuilderFactory,
 )
+from perdura.infra.runtime.execution.run_sandbox_profile import (
+    ContextRunSandboxProfileResolver,
+)
 from perdura.infra.runtime.execution.sandbox_launch import (
     LiveSandboxLaunchConfigFactory,
-    RunSandboxProfileResolver,
 )
 from perdura.infra.runtime.execution.sandbox_tool_surface import (
     ProductionRunToolSurfaceResolver,
@@ -129,7 +131,7 @@ class ContextPythonRuntimeFactory:
     setup_im: IMOperationPort
     email: EmailOperationPort
     email_connections: EmailConnectionLifecyclePort
-    profile: RunSandboxProfileResolver
+    profile: ContextRunSandboxProfileResolver
     environment: TaskEnvironmentRegistry
     context_runtime_cache: CacheArea
     protected_roots: Callable[[], tuple[Path, ...]]
