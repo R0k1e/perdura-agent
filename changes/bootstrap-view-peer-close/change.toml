@@ -1,0 +1,29 @@
+[change]
+schema_version = 2
+id = "bootstrap-view-peer-close"
+
+[change.source]
+kind = "human_direction"
+summary = "Stabilize release validation for the Host startup and recovery work."
+
+[change.contract]
+version = 1
+approved_base = "82d3e91250b67e60d7a8d3b4d2c0e8d67b5444e1" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The bootstrap EOF decoder test verifies a real EOF on both supported platforms."
+acceptance = ["Closing the test's stream peer produces EOF without blocking the runner.", "The existing real sandbox launcher-exit scenario continues to exercise production startup cleanup."]
+
+[change.contract.autonomy]
+allowed = ["Repair the bootstrap test fixture and validate the affected startup tests."]
+
+[change.approval]
+actor = "why"
+recorded_at = 2026-12-16
+statement = "The owner authorized Host reliability fixes and their verification as part of release follow-through."
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use an EOF-capable transport for the decoder fixture, then run focused broker and startup tests."
