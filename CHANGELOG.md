@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.3] - Unreleased
+## [0.1.3] - 2026-12-16
 
 - Home loads the history needed by workspace activity cards, including after
   a Host restart. Code history compression applies its original source range
