@@ -13,6 +13,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.resource_attachment import ResourceAttachment
@@ -36,6 +37,7 @@ from perdura.kernel.communication.message_commands import (
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
     MessageAddressing,
+    MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
 )
@@ -75,6 +77,8 @@ from perdura.kernel.context.received_message import (
 )
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import context_input_wakes
+from perdura.kernel.context.work.messages import WORK_COMPLETED
+from perdura.kernel.context.work.models import WorkCompleted
 from perdura.kernel.context.workspace_handoff import (
     POST_WORKSPACE_HANDOFF,
     PostWorkspaceHandoff,
@@ -89,6 +93,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.messaging.message_log import MessageLogPage
 from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.run.final_failure import awaits_system_recovery
 from perdura.kernel.run.inbox_models import RunInboxFrame
@@ -107,10 +112,20 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     RuntimeComponentId,
+    WorkItemId,
 )
 
 
 class ContextWakeActorPort(ContextCommandActorPort, Protocol):
+    async def read_by_name(
+        self,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        after: LogPosition,
+        limit: int,
+    ) -> MessageLogPage: ...
+
     async def read_result_read_evidence(
         self,
         context_id: ContextId,
@@ -147,6 +162,7 @@ class ContextConversationDispatcher:
         self._deadline = deadline
         self._execution = execution_config
         self._resources = resources
+        self._work_completion_positions: dict[ContextId, LogPosition] = {}
 
     async def dispatch_pending_context_conversation(
         self, context_id: ContextId
@@ -154,6 +170,7 @@ class ContextConversationDispatcher:
         async with self._coordinator.hold():
             state = await self._contexts.current(context_id)
             await self._forward_context_messages(state)
+            await self._forward_workspace_work_results(state)
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN
                 or state.record.paused
@@ -565,22 +582,11 @@ class ContextConversationDispatcher:
             or posted.attachments
         ):
             return False
-        thread = await self._contexts.get_message(workspace_id, posted.reply_to)
-        if thread is None or (handoff_id := thread[2].meta.caused_by) is None:
+        handoff = await self._workspace_handoff(
+            workspace_id, parent_id, posted.reply_to
+        )
+        if handoff is None:
             return False
-        if thread[2].meta.name != MESSAGE_POSTED:
-            return False
-        retained = await self._contexts.get_message(workspace_id, handoff_id)
-        if retained is None or not isinstance(
-            handoff := retained[2].data, WorkspaceHandoff
-        ):
-            return False
-        if (
-            handoff.personal_context_id,
-            handoff.workspace_context_id,
-            handoff.workspace_message_id,
-        ) != (parent_id, workspace_id, posted.reply_to):
-            raise ValueError("Workspace reply does not match its recorded handoff")
         command_id = CommandId(
             derive_intent_digest(
                 "workspace.handoff.reply",
@@ -611,6 +617,156 @@ class ContextConversationDispatcher:
             deadline=self._deadline(),
         )
         return True
+
+    async def _workspace_handoff(
+        self, workspace_id: ContextId, parent_id: ContextId, anchor: MessageId
+    ) -> WorkspaceHandoff | None:
+        thread = await self._contexts.get_message(workspace_id, anchor)
+        if thread is None or (handoff_id := thread[2].meta.caused_by) is None:
+            return None
+        if thread[2].meta.name != MESSAGE_POSTED:
+            return None
+        retained = await self._contexts.get_message(workspace_id, handoff_id)
+        if retained is None or not isinstance(
+            handoff := retained[2].data, WorkspaceHandoff
+        ):
+            return None
+        if (
+            handoff.personal_context_id,
+            handoff.workspace_context_id,
+            handoff.workspace_message_id,
+        ) != (parent_id, workspace_id, anchor):
+            raise ValueError("Workspace reply does not match its recorded handoff")
+        return handoff
+
+    async def _forward_workspace_work_results(self, workspace: ContextState) -> None:
+        workspace_id = workspace.record.context_id
+        parent_id = workspace.record.parent_context_id
+        if workspace.record.layer is not AgentRole.WORKSPACE or parent_id is None:
+            return
+        channel = parent_context_channel_id(workspace_id, parent_id)
+        origins = {
+            run.invocation.run_id: origin.message_id
+            for run in workspace.runs
+            if (origin := run.invocation.communication_origin) is not None
+            and origin.channel_id == channel
+            and run.permission_goal_epoch == workspace.record.permission_goal_epoch
+        }
+        request_ids = frozenset(origins.values())
+        anchors: dict[WorkItemId, MessageId] = {}
+        for item in workspace.work.items:
+            cited = {
+                ref.message_id for ref in item.refs if ref.message_id in request_ids
+            }
+            if len(cited) == 1:
+                anchors[item.work_item_id] = next(iter(cited))
+            elif not cited and item.created_by_run_id in origins:
+                anchors[item.work_item_id] = origins[item.created_by_run_id]
+        if not anchors:
+            return
+        personal = await self._contexts.current(parent_id)
+        if (
+            personal.record.layer is not AgentRole.PERSONAL
+            or personal.record.lifecycle is not ContextLifecycle.OPEN
+        ):
+            return
+        try:
+            await self._configurations.require_context_access_held(workspace_id)
+            await self._configurations.require_context_access_held(parent_id)
+        except ContextAccessDenied:
+            return
+        after = self._work_completion_positions.get(workspace_id, LogPosition(0))
+        while page := await self._contexts.read_by_name(
+            workspace_id, WORK_COMPLETED, after=after, limit=64
+        ):
+            for position, _, message in page:
+                completed = message.data
+                if not isinstance(completed, WorkCompleted):
+                    raise ValueError("Expected a canonical WorkItem completion")
+                anchor = anchors.get(completed.work_item_id)
+                if anchor is not None:
+                    handoff = await self._workspace_handoff(
+                        workspace_id, parent_id, anchor
+                    )
+                    if handoff is not None:
+                        await self._post_workspace_work_result(
+                            workspace,
+                            personal,
+                            handoff,
+                            completed,
+                            message.meta.id,
+                            message.meta.at,
+                        )
+                self._work_completion_positions[workspace_id] = after = position
+
+    async def _post_workspace_work_result(
+        self,
+        workspace: ContextState,
+        personal: ContextState,
+        handoff: WorkspaceHandoff,
+        completion: WorkCompleted,
+        completion_id: MessageId,
+        occurred_at: OccurredAt,
+    ) -> None:
+        workspace_id = workspace.record.context_id
+        parent_id = personal.record.context_id
+        command_id = CommandId(
+            derive_intent_digest(
+                "workspace.handoff.work-result",
+                str(workspace_id),
+                str(completion_id),
+                str(parent_id),
+            )
+        )
+        message_id = derive_message_id(command_id, 0)
+        if message_by_id(personal.communication, message_id) is not None:
+            return
+        attachments = []
+        publication = completion.publication
+        item = workspace.work.require(completion.work_item_id)
+        title = item.goal
+        if publication is not None:
+            title = publication.title or title
+            source = self._resources(workspace_id)
+            target = self._resources(parent_id)
+            for ref in publication.refs:
+                resource = workspace.results.resolve(ref).file.resource
+                record = source.resolve_record(resource.resource_id)
+                resource_id = await target.register(
+                    idempotency_key=IdempotencyKey(
+                        derive_intent_digest(
+                            "workspace.handoff.result-file",
+                            str(command_id),
+                            str(ref.version_id),
+                        )
+                    ),
+                    data=source.read(resource.resource_id),
+                    media_type=record.media_type,
+                    occurred_at=occurred_at,
+                )
+                attachments.append(
+                    ResourceAttachment(resource_id=resource_id, name=resource.name)
+                )
+        await self._commands.submit_held(
+            parent_id,
+            Command(
+                command_id=command_id,
+                name=POST_MESSAGE,
+                data=PostCommunicationMessage(
+                    channel_id=operator_channel_id(parent_id),
+                    sender_endpoint_id=context_endpoint_id(parent_id),
+                    content=TextMessageContent(
+                        kind=MessageContentKind.TEXT, text=title
+                    ),
+                    attachments=tuple(attachments),
+                    message_id=message_id,
+                    occurred_at=occurred_at,
+                    reply_to=handoff.dashboard_request_id,
+                    origin=None,
+                ),
+            ),
+            deadline=self._deadline(),
+        )
 
     async def _forward_context_messages(self, state: ContextState) -> None:
         source_context_id = state.record.context_id

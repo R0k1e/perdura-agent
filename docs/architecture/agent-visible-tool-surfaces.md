@@ -1349,6 +1349,15 @@ verify.CheckFailed with its report, or built-in argument errors; developer excep
 Personal follow-up messages to its workspace supplement that workspace goal.
 They retain Agent authority and grant neither permission nor approval.
 
+A WorkItem in an owned Workspace can cite a request routed from Personal.
+The Runtime uses that citation or the WorkItem's originating routed
+conversation to deliver its recorded completion on the original Personal
+message. The owning Workspace's committed handoff establishes the route.
+Published attachments retain the bytes of the completion's exact version,
+and delivery is keyed by the completion's identity across Host restarts.
+A WorkItem that cites multiple eligible requests has no automatic delivery
+destination.
+
 Permission approval cards are runtime requests in the Agent's Mailbox. Their
 preview states the public call, target and level; native object identities and
 button wording remain on the canonical operator card. Sender headers resolve

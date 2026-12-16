@@ -37,7 +37,11 @@ from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,
     FireEventTimer,
 )
+from perdura.abi.plugin.resource import MediaType
+from perdura.abi.resource_attachment import SubmittedResource
+from perdura.abi.result_reference import PublicationFile
 from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.infra.runtime.context_host import ContextHostRuntime
@@ -424,6 +428,20 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    paused_delivery: ContextId | None = None
+    dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
+
+    async def pause_result_delivery(
+        dispatcher: ContextConversationDispatcher, context_id: ContextId
+    ) -> None:
+        if context_id != paused_delivery:
+            await dispatch(dispatcher, context_id)
+
+    monkeypatch.setattr(
+        ContextConversationDispatcher,
+        "dispatch_pending_context_conversation",
+        pause_result_delivery,
+    )
     opening = execute_python_turn(
         "Keep the Workspace open for future work.",
         "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
@@ -543,6 +561,132 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                 and "Review invoices" in str(message.get("content"))
                 for message in provider_messages
             )
+
+            inference.load(("The latest conversation is separate.",))
+            later_anchor = await post_directed_message(
+                host, personal, "A separate question"
+            )
+            await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: any(
+                    message.reply_to == later_anchor
+                    and getattr(message.content, "text", None)
+                    == "The latest conversation is separate."
+                    for message in snapshot.communication.messages
+                ),
+                what="an unrelated Personal request to receive a reply",
+            )
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            owner = ContextId(workspace)
+            paused_delivery = owner
+            work = WorkItemId("verify-invoice-result")
+            at = OccurredAt(time())
+            source = runtime.resources(owner)
+            invoice = b"Invoice 42: checked."
+            resource = await source.register(
+                idempotency_key=IdempotencyKey("invoice-report-file"),
+                data=invoice,
+                media_type=MediaType("text/plain"),
+                occurred_at=at,
+            )
+            for name, data in (
+                (
+                    CREATE_WORK,
+                    CreateWorkItem(
+                        work_item_id=work,
+                        context_id=owner,
+                        goal="Verify invoice 42",
+                        initial_refs=(handoff.message_id,),
+                        origin=WorkItemOrigin.RUNTIME,
+                        message_id=MessageId("invoice-work-created"),
+                        occurred_at=at,
+                    ),
+                ),
+                (
+                    START_WORK,
+                    StartWorkItem(
+                        work_item_id=work,
+                        message_id=MessageId("invoice-work-started"),
+                        occurred_at=at,
+                    ),
+                ),
+                (
+                    COMPLETE_WORK,
+                    CompleteWorkItem(
+                        work_item_id=work,
+                        title="Invoice verification report",
+                        files=(
+                            PublicationFile(
+                                path="report.txt",
+                                resource=SubmittedResource(
+                                    resource_id=resource, name="report.txt"
+                                ),
+                            ),
+                        ),
+                        message_id=MessageId("invoice-work-completed"),
+                        occurred_at=at,
+                    ),
+                ),
+            ):
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId(str(data.message_id)), name=name, data=data
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+
+            assert not any(
+                getattr(message.content, "text", None) == "Invoice verification report"
+                for message in runtime.resident_state(
+                    ContextId(personal)
+                ).communication.messages
+            )
+
+        paused_delivery = None
+        async with open_lane_host(tmp_path) as host:
+            server = host_server_state(host.app)
+            result = await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: any(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None)
+                    == "Invoice verification report"
+                    for message in snapshot.communication.messages
+                ),
+                what="the background result on the original Personal request",
+            )
+            (delivery,) = tuple(
+                message
+                for message in result.communication.messages
+                if getattr(message.content, "text", None)
+                == "Invoice verification report"
+            )
+            assert delivery.reply_to == anchor
+            (attachment,) = delivery.attachments
+            assert attachment.name == "report.txt"
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            assert (
+                runtime.resources(ContextId(personal)).read(attachment.resource_id)
+                == invoice
+            )
+            await runtime.conversations.dispatch_pending_context_conversation(
+                ContextId(workspace)
+            )
+            projected = runtime.resident_state(ContextId(personal))
+            assert (
+                sum(
+                    getattr(message.content, "text", None)
+                    == "Invoice verification report"
+                    for message in projected.communication.messages
+                )
+                == 1
+            )
+            assert inference.request_count == 1
 
 
 @pytest.mark.anyio
