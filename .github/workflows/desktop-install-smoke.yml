@@ -37,7 +37,6 @@ jobs:
     timeout-minutes: 45
     outputs:
       sha256: ${{ steps.build.outputs.sha256 }}
-      source_commit: ${{ steps.build.outputs.source_commit }}
     steps:
       - name: Validate the candidate tag
         shell: bash
@@ -84,7 +83,7 @@ jobs:
           name="Perdura_${RELEASE_TAG#v}_aarch64.dmg"
           cp "$(jq -er '.asset' <<< "$asset")" "$stage/$name"
           printf '%s  %s\n' "$sha256" "$stage/$name" | shasum -a 256 -c -
-          printf 'sha256=%s\nsource_commit=%s\n' "$sha256" "$source_commit" >> "$GITHUB_OUTPUT"
+          printf 'sha256=%s\n' "$sha256" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:

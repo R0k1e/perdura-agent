@@ -422,7 +422,10 @@ Releases use the accepted public commit.
    reviewed tag. Its first job builds the tagged DMG and saves the image and
    build receipt as temporary Actions artifacts. Its separate installation job
    checks the same image's SHA-256, runs the installed Runtime and verifies
-   shutdown. Use the downloaded artifact's recorded SHA-256 if attaching that
+   shutdown. To retest those bytes on a fresh runner, pass the build's run ID
+   as `candidate_run` and its recorded digest as `sha256`. The install job
+   verifies the prior receipt against the tag and the image before mounting.
+   Use the downloaded artifact's recorded SHA-256 if attaching that
    image to the draft by hand.
 7. Review and publish the Release. Run the read-only **Desktop install smoke**
    workflow with `asset_source: published`, the tag and digest to check the uploaded image on
