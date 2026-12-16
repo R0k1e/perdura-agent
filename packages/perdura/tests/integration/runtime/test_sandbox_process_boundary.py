@@ -20,10 +20,12 @@ from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Never
 
 import anyio
 import pytest
+from helpers.native_external_runs import native_external_runs
+from helpers.native_run_execution import build_native_execution_supervisor
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -53,12 +55,16 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.plugin.sandbox_bindings import (
     CallableBindingSpec,
 )
+from perdura.app.code_run_submission import submit_model_code
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_runtime_root,
+    context_store_root,
     sandbox_boot_path,
     sandbox_patch_config_path,
 )
@@ -99,7 +105,8 @@ from perdura.kernel.execution.namespace_generation import (
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.namespace_transport import decode_generation
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
-from perdura.kernel.operation.deadline import LocalDeadline
+from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
+from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -1151,6 +1158,7 @@ async def _live_sandbox(
     hub: ZMQHub,
     registry: ProcessRegistry,
     *,
+    context_id: ContextId = _CONTEXT_ID,
     process_boundary: ResolvedProcessBoundary | None = None,
     shared_blob_owners_root: Path | None = None,
 ) -> SandboxProcess:
@@ -1159,7 +1167,7 @@ async def _live_sandbox(
     prepared = await compile_sandbox_process_launch(
         process_registry=registry,
         workdir=runtime_root,
-        context_id=_CONTEXT_ID,
+        context_id=context_id,
         run_id=_RUN_ID,
         boundary=boundary,
         runtime_root=runtime_root / "runtime",
@@ -1184,7 +1192,7 @@ async def _live_sandbox(
             workdir=runtime_root,
             private_root=runtime_root / ".perdura",
             shared_blob_owners_root=shared_blob_owners_root,
-            context_id=_CONTEXT_ID,
+            context_id=context_id,
             run_id=_RUN_ID,
             security_config=SecurityConfig(sandbox_silence_timeout=30.0),
             runtime_identity=_TASK_ID,
@@ -1258,6 +1266,102 @@ def _segment_exists(uid: str) -> bool:
         return False
     segment.close()
     return True
+
+
+async def test_native_code_submission_settles_through_the_live_sandbox(
+    tmp_path: Path, process_registry: ProcessRegistry
+) -> None:
+    owner = ContextId("personal")
+    root = tmp_path / "instance"
+    hub = ZMQHub()
+    sandbox = await _live_sandbox(
+        tmp_path / "code", hub, process_registry, context_id=owner
+    )
+    entered = anyio.Event()
+    release = anyio.Event()
+
+    class GatedEntropy(_DeterminismSyscalls):
+        async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
+            entered.set()
+            await release.wait()
+            return await super().__call__(request)
+
+    def unexpected_step(**kwargs: object) -> Never:
+        raise AssertionError(f"Code submission opened a Step runtime: {kwargs.keys()}")
+
+    async def unexpected_completion(run: RunRecord) -> None:
+        raise AssertionError(f"Unexpected Run completion: {run.invocation.run_id}")
+
+    sandbox.set_syscall_handler(GatedEntropy())
+    values = FilesystemPythonValueRepository(context_store_root(root, owner))
+    try:
+        await sandbox.start()
+        executor = ResidentCodeRunExecutor(
+            owner, sandbox, values, lambda: OccurredAt(time.time())
+        )
+        async with native_external_runs(root) as opened:
+            contexts = opened.contexts
+            async with build_native_execution_supervisor(
+                contexts,
+                root,
+                unexpected_step,
+                unexpected_completion,
+                owner=owner,
+                execute_code=executor,
+            ) as supervisor:
+                await supervisor.start(owner)
+                now = OccurredAt(time.time())
+                receipt = await submit_model_code(
+                    opened.commands,
+                    context_id=owner,
+                    inference_id=OperationId("inference-code"),
+                    completion=ModelCompletion(
+                        usage=UsageMetrics(),
+                        finish_reason="tool_calls",
+                        tool_calls=(
+                            ModelToolCall(
+                                name="code",
+                                call_id="call-code",
+                                arguments={
+                                    "code": "import asyncio\nreturn await asyncio.sleep(0, result=42)"
+                                },
+                            ),
+                        ),
+                    ),
+                    occurred_at=now,
+                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                    admission_deadline=create_local_deadline(
+                        RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    ),
+                )
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await entered.wait()
+                current = await contexts.current(owner)
+                assert current.code_runs.active is not None
+                assert current.code_runs.active.code_run_id == receipt.code_run_id
+                assert not current.code_runs.settled
+                subscription = contexts.subscribe(owner)
+                try:
+                    release.set()
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        while True:
+                            state = await contexts.current(owner)
+                            if state.code_runs.settled:
+                                break
+                            await subscription.receive()
+                finally:
+                    await subscription.aclose()
+                assert not state.steps
+        async with native_external_runs(root, recover=True) as recovered:
+            state = await recovered.contexts.current(owner)
+            (settlement,) = state.code_runs.settled
+            assert settlement.claim.code_run_id == receipt.code_run_id
+            assert settlement.outcome is CodeRunOutcome.SUCCEEDED
+            assert isinstance(settlement.result, PythonValueRef)
+            assert materialize_python_value(values.read(settlement.result)) == 42
+    finally:
+        await sandbox.aclose()
+        await hub.stop()
 
 
 async def test_managed_code_reuses_one_live_python_process(
