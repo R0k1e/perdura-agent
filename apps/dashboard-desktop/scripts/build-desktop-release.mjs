@@ -175,7 +175,9 @@ export async function verifyInstalledDesktopDmg(
     if (installedVersion !== version) {
       throw new Error(`installed App version ${installedVersion} does not match ${version}`);
     }
-    return { licenses, smoke: await smokeBundledRuntime(installedApp, version, modelAcceptance) };
+    const smoke = await smokeBundledRuntime(installedApp, version, modelAcceptance);
+    await verifyDesktopSignature(installedApp);
+    return { licenses, smoke };
   } finally {
     await rm(installRoot, { recursive: true, force: true });
   }
@@ -363,7 +365,6 @@ async function buildRuntimeBundle(commit, version) {
       interpreter,
       "--break-system-packages",
       "--no-deps",
-      "--compile-bytecode",
       "--requirements",
       requirements,
       ...wheelFiles,
@@ -486,12 +487,12 @@ export function assertBundledInterpreter(appPath, version) {
   capture(
     launch.program,
     ["-c", `import ${BUNDLED_RUNTIME_IMPORTS.join(", ")}`],
-    { env: { PATH: launch.path } },
+    { env: { PATH: launch.path, PYTHONDONTWRITEBYTECODE: "1" } },
   );
   const installed = capture(launch.program, [
     "-c",
     "import importlib.metadata as m; print(m.version('perdura'))",
-  ], { env: { PATH: launch.path } });
+  ], { env: { PATH: launch.path, PYTHONDONTWRITEBYTECODE: "1" } });
   if (installed !== version) {
     throw new Error(`bundled perdura is ${installed}, the app is ${version}`);
   }
@@ -565,7 +566,9 @@ export async function smokeBundledRuntime(appPath, version, modelAcceptance) {
 
   const smokeRoot = await mkdtemp(join(tmpdir(), "perdura-desktop-smoke-"));
   const instanceRoot = join(smokeRoot, "instance");
-  const smokeEnvironment = { PATH: launch.path, HOME: smokeRoot, TMPDIR: smokeRoot };
+  const smokeEnvironment = {
+    PATH: launch.path, HOME: smokeRoot, TMPDIR: smokeRoot, PYTHONDONTWRITEBYTECODE: "1",
+  };
   const command = ["-m", "perdura", "--instance", instanceRoot];
   const commandOptions = { cwd: smokeRoot, env: smokeEnvironment, timeout: SMOKE_READY_TIMEOUT_MS };
   const modelId = "release-smoke";
