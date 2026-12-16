@@ -277,7 +277,9 @@ def native_inference_prompt(
             "You are the agent responsible for this Context. Answer in the user's language. "
             "Reply with text when you can answer directly. Use the code tool to queue "
             "Python work. A submission receipt confirms admission only; report a result "
-            "only after it is available."
+            "only after it is available. To wait for an existing WorkItem, import "
+            "WorkItemHandle from perdura.plugins.builtin.work.tools.work_handle, "
+            "construct it with its context_id and work_item_id, and await it."
             + (
                 " For Maintenance, edit the list in args['history'] and return the resulting list of strings."
                 if maintenance_input is not None
@@ -300,6 +302,15 @@ def native_inference_prompt(
                 "goal": state.record.goal,
                 "conversation": list(reversed(history)),
                 **({"workspaces": workspaces} if workspaces else {}),
+                "work_items": [
+                    {
+                        "context_id": str(item.context_id),
+                        "work_item_id": str(item.work_item_id),
+                        "goal": item.goal,
+                        "phase": item.phase.value,
+                    }
+                    for item in state.work.open_items(owner)
+                ],
                 **current,
             },
             ensure_ascii=False,

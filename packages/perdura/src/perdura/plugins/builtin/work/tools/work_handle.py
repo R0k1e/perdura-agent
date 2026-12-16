@@ -1,9 +1,11 @@
 """Agent capability for one canonical WorkItem in Context-owned WorkState."""
 
+from collections.abc import Generator
 from dataclasses import dataclass
 from typing import ClassVar
 
 from perdura.abi.execution.current_context import (
+    get_sandbox_ctx,
     get_sandbox_ctx_optional,
 )
 from perdura.abi.execution.work_claim import claim_clauses
@@ -32,6 +34,7 @@ from perdura.plugins.builtin.work.tools import work_handle_tools as _work_tools
 from perdura.plugins.builtin.work.tools.work_item_state import (
     WORK_ITEM_ALWAYS_PRESENT,
     WORK_ITEM_STATE_FIELD_DESCRIPTIONS,
+    work_item_state,
 )
 from pydantic import ConfigDict, Field, field_validator
 
@@ -275,6 +278,18 @@ class WorkItemHandle(BaseHandle):
     # authority above; nothing on this side formats a wait.
     active_wait_display: str = ""
     result: JsonObject | None = None
+
+    def __await__(self) -> Generator[object, None, JsonObject]:
+        if get_sandbox_ctx().execution_mode != "code":
+            raise TypeError("Direct WorkItem waiting requires a managed Code runtime")
+        return self._await_completion().__await__()
+
+    async def _await_completion(self) -> JsonObject:
+        value = await get_sandbox_ctx().sys_call(
+            "work.await_completion", self._command_payload()
+        )
+        self._apply_work_item(value, operation="work.await_completion")
+        return work_item_state(self)
 
     def tool_result_data(self) -> dict[str, object]:
         return {

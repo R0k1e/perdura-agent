@@ -11,14 +11,22 @@ from anyio import CancelScope
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.entropy import EntropyRequest
+from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOrigin,
+    RecordedSyscallFailure,
+    RecordedSyscallOutcome,
     RecordedSyscallSuccess,
+    SyscallErrorCategory,
+    SyscallErrorCode,
     SyscallRequest,
     SyscallResult,
 )
+from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
+    ContextPermissionObject,
     PermissionDeniedError,
     PermissionLevel,
     PermissionRequirement,
@@ -48,6 +56,7 @@ from perdura.infra.runtime.execution.python_value_syscall import (
 )
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     RecordedSandboxSyscallDispatcher,
+    normalize_vfs_error,
     step_operation_origin,
 )
 from perdura.infra.runtime.python_value_repository import (
@@ -59,9 +68,18 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.work.projection import project_work_item_handle_data
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.primitive.durable_io import make_directories
-from perdura.primitive.identities import ContextId, OperationId, StepId
+from perdura.primitive.identities import ContextId, OperationId, StepId, WorkItemId
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+
+class WorkCompletionRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    work_item_id: WorkItemId = Field(min_length=1)
 
 
 @dataclass(frozen=True)
@@ -78,8 +96,31 @@ class ContextCodeEffects:
         step_id: StepId,
         deadline: LocalDeadline,
         step_index: int | None = None,
-    ) -> RecordedSyscallSuccess:
-        del operation_id, origin, step_id, deadline, step_index
+    ) -> RecordedSyscallOutcome:
+        del step_id, deadline, step_index
+        if request.name == "work.await_completion":
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("WorkItem waiting requires a CodeRun claim")
+                target = WorkCompletionRequest.model_validate(request.arguments)
+                value = await self._await_work_completion(target, origin)
+            except (PermissionDeniedError, ValidationError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            except PermissionError as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("work_completion_refused"),
+                        summary=str(refusal),
+                        details={},
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
         if request.name != "entropy.bytes":
             raise PermissionError("This operation has no CodeRun authority")
         intent = EntropyRequest.model_validate(request.arguments)
@@ -106,6 +147,58 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=intent.host_result())
             )
+
+    async def _await_work_completion(
+        self, request: WorkCompletionRequest, origin: CodeRunOperationOrigin
+    ) -> JsonObject:
+        if request.context_id != self.context_id:
+            raise PermissionError("WorkItem belongs to another Context")
+        runtime = self.runtime
+        subscription = runtime.contexts.subscribe(self.context_id)
+        try:
+            while True:
+                async with runtime.coordinator.hold():
+                    state = await runtime.contexts.current(self.context_id)
+                    claim = state.code_runs.active
+                    if (
+                        state.record.lifecycle is not ContextLifecycle.OPEN
+                        or state.record.paused
+                        or claim is None
+                        or claim.claim_id != origin.claim_message_id
+                        or claim.goal_revision != state.code_runs.goal_revision.value
+                    ):
+                        raise PermissionError(
+                            "WorkItem waiting requires a live CodeRun claim"
+                        )
+                    policy = await runtime.configurations.runtime_file_policy(state)
+                    read = PermissionRequirement(
+                        object=ContextPermissionObject(
+                            instance_id=policy.instance_id, context_id=self.context_id
+                        ),
+                        level=PermissionLevel.READ,
+                    )
+                    decision = policy.resolve((read,), ownership=(read,))
+                    if decision.denied:
+                        raise PermissionDeniedError(
+                            decision.denied,
+                            writable_roots_only=decision.writable_roots_only,
+                            refusal=decision.refusal,
+                        )
+                    item = state.work.get(request.work_item_id)
+                    if item is None or item.context_id != self.context_id:
+                        raise PermissionError("WorkItem is unavailable in this Context")
+                    if item.phase.is_terminal:
+                        return project_work_item_handle_data(
+                            state.work,
+                            item.work_item_id,
+                            user_timezone=None,
+                            ref_locations={},
+                            results=state.results,
+                        )
+                await subscription.receive()
+        finally:
+            with CancelScope(shield=True):
+                await subscription.aclose()
 
     async def build_context(self, **_operation: object) -> Never:
         raise PermissionError("CodeRun has no Step hook context")

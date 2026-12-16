@@ -48,6 +48,13 @@ from perdura.kernel.context.maintenance_history import (
     COMMIT_MAINTAINED_HISTORY,
     CommitMaintainedHistory,
 )
+from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
+from perdura.kernel.context.work.models import (
+    CompleteWorkItem,
+    CreateWorkItem,
+    StartWorkItem,
+)
+from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
@@ -59,6 +66,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RuntimeComponentId,
+    WorkItemId,
 )
 from perdura.sdk import (
     ContextCreateRequest,
@@ -810,3 +818,136 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
             assert completed.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
             assert completed.code_runs.settled[-1].value_excerpt == "42"
             assert not completed.steps
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Accepts only a hex Context ID for a fixed WorkItem Handle await.",
+)
+def _operator_work_wait_program(context_id: str) -> str:
+    if fullmatch(r"[0-9a-f]{32,64}", context_id) is None:
+        raise ValueError("Expected a hex Context ID")
+    return (
+        "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
+        f"item = WorkItemHandle(context_id={context_id!r}, work_item_id='operator-review')\n"
+        "outcome = await item\n"
+        "return outcome['phase']"
+    )
+
+
+@pytest.mark.anyio
+async def test_native_work_item_wait_releases_on_durable_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            owner = ContextId(context)
+            work = WorkItemId("operator-review")
+            for name, data in (
+                (
+                    CREATE_WORK,
+                    CreateWorkItem(
+                        work_item_id=work,
+                        context_id=owner,
+                        goal="Approve the review",
+                        initial_refs=(),
+                        origin=WorkItemOrigin.RUNTIME,
+                        message_id=MessageId("create-operator-review"),
+                        occurred_at=OccurredAt(time()),
+                    ),
+                ),
+                (
+                    START_WORK,
+                    StartWorkItem(
+                        work_item_id=work,
+                        message_id=MessageId("start-operator-review"),
+                        occurred_at=OccurredAt(time()),
+                    ),
+                ),
+            ):
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId(str(data.message_id)), name=name, data=data
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Wait for the review.", _operator_work_wait_program(context)
+                    ),
+                    "The review is complete.",
+                    execute_python_turn(
+                        "Attempt a wait using foreign ownership.",
+                        _operator_work_wait_program("a" * 64),
+                    ),
+                    "The foreign wait was denied.",
+                )
+            )
+            anchor = await post_directed_message(host, context, "Wait for the review")
+            waiting = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    operation.request.name == "work.await_completion"
+                    and operation.outcome is None
+                    for operation in snapshot.operations.operations
+                ),
+                what="the live CodeRun to await the committed WorkItem",
+            )
+            assert waiting.code_runs.active is not None
+            completion = CompleteWorkItem(
+                work_item_id=work,
+                message_id=MessageId("complete-operator-review"),
+                occurred_at=OccurredAt(time()),
+            )
+            await runtime.commands.submit(
+                owner,
+                Command(
+                    command_id=CommandId(str(completion.message_id)),
+                    name=COMPLETE_WORK,
+                    data=completion,
+                ),
+                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            )
+            settled = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None)
+                    == "The review is complete."
+                    for message in snapshot.communication.messages
+                ),
+                what="the result of awaiting a completed WorkItem",
+            )
+            (code,) = settled.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED
+            assert code.value_excerpt == "'completed'"
+            assert not settled.steps
+
+            foreign = await post_directed_message(
+                host, context, "Check the foreign wait"
+            )
+            refused = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    message.reply_to == foreign
+                    and getattr(message.content, "text", None)
+                    == "The foreign wait was denied."
+                    for message in snapshot.communication.messages
+                ),
+                what="the foreign WorkItem receiver to be refused",
+            )
+            assert refused.code_runs.settled[-1].outcome is CodeRunOutcome.FAILED
+            assert (
+                "WorkItem belongs to another Context"
+                in refused.code_runs.settled[-1].detail
+            )
