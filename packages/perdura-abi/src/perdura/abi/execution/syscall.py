@@ -884,10 +884,17 @@ class _OperationIndex:
                 f"parent_operation_id={origin.code_operation_id!r}"
             )
         parent = self._operations[parent_position]
+        if isinstance(parent.origin, EventOperationOrigin):
+            if (parent.context_id, parent.run_id) != (
+                operation.context_id,
+                operation.run_id,
+            ):
+                raise ValueError("Event Code operation must retain its parent's owner")
+            return None
         if not isinstance(parent.origin, StepOperationOrigin):
             raise ValueError(
                 "OperationState index: a Code Operation parent must originate "
-                "from one Task Step; "
+                "from a Task Step or an Event; "
                 f"operation_id={operation.operation_id!r} "
                 f"parent_operation_id={parent.operation_id!r} "
                 f"parent_origin={parent.origin!r}"

@@ -69,7 +69,7 @@ def _sandbox_id(step_id: str, ordinal: int) -> OperationId:
 def _record(
     operation_id: OperationId,
     *,
-    run_id: str,
+    run_id: str | None,
     origin: StepOperationOrigin | CodeOperationOrigin | EventOperationOrigin,
     name: str = "entropy.bytes",
 ) -> OperationRecord:
@@ -77,7 +77,11 @@ def _record(
         host_handle_source_operation_id=None,
         operation_id=operation_id,
         context_id=ContextId("context-1"),
-        run_id=None if isinstance(origin, EventOperationOrigin) else RunId(run_id),
+        run_id=(
+            None
+            if run_id is None or isinstance(origin, EventOperationOrigin)
+            else RunId(run_id)
+        ),
         origin=origin,
         request=SyscallRequest(
             name=SyscallName(name),
@@ -265,6 +269,27 @@ def test_an_event_operation_belongs_to_no_step(
     assert frozenset(record.operation_id for record in event_operations).isdisjoint(
         record.operation_id for record in originated
     )
+
+
+def test_an_operation_issued_by_event_code_belongs_to_no_step() -> None:
+    parent = _record(
+        OperationId("event-code"),
+        run_id=None,
+        origin=EventOperationOrigin(
+            subscription_id=SubscriptionId("subscription"),
+            fired_message_id=MessageId("fired"),
+        ),
+    )
+    child = _record(
+        OperationId("event-code-effect"),
+        run_id=None,
+        origin=CodeOperationOrigin(code_operation_id=parent.operation_id),
+    )
+    operations = OperationState(operations=(parent, child))
+
+    assert operations.origin_step_id(child) is None
+    assert operations.of_context(ContextId("context-1")) == (parent, child)
+    assert operations.originated_by_step(StepId("unrelated-step")) == ()
 
 
 def _long_history(size: int) -> tuple[OperationRecord, ...]:
