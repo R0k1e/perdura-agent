@@ -66,6 +66,7 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
         if (
             state.record.lifecycle is not ContextLifecycle.OPEN
             or fact.context_id != state.record.context_id
+            or fact.permission_goal_epoch != state.record.permission_goal_epoch
             or queue.active is not None
             or not queue.pending
             or queue.pending[0].code_run_id != fact.code_run_id

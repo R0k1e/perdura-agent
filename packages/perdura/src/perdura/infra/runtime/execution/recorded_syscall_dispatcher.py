@@ -58,6 +58,7 @@ from perdura.abi.execution.scope_write import ScopeWriteRefused
 from perdura.abi.execution.syscall import (
     AUTHORIZATION_WAIT_DEFERRED,
     CodeOperationOrigin,
+    CodeRunOperationOrigin,
     OperationAuthorizationState,
     OperationOrigin,
     OperationOutcomeUnknown,
@@ -1092,7 +1093,7 @@ class RecordedSandboxSyscallDispatcher:
         *,
         goal_grants: GoalApprovalGrants,
         context_id: ContextId,
-        run_id: RunId,
+        run_id: RunId | None,
         access: ContextActorAccess,
         executor: SandboxSyscallExecutor,
         argument_normalizer: SandboxSyscallArgumentNormalizer,
@@ -1262,7 +1263,7 @@ class RecordedSandboxSyscallDispatcher:
                 self._goal_grants,
                 str(self._context_id),
                 state.record.permission_goal_epoch,
-                step=str(request.step_id),
+                step=str(request.step_id) if self._run_id is not None else None,
                 subscription=_registered_subscription(
                     str(request.name), str(request.operation_id)
                 ),
@@ -1270,12 +1271,21 @@ class RecordedSandboxSyscallDispatcher:
             actor_caller(
                 ActorCaller(
                     context_id=self._context_id,
-                    step_id=request.step_id,
+                    step_id=request.step_id if self._run_id is not None else None,
                     operation_id=OperationId(request.operation_id),
                 )
             ),
         ):
             return await self._answer(request)
+
+    def _operation_origin(self, request: SandboxSyscallRequest) -> OperationOrigin:
+        if self._run_id is not None:
+            if request.code_run_origin is not None:
+                raise ValueError("Run dispatch cannot use a CodeRun claim")
+            return self._origin_resolver(request)
+        if request.code_run_origin is None:
+            raise ValueError("CodeRun dispatch requires a Host-owned claim")
+        return request.code_run_origin
 
     async def _answer(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
         remaining = max(0.0, float(request.deadline_at) - float(self._clock()))
@@ -1426,7 +1436,11 @@ class RecordedSandboxSyscallDispatcher:
             invocation_key=None,
             arguments=request.arguments,
         )
-        origin = StepOperationOrigin(step_id=step_id)
+        origin: OperationOrigin = (
+            CodeRunOperationOrigin(claim_message_id=MessageId(str(step_id)))
+            if self._run_id is None
+            else StepOperationOrigin(step_id=step_id)
+        )
         await self._record_request(
             request,
             self._request_to_record(canonical_request),
@@ -1454,6 +1468,8 @@ class RecordedSandboxSyscallDispatcher:
         """
 
         state = self._access.resident_state(self._context_id)
+        if self._run_id is None:
+            return
         operation_ids: list[OperationId] = []
         for operation in state.operations.of_run(self._run_id):
             if (
@@ -1856,7 +1872,7 @@ class RecordedSandboxSyscallDispatcher:
             tool_effect=canonical_boundary_request.tool_effect,
             arguments=canonical_boundary_request.arguments,
         )
-        origin = self._origin_resolver(request)
+        origin = self._operation_origin(request)
         request = canonical_boundary_request
         to_record = self._request_to_record(canonical_request)
         if existing is not None:
@@ -2125,7 +2141,7 @@ class RecordedSandboxSyscallDispatcher:
         state = self._access.resident_state(self._context_id)
         record = state.record
         operation = state.operations.get(request.operation_id)
-        origin = self._origin_resolver(request)
+        origin = self._operation_origin(request)
         epoch_changed = (
             claimed_epoch is not None and record.permission_goal_epoch != claimed_epoch
         )
@@ -2137,12 +2153,26 @@ class RecordedSandboxSyscallDispatcher:
             or operation.origin != origin
             or record.lifecycle is not ContextLifecycle.OPEN
             or record.paused
-            or record.goal_outcome is not None
+            or (self._run_id is not None and record.goal_outcome is not None)
             or epoch_changed
         ):
             raise EffectBarrierRefused(
                 "Effect start requires the current operation source"
             )
+        if isinstance(origin, CodeRunOperationOrigin):
+            claim = state.code_runs.active
+            if (
+                claim is None
+                or claim.claim_id != origin.claim_message_id
+                or claim.context_id != self._context_id
+                or claim.permission_goal_epoch != record.permission_goal_epoch
+            ):
+                raise EffectBarrierRefused(
+                    "Effect start requires the current CodeRun claim"
+                )
+            return
+        if self._run_id is None:
+            raise EffectBarrierRefused("Effect start requires Run authority")
         try:
             run = state.run(self._run_id)
         except ValueError:
@@ -2326,6 +2356,8 @@ class RecordedSandboxSyscallDispatcher:
         post_use = self._hook_registry.hooks_for(HookPhase.TOOL_POST_USE, tool_name)
         if not pre_use and not post_use:
             return None
+        if self._run_id is None:
+            raise ValueError("This tool's hooks require Run authority")
         return _SelectedHooks(
             pre_use=pre_use,
             post_use=post_use,
@@ -2345,7 +2377,7 @@ class RecordedSandboxSyscallDispatcher:
 
     def _originating_step(self, request: SandboxSyscallRequest) -> StepId:
         state = self._access.resident_state(self._context_id)
-        origin = self._origin_resolver(request)
+        origin = self._operation_origin(request)
         if isinstance(origin, StepOperationOrigin):
             step_id = origin.step_id
         elif isinstance(origin, CodeOperationOrigin):

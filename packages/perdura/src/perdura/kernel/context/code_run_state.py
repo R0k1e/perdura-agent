@@ -32,6 +32,7 @@ class CodeRunClaim(BaseModel):
     code_run_id: CodeRunId
     context_id: ContextId
     claim_id: MessageId
+    permission_goal_epoch: int = Field(default=0, ge=0)
 
 
 class CodeRunOutcome(StrEnum):

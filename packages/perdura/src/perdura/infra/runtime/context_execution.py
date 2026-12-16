@@ -1336,7 +1336,9 @@ class ContextRunLoop:
             required_message_id=message_id,
         )
 
-    async def _claim_code_run(self, submission: CodeRunSubmission) -> CodeRunClaim:
+    async def _claim_code_run(
+        self, submission: CodeRunSubmission, *, permission_goal_epoch: int
+    ) -> CodeRunClaim:
         command_id = derive_downstream_command_id(
             MessageId(str(submission.code_run_id)), CLAIM_CODE_RUN
         )
@@ -1344,6 +1346,7 @@ class ContextRunLoop:
             code_run_id=submission.code_run_id,
             context_id=self.context_id,
             claim_id=derive_message_id(command_id, 0),
+            permission_goal_epoch=permission_goal_epoch,
         )
         await self._submit_retry(
             Command(
@@ -1376,7 +1379,11 @@ class ContextRunLoop:
                     submission = state.code_runs.pending[0]
                     try:
                         async with self._code_value_lock:
-                            claim = await self._claim_code_run(submission)
+                            current = await self._contexts.current(self.context_id)
+                            claim = await self._claim_code_run(
+                                submission,
+                                permission_goal_epoch=current.record.permission_goal_epoch,
+                            )
                     except ContextCommandRefused:
                         current = await self._contexts.current(self.context_id)
                         if current.record.lifecycle is not ContextLifecycle.OPEN:

@@ -197,6 +197,7 @@ def syscall_origin_is_active(
             and claim is not None
             and claim.context_id == command.context_id
             and claim.claim_id == origin.claim_message_id
+            and claim.permission_goal_epoch == context.record.permission_goal_epoch
         )
     if isinstance(origin, CodeOperationOrigin):
         parent = context.operations.get(origin.code_operation_id)
