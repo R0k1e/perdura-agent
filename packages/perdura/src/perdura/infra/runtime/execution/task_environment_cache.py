@@ -84,6 +84,8 @@ _ENTRY_NAME = "environment"
 
 _WRITE_BITS = 0o222
 _UV_CACHE_NAME = "uv"
+WORKSPACE_WHEELS_NAME = "workspace-wheels"
+_BUILD_INPUTS_LOCK_NAME = ".build-inputs.lock"
 _STAGING_PREFIX = "staging-"
 _LOCK_SUFFIX = ".lock"
 _READER_SUFFIX = ".readers"
@@ -111,7 +113,7 @@ _EVICTED_PREFIX = ".evicted-"
 
 @dataclass(frozen=True)
 class SealedRuntimeBound:
-    """How much an Instance-owned cache keeps: runtimes by count, uv by bytes."""
+    """How much an Instance-owned cache keeps: runtimes by count, build inputs by bytes."""
 
     keep: int
     uv_cache_max_bytes: int
@@ -329,6 +331,54 @@ class SharedTaskEnvironmentCache:
         """
 
         return self._root / _UV_CACHE_NAME
+
+    def _acquire_build_inputs(self) -> IO[bytes]:
+        make_directories(self._root)
+        stream = (self._root / _BUILD_INPUTS_LOCK_NAME).open("a+b")
+        try:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_SH)
+        except BaseException:
+            stream.close()
+            raise
+        return stream
+
+    @asynccontextmanager
+    async def hold_build_inputs(self) -> AsyncIterator[None]:
+        """Keep the uv cache and workspace wheels in place through installation."""
+        lease = await to_thread.run_sync(self._acquire_build_inputs)
+        try:
+            yield
+        finally:
+            lease.close()
+
+    def reclaim_build_inputs(self) -> int | None:
+        """Retire over-budget inputs while no environment builder is using them."""
+        bound = self._bound
+        if bound is None or not self._root.is_dir():
+            return None
+        retired: list[Path] = []
+        try:
+            with (self._root / _BUILD_INPUTS_LOCK_NAME).open("a+b") as lease:
+                try:
+                    fcntl.flock(lease.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return None
+                roots = tuple(
+                    path
+                    for path in (self.uv_cache, self._root / WORKSPACE_WHEELS_NAME)
+                    if path.is_dir() and not path.is_symlink()
+                )
+                size = sum(_tree_mark(path)[1] for path in roots)
+                if size <= bound.uv_cache_max_bytes:
+                    return None
+                for path in roots:
+                    trash = self._root / f"{_EVICTED_PREFIX}{uuid.uuid4().hex}"
+                    path.rename(trash)
+                    retired.append(trash)
+        finally:
+            for trash in retired:
+                remove_tree(trash)
+        return size
 
     def entry(self, identity: TaskEnvironmentSeedIdentity) -> Path:
         """Return the final, published location one identity's environment has."""
