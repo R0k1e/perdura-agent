@@ -38,7 +38,8 @@ from perdura.app.code_run_submission import (
     CodeSubmissionReader,
     CodeSubmissionReceipt,
     CodeSubmissionWriter,
-    read_model_code,
+    read_model_inference,
+    record_model_reply,
     submit_model_code,
 )
 from perdura.app.recorded_step_decision import UncommittedStepInputProvider
@@ -249,7 +250,7 @@ class RegistryCodeInference:
         admission_deadline: LocalDeadline,
         code_deadline: OccurredAt,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
-        recorded = await read_model_code(
+        recorded = await read_model_inference(
             self.reader, context_id=self.context_id, inference_id=inference_id
         )
         if recorded is not None:
@@ -290,6 +291,16 @@ class RegistryCodeInference:
                 completion=completion,
                 occurred_at=self.clock(),
                 code_deadline=code_deadline,
+                admission_deadline=admission_deadline,
+            )
+        else:
+            await record_model_reply(
+                self.writer,
+                context_id=self.context_id,
+                inference_id=inference_id,
+                goal_revision=goal_revision,
+                completion=completion,
+                occurred_at=self.clock(),
                 admission_deadline=admission_deadline,
             )
         return Success(CodeInferenceCompletion(completion=completion, receipt=receipt))

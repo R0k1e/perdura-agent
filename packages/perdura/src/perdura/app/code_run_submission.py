@@ -12,8 +12,11 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.kernel.context.code_run_definitions import (
+    RECORD_INFERENCE_REPLY,
     SUBMIT_CODE_RUN,
     CodeRunSubmitted,
+    InferenceReplyRecorded,
+    RecordInferenceReply,
     SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSubmission
@@ -68,9 +71,9 @@ class CodeSubmissionReader(Protocol):
 
 
 @dataclass(frozen=True)
-class RecordedCodeSubmission:
+class RecordedInference:
     completion: ModelCompletion
-    receipt: CodeSubmissionReceipt
+    receipt: CodeSubmissionReceipt | None
 
 
 def _inference_submission_id(
@@ -81,18 +84,25 @@ def _inference_submission_id(
     )
 
 
-async def read_model_code(
+async def read_model_inference(
     reader: CodeSubmissionReader,
     *,
     context_id: ContextId,
     inference_id: OperationId,
-) -> RecordedCodeSubmission | None:
+) -> RecordedInference | None:
     command_id = _inference_submission_id(context_id, inference_id)
     message_id = derive_message_id(command_id, 0)
     found = await reader.get_message(context_id, message_id)
     if found is None:
         return None
     fact = found[2].data
+    if isinstance(fact, InferenceReplyRecorded):
+        if (fact.context_id, fact.inference_id) != (context_id, inference_id):
+            raise ValueError("Recorded reply does not match the inference")
+        return RecordedInference(
+            completion=ModelCompletion.model_validate(fact.provider_completion),
+            receipt=None,
+        )
     if (
         not isinstance(fact, CodeRunSubmitted)
         or fact.provider_completion is None
@@ -103,7 +113,7 @@ async def read_model_code(
     completion = ModelCompletion.model_validate(fact.provider_completion)
     if len(completion.tool_calls) != 1:
         raise ValueError("Recorded code submission requires one provider call")
-    return RecordedCodeSubmission(
+    return RecordedInference(
         completion=completion,
         receipt=CodeSubmissionReceipt(
             code_run_id=fact.code_run_id,
@@ -111,6 +121,47 @@ async def read_model_code(
             call_id=completion.tool_calls[0].call_id,
         ),
     )
+
+
+async def record_model_reply(
+    writer: CodeSubmissionWriter,
+    *,
+    context_id: ContextId,
+    inference_id: OperationId,
+    goal_revision: int,
+    completion: ModelCompletion,
+    occurred_at: OccurredAt,
+    admission_deadline: LocalDeadline,
+) -> None:
+    if (
+        completion.tool_calls
+        or completion.malformed_call
+        or completion.additional_calls
+    ):
+        raise ValueError("A reply record requires a tool-free completion")
+    command_id = _inference_submission_id(context_id, inference_id)
+    message_id = derive_message_id(command_id, 0)
+    receipt = await writer.submit(
+        context_id,
+        Command(
+            command_id=command_id,
+            name=RECORD_INFERENCE_REPLY,
+            data=RecordInferenceReply(
+                message_id=message_id,
+                occurred_at=occurred_at,
+                source=_SOURCE,
+                reply=InferenceReplyRecorded(
+                    context_id=context_id,
+                    inference_id=inference_id,
+                    goal_revision=goal_revision,
+                    provider_completion=completion.model_dump(mode="json"),
+                ),
+            ),
+        ),
+        deadline=admission_deadline,
+    )
+    if receipt.message_ids != (message_id,):
+        raise ValueError("Inference reply returned another command's receipt")
 
 
 async def submit_model_code(

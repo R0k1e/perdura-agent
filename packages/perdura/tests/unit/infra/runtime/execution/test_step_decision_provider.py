@@ -54,7 +54,11 @@ from perdura.infra.runtime.execution.step_decision_provider import (
     is_missing_native_tool_call,
     is_output_limit_stop,
 )
-from perdura.kernel.context.code_run_definitions import CodeRunSubmitted, SubmitCodeRun
+from perdura.kernel.context.code_run_definitions import (
+    CodeRunSubmitted,
+    RecordInferenceReply,
+    SubmitCodeRun,
+)
 from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -447,14 +451,14 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
         ),
     )
     registry = _Registry(response=response)
-    submitted: list[SubmitCodeRun] = []
+    submitted: list[SubmitCodeRun | RecordInferenceReply] = []
 
     class Writer:
         async def submit(
             self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
         ) -> AppendReceipt:
             assert context_id == owner
-            assert isinstance(command.data, SubmitCodeRun)
+            assert isinstance(command.data, (SubmitCodeRun, RecordInferenceReply))
             submitted.append(command.data)
             return AppendReceipt(
                 first_position=LogPosition(1),
@@ -470,20 +474,26 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
                 return None
             (command,) = submitted
             assert command.message_id == message_id
+            if isinstance(command, SubmitCodeRun):
+                name = "code_run.submitted"
+                fact = CodeRunSubmitted(
+                    **command.submission.model_dump(),
+                    provider_completion=command.provider_completion,
+                )
+            else:
+                name = "inference.reply_recorded"
+                fact = command.reply
             return (
                 LogPosition(1),
                 SchemaVersion(1),
                 Message(
                     meta=MessageMeta(
                         id=message_id,
-                        name=parse_message_name("code_run.submitted"),
+                        name=parse_message_name(name),
                         at=command.occurred_at,
                         source=command.source,
                     ),
-                    data=CodeRunSubmitted(
-                        **command.submission.model_dump(),
-                        provider_completion=command.provider_completion,
-                    ),
+                    data=fact,
                 ),
             )
 
@@ -517,28 +527,30 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
         context_id=owner, model_id="provider/selected"
     )
     assert result.completion == response
+    (recorded,) = submitted
     if submits_code:
-        (recorded,) = submitted
+        assert isinstance(recorded, SubmitCodeRun)
         assert result.receipt is not None
         assert result.receipt.message_id == recorded.message_id
         assert recorded.submission.goal_revision == 2
-        replay = (
-            await inference.complete(
-                model_id="provider/selected",
-                snapshot=_snapshot(),
-                inference_id=OperationId("inference-a"),
-                goal_revision=2,
-                deadline=create_local_deadline(60.0),
-                admission_deadline=create_local_deadline(60.0),
-                code_deadline=OccurredAt(200.0),
-            )
-        ).unwrap()
-        assert replay == result
-        assert registry.requested == ["provider/selected"]
-        assert len(submitted) == 1
     else:
+        assert isinstance(recorded, RecordInferenceReply)
+        assert recorded.reply.goal_revision == 2
         assert result.receipt is None
-        assert not submitted
+    replay = (
+        await inference.complete(
+            model_id="provider/selected",
+            snapshot=_snapshot(),
+            inference_id=OperationId("inference-a"),
+            goal_revision=2,
+            deadline=create_local_deadline(60.0),
+            admission_deadline=create_local_deadline(60.0),
+            code_deadline=OccurredAt(200.0),
+        )
+    ).unwrap()
+    assert replay == result
+    assert registry.requested == ["provider/selected"]
+    assert len(submitted) == 1
 
 
 async def _step_request_kwargs(

@@ -61,7 +61,11 @@ from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.plugin.sandbox_bindings import (
     CallableBindingSpec,
 )
-from perdura.app.code_run_submission import read_model_code, submit_model_code
+from perdura.app.code_run_submission import (
+    read_model_inference,
+    record_model_reply,
+    submit_model_code,
+)
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_runtime_root,
@@ -1350,6 +1354,21 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     )
                 ]
                 assert not current.code_runs.settled
+                await record_model_reply(
+                    opened.commands,
+                    context_id=owner,
+                    inference_id=OperationId("inference-reply"),
+                    goal_revision=current.code_runs.goal_revision.value,
+                    completion=ModelCompletion(
+                        content="Still working",
+                        finish_reason="stop",
+                        usage=UsageMetrics(),
+                    ),
+                    occurred_at=OccurredAt(time.time()),
+                    admission_deadline=create_local_deadline(
+                        RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    ),
+                )
                 subscription = contexts.subscribe(owner)
                 try:
                     release.set()
@@ -1364,7 +1383,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 assert not state.steps
         async with native_external_runs(root, recover=True) as recovered:
             state = await recovered.contexts.current(owner)
-            submission = await read_model_code(
+            submission = await read_model_inference(
                 recovered.contexts,
                 context_id=owner,
                 inference_id=OperationId("inference-code"),
@@ -1372,6 +1391,14 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert submission is not None
             assert submission.receipt == receipt
             assert submission.completion.tool_calls[0].call_id == "call-code"
+            reply = await read_model_inference(
+                recovered.contexts,
+                context_id=owner,
+                inference_id=OperationId("inference-reply"),
+            )
+            assert reply is not None
+            assert reply.receipt is None
+            assert reply.completion.content == "Still working"
             (settlement,) = state.code_runs.settled
             assert settlement.claim.code_run_id == receipt.code_run_id
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED

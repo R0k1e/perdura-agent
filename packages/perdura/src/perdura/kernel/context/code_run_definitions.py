@@ -26,15 +26,18 @@ from perdura.kernel.messaging.command import (
 )
 from perdura.primitive.identities import (
     CommandName,
+    ContextId,
     MessageId,
     OccurredAt,
+    OperationId,
     SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 SUBMIT_CODE_RUN = CommandName("code_run.submit")
 CLAIM_CODE_RUN = CommandName("code_run.claim")
 SETTLE_CODE_RUN = CommandName("code_run.settle")
+RECORD_INFERENCE_REPLY = CommandName("inference.record_reply")
 
 
 class RecordCodeRunTransition(BaseModel):
@@ -49,6 +52,21 @@ class CodeRunSubmitted(CodeRunSubmission):
     provider_completion: Annotated[
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ] = None
+
+
+class InferenceReplyRecorded(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    inference_id: OperationId
+    goal_revision: int = Field(ge=0)
+    provider_completion: Annotated[
+        JsonValue, ExternalProtocolData(protocol="provider.model-completion")
+    ]
+
+
+class RecordInferenceReply(RecordCodeRunTransition):
+    reply: InferenceReplyRecorded
 
 
 class SubmitCodeRun(RecordCodeRunTransition):
@@ -68,6 +86,16 @@ class SettleCodeRun(RecordCodeRunTransition):
 
 def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
     queue = state.code_runs
+    if isinstance(fact, InferenceReplyRecorded):
+        if (
+            fact.context_id != state.record.context_id
+            or state.record.lifecycle is not ContextLifecycle.OPEN
+            or fact.goal_revision != queue.goal_revision.value
+        ):
+            raise ContextCommandRefused(
+                "Inference reply requires its current open Context and goal"
+            )
+        return queue
     if isinstance(fact, CodeRunSubmitted):
         fact = CodeRunSubmission.model_validate(
             fact.model_dump(exclude={"provider_completion"})
@@ -117,6 +145,12 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
 
 _SPECS = (
     (SUBMIT_CODE_RUN, SubmitCodeRun, "code_run.submitted", CodeRunSubmitted),
+    (
+        RECORD_INFERENCE_REPLY,
+        RecordInferenceReply,
+        "inference.reply_recorded",
+        InferenceReplyRecorded,
+    ),
     (CLAIM_CODE_RUN, ClaimCodeRun, "code_run.claimed", CodeRunClaim),
     (SETTLE_CODE_RUN, SettleCodeRun, "code_run.settled", CodeRunSettlement),
 )
@@ -149,6 +183,9 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         )
         if data.occurred_at >= data.submission.deadline_at:
             raise ContextCommandRefused("Code submission deadline already elapsed")
+    elif isinstance(data, RecordInferenceReply):
+        name = "inference.reply_recorded"
+        fact = data.reply
     elif isinstance(data, ClaimCodeRun):
         name = "code_run.claimed"
         fact = data.claim
