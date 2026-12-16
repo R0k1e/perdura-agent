@@ -167,6 +167,13 @@ export async function verifyInstalledDesktopDmg(
     });
     await verifyDesktopSignature(installedApp);
     if (publicDistribution) {
+      // An Actions artifact download does not carry a browser quarantine
+      // attribute. Assess the copy under the same quarantine policy.
+      const downloadedAt = Math.floor(Date.now() / 1000).toString(16);
+      await run("xattr", [
+        "-w", "com.apple.quarantine", `0081;${downloadedAt};Perdura Install Smoke;`,
+        installedApp,
+      ]);
       await run("spctl", ["--assess", "--type", "execute", "--verbose=2", installedApp]);
     }
     await verifyRuntimeLinks(installedApp);
