@@ -2888,19 +2888,15 @@ class SandboxProcess:
         to the block it runs -- a check script and a Code Resource program
         reach the sandbox through here and are not Step bodies.
         """
-        if (
-            code_preparation is not None
-            and submission.kind is not SandboxSubmissionKind.CODE_RESOURCE
-        ):
-            raise ValueError("Code inputs require a managed Code submission")
+        managed_code = submission.kind is SandboxSubmissionKind.CODE_RESOURCE
+        if managed_code != (code_preparation is not None):
+            raise ValueError("Managed Code submissions require their own inputs")
         logger.debug(
             f"[sandbox.exec_block] kind={submission.kind.value} "
             f"submission_token={submission.token} ordinal={submission.ordinal} "
             f"code_len={len(canonical_code)}"
         )
         async with self._exec_lock:
-            if code_preparation is not None:
-                await self._prepare_code_runtime(code_preparation)
             spool_dir = step_output_root(self._runtime_artifacts_root)
             make_directories(spool_dir)
             spool_name = hashlib.sha256(
@@ -2936,6 +2932,8 @@ class SandboxProcess:
                 self._exec_canonical_code = canonical_code
                 remaining = max(0.0, float(kill_at) - time.time())
                 with anyio.fail_after(remaining):
+                    if code_preparation is not None:
+                        await self._prepare_code_runtime(code_preparation)
                     await self._send(
                         {
                             "type": "exec",
