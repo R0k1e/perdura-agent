@@ -1353,9 +1353,10 @@ Managed Python exposes `await work.create(goal, done_when=...)`, then
 `await item.start()` and `await item.complete()` on the same WorkItem
 Handle. These calls use the active CodeRun claim and record the ordinary
 WorkItem transitions. Creation automatically cites the code submission's
-conversation input when present. Managed completion currently accepts
-evidence already in the WorkItem history and refuses file-path publication
-while that path still requires the Step publication reader.
+conversation input when present. `await item.complete(files=[...])`
+resolves relative paths in the Agent process's working directory. The Host
+opens each source through the same process's held filesystem view and the
+current Context file policy before publishing an immutable result version.
 
 A WorkItem in an owned Workspace can cite a request routed from Personal.
 The Runtime uses that citation or the WorkItem's originating routed

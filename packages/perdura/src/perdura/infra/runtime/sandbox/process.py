@@ -1913,6 +1913,14 @@ class SandboxProcess:
             )
             await self._egress_server.start()
 
+    def publication_view(self) -> tuple[HeldFilesystemView, SandboxProfile]:
+        """Return this process's retained native file view and launch storage policy."""
+        view = self._filesystem_view
+        profile = self._sandbox_profile
+        if view is None or profile is None:
+            raise PermissionError("The managed process has no live publication view")
+        return view, profile
+
     async def _acquire_filesystem_bindings(self) -> None:
         if self._filesystem_launch_lease is not None:
             self._filesystem_launch_lease.require_current()

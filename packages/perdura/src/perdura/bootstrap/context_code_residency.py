@@ -7,7 +7,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Annotated, Never
 
-from anyio import CancelScope
+from anyio import CancelScope, to_thread
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.deadline import LocalDeadline
@@ -45,6 +45,8 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     RuntimeResourcePermissionObject,
 )
+from perdura.abi.resource_attachment import SubmittedResource
+from perdura.abi.result_reference import PublicationFile
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
@@ -60,6 +62,7 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_shared_blob_owners_root,
 )
+from perdura.infra.runtime.context_submission_files import ManagedPublicationFileSource
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.process_environment_preparation import (
     capture_startup_task_dotenv,
@@ -99,10 +102,12 @@ from perdura.kernel.instance.context_provisioning import ContextProvisioningPhas
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.primitive.durable_io import make_directories
+from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     MessageId,
+    OccurredAt,
     OperationId,
     StepId,
     WorkItemId,
@@ -146,6 +151,7 @@ class NativeCodeRegistration(BaseModel):
 class ContextCodeEffects:
     runtime: ContextPythonRuntimeFactory
     context_id: ContextId
+    publications: ManagedPublicationFileSource
 
     async def execute(
         self,
@@ -180,7 +186,7 @@ class ContextCodeEffects:
                 value = await self._mutate_work_item(
                     request, origin, operation_id, deadline
                 )
-            except (PermissionDeniedError, PermissionError, ValueError) as refusal:
+            except (PermissionDeniedError, OSError, ValueError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
                         refusal, type(self).__name__, operation_id=operation_id
@@ -404,14 +410,13 @@ class ContextCodeEffects:
                 ):
                     raise PermissionError("WorkItem is unavailable in this Context")
                 if isinstance(target, WorkSettlementRequest):
-                    if target.files:
-                        raise ValueError(
-                            "Managed CodeRun completion does not yet support file paths"
-                        )
                     name = COMPLETE_WORK
                     data = CompleteWorkItem(
                         work_item_id=target.work_item_id,
                         title=target.title,
+                        files=await self._publication_files(
+                            target.files, policy, command_id, at
+                        ),
                         message_id=message_id,
                         occurred_at=at,
                     )
@@ -441,6 +446,43 @@ class ContextCodeEffects:
                     for row in active_agent_subscriptions(current)
                 ],
             }
+
+    async def _publication_files(
+        self,
+        paths: tuple[str, ...],
+        policy: CurrentFilePolicy,
+        command_id: CommandId,
+        at: OccurredAt,
+    ) -> tuple[PublicationFile, ...]:
+        # Check and freeze every source before registering any file from this call.
+        prepared = {}
+        for path in dict.fromkeys(paths):
+            source = await to_thread.run_sync(self.publications.read, path, policy)
+            prepared.setdefault(source.canonical_path, source)
+        files = []
+        resources = self.runtime.authorities.resources(self.context_id)
+        for key, source in prepared.items():
+            resource_id = await resources.register(
+                idempotency_key=IdempotencyKey(
+                    derive_intent_digest(
+                        "native-code.work-publication", str(command_id), key
+                    )
+                ),
+                data=source.content,
+                media_type=source.media_type,
+                occurred_at=at,
+            )
+            files.append(
+                PublicationFile(
+                    path=key,
+                    resource=SubmittedResource(
+                        resource_id=resource_id,
+                        name=source.name,
+                        location=source.location,
+                    ),
+                )
+            )
+        return tuple(files)
 
     async def _await_work_completion(
         self,
@@ -670,7 +712,9 @@ class ContextCodeRuntimeFactory:
                 context_id=owner,
                 run_id=None,
                 access=runtime.contexts,
-                executor=ContextCodeEffects(runtime, owner),
+                executor=ContextCodeEffects(
+                    runtime, owner, ManagedPublicationFileSource(process, filesystem)
+                ),
                 argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
                     repository=values, transfer_reader=process, clock=runtime.clock
                 ),

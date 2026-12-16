@@ -516,7 +516,9 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                         "item = await work.create('Invoice 42 work complete', "
                         "done_when='Invoice 42 has been checked.')\n"
                         "await item.start()\n"
-                        "await item.complete()\n"
+                        "from pathlib import Path\n"
+                        "Path('managed-invoice.txt').write_text('Invoice 42 verified by Python.')\n"
+                        "await item.complete(files=['managed-invoice.txt'])\n"
                         "return item.phase",
                     ),
                     "Invoice 42 was checked.",
@@ -568,6 +570,22 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                 )
                 and bool(snapshot.code_runs.settled),
                 what="the forwarded Workspace reply and the settled handoff",
+            )
+            (managed_delivery,) = tuple(
+                message
+                for message in observed.communication.messages
+                if message.reply_to == anchor
+                and getattr(message.content, "text", None) == "Invoice 42 work complete"
+            )
+            (managed_attachment,) = managed_delivery.attachments
+            assert managed_attachment.name == "managed-invoice.txt"
+            live_runtime = server.services.runtime
+            assert isinstance(live_runtime, ContextHostRuntime)
+            assert (
+                live_runtime.resources(ContextId(personal)).read(
+                    managed_attachment.resource_id
+                )
+                == b"Invoice 42 verified by Python."
             )
             (delegation,) = observed.code_runs.settled
             assert delegation.outcome is CodeRunOutcome.SUCCEEDED
@@ -1487,6 +1505,14 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 "item = await work.create('Review invoice', "
                 "done_when='Invoice 42 has been checked.')\n"
                 "await item.start()\n"
+                "from pathlib import Path\n"
+                "Path('valid.txt').write_text('Checked.')\n"
+                "try:\n"
+                "    await item.complete(files=['valid.txt', 'missing.txt'])\n"
+                "except Exception:\n"
+                "    pass\n"
+                "else:\n"
+                "    raise AssertionError('Completion accepted a missing file')\n"
                 "await item.complete()\n"
                 "return item.phase",
             ),
@@ -1509,4 +1535,10 @@ async def test_managed_python_creates_and_completes_its_work_item(
             assert item.phase.value == "completed"
             assert item.origin is WorkItemOrigin.AGENT
             assert tuple(ref.message_id for ref in item.refs) == (anchor,)
+            assert not settled.results.versions
+            assert any(
+                op.request.name == "work.complete"
+                and op.outcome is OperationOutcome.FAILED
+                for op in settled.operations.operations
+            )
             assert not settled.steps
