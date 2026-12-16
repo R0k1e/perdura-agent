@@ -51,12 +51,16 @@ from perdura.abi.execution.sandbox_submission import (
 )
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    OperationOrigin,
+    OperationOutcome,
     RecordedSyscallSuccess,
     SandboxSyscallReply,
     SandboxSyscallRequest,
+    SyscallRequest,
     SyscallResult,
 )
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
 from perdura.abi.plugin.provider_usage import UsageMetrics
@@ -69,6 +73,7 @@ from perdura.app.code_run_submission import (
     record_model_reply,
     submit_model_code,
 )
+from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.bootstrap.context_inference import native_inference_prompt
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
@@ -79,6 +84,13 @@ from perdura.infra.persistence.context.layout import (
 )
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
+from perdura.infra.runtime.execution.python_value_syscall import (
+    PythonValueSandboxSyscallArgumentNormalizer,
+)
+from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+    RecordedSandboxSyscallDispatcher,
+    step_operation_origin,
+)
 from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxFinishOutcome
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
@@ -110,6 +122,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     ContextInferenceOrigin,
 )
+from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.namespace_generation import (
@@ -1299,13 +1312,37 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     release = anyio.Event()
     origins: list[CodeRunOperationOrigin] = []
 
-    class GatedEntropy(_DeterminismSyscalls):
-        async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
-            assert request.code_run_origin is not None
-            origins.append(request.code_run_origin)
+    class GatedEntropy:
+        async def execute(
+            self,
+            request: SyscallRequest,
+            *,
+            operation_id: OperationId,
+            origin: OperationOrigin,
+            step_id: StepId,
+            deadline: LocalDeadline,
+            step_index: int | None = None,
+        ) -> RecordedSyscallSuccess:
+            del operation_id, step_id, deadline, step_index
+            assert isinstance(origin, CodeRunOperationOrigin)
+            assert str(request.name) == "entropy.bytes"
+            origins.append(origin)
             entered.set()
             await release.wait()
-            return await super().__call__(request)
+            requested = int(request.arguments["n"])
+            return RecordedSyscallSuccess(
+                result=SyscallResult(
+                    value={
+                        "data_b64": base64.b64encode(bytes(requested)).decode("ascii")
+                    }
+                )
+            )
+
+        async def build_context(self, **kwargs: object) -> Never:
+            raise AssertionError(f"Unexpected hook request: {kwargs.keys()}")
+
+        async def dispatch_unrecorded(self, **kwargs: object) -> Never:
+            raise AssertionError(f"Unexpected unrecorded request: {kwargs.keys()}")
 
     def unexpected_step(**kwargs: object) -> Never:
         raise AssertionError(f"Code submission opened a Step runtime: {kwargs.keys()}")
@@ -1314,7 +1351,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
         assert run.phase is RunPhase.SUCCEEDED
         assert not run.step_ids
 
-    sandbox.set_syscall_handler(GatedEntropy())
     values = FilesystemPythonValueRepository(context_store_root(root, owner))
     released = anyio.Event()
 
@@ -1339,6 +1375,27 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     try:
         async with native_external_runs(root) as opened:
             contexts = opened.contexts
+            sandbox.bind_python_value_repository(values)
+            sandbox.set_syscall_handler(
+                RecordedSandboxSyscallDispatcher(
+                    goal_grants=GoalApprovalGrants(),
+                    context_id=owner,
+                    run_id=None,
+                    access=contexts,
+                    executor=GatedEntropy(),
+                    argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
+                        repository=values,
+                        transfer_reader=sandbox,
+                        clock=lambda: OccurredAt(time.time()),
+                    ),
+                    visible_tool_owner=lambda _: None,
+                    result_authority=lambda _: MessageAuthority.RUNTIME,
+                    hook_registry=RuntimeHookRegistry(),
+                    clock=lambda: OccurredAt(time.time()),
+                    origin_resolver=step_operation_origin,
+                    value_repository=values,
+                )
+            )
 
             committed_reply = anyio.Event()
             inference_ids: list[OperationId] = []
@@ -1491,7 +1548,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 assert not state.steps
             assert released.is_set()
         async with native_external_runs(root, recover=True) as recovered:
-            state = await recovered.contexts.current(owner)
+            state = await recovered.contexts.snapshot(owner)
             submission = await read_model_inference(
                 recovered.contexts,
                 context_id=owner,
@@ -1516,6 +1573,15 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 kind=MessageContentKind.TEXT, text="Still working"
             )
             settlement, judgment = state.code_runs.settled
+            for terminal in (settlement, judgment):
+                (entropy,) = tuple(
+                    record
+                    for record in state.operations.operations
+                    if record.origin
+                    == CodeRunOperationOrigin(claim_message_id=terminal.claim.claim_id)
+                )
+                assert entropy.run_id is None
+                assert entropy.outcome is OperationOutcome.SUCCEEDED
             assert judgment.claim.code_run_id == second.code_run_id
             assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
             assert (
