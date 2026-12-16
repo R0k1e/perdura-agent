@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator, Mapping
+from contextvars import ContextVar
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.python_value import PythonValueTransfer
@@ -68,6 +69,9 @@ class InteractionDeliveryFailed(KernelError):
 
 
 _OPERATION_RESULT = TypeAdapter(OperationResult)
+_AWAITED_HANDLE: ContextVar[BaseHandle | None] = ContextVar(
+    "awaited_result_handle", default=None
+)
 
 # Agent Step get() event-waits this long on the Operation subscription, then
 # returns the current record even if it is still pending.
@@ -157,7 +161,14 @@ class AsyncResultMixin(ResultCapability):
             raise TypeError("Async result waiting requires a Handle")
         # Use the declared method so authorization, the tool receipt, and the
         # Handle's result projection stay identical to an explicit get call.
-        return self.get().__await__()
+        return self._wait_for_result(self).__await__()
+
+    async def _wait_for_result(self, handle: BaseHandle) -> object:
+        token = _AWAITED_HANDLE.set(handle)
+        try:
+            return await self.get()
+        finally:
+            _AWAITED_HANDLE.reset(token)
 
     class get(HandleTool):
         async def __call__(self) -> object:
@@ -179,17 +190,18 @@ async def read_async_result(handle: BaseHandle, *, operation_id: str) -> object:
 
     Agent Step passes a five-second settle window so the owner event-waits on
     the canonical Operation subscription and then returns the current record.
-    Managed Code passes ``null`` settle_seconds and waits until a terminal
-    outcome, bounded by that operation's hard timeout. Neither path resubmits
-    the operation. A terminal failure raises the typed ``OperationFailure``
-    and a success returns its committed value. ``HandleNotReady`` is a
-    structurally unreadable Handle, and in an Agent Step also a well-formed
-    get() whose Operation was not terminal within five seconds.
+    In managed Code, get() reads the current record immediately. Direct
+    awaiting waits for a terminal result within the operation's hard timeout.
+    Both read its committed value or raise its typed failure. A pending
+    operation or an unreadable Handle raises ``HandleNotReady``.
     """
     ctx = get_sandbox_ctx()
-    settle_seconds: float | None = (
-        AGENT_STEP_SETTLE_SECONDS if ctx.execution_mode == "agent_step" else None
-    )
+    if ctx.execution_mode == "agent_step":
+        settle_seconds: float | None = AGENT_STEP_SETTLE_SECONDS
+    elif _AWAITED_HANDLE.get() is handle:
+        settle_seconds = None
+    else:
+        settle_seconds = 0
     request: dict[str, object] = {
         "operation_id": operation_id,
         "settle_seconds": settle_seconds,
@@ -220,13 +232,18 @@ async def read_async_result(handle: BaseHandle, *, operation_id: str) -> object:
     outcome = _OPERATION_RESULT.validate_python(result)
     if outcome is None:
         snapshot = ctx.tool_docs_snapshot
-        raise HandleNotReady(
-            pending_handle_message(
+        message = (
+            "This Handle is not ready. Await the Handle to wait for its result."
+            if ctx.execution_mode == "code"
+            else pending_handle_message(
                 operation_id,
                 withdrawn_modules=frozenset(
                     () if snapshot is None else snapshot.withdrawn_modules
                 ),
-            ),
+            )
+        )
+        raise HandleNotReady(
+            message,
             handle=PendingHandleReference(
                 handle_type=type(handle).__name__,
                 operation_id=OperationId(operation_id),

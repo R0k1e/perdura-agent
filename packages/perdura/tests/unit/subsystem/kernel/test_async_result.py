@@ -234,21 +234,21 @@ async def test_successful_result_marks_done_and_projects_value(
 
 
 @pytest.mark.parametrize(
-    ("case_value_1",),
-    [
-        pytest.param("code", id="managed_code_requests_an_indefinite_terminal_read"),
-        pytest.param("agent_step", id="agent_step_requests_a_five_second_settle_read"),
-    ],
+    ("execution_mode", "settle_seconds"), [("code", 0), ("agent_step", 5.0)]
 )
-async def test_managed_code_requests_an_indefinite_terminal_read(
-    monkeypatch: pytest.MonkeyPatch, case_value_1: str
+async def test_get_reads_with_the_execution_mode_settle_window(
+    monkeypatch: pytest.MonkeyPatch, execution_mode: str, settle_seconds: float
 ) -> None:
     context = _ctx(
-        execution_mode=case_value_1,
+        execution_mode=execution_mode,
         result={"kind": "succeeded", "result": {"value": "done"}},
     )
     monkeypatch.setattr(async_result_module, "get_sandbox_ctx", lambda: context)
-    assert await _get(_handle()) == "done"
+    assert await _handle().get() == "done"
+    context.sys_call.assert_awaited_once_with(
+        "operation.result.read",
+        {"operation_id": "operation-1", "settle_seconds": settle_seconds},
+    )
 
 
 async def test_managed_code_can_await_an_operation_result_handle(
@@ -274,7 +274,11 @@ async def test_cancelling_one_handle_wait_leaves_the_other_waiter(
     readers_started = asyncio.Event()
     release_result = asyncio.Event()
 
-    async def read_result(*_args: object) -> dict[str, object]:
+    async def read_result(
+        _operation: str, args: dict[str, object]
+    ) -> dict[str, object] | None:
+        if args["settle_seconds"] == 0:
+            return None
         if context.sys_call.await_count == 2:
             readers_started.set()
         await release_result.wait()
@@ -287,6 +291,8 @@ async def test_cancelling_one_handle_wait_leaves_the_other_waiter(
     second = asyncio.ensure_future(handle)
 
     await asyncio.wait_for(readers_started.wait(), timeout=5)
+    with pytest.raises(HandleNotReady, match="Await the Handle"):
+        await handle.get()
     first.cancel()
     with pytest.raises(asyncio.CancelledError):
         await first
@@ -300,6 +306,10 @@ async def test_cancelling_one_handle_wait_leaves_the_other_waiter(
         call(
             "operation.result.read",
             {"operation_id": "operation-1", "settle_seconds": None},
+        ),
+        call(
+            "operation.result.read",
+            {"operation_id": "operation-1", "settle_seconds": 0},
         ),
     ]
 
