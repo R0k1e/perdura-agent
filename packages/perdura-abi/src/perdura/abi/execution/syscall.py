@@ -536,6 +536,7 @@ class SandboxSyscallRequest(BaseModel):
 
     operation_id: OperationId
     step_id: StepId
+    code_run_origin: CodeRunOperationOrigin | None = None
     deadline_at: OccurredAt
     name: SyscallName
     tool_name: str | None = None

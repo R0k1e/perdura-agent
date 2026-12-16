@@ -1067,6 +1067,7 @@ class SandboxProcess:
         self._handle_classes = launch.handle_classes
         self._exec_trace_context: str | None = None
         self._exec_canonical_code: str | None = None
+        self._exec_submission: SandboxSubmission | None = None
         self._timezone_name: str | None = launch.timezone_name
         self._venv_python: Path | None = launch.venv_python or find_venv_python(
             launch.environment_root
@@ -2912,6 +2913,7 @@ class SandboxProcess:
             loop = asyncio.get_running_loop()
             pending_exec: asyncio.Future[SandboxStepOutcome] = loop.create_future()
             self._pending_exec = pending_exec
+            self._exec_submission = submission
             try:
                 # The block's result is awaited until the kill bound: a block
                 # stopped at its deadline reports after it.
@@ -3000,6 +3002,7 @@ class SandboxProcess:
             finally:
                 if self._pending_exec is pending_exec:
                     self._pending_exec = None
+                self._exec_submission = None
                 _release_response_future(pending_exec)
                 spool_path.unlink(missing_ok=True)
             attributed_result = _attribute_address_space_ceiling(
@@ -3592,7 +3595,7 @@ class SandboxProcess:
     async def _handle_syscall(
         self, msg: dict[str, Any]
     ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-        await handle_syscall(self, msg)
+        await handle_syscall(self, msg, submission=self._exec_submission)
 
     # ── Send to subprocess via ZMQHub ROUTER ──────────────────────────────────
 

@@ -954,6 +954,8 @@ class OperationOriginResolver(Protocol):
 
 
 def step_operation_origin(request: SandboxSyscallRequest) -> OperationOrigin:
+    if request.code_run_origin is not None:
+        raise ValueError("CodeRun syscalls must use their own effect authority")
     return StepOperationOrigin(step_id=request.step_id)
 
 

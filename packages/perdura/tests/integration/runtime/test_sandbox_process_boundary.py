@@ -49,6 +49,7 @@ from perdura.abi.execution.sandbox_submission import (
     SubmissionToken,
 )
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     RecordedSyscallSuccess,
     SandboxSyscallReply,
     SandboxSyscallRequest,
@@ -1279,9 +1280,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     )
     entered = anyio.Event()
     release = anyio.Event()
+    origins: list[CodeRunOperationOrigin] = []
 
     class GatedEntropy(_DeterminismSyscalls):
         async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
+            assert request.code_run_origin is not None
+            origins.append(request.code_run_origin)
             entered.set()
             await release.wait()
             return await super().__call__(request)
@@ -1339,6 +1343,11 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 current = await contexts.current(owner)
                 assert current.code_runs.active is not None
                 assert current.code_runs.active.code_run_id == receipt.code_run_id
+                assert origins == [
+                    CodeRunOperationOrigin(
+                        claim_message_id=current.code_runs.active.claim_id
+                    )
+                ]
                 assert not current.code_runs.settled
                 subscription = contexts.subscribe(owner)
                 try:
