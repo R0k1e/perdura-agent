@@ -2874,6 +2874,7 @@ class SandboxProcess:
         first_operation_ordinal: int,
         deadline_at: OccurredAt,
         kill_at: OccurredAt,
+        code_preparation: CodeRuntimePreparation | None = None,
     ) -> SandboxStepOutcome:
         """Run one canonical block: dispatch its syscalls, bound it, report it.
 
@@ -2887,12 +2888,19 @@ class SandboxProcess:
         to the block it runs -- a check script and a Code Resource program
         reach the sandbox through here and are not Step bodies.
         """
+        if (
+            code_preparation is not None
+            and submission.kind is not SandboxSubmissionKind.CODE_RESOURCE
+        ):
+            raise ValueError("Code inputs require a managed Code submission")
         logger.debug(
             f"[sandbox.exec_block] kind={submission.kind.value} "
             f"submission_token={submission.token} ordinal={submission.ordinal} "
             f"code_len={len(canonical_code)}"
         )
         async with self._exec_lock:
+            if code_preparation is not None:
+                await self._prepare_code_runtime(code_preparation)
             spool_dir = step_output_root(self._runtime_artifacts_root)
             make_directories(spool_dir)
             spool_name = hashlib.sha256(
@@ -3397,11 +3405,11 @@ class SandboxProcess:
             ok_type="apply_handle_states_ok",
         )
 
-    async def prepare_code_runtime(
+    async def _prepare_code_runtime(
         self,
         preparation: CodeRuntimePreparation,
     ) -> None:
-        """Install one Code Resource's initial args without a Task binding."""
+        """Install one Code Resource's args while its submission owns the sandbox."""
 
         payload = dump_namespace({"preparation": preparation})
         preparation_shm_uid = self._namespace_ipc_store.put(payload)

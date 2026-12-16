@@ -1259,11 +1259,8 @@ async def test_managed_code_reuses_one_live_python_process(
         await sandbox.start()
         pid = sandbox.pid
         assert pid is not None
-        await sandbox.prepare_code_runtime(
-            CodeRuntimePreparation(args=encoded_python_value({"initial": 40}))
-        )
         deadline = OccurredAt(time.time() + RUNTIME_OBSERVATION_BUDGET_SECONDS)
-        initialized = await sandbox.exec_block(
+        initializing = sandbox.exec_block(
             submission=SandboxSubmission(
                 kind=SandboxSubmissionKind.CODE_RESOURCE,
                 token=SubmissionToken("initialize"),
@@ -1279,24 +1276,31 @@ async def test_managed_code_reuses_one_live_python_process(
             first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
             deadline_at=deadline,
             kill_at=deadline,
+            code_preparation=CodeRuntimePreparation(
+                args=encoded_python_value({"initial": 40})
+            ),
         )
-        assert isinstance(initialized, SandboxFinishOutcome)
-        assert materialize_python_value(initialized.return_value) == 2
-
-        deadline = OccurredAt(time.time() + RUNTIME_OBSERVATION_BUDGET_SECONDS)
-        reused = await sandbox.exec_block(
+        reusing = sandbox.exec_block(
             submission=SandboxSubmission(
                 kind=SandboxSubmissionKind.CODE_RESOURCE,
                 token=SubmissionToken("reuse"),
                 ordinal=1,
             ),
-            canonical_code="return await asyncio.sleep(0, result=sum(values))\n",
+            canonical_code=(
+                "return await asyncio.sleep(0, result=sum(values) + args['offset'])\n"
+            ),
             first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
             deadline_at=deadline,
             kill_at=deadline,
+            code_preparation=CodeRuntimePreparation(
+                args=encoded_python_value({"offset": 1})
+            ),
         )
+        initialized, reused = await asyncio.gather(initializing, reusing)
+        assert isinstance(initialized, SandboxFinishOutcome)
+        assert materialize_python_value(initialized.return_value) == 2
         assert isinstance(reused, SandboxFinishOutcome)
-        assert materialize_python_value(reused.return_value) == 42
+        assert materialize_python_value(reused.return_value) == 43
         assert sandbox.pid == pid
     finally:
         await sandbox.aclose()
