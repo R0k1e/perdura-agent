@@ -10,7 +10,11 @@ from perdura.abi.notice.agent_context import TimezonePolicy
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.provider import LLMMessage, ModelCompletion, ProviderError
-from perdura.app.code_run_submission import CodeSubmissionReader, CodeSubmissionWriter
+from perdura.app.code_run_submission import (
+    CodeSubmissionReader,
+    CodeSubmissionWriter,
+    read_code_reply_anchor,
+)
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
@@ -262,6 +266,17 @@ class ContextCodeInferenceExecutor:
             clock=self.clock,
             retry=configured.retry,
         )
+        if run.invocation.communication_origin is not None:
+            reply_to = origin.input_message_id
+        else:
+            settlement = CodeRunSettlement.model_validate(
+                state.inbox.frame(origin.input_message_id).payload
+            )
+            reply_to = await read_code_reply_anchor(
+                self.reader,
+                context_id=state.record.context_id,
+                code_run_id=settlement.claim.code_run_id,
+            )
         result = await adapter.complete(
             model_id=model_id,
             snapshot=native_inference_prompt(
@@ -278,11 +293,7 @@ class ContextCodeInferenceExecutor:
                 + self.execution.decision_phase_timeout_seconds
                 + self.execution.runtime_operation_timeout_seconds
             ),
-            reply_to=(
-                origin.input_message_id
-                if run.invocation.communication_origin is not None
-                else None
-            ),
+            reply_to=reply_to,
             inference_origin=origin,
         )
         if isinstance(result, Failure):

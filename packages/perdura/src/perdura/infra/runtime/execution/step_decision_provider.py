@@ -294,6 +294,7 @@ class RegistryCodeInference:
                 goal_revision=goal_revision,
                 completion=completion,
                 inference_origin=inference_origin,
+                reply_to=reply_to,
                 occurred_at=self.clock(),
                 code_deadline=code_deadline,
                 admission_deadline=admission_deadline,

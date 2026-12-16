@@ -25,6 +25,7 @@ class CodeRunSubmission(BaseModel):
     inputs: CodeRuntimePreparation
     deadline_at: OccurredAt
     goal_revision: int = Field(default=0, ge=0)
+    dashboard_reply_to: MessageId | None = None
 
 
 class CodeRunClaim(BaseModel):

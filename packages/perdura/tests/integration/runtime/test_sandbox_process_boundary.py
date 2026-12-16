@@ -64,6 +64,7 @@ from perdura.abi.plugin.sandbox_bindings import (
     CallableBindingSpec,
 )
 from perdura.app.code_run_submission import (
+    read_code_reply_anchor,
     read_model_inference,
     record_model_reply,
     submit_model_code,
@@ -1434,6 +1435,31 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 assert len(replied.runs) == 1
                 assert replied.runs[0].phase is RunPhase.SUCCEEDED
                 assert replied.inbox.has_consumed(anchor)
+                second = await submit_model_code(
+                    opened.commands,
+                    context_id=owner,
+                    inference_id=OperationId("inference-code-judgment"),
+                    goal_revision=replied.code_runs.goal_revision.value,
+                    completion=ModelCompletion(
+                        usage=UsageMetrics(),
+                        finish_reason="tool_calls",
+                        tool_calls=(
+                            ModelToolCall(
+                                name="code",
+                                call_id="call-judgment",
+                                arguments={
+                                    "code": "raise NeedsDecision('Pick an invoice')"
+                                },
+                            ),
+                        ),
+                    ),
+                    occurred_at=now,
+                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                    admission_deadline=create_local_deadline(
+                        RUNTIME_OBSERVATION_BUDGET_SECONDS
+                    ),
+                    reply_to=anchor,
+                )
                 assert not release.is_set()
                 subscription = contexts.subscribe(owner)
                 try:
@@ -1441,7 +1467,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         while True:
                             state = await contexts.current(owner)
-                            if state.code_runs.settled:
+                            if len(state.code_runs.settled) == 2:
                                 break
                             await subscription.receive()
                 finally:
@@ -1472,7 +1498,17 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert posted_reply.content == TextMessageContent(
                 kind=MessageContentKind.TEXT, text="Still working"
             )
-            (settlement,) = state.code_runs.settled
+            settlement, judgment = state.code_runs.settled
+            assert judgment.claim.code_run_id == second.code_run_id
+            assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
+            assert (
+                await read_code_reply_anchor(
+                    recovered.contexts,
+                    context_id=owner,
+                    code_run_id=judgment.claim.code_run_id,
+                )
+                == anchor
+            )
             assert settlement.claim.code_run_id == receipt.code_run_id
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED
             assert isinstance(settlement.result, PythonValueRef)

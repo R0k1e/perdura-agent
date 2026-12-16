@@ -125,6 +125,26 @@ async def read_model_inference(
     )
 
 
+async def read_code_reply_anchor(
+    reader: CodeSubmissionReader,
+    *,
+    context_id: ContextId,
+    code_run_id: CodeRunId,
+) -> MessageId | None:
+    """Recover a native submission's Dashboard anchor after its queue entry leaves."""
+    message_id = derive_message_id(CommandId(str(code_run_id)), 0)
+    found = await reader.get_message(context_id, message_id)
+    if found is None:
+        return None
+    fact = found[2].data
+    if not isinstance(fact, CodeRunSubmitted) or (
+        fact.context_id,
+        fact.code_run_id,
+    ) != (context_id, code_run_id):
+        raise ValueError("Code reply anchor belongs to another submission")
+    return fact.dashboard_reply_to
+
+
 async def record_model_reply(
     writer: CodeSubmissionWriter,
     *,
@@ -190,6 +210,7 @@ async def submit_model_code(
     goal_revision: int,
     completion: ModelCompletion,
     inference_origin: ContextInferenceOrigin | None = None,
+    reply_to: MessageId | None = None,
     occurred_at: OccurredAt,
     code_deadline: OccurredAt,
     admission_deadline: LocalDeadline,
@@ -233,6 +254,7 @@ async def submit_model_code(
                     ),
                     deadline_at=code_deadline,
                     goal_revision=goal_revision,
+                    dashboard_reply_to=reply_to,
                 ),
             ),
         ),

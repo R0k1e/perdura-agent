@@ -118,6 +118,17 @@ class SettleCodeRun(RecordCodeRunTransition):
     settlement: CodeRunSettlement
 
 
+def _require_dashboard_anchor(state: ContextState, input_message_id: MessageId) -> None:
+    owner = state.record.context_id
+    original = state.communication.posted_message(input_message_id)
+    if original.channel_id != operator_channel_id(
+        owner
+    ) or original.sender_endpoint_id != dashboard_endpoint_id(owner):
+        raise ContextCommandRefused(
+            "Inference requires its own Dashboard message as a reply anchor"
+        )
+
+
 def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
     queue = state.code_runs
     if isinstance(fact, InferenceReplyRecorded):
@@ -140,6 +151,8 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             raise ContextCommandRefused("Context is not open for code submissions")
         if fact.goal_revision != queue.goal_revision.value:
             raise ContextCommandRefused("Code submission belongs to a superseded goal")
+        if fact.dashboard_reply_to is not None:
+            _require_dashboard_anchor(state, fact.dashboard_reply_to)
         if any(item.code_run_id == fact.code_run_id for item in queue.pending) or any(
             item.claim.code_run_id == fact.code_run_id for item in queue.settled
         ):
@@ -253,14 +266,7 @@ def _operator_reply(
 ) -> tuple[Message, ...]:
     owner = state.record.context_id
     channel_id = operator_channel_id(owner)
-    original = state.communication.posted_message(anchor.input_message_id)
-    if (
-        original.channel_id != channel_id
-        or original.sender_endpoint_id != dashboard_endpoint_id(owner)
-    ):
-        raise ContextCommandRefused(
-            "Inference requires its own Dashboard message as a reply anchor"
-        )
+    _require_dashboard_anchor(state, anchor.input_message_id)
     completion = ModelCompletion.model_validate(command.reply.provider_completion)
     text = completion.content.strip()
     if (
