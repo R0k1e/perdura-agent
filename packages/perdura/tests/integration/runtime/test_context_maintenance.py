@@ -59,13 +59,20 @@ from perdura.kernel.context.metadata_commands import (
     ChangeContextMetadata,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
+from perdura.kernel.context.work.commands import (
+    CANCEL_WORK,
+    COMPLETE_WORK,
+    CREATE_WORK,
+    START_WORK,
+)
 from perdura.kernel.context.work.models import (
+    CancelWorkItem,
     CompleteWorkItem,
     CreateWorkItem,
     StartWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
+from perdura.kernel.context.work.records import WorkCancellationReason
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
@@ -1164,3 +1171,140 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
             assert firing["outcome"] == "succeeded"
             assert firing["execution"]["phase"] == "settled"
             assert firing["execution"].get("error") is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cancel", (False, True))
+async def test_native_work_item_event_continues_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Register the continuation.",
+                "return await events.subscribe(\n"
+                "    source=events.source.work_item('review'),\n"
+                "    action=events.action.code("
+                "\"return args['event']['terminal_message_id']\"),\n"
+                "    name='Review continuation',\n"
+                ")",
+            ),
+            "The continuation is registered.",
+        ),
+    ) as inference:
+        work = WorkItemId("review")
+        terminal_id = MessageId("end-review")
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            owner = ContextId(context)
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            for name, data in (
+                (
+                    CREATE_WORK,
+                    CreateWorkItem(
+                        work_item_id=work,
+                        context_id=owner,
+                        goal="Review the invoice",
+                        initial_refs=(),
+                        origin=WorkItemOrigin.RUNTIME,
+                        message_id=MessageId("create-review"),
+                        occurred_at=OccurredAt(time()),
+                    ),
+                ),
+                (
+                    START_WORK,
+                    StartWorkItem(
+                        work_item_id=work,
+                        message_id=MessageId("start-review"),
+                        occurred_at=OccurredAt(time()),
+                    ),
+                ),
+            ):
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId(str(data.message_id)), name=name, data=data
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+            anchor = await post_directed_message(host, context, "Continue after review")
+            opening = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None)
+                    == "The continuation is registered."
+                    for message in snapshot.communication.messages
+                ),
+                what="the WorkItem subscription receipt",
+            )
+            (registration,) = opening.code_runs.settled
+            assert registration.outcome is CodeRunOutcome.SUCCEEDED
+            paused = (
+                await host.sdk.contexts.pause(
+                    PublicContextId(context),
+                    PublicContextControlRequest(
+                        expected_revision=opening.record.control_revision
+                    ),
+                    idempotency_key=IdempotencyKey("hold-review-handler"),
+                )
+            ).unwrap()
+            at = OccurredAt(time())
+            terminal = Command(
+                command_id=CommandId(str(terminal_id)),
+                name=CANCEL_WORK if cancel else COMPLETE_WORK,
+                data=CancelWorkItem(
+                    work_item_id=work,
+                    reason=WorkCancellationReason.REQUESTED,
+                    message_id=terminal_id,
+                    occurred_at=at,
+                )
+                if cancel
+                else CompleteWorkItem(
+                    work_item_id=work,
+                    message_id=terminal_id,
+                    occurred_at=at,
+                ),
+            )
+            for _ in range(2):
+                await runtime.commands.submit(
+                    owner,
+                    terminal,
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+            assert not runtime.resident_state(owner).code_runs.pending
+
+        async with open_lane_host(tmp_path) as host:
+            (
+                await host.sdk.contexts.resume(
+                    PublicContextId(context),
+                    PublicContextControlRequest(
+                        expected_revision=paused.control_revision
+                    ),
+                    idempotency_key=IdempotencyKey("resume-review-handler"),
+                )
+            ).unwrap()
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                what="the WorkItem continuation after restart",
+            )
+            assert observed.code_runs.settled[-1].value_excerpt == repr(terminal_id)
+            response = await host.http.get(
+                f"/ui-api/v1/contexts/{context}/events/activity"
+            )
+            assert response.status_code == 200, response.text
+            (firing,) = response.json()
+            assert firing["occurrence"]["terminal_message_id"] == terminal_id
+            assert firing["occurrence"]["phase"] == (
+                "cancelled" if cancel else "completed"
+            )
+            assert firing["outcome"] == "succeeded"
+            assert inference.request_count == 2

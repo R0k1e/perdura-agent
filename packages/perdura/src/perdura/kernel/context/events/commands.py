@@ -19,6 +19,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import (
     CancelEventSubscription,
+    CodeActionSpec,
     EventSubscriptionStatus,
     FileEventSource,
     FileEventValue,
@@ -38,6 +39,8 @@ from perdura.abi.plugin.events import (
     UpdateEventSubscription,
     WebhookEventSource,
     WebhookEventValue,
+    WorkItemEventSource,
+    WorkItemEventValue,
 )
 from perdura.kernel.communication.transform import MESSAGE_PREVIEW_CHARS
 from perdura.kernel.context.events.messages import (
@@ -76,6 +79,7 @@ from perdura.kernel.context.scheduling.models import (
     ScheduleRegistered,
     ScheduleState,
 )
+from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import (
     CommandName,
     MessageId,
@@ -165,6 +169,10 @@ def decide_update_event_subscription(
     schedules: ScheduleState,
 ) -> tuple[Message, ...]:
     record = events.require(command.subscription.subscription_id)
+    if isinstance(record.subscription.source, WorkItemEventSource) or isinstance(
+        command.subscription.source, WorkItemEventSource
+    ):
+        raise ValueError("WorkItem subscriptions use their original registration")
     if isinstance(record.subscription.action, SpawnActionSpec) or isinstance(
         command.subscription.action, SpawnActionSpec
     ):
@@ -623,6 +631,8 @@ def decide_record_external_event_fire(
     if record.subscription.source.kind is not command.source.kind:
         raise ValueError("external fire source kind does not match subscription")
     configured_source = record.subscription.source
+    if isinstance(command.source, WorkItemEventValue):
+        raise ValueError("WorkItem events require a committed local transition")
     if isinstance(command.source, FileEventValue):
         if not isinstance(configured_source, FileEventSource):
             raise ValueError("file ingress requires a file subscription")
@@ -685,6 +695,39 @@ def decide_record_external_event_fire(
                 MessageAuthority.EXTERNAL if webhook_fire else MessageAuthority.RUNTIME
             ),
         ),
+    )
+
+
+def work_item_event_fires(
+    events: EventState, source: WorkItemEventValue, *, goal_revision: int
+) -> tuple[Message, ...]:
+    """Bind a just-decided terminal fact to matching one-shot registrations."""
+    return tuple(
+        _message(
+            EVENT_FIRED,
+            MessageId(
+                derive_intent_digest(
+                    "event.work-item-terminal",
+                    str(source.terminal_message_id),
+                    str(record.subscription.subscription_id),
+                )
+            ),
+            source.occurred_at,
+            EventFired(
+                subscription_id=record.subscription.subscription_id,
+                source=source,
+                action=record.subscription.action,
+            ),
+            caused_by=source.terminal_message_id,
+            content_authority=MessageAuthority.RUNTIME,
+        )
+        for record in events.subscriptions
+        if isinstance(record.subscription.source, WorkItemEventSource)
+        and isinstance(record.subscription.action, CodeActionSpec)
+        and record.subscription.source.work_item_id == source.work_item_id
+        and record.code_goal_revision == goal_revision
+        and not record.cancelled
+        and record.fire_count == 0
     )
 
 

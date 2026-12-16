@@ -5722,6 +5722,9 @@
               },
               {
                 "$ref": "#/components/schemas/FileEventSource"
+              },
+              {
+                "$ref": "#/components/schemas/WorkItemEventSource"
               }
             ],
             "title": "Source"
@@ -7605,7 +7608,8 @@
               "mapping": {
                 "file": "#/components/schemas/FileEventValue",
                 "timer": "#/components/schemas/TimerEventValue",
-                "webhook": "#/components/schemas/WebhookEventValue"
+                "webhook": "#/components/schemas/WebhookEventValue",
+                "work_item": "#/components/schemas/WorkItemEventValue"
               },
               "propertyName": "kind"
             },
@@ -7618,6 +7622,9 @@
               },
               {
                 "$ref": "#/components/schemas/WebhookEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/WorkItemEventValue"
               }
             ],
             "title": "Occurrence"
@@ -7752,7 +7759,8 @@
               "mapping": {
                 "file": "#/components/schemas/FileEventValue",
                 "timer": "#/components/schemas/TimerEventValue",
-                "webhook": "#/components/schemas/WebhookEventValue"
+                "webhook": "#/components/schemas/WebhookEventValue",
+                "work_item": "#/components/schemas/WorkItemEventValue"
               },
               "propertyName": "kind"
             },
@@ -7765,6 +7773,9 @@
               },
               {
                 "$ref": "#/components/schemas/WebhookEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/WorkItemEventValue"
               }
             ],
             "title": "Occurrence"
@@ -18380,7 +18391,8 @@
         "enum": [
           "timer",
           "webhook",
-          "file"
+          "file",
+          "work_item"
         ],
         "title": "EventSourceKind",
         "type": "string"
@@ -28694,6 +28706,81 @@
         ],
         "title": "WorkCancellationOutcome",
         "type": "string"
+      },
+      "WorkItemEventPhase": {
+        "enum": [
+          "completed",
+          "cancelled"
+        ],
+        "title": "WorkItemEventPhase",
+        "type": "string"
+      },
+      "WorkItemEventSource": {
+        "additionalProperties": false,
+        "description": "Observe the next terminal transition of one local WorkItem.",
+        "properties": {
+          "kind": {
+            "const": "work_item",
+            "default": "work_item",
+            "title": "Kind",
+            "type": "string"
+          },
+          "work_item_id": {
+            "minLength": 1,
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "work_item_id"
+        ],
+        "title": "WorkItemEventSource",
+        "type": "object"
+      },
+      "WorkItemEventValue": {
+        "additionalProperties": false,
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "kind": {
+            "const": "work_item",
+            "default": "work_item",
+            "title": "Kind",
+            "type": "string"
+          },
+          "occurred_at": {
+            "minimum": 0.0,
+            "title": "Occurred At",
+            "type": "number"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/WorkItemEventPhase"
+          },
+          "terminal_message_id": {
+            "minLength": 1,
+            "title": "Terminal Message Id",
+            "type": "string"
+          },
+          "work_item_id": {
+            "minLength": 1,
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "work_item_id",
+          "terminal_message_id",
+          "phase",
+          "occurred_at"
+        ],
+        "title": "WorkItemEventValue",
+        "type": "object"
       },
       "WriteContentCaptureStatus": {
         "description": "Why a captured write's before/after side does or does not carry text.\n\nApplies independently to the before side and the after side of one\n`CapturedFileWrite`. `ABSENT` is a genuine fact (no prior file; or the\npath no longer names a file after the write) and is never used to stand\nin for a capture failure -- `OVER_THRESHOLD`/`NOT_UTF8` name that\nseparately, so \"no prior file\" stays distinguishable from \"before-content\ncould not be captured\".",

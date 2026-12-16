@@ -78,6 +78,7 @@ export const events = {
     timer: "Timer",
     webhook: "Webhook",
     file: "File",
+    workItem: "Work item",
   },
   actionKind: {
     msg: "Mailbox",

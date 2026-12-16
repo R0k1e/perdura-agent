@@ -171,6 +171,7 @@ const SOURCE_KIND_KEY: Readonly<Record<EventSourceKind, TranslationKey>> =
     timer: "events.sourceKind.timer",
     webhook: "events.sourceKind.webhook",
     file: "events.sourceKind.file",
+    work_item: "events.sourceKind.workItem",
   });
 
 const ACTION_KIND_KEY: Readonly<Record<EventActionKind, TranslationKey>> =
@@ -403,7 +404,7 @@ export function sourceKindOf(source: EventSource): EventSourceKind {
   if ("paths" in source) {
     return "file";
   }
-  return "timer";
+  return "work_item_id" in source ? "work_item" : "timer";
 }
 
 export function describeSource(event: Pick<RuleFact, "source" | "next_fire_at">): RuleSide {
@@ -413,6 +414,10 @@ export function describeSource(event: Pick<RuleFact, "source" | "next_fire_at">)
   }
   if ("paths" in source) {
     return withoutRestatedDetail(fileSide(source));
+  }
+  if ("work_item_id" in source) {
+    const kind = sourceKindLabel("work_item");
+    return { kind, headline: source.work_item_id, detail: [] };
   }
   return withoutRestatedDetail(timerSide(source, event.next_fire_at));
 }

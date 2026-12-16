@@ -70,7 +70,8 @@ export const zhCNEvents = {
   "sourceKind": {
     "timer": "定时",
     "webhook": "Webhook",
-    "file": "文件"
+    "file": "文件",
+    "workItem": "计划项"
   },
   "actionKind": {
     "msg": "信箱",

@@ -23,6 +23,7 @@ from perdura.primitive.identities import (
     RunId,
     ScheduleId,
     SubscriptionId,
+    WorkItemId,
 )
 from pydantic import (
     BeforeValidator,
@@ -166,6 +167,7 @@ class EventSourceKind(StrEnum):
     TIMER = "timer"
     WEBHOOK = "webhook"
     FILE = "file"
+    WORK_ITEM = "work_item"
 
 
 class TimerScheduleKind(StrEnum):
@@ -430,10 +432,20 @@ def watched_patterns(
     return directories.pop(), tuple(entries)
 
 
+class WorkItemEventSource(InertEventSpec, DeferredBoundaryModel, frozen=True):
+    """Observe the next terminal transition of one local WorkItem."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[EventSourceKind.WORK_ITEM] = EventSourceKind.WORK_ITEM
+    work_item_id: WorkItemId = Field(min_length=1)
+
+
 RuntimeEventSourceSpec = Annotated[
     Annotated[TimerEventSource, Field(discriminator="schedule")]
     | WebhookEventSource
-    | FileEventSource,
+    | FileEventSource
+    | WorkItemEventSource,
     Field(discriminator="kind"),
 ]
 
@@ -517,6 +529,10 @@ class EventSubscription(DeferredBoundaryModel):
 
     @model_validator(mode="after")
     def _require_file_origin(self) -> EventSubscription:
+        if isinstance(self.source, WorkItemEventSource) and not isinstance(
+            self.action, CodeActionSpec
+        ):
+            raise ValueError("A WorkItem event requires a Code action")
         if isinstance(self.action, SpawnActionSpec) and not isinstance(
             self.source, TimerEventSource
         ):
@@ -569,8 +585,24 @@ class WebhookEventValue(DeferredBoundaryModel):
     occurred_at: OccurredAt
 
 
+class WorkItemEventPhase(StrEnum):
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class WorkItemEventValue(DeferredBoundaryModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[EventSourceKind.WORK_ITEM] = EventSourceKind.WORK_ITEM
+    work_item_id: WorkItemId
+    terminal_message_id: MessageId
+    phase: WorkItemEventPhase
+    attachments: tuple[str, ...] = ()
+    occurred_at: OccurredAt
+
+
 EventSourceValue = Annotated[
-    TimerEventValue | FileEventValue | WebhookEventValue,
+    TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
     Field(discriminator="kind"),
 ]
 
@@ -714,6 +746,9 @@ __all__ = [
     "WebhookEndpointNotRegistered",
     "WebhookEventSource",
     "WebhookEventValue",
+    "WorkItemEventPhase",
+    "WorkItemEventSource",
+    "WorkItemEventValue",
     "event_firing_facts",
     "event_task_argument",
     "registered_subscription_id",

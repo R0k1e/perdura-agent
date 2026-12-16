@@ -24,6 +24,7 @@ from perdura.abi.plugin.events import (
     TimerEventValue,
     TimerEverySource,
     WebhookEventValue,
+    WorkItemEventSource,
 )
 from perdura.primitive.identities import (
     ContextId,
@@ -216,7 +217,7 @@ def _is_exhausted(record: EventSubscriptionRecord) -> bool:
     if timer_fires_once(source) and record.missed_count > 0:
         # A one-off timer whose only time passed unfired has nothing left.
         return True
-    if isinstance(source, TimerAtSource):
+    if isinstance(source, (TimerAtSource, WorkItemEventSource)):
         return record.fire_count > 0
     if isinstance(source, RecurringTimerEventSource):
         # A one-shot relative timer (formerly `TimerAfterSource`) is

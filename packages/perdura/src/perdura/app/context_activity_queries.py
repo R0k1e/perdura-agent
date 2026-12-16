@@ -1029,6 +1029,7 @@ class _ScopedFacts:
                     EventSourceKind.TIMER: DashboardWorkActivityTrigger.SCHEDULE,
                     EventSourceKind.FILE: DashboardWorkActivityTrigger.FILE,
                     EventSourceKind.WEBHOOK: DashboardWorkActivityTrigger.WEBHOOK,
+                    EventSourceKind.WORK_ITEM: DashboardWorkActivityTrigger.WORK_ITEM,
                 }[wake[2].data.source.kind]
 
         result_ids: set[MessageId] = set()

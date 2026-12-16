@@ -306,6 +306,15 @@ changes, an unstarted handler registered under the previous revision cannot
 execute, and its recorded firing remains visible in activity. A historical CODE subscription without a native conversation
 registration remains readable and reports `outcome_unknown`.
 
+A managed Python handler can also subscribe to
+`events.source.work_item(work_item_id)` while a WorkItem in its own Context
+is open. The next completion or cancellation and the matching one-shot
+`event.fired` commit in the same batch. The handler receives the exact
+terminal message ID, phase, and any immutable result attachments in
+`args["event"]`. Reopening the WorkItem preserves that occurrence. The
+ordinary CodeRun queue dispatches it after a restart without a waiting
+Python coroutine.
+
 The approved timer Spawn action binds the ordinary `session.spawn` call and
 acquires a fresh `shell.new_session()` receiver in the owning workspace on
 each selected firing. The subscription owns its `shell.invocation`, which

@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_hex
-from typing import Never
+from typing import Annotated, Never
 
 from anyio import CancelScope
 from perdura.abi.context import ContextLifecycle
@@ -34,6 +34,7 @@ from perdura.abi.plugin.events import (
     RegisterEventSubscription,
     SubscriptionName,
     TimerEverySource,
+    WorkItemEventSource,
     registered_subscription_id,
 )
 from perdura.abi.plugin.permission import (
@@ -105,10 +106,12 @@ class WorkCompletionRequest(BaseModel):
     work_item_id: WorkItemId = Field(min_length=1)
 
 
-class TimerCodeRegistration(BaseModel):
+class NativeCodeRegistration(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    source: TimerEverySource
+    source: Annotated[
+        TimerEverySource | WorkItemEventSource, Field(discriminator="kind")
+    ]
     action: CodeActionSpec
     name: SubscriptionName = None
 
@@ -132,9 +135,9 @@ class ContextCodeEffects:
         if request.name == "event.register_subscription":
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
-                    raise PermissionError("Timer registration requires a CodeRun claim")
-                registration = TimerCodeRegistration.model_validate(request.arguments)
-                value = await self._register_timer_code(
+                    raise PermissionError("Event registration requires a CodeRun claim")
+                registration = NativeCodeRegistration.model_validate(request.arguments)
+                value = await self._register_event_code(
                     registration, origin, operation_id, deadline
                 )
             except (PermissionError, ValueError) as refusal:
@@ -194,9 +197,9 @@ class ContextCodeEffects:
                 result=SyscallResult(value=intent.host_result())
             )
 
-    async def _register_timer_code(
+    async def _register_event_code(
         self,
-        registration: TimerCodeRegistration,
+        registration: NativeCodeRegistration,
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
         deadline: LocalDeadline,
@@ -204,7 +207,7 @@ class ContextCodeEffects:
         parsed = parse_agent_code(registration.action.program)
         if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
             raise ValueError(
-                parsed.error or "Timer Code action requires executable Python"
+                parsed.error or "Event Code action requires executable Python"
             )
         runtime = self.runtime
         async with runtime.coordinator.hold():
@@ -218,12 +221,12 @@ class ContextCodeEffects:
                 or active.goal_revision != state.code_runs.goal_revision.value
             ):
                 raise PermissionError(
-                    "Timer registration requires a live CodeRun claim"
+                    "Event registration requires a live CodeRun claim"
                 )
             inference = state.code_runs.pending[0].inference_origin
             if inference is None:
                 raise PermissionError(
-                    "Timer registration requires an originating conversation"
+                    "Event registration requires an originating conversation"
                 )
             policy = await runtime.configurations.runtime_file_policy(state)
             write = PermissionRequirement(
@@ -239,6 +242,12 @@ class ContextCodeEffects:
                     writable_roots_only=decision.writable_roots_only,
                     refusal=decision.refusal,
                 )
+            if isinstance(registration.source, WorkItemEventSource):
+                item = state.work.get(registration.source.work_item_id)
+                if item is None or item.phase.is_terminal:
+                    raise ValueError(
+                        "The WorkItem event requires a live local WorkItem"
+                    )
             subscription_id = registered_subscription_id(str(operation_id))
             command_id = CommandId(
                 derive_intent_digest("native-code.register-timer", str(operation_id))
@@ -262,7 +271,11 @@ class ContextCodeEffects:
                             name=registration.name,
                         ),
                         event_message_id=derive_message_id(command_id, 0),
-                        schedule_message_id=derive_message_id(command_id, 1),
+                        schedule_message_id=(
+                            derive_message_id(command_id, 1)
+                            if isinstance(registration.source, TimerEverySource)
+                            else None
+                        ),
                         code_goal_revision=active.goal_revision,
                         occurred_at=runtime.clock(),
                     ),

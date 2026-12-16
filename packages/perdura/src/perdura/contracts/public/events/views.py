@@ -22,6 +22,8 @@ from perdura.abi.plugin.events import (
     TimerEventSource,
     TimerEventValue,
     WebhookEventValue,
+    WorkItemEventSource,
+    WorkItemEventValue,
 )
 from perdura.primitive.identities import ContextId, MessageId
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
@@ -47,9 +49,10 @@ EventSourceSpecView = (
     Annotated[TimerEventSource, Field(discriminator="schedule")]
     | WebhookEventSourceView
     | FileEventSource
+    | WorkItemEventSource
 )
 EventSourceValueView = Annotated[
-    TimerEventValue | FileEventValue | WebhookEventValue,
+    TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
     Field(discriminator="kind"),
 ]
 
