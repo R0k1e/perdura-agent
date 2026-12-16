@@ -1,0 +1,34 @@
+[change]
+schema_version = 2
+id = "noop-source-update"
+
+[change.source]
+kind = "human_direction"
+summary = "Reduce the time and temporary disk use of source updates while preserving installed-version and Dashboard repairs."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized fixing and delivering source update performance and installation repair."
+
+[change.contract]
+version = 1
+approved_base = "045d3b96d036c4dcee5944e4076989e387fa1632" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A source update confirmed to be a no-op avoids creating an Instance snapshot."
+acceptance = [
+  "A release lookup that advertises a newer version but whose exact configured upstream branch still points to the installed checkout returns without touching Instance stores or reinstalling.",
+  "A failed or ambiguous upstream observation, changed checkout, active Host or suspect installed runtime or Dashboard follows the existing update or repair transaction.",
+  "Confirmed upgrades and rollback retain full source and store recovery.",
+]
+
+[change.contract.autonomy]
+allowed = ["Use a nonmutating Git upstream observation and keep snapshot and installer behavior on the existing mutation path."]
+requires_confirmation = ["Change persisted storage formats or remove rollback guarantees."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Check the exact configured upstream before taking a snapshot, verify the no-op through the CLI, and rerun real source-switch and rollback integration tests."
