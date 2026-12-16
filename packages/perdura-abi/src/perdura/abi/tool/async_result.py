@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.python_value import PythonValueTransfer
@@ -150,6 +150,15 @@ def result_state_for_operation_outcome(
 
 
 class AsyncResultMixin(ResultCapability):
+    def __await__(self) -> Generator[object, None, object]:
+        if get_sandbox_ctx().execution_mode != "code":
+            raise TypeError("Direct Handle waiting requires a managed Code runtime")
+        if not isinstance(self, BaseHandle):
+            raise TypeError("Async result waiting requires a Handle")
+        # Use the declared method so authorization, the tool receipt, and the
+        # Handle's result projection stay identical to an explicit get call.
+        return self.get().__await__()
+
     class get(HandleTool):
         async def __call__(self) -> object:
             handle = self._handle

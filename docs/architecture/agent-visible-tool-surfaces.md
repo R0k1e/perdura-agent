@@ -877,6 +877,13 @@ injected into the sandbox globals with `AGENT_OPERATION_FAILURES`.
 `KernelError` is not injected as a catch-all. `CheckFailed` stays
 `verify.CheckFailed`.
 
+In the Managed Code sandbox execution mode, result Handles that use the shared
+asynchronous result mixin also accept `await handle`. This dispatches the
+declared `get` tool and waits for its existing Operation's terminal record
+under the Operation deadline. Cancelling a waiter does not request cancellation
+of the shared Operation. Legacy Agent Steps retain their explicit waiting and
+settlement contracts.
+
 `RunFailed` is injected with them and is the one type the Agent raises rather
 than catches. It means the caller would have nothing usable: the asked-for
 thing does not exist, or every required part is impossible. A completed value

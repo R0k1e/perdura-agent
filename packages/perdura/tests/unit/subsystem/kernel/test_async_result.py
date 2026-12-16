@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, call
 
 import perdura.abi.tool.async_result as async_result_module
 import pytest
@@ -248,6 +249,71 @@ async def test_managed_code_requests_an_indefinite_terminal_read(
     )
     monkeypatch.setattr(async_result_module, "get_sandbox_ctx", lambda: context)
     assert await _get(_handle()) == "done"
+
+
+async def test_managed_code_can_await_an_operation_result_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _ctx(
+        execution_mode="code",
+        result={"kind": "succeeded", "result": {"value": "done"}},
+    )
+    monkeypatch.setattr(async_result_module, "get_sandbox_ctx", lambda: context)
+
+    assert await _handle() == "done"
+    context.sys_call.assert_awaited_once_with(
+        "operation.result.read",
+        {"operation_id": "operation-1", "settle_seconds": None},
+    )
+
+
+async def test_cancelling_one_handle_wait_leaves_the_other_waiter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _ctx(execution_mode="code", result=None)
+    readers_started = asyncio.Event()
+    release_result = asyncio.Event()
+
+    async def read_result(*_args: object) -> dict[str, object]:
+        if context.sys_call.await_count == 2:
+            readers_started.set()
+        await release_result.wait()
+        return {"kind": "succeeded", "result": {"value": "done"}}
+
+    context.sys_call.side_effect = read_result
+    monkeypatch.setattr(async_result_module, "get_sandbox_ctx", lambda: context)
+    handle = _handle()
+    first = asyncio.ensure_future(handle)
+    second = asyncio.ensure_future(handle)
+
+    await asyncio.wait_for(readers_started.wait(), timeout=5)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    release_result.set()
+    assert await second == "done"
+    assert context.sys_call.await_args_list == [
+        call(
+            "operation.result.read",
+            {"operation_id": "operation-1", "settle_seconds": None},
+        ),
+        call(
+            "operation.result.read",
+            {"operation_id": "operation-1", "settle_seconds": None},
+        ),
+    ]
+
+
+async def test_legacy_step_does_not_implicitly_read_an_awaited_handle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _ctx(execution_mode="agent_step", result=None)
+    monkeypatch.setattr(async_result_module, "get_sandbox_ctx", lambda: context)
+
+    with pytest.raises(TypeError, match="requires a managed Code runtime"):
+        await _handle()
+
+    context.sys_call.assert_not_awaited()
 
 
 async def test_agent_step_pending_get_raises_handle_not_ready_naming_its_handle(
