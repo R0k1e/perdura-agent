@@ -57,7 +57,10 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_submission import record_model_reply, submit_model_code
-from perdura.app.context_actor_access import ContextLogAdvanceSubscription
+from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextLogAdvanceSubscription,
+)
 from perdura.app.context_export_reads import ContextExportReads
 from perdura.app.context_step_admission import ContextStepAdmission
 from perdura.contracts.public.context_creation import ContextCreated
@@ -3205,12 +3208,87 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                     origin=None,
                 ),
             )
-        first_request = await opened.conversation.handoff_to_workspace(
-            personal_context_id=_OWNER,
-            workspace_context_id=first,
-            dashboard_request_id=first_anchor,
-            instruction="Check invoices",
-        )
+        if submit_code:
+
+            async def route_inference(
+                state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+            ) -> None:
+                assert origin.input_message_id == first_anchor
+                now = _now()
+                await submit_model_code(
+                    opened.commands,
+                    context_id=_OWNER,
+                    inference_id=run.invocation.operation_id,
+                    goal_revision=state.code_runs.goal_revision.value,
+                    inference_origin=origin,
+                    reply_to=origin.input_message_id,
+                    completion=ModelCompletion(
+                        finish_reason="tool_calls",
+                        usage=UsageMetrics(),
+                        tool_calls=(
+                            ModelToolCall(
+                                name="code",
+                                call_id="route-first",
+                                arguments={"code": "return None"},
+                            ),
+                        ),
+                    ),
+                    occurred_at=now,
+                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                    admission_deadline=create_local_deadline(2),
+                )
+
+            routed: list[MessageId] = []
+
+            async def route_code(
+                submission: CodeRunSubmission, claim: CodeRunClaim
+            ) -> CodeRunSettlement:
+                assert submission.conversation_reply_to == first_anchor
+                routed.append(
+                    await opened.conversation.handoff_from_code(
+                        claim=claim,
+                        workspace_context_id=first,
+                        instruction="Check invoices",
+                    )
+                )
+                return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
+
+            await opened.conversation.dispatch_pending_context_conversation(_OWNER)
+            worker = _Executor()
+            async with build_native_execution_supervisor(
+                opened.contexts,
+                tmp_path,
+                _ActorFactory(worker),
+                _Completions(worker),
+                owner=_OWNER,
+                execute_code=route_code,
+                execute_inference=route_inference,
+            ) as supervisor:
+                subscription = opened.contexts.subscribe(_OWNER)
+                try:
+                    await supervisor.start(_OWNER)
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        while not (
+                            await opened.contexts.current(_OWNER)
+                        ).code_runs.settled:
+                            await subscription.receive()
+                finally:
+                    await subscription.aclose()
+            (first_request,) = routed
+            (settled_route,) = (await opened.contexts.current(_OWNER)).code_runs.settled
+            with pytest.raises(ContextAccessDenied, match="current CodeRun claim"):
+                await opened.conversation.handoff_from_code(
+                    claim=settled_route.claim,
+                    workspace_context_id=second,
+                    instruction="Use the expired claim",
+                )
+        else:
+            first_request = await opened.conversation.handoff_to_workspace(
+                personal_context_id=_OWNER,
+                workspace_context_id=first,
+                dashboard_request_id=first_anchor,
+                instruction="Check invoices",
+            )
         second_request = await opened.conversation.handoff_to_workspace(
             personal_context_id=_OWNER,
             workspace_context_id=second,

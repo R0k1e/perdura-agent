@@ -42,6 +42,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
+from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
     AdmitRun,
@@ -474,54 +475,91 @@ class ContextConversationDispatcher:
     ) -> MessageId:
         async with self._coordinator.hold():
             await self._configurations.require_context_access_held(personal_context_id)
-            await self._configurations.require_context_access_held(workspace_context_id)
             personal = await self._contexts.current(personal_context_id)
-            request = personal.communication.posted_message(dashboard_request_id)
+            return await self._post_handoff_held(
+                personal, workspace_context_id, dashboard_request_id, instruction
+            )
+
+    async def handoff_from_code(
+        self, *, claim: CodeRunClaim, workspace_context_id: ContextId, instruction: str
+    ) -> MessageId:
+        """Route using the current code claim's own conversation anchor."""
+        async with self._coordinator.hold():
+            await self._configurations.require_context_access_held(claim.context_id)
+            personal = await self._contexts.current(claim.context_id)
+            queue = personal.code_runs
             if (
-                personal.record.layer is not AgentRole.PERSONAL
-                or personal.record.lifecycle is not ContextLifecycle.OPEN
-                or request.channel_id != operator_channel_id(personal_context_id)
-                or request.sender_endpoint_id
-                != dashboard_endpoint_id(personal_context_id)
+                queue.active != claim
+                or claim.goal_revision != queue.goal_revision.value
+                or not queue.pending
             ):
                 raise ContextAccessDenied(
-                    "Workspace handoff requires a Personal Dashboard request"
+                    "Workspace handoff requires a current CodeRun claim"
                 )
-            command_id = CommandId(
-                derive_intent_digest(
-                    "workspace.handoff",
-                    str(personal_context_id),
-                    str(workspace_context_id),
-                    str(dashboard_request_id),
+            submission = queue.pending[0]
+            anchor = submission.conversation_reply_to
+            if submission.inference_origin is None or anchor is None:
+                raise ContextAccessDenied(
+                    "Workspace handoff requires an anchored inference"
                 )
+            return await self._post_handoff_held(
+                personal, workspace_context_id, anchor, instruction
             )
-            handoff_id = derive_message_id(command_id, 0)
-            workspace_message_id = derive_message_id(command_id, 1)
-            await self._commands.submit_held(
-                workspace_context_id,
-                Command(
-                    command_id=command_id,
-                    name=POST_WORKSPACE_HANDOFF,
-                    data=PostWorkspaceHandoff(
-                        handoff=WorkspaceHandoff(
-                            personal_context_id=personal_context_id,
-                            workspace_context_id=workspace_context_id,
-                            dashboard_request_id=dashboard_request_id,
-                            workspace_message_id=workspace_message_id,
-                        ),
-                        instruction=instruction,
-                        occurred_at=request.occurred_at,
-                        source=RuntimeMessageSource(
-                            kind=MessageSourceKind.RUNTIME,
-                            content_authority=MessageAuthority.RUNTIME,
-                            component_id=RuntimeComponentId("personal-handoff"),
-                        ),
-                        message_id=handoff_id,
+
+    async def _post_handoff_held(
+        self,
+        personal: ContextState,
+        workspace_context_id: ContextId,
+        dashboard_request_id: MessageId,
+        instruction: str,
+    ) -> MessageId:
+        personal_context_id = personal.record.context_id
+        await self._configurations.require_context_access_held(workspace_context_id)
+        request = personal.communication.posted_message(dashboard_request_id)
+        if (
+            personal.record.layer is not AgentRole.PERSONAL
+            or personal.record.lifecycle is not ContextLifecycle.OPEN
+            or request.channel_id != operator_channel_id(personal_context_id)
+            or request.sender_endpoint_id != dashboard_endpoint_id(personal_context_id)
+        ):
+            raise ContextAccessDenied(
+                "Workspace handoff requires a Personal Dashboard request"
+            )
+        command_id = CommandId(
+            derive_intent_digest(
+                "workspace.handoff",
+                str(personal_context_id),
+                str(workspace_context_id),
+                str(dashboard_request_id),
+            )
+        )
+        handoff_id = derive_message_id(command_id, 0)
+        workspace_message_id = derive_message_id(command_id, 1)
+        await self._commands.submit_held(
+            workspace_context_id,
+            Command(
+                command_id=command_id,
+                name=POST_WORKSPACE_HANDOFF,
+                data=PostWorkspaceHandoff(
+                    handoff=WorkspaceHandoff(
+                        personal_context_id=personal_context_id,
+                        workspace_context_id=workspace_context_id,
+                        dashboard_request_id=dashboard_request_id,
+                        workspace_message_id=workspace_message_id,
                     ),
+                    instruction=instruction,
+                    occurred_at=request.occurred_at,
+                    source=RuntimeMessageSource(
+                        kind=MessageSourceKind.RUNTIME,
+                        content_authority=MessageAuthority.RUNTIME,
+                        component_id=RuntimeComponentId("personal-handoff"),
+                    ),
+                    message_id=handoff_id,
                 ),
-                deadline=self._deadline(),
-            )
-            return workspace_message_id
+            ),
+            deadline=self._deadline(),
+        )
+        return workspace_message_id
 
     async def _project_routed_workspace_reply(
         self,
