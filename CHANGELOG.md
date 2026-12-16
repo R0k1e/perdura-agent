@@ -5,6 +5,8 @@
 - Home loads the history needed by workspace activity cards, including after
   a Host restart. Code history compression applies its original source range
   and preserves Steps added after the plan was made.
+- When a sandbox launcher exits before handing off its view, the Host reports
+  its exit code and stderr.
 - A healthy current source installation reports its update status without
   showing upgrade steps or taking an update snapshot. The Host also reclaims
   excess reusable Task build inputs.
