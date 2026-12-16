@@ -339,7 +339,13 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             )
     elif isinstance(data, SettleCodeRun):
         name = "code_run.settled"
-        fact = data.settlement
+        head = next(iter(state.code_runs.pending), None)
+        anchor = (
+            head.conversation_reply_to
+            if head is not None and head.inference_origin is not None
+            else None
+        )
+        fact = data.settlement.model_copy(update={"conversation_reply_to": anchor})
     else:
         raise ValueError("Unknown code run command")
     replies = (

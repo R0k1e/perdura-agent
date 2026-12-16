@@ -127,22 +127,29 @@ from perdura.kernel.syscall.messages import (
 )
 
 
-def _admits_code_decision(message: Message, context: MessageVisibilityContext) -> bool:
+def _admits_code_outcome(message: Message, context: MessageVisibilityContext) -> bool:
     return (
         isinstance(message.data, CodeRunSettlement)
         and message.data.claim.context_id == context.context_id
-        and message.data.decision is not None
+        and (
+            message.data.decision is not None
+            or message.data.conversation_reply_to is not None
+        )
     )
 
 
-def _project_code_decision(
+def _project_code_outcome(
     message: Message, context: AgentViewContext
 ) -> AgentVisibleMessageProjection:
     del context
-    if not isinstance(message.data, CodeRunSettlement) or message.data.decision is None:
-        raise ValueError("Expected a CodeRun decision request")
+    if not isinstance(message.data, CodeRunSettlement):
+        raise ValueError("Expected a CodeRun settlement")
     return AgentVisibleMessageProjection(
-        data=normalize_agent_visible_data(message.data.decision),
+        data=normalize_agent_visible_data(
+            message.data.model_dump(
+                include={"outcome", "decision", "detail", "value_excerpt"}
+            )
+        ),
     )
 
 
@@ -170,13 +177,13 @@ def install_context_message_presentations(
     _install_event_fired_presentation(registry)
     registry.register_presentation(
         CODE_RUN_SETTLED,
-        MessagePresentation(projector=_project_code_decision),
+        MessagePresentation(projector=_project_code_outcome),
         owner="core.code-run",
         visibility=MessageVisibility(
             audience=ContextBroadcastAudience(),
             admit=MessageVisibilityCondition(
-                predicate=_admits_code_decision,
-                rule="A pending CodeRun decision goes to its owning Context.",
+                predicate=_admits_code_outcome,
+                rule="An anchored CodeRun outcome or judgment goes to its owning Context.",
             ),
             wake=WakeAlways(),
         ),

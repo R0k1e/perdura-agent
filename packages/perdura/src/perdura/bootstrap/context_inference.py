@@ -196,11 +196,16 @@ def native_inference_prompt(
     else:
         frame = state.inbox.frame(origin.input_message_id)
         if frame.meta.name != CODE_RUN_SETTLED:
-            raise ValueError("Native inference wake requires a code judgment")
+            raise ValueError("Native inference wake requires a CodeRun outcome")
         settlement = CodeRunSettlement.model_validate(frame.payload)
-        if settlement.decision is None:
-            raise ValueError("Code settlement has no judgment request")
-        current = {"code_decision": settlement.decision.model_dump(mode="json")}
+        if settlement.decision is not None:
+            current = {"code_decision": settlement.decision.model_dump(mode="json")}
+        else:
+            current = {
+                "code_outcome": settlement.model_dump(
+                    mode="json", include={"outcome", "detail", "value_excerpt"}
+                )
+            }
     return AgentPromptSnapshot(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
         static_prompt_content=(
@@ -284,8 +289,8 @@ class ContextCodeInferenceExecutor:
                 state.inbox.frame(origin.input_message_id).payload
             )
             if settlement.claim.goal_revision != goal_revision:
-                raise ValueError("Code judgment belongs to a superseded goal")
-            reply_to = await read_code_reply_anchor(
+                raise ValueError("Code outcome belongs to a superseded goal")
+            reply_to = settlement.conversation_reply_to or await read_code_reply_anchor(
                 self.reader,
                 context_id=state.record.context_id,
                 code_run_id=settlement.claim.code_run_id,

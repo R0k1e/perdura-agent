@@ -3283,9 +3283,45 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
 
     async with native_external_runs(tmp_path, recover=True) as reopened:
         if submit_code:
+
+            async def execute(
+                submission: CodeRunSubmission, claim: CodeRunClaim
+            ) -> CodeRunSettlement:
+                assert submission.inference_origin is not None
+                return CodeRunSettlement(
+                    claim=claim, outcome=CodeRunOutcome.SUCCEEDED, value_excerpt="42"
+                )
+
+            async def reply_to_outcome(
+                state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+            ) -> None:
+                (outcome,) = state.code_runs.settled
+                assert outcome.outcome is CodeRunOutcome.SUCCEEDED
+                assert outcome.value_excerpt == "42"
+                assert outcome.conversation_reply_to is not None
+                await record_model_reply(
+                    reopened.commands,
+                    context_id=state.record.context_id,
+                    inference_id=run.invocation.operation_id,
+                    goal_revision=state.code_runs.goal_revision.value,
+                    completion=ModelCompletion(
+                        content=(
+                            "Receipts are ready"
+                            if state.record.context_id == second
+                            else "Invoices are ready"
+                        ),
+                        finish_reason="stop",
+                        usage=UsageMetrics(),
+                    ),
+                    occurred_at=_now(),
+                    admission_deadline=create_local_deadline(2),
+                    reply_to=outcome.conversation_reply_to,
+                    inference_origin=origin,
+                )
+
             for workspace, request in (
-                (first, first_request),
                 (second, second_request),
+                (first, first_request),
             ):
                 current = await reopened.contexts.current(workspace)
                 (run,) = current.runs
@@ -3296,7 +3332,41 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                     input_message_id=request,
                 )
                 assert submission.conversation_reply_to == request
-            return
+                worker = _Executor()
+                async with build_native_execution_supervisor(
+                    reopened.contexts,
+                    tmp_path,
+                    _ActorFactory(worker),
+                    _Completions(worker),
+                    owner=workspace,
+                    execute_code=execute,
+                    execute_inference=reply_to_outcome,
+                ) as supervisor:
+                    subscription = reopened.contexts.subscribe(workspace)
+                    try:
+                        await supervisor.start(workspace)
+                        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                            while True:
+                                state = await reopened.contexts.current(workspace)
+                                if state.code_runs.settled:
+                                    break
+                                await subscription.receive()
+                            await reopened.conversation.dispatch_pending_context_conversation(
+                                workspace
+                            )
+                            while True:
+                                state = await reopened.contexts.current(workspace)
+                                if (
+                                    len(state.runs) == 2
+                                    and state.runs[-1].phase is RunPhase.SUCCEEDED
+                                ):
+                                    break
+                                await subscription.receive()
+                    finally:
+                        await subscription.aclose()
+                await reopened.conversation.dispatch_pending_context_conversation(
+                    workspace
+                )
         for workspace in (first, second, first):
             await reopened.conversation.dispatch_pending_context_conversation(workspace)
         personal = await reopened.contexts.current(_OWNER)

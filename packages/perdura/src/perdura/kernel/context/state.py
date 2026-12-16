@@ -911,12 +911,12 @@ class ContextState(BaseModel):
             elif frame.meta.name == CODE_RUN_SETTLED:
                 settled = CodeRunSettlement.model_validate(frame.payload)
                 if (
-                    settled.decision is None
+                    (settled.decision is None and settled.conversation_reply_to is None)
                     or settled.claim.context_id != self.record.context_id
                     or settled not in self.code_runs.settled
                 ):
                     raise ValueError(
-                        "Code decision input requires its owning settlement"
+                        "Code outcome input requires its owning settlement"
                     )
             elif frame.meta.name == parse_message_name("event.timer_missed"):
                 if not isinstance(frame.payload, dict) or frame.payload.get(

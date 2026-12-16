@@ -86,6 +86,8 @@ class CodeRunSettlement(BaseModel):
     detail: str = ""
     result: PythonValueRef | HandleResultRef | None = None
     decision: CodeDecisionRequest | None = None
+    conversation_reply_to: MessageId | None = None
+    value_excerpt: str | None = None
 
     @model_validator(mode="after")
     def _validate_decision(self) -> CodeRunSettlement:

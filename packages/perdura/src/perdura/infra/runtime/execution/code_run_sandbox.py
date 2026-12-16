@@ -121,6 +121,9 @@ class ResidentCodeRunExecutor:
                     )
                 )
             return CodeRunSettlement(
-                claim=claim, outcome=CodeRunOutcome.SUCCEEDED, result=value
+                claim=claim,
+                outcome=CodeRunOutcome.SUCCEEDED,
+                result=value,
+                value_excerpt=result.value_excerpt,
             )
         return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
