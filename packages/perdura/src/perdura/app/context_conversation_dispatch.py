@@ -660,8 +660,12 @@ class ContextConversationDispatcher:
             }
             if len(cited) == 1:
                 anchors[item.work_item_id] = next(iter(cited))
-            elif not cited and item.created_by_run_id in origins:
-                anchors[item.work_item_id] = origins[item.created_by_run_id]
+            elif (
+                not cited
+                and item.created_by_run_id is not None
+                and (origin_anchor := origins.get(item.created_by_run_id)) is not None
+            ):
+                anchors[item.work_item_id] = origin_anchor
         if not anchors:
             return
         personal = await self._contexts.current(parent_id)

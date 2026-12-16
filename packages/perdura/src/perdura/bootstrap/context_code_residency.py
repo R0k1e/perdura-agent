@@ -51,6 +51,7 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
+from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
@@ -660,6 +661,13 @@ class ContextCodeRuntimeFactory:
                 policy=policy, filesystem=filesystem, storage_profile=compiled.profile
             )
             registry = runtime.configurations.runtime_for(configuration).registry
+            tools = registry.build_context_tool_docs_snapshot(configuration).tool_specs
+            work_creation = tuple(
+                tool
+                for tool in tools
+                if tool.module == "work" and tool.name == "create"
+            )
+            modules = registry.build_module_specs_for(link_map_for_tools(work_creation))
             for directory in (artifacts, media, runtime_root / "package-cache"):
                 make_directories(directory)
 
@@ -682,6 +690,7 @@ class ContextCodeRuntimeFactory:
                 host_environment=runtime.host_environment,
                 context_id=owner,
                 run_id=None,
+                builtin_module_specs=tuple(modules),
                 handle_classes=registry.handle_classes,
                 storage_available=runtime.storage_available,
                 shared_blob_owners_root=instance_shared_blob_owners_root(root),
