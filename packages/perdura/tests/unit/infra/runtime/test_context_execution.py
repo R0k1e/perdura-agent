@@ -26,6 +26,12 @@ from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    SyscallName,
+    SyscallRequest,
+)
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
@@ -214,6 +220,12 @@ from perdura.kernel.run.inbox_lane import (
 )
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
 from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.syscall.commands import (
+    RECORD_SYSCALL_EXECUTION_STARTED,
+    RECORD_SYSCALL_REQUEST,
+    RecordSyscallExecutionStarted,
+    RecordSyscallRequest,
+)
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -2687,6 +2699,44 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
             deadline=create_local_deadline(2),
         )
 
+        for identity in ("started-effect", "pending-effect"):
+            await contexts.submit(
+                _OWNER,
+                Command(
+                    command_id=CommandId(f"request-{identity}"),
+                    name=RECORD_SYSCALL_REQUEST,
+                    data=RecordSyscallRequest(
+                        operation_id=OperationId(identity),
+                        context_id=_OWNER,
+                        run_id=None,
+                        origin=CodeRunOperationOrigin(claim_message_id=claim.claim_id),
+                        request=SyscallRequest(
+                            name=SyscallName("entropy.bytes"),
+                            arguments={"n": 1},
+                            result_authority=MessageAuthority.RUNTIME,
+                        ),
+                        message_id=MessageId(f"requested-{identity}"),
+                        occurred_at=now,
+                        deadline_at=None,
+                        host_handle_source_operation_id=None,
+                    ),
+                ),
+                deadline=create_local_deadline(2),
+            )
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId("started-effect"),
+                name=RECORD_SYSCALL_EXECUTION_STARTED,
+                data=RecordSyscallExecutionStarted(
+                    operation_id=OperationId("started-effect"),
+                    message_id=MessageId("started-effect"),
+                    occurred_at=now,
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+
     async with _context(tmp_path) as contexts:
         recovered = (await contexts.snapshot(_OWNER)).code_runs
         assert recovered.pending == pending
@@ -2707,7 +2757,16 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
             ) as execution:
                 await execution.start(_OWNER)
         assert not factory.activations
-        remaining = (await contexts.snapshot(_OWNER)).code_runs
+        recovered_state = await contexts.snapshot(_OWNER)
+        assert (
+            recovered_state.operations.require(OperationId("started-effect")).outcome
+            is OperationOutcome.OUTCOME_UNKNOWN
+        )
+        assert (
+            recovered_state.operations.require(OperationId("pending-effect")).outcome
+            is OperationOutcome.CANCELLED
+        )
+        remaining = recovered_state.code_runs
         assert remaining.pending == pending[1:]
         assert remaining.active is None
         assert remaining.settled == (interruption,)

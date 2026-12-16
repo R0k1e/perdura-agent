@@ -6,6 +6,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
+    CodeRunOperationOrigin,
     EventOperationOrigin,
     OperationPhase,
     OperationState,
@@ -187,6 +188,15 @@ def syscall_origin_is_active(
                 command.operation_id,
                 command.request,
             )
+        )
+    if isinstance(origin, CodeRunOperationOrigin):
+        claim = context.code_runs.active
+        return (
+            isinstance(command, RecordSyscallRequest)
+            and command.run_id is None
+            and claim is not None
+            and claim.context_id == command.context_id
+            and claim.claim_id == origin.claim_message_id
         )
     if isinstance(origin, CodeOperationOrigin):
         parent = context.operations.get(origin.code_operation_id)

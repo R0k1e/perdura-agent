@@ -15,6 +15,7 @@ from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
+    CodeRunOperationOrigin,
     EventOperationOrigin,
     OperationPhase,
     OperationRecord,
@@ -1503,6 +1504,16 @@ def _require_operation_owner(
     if isinstance(operation.origin, AppPortOperationOrigin):
         if operation.origin.context_id != context_id:
             raise ValueError("App port operation belongs to another Context")
+    if isinstance(operation.origin, CodeRunOperationOrigin):
+        claim_message_id = operation.origin.claim_message_id
+        claims = tuple(settlement.claim for settlement in state.code_runs.settled)
+        if state.code_runs.active is not None:
+            claims = (*claims, state.code_runs.active)
+        if operation.run_id is not None or not any(
+            claim.claim_id == claim_message_id and claim.context_id == context_id
+            for claim in claims
+        ):
+            raise ValueError("CodeRun operation requires its exact Context claim")
     if isinstance(operation.origin, CodeOperationOrigin):
         parent = state.operations.get(operation.origin.code_operation_id)
         if (

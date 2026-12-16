@@ -18,7 +18,7 @@ from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
 from perdura.abi.notice.agent_context import TranscriptPresentation
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -1456,6 +1456,17 @@ class ContextRunLoop:
                 for command in recovery_commands:
                     await self._submit_retry(command)
             if (claim := state.code_runs.active) is not None:
+                for operation in state.current_operations.operations:
+                    origin = operation.origin
+                    if (
+                        isinstance(origin, CodeRunOperationOrigin)
+                        and origin.claim_message_id == claim.claim_id
+                    ):
+                        decision = self._operation_recovery(
+                            operation, occurred_at=self._clock()
+                        )
+                        if decision.command is not None:
+                            await self._submit_retry(decision.command)
                 await self._settle_code_run(
                     CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.INTERRUPTED)
                 )

@@ -105,6 +105,7 @@ class OperationOutcome(StrEnum):
 class OperationOriginKind(StrEnum):
     STEP = "step"
     CODE = "code"
+    CODE_RUN = "code_run"
     EVENT = "event"
     APP_PORT = "app_port"
 
@@ -121,6 +122,13 @@ class CodeOperationOrigin(BaseModel):
 
     kind: Literal[OperationOriginKind.CODE] = OperationOriginKind.CODE
     code_operation_id: OperationId
+
+
+class CodeRunOperationOrigin(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[OperationOriginKind.CODE_RUN] = OperationOriginKind.CODE_RUN
+    claim_message_id: MessageId
 
 
 class EventOperationOrigin(BaseModel):
@@ -148,6 +156,7 @@ class AppPortOperationOrigin(BaseModel):
 OperationOrigin = Annotated[
     StepOperationOrigin
     | CodeOperationOrigin
+    | CodeRunOperationOrigin
     | EventOperationOrigin
     | AppPortOperationOrigin,
     Field(discriminator="kind"),
@@ -159,7 +168,10 @@ def validate_operation_run_owner(origin: OperationOrigin, run_id: RunId | None) 
     if isinstance(origin, StepOperationOrigin) and run_id is None:
         raise ValueError("Step operation requires its exact Run owner")
     if (
-        isinstance(origin, (EventOperationOrigin, AppPortOperationOrigin))
+        isinstance(
+            origin,
+            (EventOperationOrigin, AppPortOperationOrigin, CodeRunOperationOrigin),
+        )
         and run_id is not None
     ):
         raise ValueError("A Context-owned operation cannot claim a Run owner")
@@ -869,7 +881,10 @@ class _OperationIndex:
         origin = operation.origin
         if isinstance(origin, StepOperationOrigin):
             return origin.step_id
-        if isinstance(origin, (EventOperationOrigin, AppPortOperationOrigin)):
+        if isinstance(
+            origin,
+            (EventOperationOrigin, AppPortOperationOrigin, CodeRunOperationOrigin),
+        ):
             return None
         if not isinstance(origin, CodeOperationOrigin):
             raise TypeError(
@@ -1267,6 +1282,7 @@ __all__ = [
     "AUTHORIZATION_WAIT_DEFERRED",
     "OPERATION_FAILURE_BY_OUTCOME",
     "CodeOperationOrigin",
+    "CodeRunOperationOrigin",
     "OperationCancelled",
     "OperationFailed",
     "OperationFailure",
