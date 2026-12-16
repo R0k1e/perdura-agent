@@ -23,6 +23,13 @@ from perdura.abi.plugin.events import (
     RuntimeEventSourceSpec,
     SpawnHoldReason,
 )
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunState,
+    event_code_command_id,
+)
 from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
@@ -130,7 +137,7 @@ EventExecutionRecord = Annotated[
 
 
 class EventActivityRecord(BaseModel, frozen=True):
-    """One occurrence and its canonical effect outcome when an Operation owns one."""
+    """One occurrence and its canonical effect outcome when an execution record exists."""
 
     activity_id: str
     event_id: str
@@ -590,11 +597,43 @@ WITHDRAWN_CODE_RESOURCE = (
 )
 
 
+_SETTLED_CODE_RUNS: DerivedIndex[CodeRunState, dict[CodeRunId, CodeRunSettlement]] = (
+    DerivedIndex()
+)
+
+_CODE_RUN_OUTCOMES = {
+    CodeRunOutcome.SUCCEEDED: OperationOutcome.SUCCEEDED,
+    CodeRunOutcome.FAILED: OperationOutcome.FAILED,
+    CodeRunOutcome.CANCELLED: OperationOutcome.CANCELLED,
+    CodeRunOutcome.INTERRUPTED: OperationOutcome.OUTCOME_UNKNOWN,
+    # The handler finished by yielding a request for a separate inference.
+    CodeRunOutcome.NEEDS_DECISION: OperationOutcome.SUCCEEDED,
+}
+
+
 def _code_execution(
     state: ContextState,
     record: EventSubscriptionRecord,
     fire: _RecordedFire,
 ) -> tuple[EventCodeExecutionRecord, OperationOutcome | None]:
+    runs = state.code_runs
+    code_run_id = CodeRunId(str(event_code_command_id(MessageId(fire.message_id))))
+    settled = _SETTLED_CODE_RUNS.of(
+        runs, lambda: {item.claim.code_run_id: item for item in runs.settled}
+    ).get(code_run_id)
+    if settled is not None:
+        outcome = _CODE_RUN_OUTCOMES[settled.outcome]
+        return EventCodeExecutionRecord(
+            phase=OperationPhase.SETTLED,
+            error=None
+            if outcome is OperationOutcome.SUCCEEDED
+            else settled.detail or None,
+        ), outcome
+    if runs.active is not None and runs.active.code_run_id == code_run_id:
+        return EventCodeExecutionRecord(phase=OperationPhase.EXECUTING), None
+    if any(item.code_run_id == code_run_id for item in runs.pending):
+        return EventCodeExecutionRecord(phase=OperationPhase.REQUEST_COMMITTED), None
+
     operation = _event_operation(state, record, fire)
     if operation is None:
         return (

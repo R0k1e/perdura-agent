@@ -70,6 +70,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
@@ -1557,7 +1558,7 @@ class ContextRunLoop:
             subscription = subscriptions.get(fire.subscription_id)
             if subscription is None or fire.action != subscription.action:
                 continue
-            command_id = derive_downstream_command_id(message.meta.id, SUBMIT_CODE_RUN)
+            command_id = event_code_command_id(message.meta.id)
             code_run_id = CodeRunId(str(command_id))
             if code_run_id in admitted:
                 continue

@@ -10,8 +10,11 @@ from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.execution.syscall import SyscallName
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.messaging.idempotency import derive_downstream_command_id
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.primitive.identities import (
+    CommandId,
+    CommandName,
     ContextId,
     MessageId,
     OccurredAt,
@@ -21,8 +24,13 @@ from perdura.primitive.identities import (
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 CodeRunId = NewType("CodeRunId", str)
+SUBMIT_CODE_RUN = CommandName("code_run.submit")
 CODE_RUN_SETTLED = parse_message_name("code_run.settled")
 WORKSPACE_HANDOFF_SYSCALL = SyscallName("workspace.handoff")
+
+
+def event_code_command_id(fired_message_id: MessageId) -> CommandId:
+    return derive_downstream_command_id(fired_message_id, SUBMIT_CODE_RUN)
 
 
 class WorkspaceHandoffArguments(BaseModel):

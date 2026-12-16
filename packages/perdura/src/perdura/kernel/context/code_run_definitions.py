@@ -35,6 +35,9 @@ from perdura.kernel.communication.policy import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
+    SUBMIT_CODE_RUN as SUBMIT_CODE_RUN,
+)
+from perdura.kernel.context.code_run_state import (
     WORKSPACE_HANDOFF_SYSCALL,
     CodeRunClaim,
     CodeRunOutcome,
@@ -68,7 +71,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-SUBMIT_CODE_RUN = CommandName("code_run.submit")
 CLAIM_CODE_RUN = CommandName("code_run.claim")
 SETTLE_CODE_RUN = CommandName("code_run.settle")
 RECORD_INFERENCE_REPLY = CommandName("inference.record_reply")

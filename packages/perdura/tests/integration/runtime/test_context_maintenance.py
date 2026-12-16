@@ -1093,3 +1093,12 @@ async def test_native_event_code_dispatches_a_retained_fire_only_once_after_rest
             assert code.value_excerpt == "42"
             assert not observed.steps
             assert inference.request_count == 2
+            activity = await host.http.get(
+                f"/ui-api/v1/contexts/{context}/events/activity"
+            )
+            assert activity.status_code == 200, activity.text
+            (firing,) = activity.json()
+            assert firing["activity_id"] == "invoice-event-fired"
+            assert firing["outcome"] == "succeeded"
+            assert firing["execution"]["phase"] == "settled"
+            assert firing["execution"].get("error") is None
