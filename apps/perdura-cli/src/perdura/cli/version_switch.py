@@ -39,7 +39,12 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
     restore_upgrade_snapshot,
     take_upgrade_snapshot,
 )
-from perdura.infra.runtime.instance_lock import InstanceLockUnavailable
+from perdura.infra.runtime.instance_lock import (
+    InstanceLock,
+    InstanceLockState,
+    InstanceLockUnavailable,
+    instance_lock_path,
+)
 
 PREVIOUS_VERSION_REF = "refs/perdura/previous-version"
 _HOST_CHECK_SECONDS = 600.0
@@ -134,6 +139,31 @@ def _revision(checkout: SourceCheckout) -> str:
     if revision is None:
         raise StepFailed(f"reading the commit of {checkout.root} failed", 1)
     return revision
+
+
+def _upstream_matches(checkout: SourceCheckout, revision: str) -> bool:
+    """Check the configured upstream without refreshing refs or changing HEAD."""
+    branch = _read_git(checkout, "symbolic-ref", "--quiet", "HEAD")
+    if branch is None or not branch.startswith("refs/heads/"):
+        return False
+    upstream = _read_git(
+        checkout,
+        "for-each-ref",
+        "--format=%(upstream:remotename)%09%(upstream:remoteref)",
+        branch,
+    )
+    if upstream is None or "\n" in upstream:
+        return False
+    remote, separator, ref = upstream.partition("\t")
+    if not separator or not remote or not ref.startswith("refs/heads/"):
+        return False
+    merge_key = f"branch.{branch.removeprefix('refs/heads/')}.merge"
+    if _read_git(checkout, "config", "--get-all", merge_key) != ref:
+        return False
+    return (
+        _read_git(checkout, "ls-remote", "--exit-code", "--refs", "--", remote, ref)
+        == f"{revision}\t{ref}"
+    )
 
 
 def previous_version(checkout: SourceCheckout) -> str | None:
@@ -363,6 +393,17 @@ def switch_source_version(
                 "The checkout is already at the previous version; nothing was changed."
             )
             return 0
+    if (
+        switch is VersionSwitch.UPDATE
+        and not repair_installation
+        and InstanceLock.observe(instance_lock_path(instance_root)).state
+        is InstanceLockState.NOT_HELD
+        and _upstream_matches(checkout, start_revision)
+        and _revision(checkout) == start_revision
+        and read_upgrade_snapshot(instance_root) is None
+    ):
+        _say("The checkout is already current; nothing to reinstall.")
+        return 0
     if not _take_snapshot(instance_root, start_revision):
         return 1
     installation_changed = False

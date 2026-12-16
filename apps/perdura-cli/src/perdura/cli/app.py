@@ -316,7 +316,7 @@ def _print_update_summary(
     print(f"Chosen path: {plan.label}")
     print(plan.summary)
     steps = (
-        "Snapshot this Instance's stores; a running Host must be stopped first.",
+        "For a change or repair, stop any running Host and snapshot this Instance's stores.",
         shlex.join(plan.checkout.pull_command()),
         shlex.join(plan.checkout.install_command()),
         "Start the installed version on this Instance and open every Context. If "
