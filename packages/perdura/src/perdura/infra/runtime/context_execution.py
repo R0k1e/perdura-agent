@@ -1519,7 +1519,7 @@ class ContextRunLoop:
         )
         return True
 
-    async def _enqueue_event_code(
+    async def enqueue_event_code(
         self, state: ContextState, *, after: LogPosition
     ) -> LogPosition:
         native_runs = {
@@ -1533,6 +1533,7 @@ class ContextRunLoop:
             record.subscription.subscription_id: record.subscription
             for record in state.events.subscriptions
             if not record.cancelled
+            and (record.code_goal_revision or 0) == state.code_runs.goal_revision.value
             and record.subscription.origin is EventSubscriptionOrigin.AGENT
             and record.subscription.owner_context_id == self.context_id
             and record.subscription.registered_by_run_id in native_runs
@@ -1610,9 +1611,20 @@ class ContextRunLoop:
                     if state.record.lifecycle is not ContextLifecycle.OPEN:
                         return
                     if not state.code_runs.pending:
-                        observed = await self._enqueue_event_code(
-                            state, after=event_cursor
-                        )
+                        try:
+                            observed = await self.enqueue_event_code(
+                                state, after=event_cursor
+                            )
+                        except ContextCommandRefused:
+                            current = await self._contexts.current(self.context_id)
+                            if current.record.lifecycle is not ContextLifecycle.OPEN:
+                                return
+                            if (
+                                current.code_runs.goal_revision
+                                != state.code_runs.goal_revision
+                            ):
+                                continue
+                            raise
                         if observed != event_cursor:
                             event_cursor = observed
                             continue

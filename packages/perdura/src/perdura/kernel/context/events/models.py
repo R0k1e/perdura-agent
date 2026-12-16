@@ -89,6 +89,7 @@ class RuntimeSubscriptionNotCancellable(PermissionError):
 class EventSubscriptionRegistered(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     subscription: EventSubscription
+    code_goal_revision: int | None = Field(default=None, ge=0)
     timer_armed: bool = False
     timer_due_at: OccurredAt | None = None
 
@@ -177,6 +178,7 @@ class EventSubscriptionRecord(BaseModel):
 
     subscription: EventSubscription
     registered_message_id: MessageId
+    code_goal_revision: int | None = Field(default=None, ge=0)
     cancelled: bool = False
     fire_count: int = Field(default=0, ge=0)
     # Timer occurrences that passed while the Host was stopped or the machine
@@ -368,7 +370,11 @@ class EventState(BaseModel):
         )
 
     def register(
-        self, subscription: EventSubscription, message_id: MessageId
+        self,
+        subscription: EventSubscription,
+        message_id: MessageId,
+        *,
+        code_goal_revision: int | None = None,
     ) -> EventState:
         if self.get(subscription.subscription_id) is not None:
             raise ValueError(
@@ -383,6 +389,7 @@ class EventState(BaseModel):
                 EventSubscriptionRecord(
                     subscription=subscription,
                     registered_message_id=message_id,
+                    code_goal_revision=code_goal_revision,
                 ),
                 *records[position:],
             )

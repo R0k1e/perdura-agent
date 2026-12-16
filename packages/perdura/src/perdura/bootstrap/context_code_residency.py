@@ -263,6 +263,7 @@ class ContextCodeEffects:
                         ),
                         event_message_id=derive_message_id(command_id, 0),
                         schedule_message_id=derive_message_id(command_id, 1),
+                        code_goal_revision=active.goal_revision,
                         occurred_at=runtime.clock(),
                     ),
                 ),

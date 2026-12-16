@@ -125,7 +125,10 @@ def decide_register_event_subscription(
         command.event_message_id,
         command.occurred_at,
         EventSubscriptionRegistered(
-            subscription=subscription, timer_armed=timer_armed, timer_due_at=cron_due
+            subscription=subscription,
+            code_goal_revision=command.code_goal_revision,
+            timer_armed=timer_armed,
+            timer_due_at=cron_due,
         ),
         content_authority=MessageAuthority.RUNTIME,
     )

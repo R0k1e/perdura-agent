@@ -39,6 +39,7 @@ from perdura.abi.plugin.events import (
 )
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
+from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
@@ -53,6 +54,11 @@ from perdura.kernel.context.maintenance_history import (
     COMMIT_MAINTAINED_HISTORY,
     CommitMaintainedHistory,
 )
+from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
+    ChangeContextMetadata,
+)
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
@@ -68,6 +74,7 @@ from perdura.kernel.run.special_requests import RunMaintenanceRequested
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     RuntimeComponentId,
@@ -998,10 +1005,23 @@ async def test_native_work_item_wait_releases_on_durable_completion(
 
 
 @pytest.mark.anyio
-async def test_native_event_code_dispatches_a_retained_fire_only_once_after_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("revise_goal", (False, True))
+async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, revise_goal: bool
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    inspected_revised_goal = anyio.Event()
+    enqueue_event_code = ContextRunLoop.enqueue_event_code
+
+    async def observe_dispatch(
+        loop: ContextRunLoop, state: ContextState, *, after: LogPosition
+    ) -> LogPosition:
+        result = await enqueue_event_code(loop, state, after=after)
+        if state.code_runs.goal_revision.value == 1 and not state.record.paused:
+            inspected_revised_goal.set()
+        return result
+
+    monkeypatch.setattr(ContextRunLoop, "enqueue_event_code", observe_dispatch)
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -1070,6 +1090,29 @@ async def test_native_event_code_dispatches_a_retained_fire_only_once_after_rest
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
             assert not runtime.resident_state(owner).code_runs.pending
+            if revise_goal:
+                previous = runtime.resident_state(owner)
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId("revise-invoice-goal"),
+                        name=CHANGE_CONTEXT_METADATA,
+                        data=ChangeContextMetadata(
+                            context_id=owner,
+                            expected_revision=previous.record.revision,
+                            goal="Calculate the replacement invoice.",
+                            message_id=MessageId("invoice-goal-revised"),
+                            occurred_at=OccurredAt(time()),
+                            source=RuntimeMessageSource(
+                                kind=MessageSourceKind.RUNTIME,
+                                content_authority=MessageAuthority.RUNTIME,
+                                component_id=RuntimeComponentId("test"),
+                            ),
+                        ),
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+                assert runtime.resident_state(owner).code_runs.goal_revision.value == 1
 
         async with open_lane_host(tmp_path) as host:
             (
@@ -1081,6 +1124,25 @@ async def test_native_event_code_dispatches_a_retained_fire_only_once_after_rest
                     idempotency_key=IdempotencyKey("resume-after-code-event-fire"),
                 )
             ).unwrap()
+            if revise_goal:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await inspected_revised_goal.wait()
+                runtime = host_server_state(host.app).services.runtime
+                assert isinstance(runtime, ContextHostRuntime)
+                observed = runtime.resident_state(owner)
+                assert observed.code_runs.settled == (registration,)
+                assert not observed.code_runs.pending
+                assert inference.request_count == 2
+                activity = await host.http.get(
+                    f"/ui-api/v1/contexts/{context}/events/activity"
+                )
+                assert activity.status_code == 200, activity.text
+                (firing,) = activity.json()
+                assert firing["outcome"] == "cancelled"
+                assert firing["execution"]["error"] == (
+                    "The Context goal changed before this handler could run."
+                )
+                return
             observed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,

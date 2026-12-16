@@ -598,6 +598,7 @@ class RegisterEventSubscription(DeferredBoundaryModel):
     event_message_id: MessageId
     schedule_message_id: MessageId | None
     occurred_at: OccurredAt
+    code_goal_revision: int | None = Field(default=None, ge=0)
 
 
 class CancelEventSubscription(DeferredBoundaryModel):

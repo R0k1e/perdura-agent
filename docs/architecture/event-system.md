@@ -301,7 +301,9 @@ register a timer using `events.source.timer.every`, `events.action.code`, and
 Context. The action receives its static arguments in `args['input']` and the
 committed occurrence in `args['event']`. A Host reopening the Context checks
 retained firings against the CodeRun queue and its terminal facts before
-dispatch. A historical CODE subscription without a native conversation
+dispatch. A registration binds the Context goal revision. When the goal
+changes, an unstarted handler registered under the previous revision cannot
+execute, and its recorded firing remains visible in activity. A historical CODE subscription without a native conversation
 registration remains readable and reports `outcome_unknown`.
 
 The approved timer Spawn action binds the ordinary `session.spawn` call and

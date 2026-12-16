@@ -67,7 +67,11 @@ def reduce_event_message(state: BaseModel, message: Message) -> EventState:
     )
     if message.meta.name == EVENT_SUBSCRIPTION_REGISTERED:
         payload = _payload(message, EventSubscriptionRegistered)
-        return current.register(payload.subscription, message.meta.id)
+        return current.register(
+            payload.subscription,
+            message.meta.id,
+            code_goal_revision=payload.code_goal_revision,
+        )
     if message.meta.name == EVENT_SUBSCRIPTION_UPDATED:
         payload = _payload(message, EventSubscriptionUpdated)
         return current.update(payload.subscription)
