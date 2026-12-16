@@ -24,7 +24,7 @@ class CodeRunSubmission(BaseModel):
     canonical_code: str = Field(min_length=1)
     inputs: CodeRuntimePreparation
     deadline_at: OccurredAt
-    permission_goal_epoch: int = Field(default=0, ge=0)
+    goal_revision: int = Field(default=0, ge=0)
 
 
 class CodeRunClaim(BaseModel):
@@ -33,7 +33,7 @@ class CodeRunClaim(BaseModel):
     code_run_id: CodeRunId
     context_id: ContextId
     claim_id: MessageId
-    permission_goal_epoch: int = Field(default=0, ge=0)
+    goal_revision: int = Field(default=0, ge=0)
 
 
 class CodeRunOutcome(StrEnum):
@@ -77,9 +77,16 @@ class CodeRunSettlement(BaseModel):
         return self
 
 
+class CodeGoalRevision(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    value: int = Field(ge=0)
+
+
 class CodeRunState(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    goal_revision: CodeGoalRevision = CodeGoalRevision(value=0)
     pending: tuple[CodeRunSubmission, ...] = ()
     active: CodeRunClaim | None = None
     settled: tuple[CodeRunSettlement, ...] = ()

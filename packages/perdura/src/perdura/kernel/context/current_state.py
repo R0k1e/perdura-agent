@@ -9,10 +9,11 @@ from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.context.code_run_state import CodeRunState
+from perdura.kernel.context.code_run_state import CodeGoalRevision, CodeRunState
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_CODE_GOAL_REVISION,
     CONTEXT_CODE_RUN_ACTIVE,
     CONTEXT_CODE_RUN_PENDING,
     CONTEXT_CODE_RUN_SETTLED,
@@ -308,6 +309,14 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 read_segments=lambda state: (
                     CONTEXT_NAMESPACE_HEAD.segment(
                         () if state.namespace_head is None else (state.namespace_head,)
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CODE_GOAL_REVISION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CODE_GOAL_REVISION.segment(
+                        (state.code_runs.goal_revision,)
                     ),
                 ),
             ),
@@ -625,6 +634,11 @@ def _current_fields(
         "conversation": _conversation(materialization),
         "run_names": CONTEXT_RUN_NAME.payloads(materialization),
         "code_runs": CodeRunState(
+            goal_revision=(
+                CONTEXT_CODE_GOAL_REVISION.singleton(materialization)
+                if CONTEXT_CODE_GOAL_REVISION.partition in partitions
+                else CodeGoalRevision(value=0)
+            ),
             pending=CONTEXT_CODE_RUN_PENDING.payloads(materialization),
             active=claims[0] if claims else None,
             settled=CONTEXT_CODE_RUN_SETTLED.payloads(materialization),

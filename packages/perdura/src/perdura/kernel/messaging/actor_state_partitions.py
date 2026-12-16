@@ -48,6 +48,7 @@ class ActorStatePartition(StrEnum):
     CONTEXT_RUN_INBOX_FRAME = "context.run_inbox_frame"
     CONTEXT_RUN_INBOX_DELIVERY = "context.run_inbox_delivery"
     CONTEXT_RESULT_STORE = "context.result_store"
+    CONTEXT_CODE_GOAL_REVISION = "context.code_goal_revision"
     CONTEXT_CODE_RUN_PENDING = "context.code_run_pending"
     CONTEXT_CODE_RUN_ACTIVE = "context.code_run_active"
     CONTEXT_CODE_RUN_SETTLED = "context.code_run_settled"
@@ -104,6 +105,7 @@ def accepts_partition_catalog(
     # Older stores omit these descriptors until the first write to the partition.
     optional = {
         ActorStatePartition.CONTEXT_RESULT_STORE,
+        ActorStatePartition.CONTEXT_CODE_GOAL_REVISION,
         ActorStatePartition.CONTEXT_CODE_RUN_PENDING,
         ActorStatePartition.CONTEXT_CODE_RUN_ACTIVE,
         ActorStatePartition.CONTEXT_CODE_RUN_SETTLED,

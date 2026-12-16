@@ -44,6 +44,10 @@ A CodeRun settlement requesting judgment also becomes an input in its owning
 Context. The ordinary wake dispatcher uses the settlement Message as the
 admission identity, so reconciliation after restart can admit an unconsumed
 request and recognizes one that already admitted a Run.
+Code submissions and claims capture the Context's code goal revision. An
+explicit goal change advances this revision and invalidates queued code and
+future effects from older claims. Normal conversation completion still expires
+the conversation's temporary grants, while the code goal revision stays fixed.
 
 ## Context provisioning and recovery
 

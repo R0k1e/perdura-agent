@@ -61,7 +61,7 @@ async def submit_model_code(
     *,
     context_id: ContextId,
     inference_id: OperationId,
-    permission_goal_epoch: int,
+    goal_revision: int,
     completion: ModelCompletion,
     occurred_at: OccurredAt,
     code_deadline: OccurredAt,
@@ -106,7 +106,7 @@ async def submit_model_code(
                         args=PythonValueGraph(payload=dump_namespace({}))
                     ),
                     deadline_at=code_deadline,
-                    permission_goal_epoch=permission_goal_epoch,
+                    goal_revision=goal_revision,
                 ),
             ),
         ),

@@ -1319,7 +1319,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     opened.commands,
                     context_id=owner,
                     inference_id=OperationId("inference-code"),
-                    permission_goal_epoch=0,
+                    goal_revision=0,
                     completion=ModelCompletion(
                         usage=UsageMetrics(),
                         finish_reason="tool_calls",

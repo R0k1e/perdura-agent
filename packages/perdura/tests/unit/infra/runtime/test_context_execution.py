@@ -2796,7 +2796,7 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
         return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
 
     async with _context(tmp_path) as contexts:
-        worker = _Executor(wait_first=True)
+        worker = _Executor()
         async with build_native_execution_supervisor(
             contexts,
             tmp_path,
@@ -2825,7 +2825,7 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
                     contexts,
                     context_id=_OWNER,
                     inference_id=OperationId(f"inference-{value}"),
-                    permission_goal_epoch=0,
+                    goal_revision=0,
                     completion=completion,
                     occurred_at=now,
                     code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
@@ -2838,8 +2838,12 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await entered.wait()
             await _admit(contexts)
-            state = await _wait_for_run_phase(contexts, RunId("run"), RunPhase.WAITING)
+            state = await _wait_for_run_phase(
+                contexts, RunId("run"), RunPhase.SUCCEEDED
+            )
             assert state.code_runs.active == claims[0]
+            assert state.record.permission_goal_epoch > 0
+            assert state.code_runs.goal_revision.value == 0
             assert tuple(item.code_run_id for item in state.code_runs.pending) == tuple(
                 accepted
             )
@@ -2953,7 +2957,7 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
             contexts,
             context_id=_OWNER,
             inference_id=OperationId("pre-revision-inference"),
-            permission_goal_epoch=state.record.permission_goal_epoch,
+            goal_revision=state.code_runs.goal_revision.value,
             completion=ModelCompletion(
                 finish_reason="tool_calls",
                 usage=UsageMetrics(),
@@ -2983,6 +2987,9 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
             ),
             deadline=create_local_deadline(2),
         )
+    async with _context(tmp_path) as contexts:
+        reopened = await contexts.current(_OWNER)
+        assert reopened.code_runs.goal_revision.value == 1
         worker = _Executor()
         async with build_native_execution_supervisor(
             contexts,

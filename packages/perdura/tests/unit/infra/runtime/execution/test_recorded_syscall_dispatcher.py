@@ -100,7 +100,12 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
 )
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunId, CodeRunState
+from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunState,
+)
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.state import ContextState
@@ -589,15 +594,15 @@ async def test_code_run_effect_requires_the_current_claim_authority(
         code_run_id=CodeRunId("code"),
         context_id=context_id,
         claim_id=MessageId("step-1"),
-        permission_goal_epoch=1,
+        goal_revision=1,
     )
     origin = CodeRunOperationOrigin(claim_message_id=claim.claim_id)
     access.state = access.state.model_copy(
         update={
-            "record": access.state.record.model_copy(
-                update={"permission_goal_epoch": 2 if goal_changed else 1}
+            "code_runs": CodeRunState(
+                active=claim,
+                goal_revision=CodeGoalRevision(value=2 if goal_changed else 1),
             ),
-            "code_runs": CodeRunState(active=claim),
         }
     )
     effect = _Effect(expected_origin=origin)

@@ -2165,7 +2165,7 @@ class RecordedSandboxSyscallDispatcher:
                 claim is None
                 or claim.claim_id != origin.claim_message_id
                 or claim.context_id != self._context_id
-                or claim.permission_goal_epoch != record.permission_goal_epoch
+                or claim.goal_revision != state.code_runs.goal_revision.value
             ):
                 raise EffectBarrierRefused(
                     "Effect start requires the current CodeRun claim"

@@ -17,6 +17,7 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
 )
 from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
     CodeRunClaim,
     CodeRunSettlement,
     CodeRunSubmission,
@@ -73,6 +74,9 @@ def _policy_key(record: BaseModel) -> ActorStateRecordKey:
     )
 
 
+CONTEXT_CODE_GOAL_REVISION = singleton_partition_contract(
+    ActorStatePartition.CONTEXT_CODE_GOAL_REVISION, CodeGoalRevision
+)
 CONTEXT_CODE_RUN_PENDING = keyed_partition_contract(
     ActorStatePartition.CONTEXT_CODE_RUN_PENDING,
     CodeRunSubmission,
@@ -326,6 +330,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_RUN_INBOX_DELIVERY,
             CONTEXT_WORK_ITEM,
             CONTEXT_RESULT_STORE,
+            CONTEXT_CODE_GOAL_REVISION,
             CONTEXT_CODE_RUN_PENDING,
             CONTEXT_CODE_RUN_ACTIVE,
             CONTEXT_CODE_RUN_SETTLED,

@@ -1344,7 +1344,7 @@ class ContextRunLoop:
             code_run_id=submission.code_run_id,
             context_id=self.context_id,
             claim_id=derive_message_id(command_id, 0),
-            permission_goal_epoch=submission.permission_goal_epoch,
+            goal_revision=submission.goal_revision,
         )
         await self._submit_retry(
             Command(
@@ -1384,10 +1384,7 @@ class ContextRunLoop:
                             return
                         raise
                     current = await self._contexts.current(self.context_id)
-                    if (
-                        claim.permission_goal_epoch
-                        != current.record.permission_goal_epoch
-                    ):
+                    if claim.goal_revision != current.code_runs.goal_revision.value:
                         await self._settle_code_run(
                             CodeRunSettlement(
                                 claim=claim,

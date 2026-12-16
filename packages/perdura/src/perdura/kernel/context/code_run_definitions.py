@@ -57,7 +57,7 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             raise ContextCommandRefused("Code submission belongs to another Context")
         if state.record.lifecycle is not ContextLifecycle.OPEN:
             raise ContextCommandRefused("Context is not open for code submissions")
-        if fact.permission_goal_epoch != state.record.permission_goal_epoch:
+        if fact.goal_revision != queue.goal_revision.value:
             raise ContextCommandRefused("Code submission belongs to a superseded goal")
         if any(item.code_run_id == fact.code_run_id for item in queue.pending) or any(
             item.claim.code_run_id == fact.code_run_id for item in queue.settled
@@ -71,7 +71,7 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             or queue.active is not None
             or not queue.pending
             or queue.pending[0].code_run_id != fact.code_run_id
-            or queue.pending[0].permission_goal_epoch != fact.permission_goal_epoch
+            or queue.pending[0].goal_revision != fact.goal_revision
         ):
             raise ContextCommandRefused("Code claim does not match the open queue head")
         return queue.model_copy(update={"active": fact})
@@ -80,7 +80,13 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             raise ContextCommandRefused(
                 "Code settlement does not match the active claim"
             )
-        return CodeRunState(pending=queue.pending[1:], settled=(*queue.settled, fact))
+        return queue.model_copy(
+            update={
+                "pending": queue.pending[1:],
+                "active": None,
+                "settled": (*queue.settled, fact),
+            }
+        )
     raise ValueError("Unknown code run fact")
 
 
