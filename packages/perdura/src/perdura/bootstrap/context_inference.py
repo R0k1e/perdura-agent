@@ -7,7 +7,12 @@ from pathlib import Path
 
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import operation_outcome_certainty
-from perdura.abi.notice.agent_context import TimezonePolicy
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneSection,
+    AgentDataPlaneSectionKind,
+    SectionPlacement,
+    TimezonePolicy,
+)
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.provider import LLMMessage, ModelCompletion, ProviderError
@@ -252,6 +257,20 @@ def native_inference_prompt(
                         settlement.claim.claim_id, limit=16
                     )
                 ]
+    # Keep the committed revision ahead of the changing conversation and mailbox
+    # so new inputs do not invalidate its provider prompt prefix.
+    maintained_prefix = (
+        (
+            AgentDataPlaneSection(
+                kind=AgentDataPlaneSectionKind.COMPACTED_TRANSCRIPT,
+                title="Maintained conversation history",
+                body=json.dumps(maintained.entries, ensure_ascii=False),
+                placement=SectionPlacement.DEFINITION,
+            ),
+        )
+        if maintained is not None and first_visible
+        else ()
+    )
     return AgentPromptSnapshot(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
         static_prompt_content=(
@@ -272,7 +291,7 @@ def native_inference_prompt(
                 else ""
             )
         ),
-        context_prefix=ContextPrefix(),
+        context_prefix=ContextPrefix(sections=maintained_prefix),
         current_state=None,
         retained_turns=(),
         definition_change_pending=False,
@@ -280,11 +299,6 @@ def native_inference_prompt(
             {
                 "goal": state.record.goal,
                 "conversation": list(reversed(history)),
-                **(
-                    {"maintained_history": maintained.entries}
-                    if maintained is not None and first_visible
-                    else {}
-                ),
                 **({"workspaces": workspaces} if workspaces else {}),
                 **current,
             },

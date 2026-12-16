@@ -534,3 +534,94 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
             )
             assert recovered.code_runs.active is None
             assert not recovered.steps
+
+
+@pytest.mark.anyio
+async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    initial = "Keep the approved invoice status"
+    summary = "The invoice status is approved."
+    late = "The payment date is Friday"
+    async with scripted_inference(
+        tmp_path, monkeypatch, ("I saved the status.",)
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context_id = await personal_context_id(host)
+            await converse(host, context_id, initial)
+            state = host_server_state(host.app)
+            runtime = state.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            context = ContextId(context_id)
+            previous = await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+                what="the ordinary conversation to finish before Maintenance",
+            )
+            boundary = previous.communication.messages[-1]
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Curate the approved invoice status.",
+                        f"history = args['history']\nhistory[:] = [{summary!r}]\nreturn history",
+                    ),
+                    "I saved the payment date.",
+                )
+            )
+            inference.hold_first_response()
+            try:
+                due_at = await runtime.conversations.reconcile_idle_maintenance(
+                    context, OccurredAt(time()), lambda *_: True
+                )
+                assert due_at is not None
+                await runtime.conversations.reconcile_idle_maintenance(
+                    context, due_at, lambda *_: True
+                )
+                assert await anyio.to_thread.run_sync(
+                    inference.first_response_requested.wait, 10.0
+                )
+                late_id = await post_directed_message(host, context_id, late)
+            finally:
+                inference.release_first_response()
+            settled = await wait_for_context_state(
+                state,
+                context_id=context_id,
+                predicate=lambda snapshot: snapshot.maintained_history is not None
+                and any(
+                    message.reply_to == late_id
+                    and getattr(message.content, "text", None)
+                    == "I saved the payment date."
+                    for message in snapshot.communication.messages
+                ),
+                what="the edited history and the concurrent message's reply",
+            )
+            maintained = settled.maintained_history
+            assert maintained is not None
+            assert maintained.through_message_id == boundary.message_id
+            assert maintained.entries == (summary,)
+            assert settled.communication.posted_message(boundary.message_id) == boundary
+            assert not settled.steps
+
+        inference.load(
+            ("The status and payment date are available.", "The status is approved.")
+        )
+        async with open_lane_host(tmp_path) as host:
+            await converse(host, context_id, "Summarize the current invoice")
+            await converse(host, context_id, "What is the approved status?")
+            contents = [
+                str(message["content"])
+                for payload in inference.received_payloads
+                for message in payload["messages"]
+                if message["role"] == "user"
+            ]
+            first, second = contents
+            assert late in first
+            assert initial not in first
+            assert first != second
+            prefix, mailbox, _ = first.partition('{"goal"')
+            assert mailbox
+            assert summary in prefix
+            assert second.startswith(prefix + mailbox)
