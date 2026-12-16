@@ -44,8 +44,8 @@ def _wakes_non_sender(
 ) -> bool:
     """Directed posts wake the selected receiving Run except its own sender.
 
-    The sender is identified by the exact Context/Run/Step origin. Operator and
-    other ingress posts have no originating Step and still wake.
+    The sender is identified by the exact Context/Run/Step origin or by a
+    threaded reply from a Context executing without a Step.
     """
 
     payload = require_closed_frozen_model_instance(
@@ -55,7 +55,10 @@ def _wakes_non_sender(
     )
     origin = payload.origin
     if origin is None:
-        return payload.sender_endpoint_id != context_endpoint_id(context.context_id)
+        return not (
+            payload.sender_endpoint_id == context_endpoint_id(context.context_id)
+            and message.meta.reply_to is not None
+        )
     return (origin.context_id, origin.run_id) != (
         context.context_id,
         context.run_id,
@@ -69,10 +72,9 @@ MESSAGE_POSTED_VISIBILITY = MessageVisibility(
             predicate=_wakes_non_sender,
             rule=(
                 "A directed Channel post wakes the selected receiving Run "
-                "except the Run named by its exact communication origin. "
-                "Operator and other ingress posts have no originating Step "
-                "and still wake. The producer still receives the echo as "
-                "mailbox context."
+                "except the originating Run or a Context's own threaded "
+                "reply. Operator ingress still wakes. The producer "
+                "receives the echo as mailbox context."
             ),
         )
     ),
