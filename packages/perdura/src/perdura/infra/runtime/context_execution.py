@@ -213,6 +213,12 @@ class ExecuteCodeRun(Protocol):
     ) -> CodeRunSettlement: ...
 
 
+class CodeRunRuntimeFactory(Protocol):
+    def __call__(
+        self, context_id: ContextId
+    ) -> AbstractAsyncContextManager[ExecuteCodeRun]: ...
+
+
 class ExecuteContextInference(Protocol):
     async def __call__(
         self, state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
@@ -327,7 +333,7 @@ class ContextRunLoop:
         code_capacity: anyio.CapacityLimiter,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         project_effect_uncertainty: bool = True,
-        execute_code: ExecuteCodeRun | None = None,
+        code_runtime_factory: CodeRunRuntimeFactory | None = None,
         execute_inference: ExecuteContextInference | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
@@ -353,7 +359,7 @@ class ContextRunLoop:
         self._code_capacity = code_capacity
         self._operation_recovery = operation_recovery
         self._project_effect_uncertainty = project_effect_uncertainty
-        self._execute_code = execute_code
+        self._code_runtime_factory = code_runtime_factory
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._wake_send, self._wake_receive = anyio.create_memory_object_stream[None](1)
@@ -1451,6 +1457,10 @@ class ContextRunLoop:
         )
         return claim
 
+    async def _serve_code_runtime(self, factory: CodeRunRuntimeFactory) -> None:
+        async with factory(self.context_id) as execute:
+            await self._run_code_queue(execute)
+
     async def _run_code_queue(self, execute: ExecuteCodeRun) -> None:
         subscription = self._contexts.subscribe(self.context_id)
         try:
@@ -1571,8 +1581,10 @@ class ContextRunLoop:
             async with anyio.create_task_group() as group:
                 self._group = group
                 group.start_soon(self._watch, subscription)
-                if self._execute_code is not None:
-                    group.start_soon(self._run_code_queue, self._execute_code)
+                if self._code_runtime_factory is not None:
+                    group.start_soon(
+                        self._serve_code_runtime, self._code_runtime_factory
+                    )
                 task_status.started()
                 while True:
                     remaining = None
@@ -1684,7 +1696,7 @@ class ContextExecutionSupervisor:
         restart_policy: ObserverRestartPolicy = OBSERVER_RESTART_POLICY,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         project_effect_uncertainty: bool = True,
-        execute_code: ExecuteCodeRun | None = None,
+        code_runtime_factory: CodeRunRuntimeFactory | None = None,
         execute_inference: ExecuteContextInference | None = None,
         transcript_presentation: TranscriptPresentation = (
             TranscriptPresentation.STATE_PROJECTING
@@ -1707,7 +1719,7 @@ class ContextExecutionSupervisor:
         self._execution = execution_config
         self._operation_recovery = operation_recovery
         self._project_effect_uncertainty = project_effect_uncertainty
-        self._execute_code = execute_code
+        self._code_runtime_factory = code_runtime_factory
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
         self._residency = residency_config
@@ -1794,7 +1806,7 @@ class ContextExecutionSupervisor:
             residency_config=self._residency,
             residency_capacity=self._residency_capacity,
             code_capacity=self._code_capacity,
-            execute_code=self._execute_code,
+            code_runtime_factory=self._code_runtime_factory,
             execute_inference=self._execute_inference,
             operation_recovery=self._operation_recovery,
             project_effect_uncertainty=self._project_effect_uncertainty,

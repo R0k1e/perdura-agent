@@ -15,8 +15,8 @@ import json
 import secrets
 import sys
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -1316,11 +1316,22 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
 
     sandbox.set_syscall_handler(GatedEntropy())
     values = FilesystemPythonValueRepository(context_store_root(root, owner))
+    released = anyio.Event()
+
+    @asynccontextmanager
+    async def resident(context_id: ContextId) -> AsyncIterator[ResidentCodeRunExecutor]:
+        assert context_id == owner
+        try:
+            await sandbox.start()
+            yield ResidentCodeRunExecutor(
+                context_id, sandbox, values, lambda: OccurredAt(time.time())
+            )
+        finally:
+            with anyio.CancelScope(shield=True):
+                await sandbox.aclose()
+                released.set()
+
     try:
-        await sandbox.start()
-        executor = ResidentCodeRunExecutor(
-            owner, sandbox, values, lambda: OccurredAt(time.time())
-        )
         async with native_external_runs(root) as opened:
             contexts = opened.contexts
 
@@ -1365,7 +1376,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 unexpected_step,
                 complete_inference,
                 owner=owner,
-                execute_code=executor,
+                code_runtime_factory=resident,
                 execute_inference=infer,
             ) as supervisor:
                 await supervisor.start(owner)
@@ -1473,6 +1484,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 finally:
                     await subscription.aclose()
                 assert not state.steps
+            assert released.is_set()
         async with native_external_runs(root, recover=True) as recovered:
             state = await recovered.contexts.current(owner)
             submission = await read_model_inference(

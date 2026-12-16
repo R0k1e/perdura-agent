@@ -1,6 +1,7 @@
 """Shared native Run execution composition over real Context writers and Python Actors."""
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from time import time
 
@@ -18,6 +19,7 @@ from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.infra.persistence.context.layout import context_filesystem_roots
 from perdura.infra.runtime.context_execution import (
     AdmitRunStep,
+    CodeRunRuntimeFactory,
     ContextExecutionSupervisor,
     ExecuteCodeRun,
     ExecuteContextInference,
@@ -215,6 +217,7 @@ def build_native_execution_supervisor(
     project_effect_uncertainty: bool = True,
     execute_code: ExecuteCodeRun | None = None,
     execute_inference: ExecuteContextInference | None = None,
+    code_runtime_factory: CodeRunRuntimeFactory | None = None,
 ) -> ContextExecutionSupervisor:
     def planner(*, context_id: ContextId) -> CurrentStateRunContinuationPlanner:
         return CurrentStateRunContinuationPlanner(
@@ -259,6 +262,12 @@ def build_native_execution_supervisor(
             user_owner_context_id=context_id,
         )
 
+    @asynccontextmanager
+    async def callback_runtime(context_id: ContextId) -> AsyncIterator[ExecuteCodeRun]:
+        if execute_code is None or context_id != owner:
+            raise ValueError("Test code executor does not belong to this Context")
+        yield execute_code
+
     return ContextExecutionSupervisor(
         contexts=contexts,
         configurations=NativeExecutionConfigurationChecks(contexts, owner)
@@ -288,7 +297,9 @@ def build_native_execution_supervisor(
         diagnostics=diagnostics,
         restart_policy=restart_policy,
         project_effect_uncertainty=project_effect_uncertainty,
-        execute_code=execute_code,
+        code_runtime_factory=(
+            callback_runtime if execute_code is not None else code_runtime_factory
+        ),
         execute_inference=execute_inference,
         **(
             {}

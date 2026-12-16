@@ -41,8 +41,8 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.context_execution import (
+    CodeRunRuntimeFactory,
     ContextExecutionSupervisor,
-    ExecuteCodeRun,
 )
 from perdura.infra.runtime.context_goal_value_transfer import (
     FilesystemGoalResultTransfer,
@@ -269,13 +269,13 @@ def compose_context_execution_supervisor(
     execution_clock: Callable[[], OccurredAt],
     bootstrap: FinalBootstrapConfig,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
-    execute_code: ExecuteCodeRun | None = None,
+    code_runtime_factory: CodeRunRuntimeFactory | None = None,
 ) -> ContextExecutionSupervisor:
     execution = ContextExecutionSupervisor(
         contexts=context_actors,
         configurations=context_configurations,
         runtime_factory=python_runtime,
-        execute_code=execute_code,
+        code_runtime_factory=code_runtime_factory,
         execute_inference=(
             ContextCodeInferenceExecutor(
                 configurations=context_configurations,
@@ -289,7 +289,7 @@ def compose_context_execution_supervisor(
                 admission_deadline=execution_deadline,
                 execution=bootstrap.runtime.step_execution,
             )
-            if execute_code is not None
+            if code_runtime_factory is not None
             else None
         ),
         projection_factory=projection,
