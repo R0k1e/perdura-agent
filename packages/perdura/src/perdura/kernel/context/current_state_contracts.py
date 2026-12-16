@@ -16,6 +16,11 @@ from perdura.kernel.communication.reducer import (
     ChannelReadCursor,
     EndpointProjection,
 )
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.current_state_records import (
@@ -68,6 +73,21 @@ def _policy_key(record: BaseModel) -> ActorStateRecordKey:
     )
 
 
+CONTEXT_CODE_RUN_PENDING = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_CODE_RUN_PENDING,
+    CodeRunSubmission,
+    lambda item: actor_state_record_key(str(item.code_run_id)),
+)
+CONTEXT_CODE_RUN_ACTIVE = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_CODE_RUN_ACTIVE,
+    CodeRunClaim,
+    lambda item: actor_state_record_key(str(item.claim_id)),
+)
+CONTEXT_CODE_RUN_SETTLED = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_CODE_RUN_SETTLED,
+    CodeRunSettlement,
+    lambda item: actor_state_record_key(str(item.claim.code_run_id)),
+)
 CONTEXT_RESULT_STORE = singleton_partition_contract(
     ActorStatePartition.CONTEXT_RESULT_STORE, ResultStore
 )
@@ -306,6 +326,9 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_RUN_INBOX_DELIVERY,
             CONTEXT_WORK_ITEM,
             CONTEXT_RESULT_STORE,
+            CONTEXT_CODE_RUN_PENDING,
+            CONTEXT_CODE_RUN_ACTIVE,
+            CONTEXT_CODE_RUN_SETTLED,
             CONTEXT_SCHEDULE,
             CONTEXT_OPERATION,
             CONTEXT_CURRENT_OPERATION,

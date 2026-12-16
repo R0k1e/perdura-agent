@@ -1,0 +1,160 @@
+"""Commit code admission, exclusive claim, and terminal outcomes in the Context."""
+
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.notice.message import Message, MessageMeta, RuntimeMessageSource
+from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
+from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunSettlement,
+    CodeRunState,
+    CodeRunSubmission,
+)
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.messaging.command import (
+    ActorScope,
+    CommandDefinition,
+    default_fingerprint_projector,
+)
+from perdura.primitive.identities import (
+    CommandName,
+    MessageId,
+    OccurredAt,
+    SchemaVersion,
+)
+from pydantic import BaseModel, ConfigDict
+
+SUBMIT_CODE_RUN = CommandName("code_run.submit")
+CLAIM_CODE_RUN = CommandName("code_run.claim")
+SETTLE_CODE_RUN = CommandName("code_run.settle")
+
+
+class RecordCodeRunTransition(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message_id: MessageId
+    occurred_at: OccurredAt
+    source: RuntimeMessageSource
+
+
+class SubmitCodeRun(RecordCodeRunTransition):
+    submission: CodeRunSubmission
+
+
+class ClaimCodeRun(RecordCodeRunTransition):
+    claim: CodeRunClaim
+
+
+class SettleCodeRun(RecordCodeRunTransition):
+    settlement: CodeRunSettlement
+
+
+def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
+    queue = state.code_runs
+    if isinstance(fact, CodeRunSubmission):
+        if fact.context_id != state.record.context_id:
+            raise ContextCommandRefused("Code submission belongs to another Context")
+        if state.record.lifecycle is not ContextLifecycle.OPEN:
+            raise ContextCommandRefused("Context is not open for code submissions")
+        if any(item.code_run_id == fact.code_run_id for item in queue.pending) or any(
+            item.claim.code_run_id == fact.code_run_id for item in queue.settled
+        ):
+            raise ContextCommandRefused("Code submission identity already exists")
+        return queue.model_copy(update={"pending": (*queue.pending, fact)})
+    if isinstance(fact, CodeRunClaim):
+        if (
+            state.record.lifecycle is not ContextLifecycle.OPEN
+            or fact.context_id != state.record.context_id
+            or queue.active is not None
+            or not queue.pending
+            or queue.pending[0].code_run_id != fact.code_run_id
+        ):
+            raise ContextCommandRefused("Code claim does not match the open queue head")
+        return queue.model_copy(update={"active": fact})
+    if isinstance(fact, CodeRunSettlement):
+        if queue.active is None or queue.active != fact.claim:
+            raise ContextCommandRefused(
+                "Code settlement does not match the active claim"
+            )
+        return CodeRunState(pending=queue.pending[1:], settled=(*queue.settled, fact))
+    raise ValueError("Unknown code run fact")
+
+
+def _reduce(state: BaseModel, message: Message) -> BaseModel:
+    if not isinstance(state, ContextState):
+        raise ValueError("Code run reducer requires Context state")
+    return state.model_copy(update={"code_runs": _transition(state, message.data)})
+
+
+_SPECS = (
+    (SUBMIT_CODE_RUN, SubmitCodeRun, "code_run.submitted", CodeRunSubmission),
+    (CLAIM_CODE_RUN, ClaimCodeRun, "code_run.claimed", CodeRunClaim),
+    (SETTLE_CODE_RUN, SettleCodeRun, "code_run.settled", CodeRunSettlement),
+)
+
+
+def code_run_message_definitions() -> tuple[MessageDefinition, ...]:
+    return tuple(
+        MessageDefinition(
+            name=parse_message_name(name),
+            scope=MessageScope.CONTEXT,
+            payload=payload,
+            schema_version=SchemaVersion(1),
+            reducer=_reduce,
+        )
+        for _, _, name, payload in _SPECS
+    )
+
+
+def _authorize(data: BaseModel, state: BaseModel) -> bool:
+    return isinstance(data, RecordCodeRunTransition) and isinstance(state, ContextState)
+
+
+def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
+    if not isinstance(state, ContextState):
+        raise ValueError("Code run command requires Context state")
+    if isinstance(data, SubmitCodeRun):
+        name = "code_run.submitted"
+        fact = data.submission
+        if data.occurred_at >= fact.deadline_at:
+            raise ContextCommandRefused("Code submission deadline already elapsed")
+    elif isinstance(data, ClaimCodeRun):
+        name = "code_run.claimed"
+        fact = data.claim
+        if fact.claim_id != data.message_id:
+            raise ContextCommandRefused(
+                "Claim identity must match its committed message"
+            )
+    elif isinstance(data, SettleCodeRun):
+        name = "code_run.settled"
+        fact = data.settlement
+    else:
+        raise ValueError("Unknown code run command")
+    _transition(state, fact)
+    return (
+        Message(
+            meta=MessageMeta(
+                id=data.message_id,
+                name=parse_message_name(name),
+                at=data.occurred_at,
+                source=data.source,
+            ),
+            data=fact,
+        ),
+    )
+
+
+def code_run_command_definitions() -> tuple[CommandDefinition, ...]:
+    return tuple(
+        CommandDefinition(
+            name=command,
+            actor_scope=ActorScope.CONTEXT,
+            input_model=model,
+            fingerprint_projector=default_fingerprint_projector(model),
+            authorizer=_authorize,
+            decision=_decide,
+            emitted_message_names=(parse_message_name(name),),
+        )
+        for command, model, name, _ in _SPECS
+    )

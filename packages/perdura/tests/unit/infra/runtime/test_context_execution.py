@@ -18,7 +18,7 @@ from helpers.native_run_execution import (
     NativeExecutionProjection,
     build_native_execution_supervisor,
 )
-from helpers.python_values import python_value_ref
+from helpers.python_values import encoded_python_value, python_value_ref
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -76,6 +76,21 @@ from perdura.kernel.communication.message_commands import (
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.context.code_run_definitions import (
+    CLAIM_CODE_RUN,
+    SETTLE_CODE_RUN,
+    SUBMIT_CODE_RUN,
+    ClaimCodeRun,
+    SettleCodeRun,
+    SubmitCodeRun,
+)
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
 from perdura.kernel.context.definitions import (
@@ -137,6 +152,7 @@ from perdura.kernel.execution.namespace_generation import (
     dump_namespace,
     load_namespace,
 )
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.namespace_transport import decode_generation
 from perdura.kernel.execution.opening_brief import (
     opening_brief_message_ids,
@@ -2612,3 +2628,86 @@ async def test_deterministic_step_preparation_failure_stops_without_retry(
         step = state.step(run.step_ids[0])
         assert step.terminal is not None
         assert step.terminal.kind is StepTerminalKind.ERROR
+
+
+async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) -> None:
+    now = OccurredAt(time())
+    pending = tuple(
+        CodeRunSubmission(
+            context_id=_OWNER,
+            code_run_id=CodeRunId(identity),
+            canonical_code="return args['value']",
+            inputs=CodeRuntimePreparation(
+                args=encoded_python_value({"value": identity})
+            ),
+            deadline_at=OccurredAt(now + 60),
+        )
+        for identity in ("first", "second")
+    )
+    submissions = tuple(
+        Command(
+            command_id=CommandId(f"submit-{item.code_run_id}"),
+            name=SUBMIT_CODE_RUN,
+            data=SubmitCodeRun(
+                message_id=MessageId(f"submitted-{item.code_run_id}"),
+                occurred_at=now,
+                source=_SOURCE,
+                submission=item,
+            ),
+        )
+        for item in pending
+    )
+    claim = CodeRunClaim(
+        code_run_id=pending[0].code_run_id,
+        context_id=_OWNER,
+        claim_id=MessageId("claim-first"),
+    )
+    async with _context(tmp_path) as contexts:
+        first = await contexts.submit(
+            _OWNER, submissions[0], deadline=create_local_deadline(2)
+        )
+        await contexts.submit(_OWNER, submissions[1], deadline=create_local_deadline(2))
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId("claim-first"),
+                name=CLAIM_CODE_RUN,
+                data=ClaimCodeRun(
+                    message_id=claim.claim_id,
+                    occurred_at=now,
+                    source=_SOURCE,
+                    claim=claim,
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+
+    async with _context(tmp_path) as contexts:
+        recovered = (await contexts.snapshot(_OWNER)).code_runs
+        assert recovered.pending == pending
+        assert recovered.active == claim
+        retry = await contexts.submit(
+            _OWNER, submissions[0], deadline=create_local_deadline(2)
+        )
+        assert retry == first
+        interruption = CodeRunSettlement(
+            claim=claim, outcome=CodeRunOutcome.INTERRUPTED
+        )
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId("interrupt-first"),
+                name=SETTLE_CODE_RUN,
+                data=SettleCodeRun(
+                    message_id=MessageId("interrupted-first"),
+                    occurred_at=now,
+                    source=_SOURCE,
+                    settlement=interruption,
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+        remaining = (await contexts.snapshot(_OWNER)).code_runs
+        assert remaining.pending == pending[1:]
+        assert remaining.active is None
+        assert remaining.settled == (interruption,)

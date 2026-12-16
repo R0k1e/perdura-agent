@@ -11,7 +11,7 @@ add a supervisor for every ancestry edge.
 | Authority | Durable state | Volatile responsibility |
 | --- | --- | --- |
 | `InstanceActor` | Administration, Catalog and Context provisioning directory | Serializes Instance Commands |
-| `ContextActor` | Declarations, communication, executions, Steps, Operations, Work, schedules, references and results | Serializes one Context's Commands |
+| `ContextActor` | Declarations, communication, executions, Steps, CodeRuns, Operations, Work, schedules, references and results | Serializes one Context's Commands |
 | `ContextSupervisor` | None | Opens Context writers lazily, quarantines unavailable owners and retires a deleting Context's owner |
 | `ContextExecutionSupervisor` | None | Owns one independent `ContextRunLoop` per started Context |
 | `ContextRunLoop` | None | Reconciles committed execution state, admits and dispatches Steps, brackets Python residency |
@@ -25,6 +25,12 @@ There is no Home role, permanent root Task, Home operation port or dispatch rela
 Instance and Context writers share the stateless domain-command processor,
 immutable Message ABI, typed Command registry and atomic append/current-state
 transaction. An execution or Python runtime owns no separate MessageLog.
+
+The CodeRun queue records the submitted program and inputs before returning its
+append receipt. A Context grants an exclusive claim for the queue head. Only
+that claim may settle the run. The current-state store retains pending entries,
+the active claim, and settled outcomes across Context reopen. A caller recovering
+an interrupted claim can settle it before claiming the next queued entry.
 
 ## Context provisioning and recovery
 

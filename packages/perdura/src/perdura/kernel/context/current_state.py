@@ -9,9 +9,13 @@ from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.context.code_run_state import CodeRunState
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_CODE_RUN_ACTIVE,
+    CONTEXT_CODE_RUN_PENDING,
+    CONTEXT_CODE_RUN_SETTLED,
     CONTEXT_COMMUNICATION_CHANNEL,
     CONTEXT_COMMUNICATION_ENDPOINT,
     CONTEXT_COMMUNICATION_MEMBERSHIP,
@@ -308,6 +312,28 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CODE_RUN_PENDING.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CODE_RUN_PENDING.segment(state.code_runs.pending),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CODE_RUN_ACTIVE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CODE_RUN_ACTIVE.segment(
+                        ()
+                        if state.code_runs.active is None
+                        else (state.code_runs.active,)
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CODE_RUN_SETTLED.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CODE_RUN_SETTLED.segment(state.code_runs.settled),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RESULT_STORE.partition,
                 read_segments=lambda state: (
                     CONTEXT_RESULT_STORE.segment((state.results,)),
@@ -527,6 +553,7 @@ class _CurrentFields(TypedDict):
     namespace_head: NamespaceLineageEntry | None
     conversation: ConversationLineage
     run_names: tuple[RunNameEntry, ...]
+    code_runs: CodeRunState
     events: EventState
     inbox: RunInboxState
     results: ResultStore
@@ -581,6 +608,9 @@ def _current_fields(
     stored_runs = CONTEXT_RUN.payloads(materialization)
     if configurations.keys() != {run.configuration_ref.sha256 for run in stored_runs}:
         raise ValueError("Persisted Run configurations must match their Run references")
+    claims = CONTEXT_CODE_RUN_ACTIVE.payloads(materialization)
+    if len(claims) > 1:
+        raise ValueError("A Context has at most one active code run")
     return {
         "log_position": root.position,
         "record": ContextRecord(
@@ -594,6 +624,11 @@ def _current_fields(
         "namespace_head": _namespace_head(materialization),
         "conversation": _conversation(materialization),
         "run_names": CONTEXT_RUN_NAME.payloads(materialization),
+        "code_runs": CodeRunState(
+            pending=CONTEXT_CODE_RUN_PENDING.payloads(materialization),
+            active=claims[0] if claims else None,
+            settled=CONTEXT_CODE_RUN_SETTLED.payloads(materialization),
+        ),
         "events": EventState(
             subscriptions=CONTEXT_EVENT_SUBSCRIPTION.payloads(materialization)
         ),

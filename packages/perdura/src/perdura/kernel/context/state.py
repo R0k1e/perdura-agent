@@ -27,6 +27,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.context.code_run_state import CodeRunState
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
     RunCommunicationOrigin,
@@ -124,6 +125,7 @@ class ContextState(BaseModel):
     inbox: RunInboxState = RunInboxState()
     references: tuple[ReferenceRecord, ...] = ()
     definition_pins: tuple[ContextDefinitionPin, ...] = ()
+    code_runs: CodeRunState = CodeRunState()
     events: EventState = EventState()
     work: WorkState = WorkState()
     results: ResultStore = ResultStore()

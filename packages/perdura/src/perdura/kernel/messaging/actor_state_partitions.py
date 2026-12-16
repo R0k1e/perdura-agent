@@ -48,6 +48,9 @@ class ActorStatePartition(StrEnum):
     CONTEXT_RUN_INBOX_FRAME = "context.run_inbox_frame"
     CONTEXT_RUN_INBOX_DELIVERY = "context.run_inbox_delivery"
     CONTEXT_RESULT_STORE = "context.result_store"
+    CONTEXT_CODE_RUN_PENDING = "context.code_run_pending"
+    CONTEXT_CODE_RUN_ACTIVE = "context.code_run_active"
+    CONTEXT_CODE_RUN_SETTLED = "context.code_run_settled"
     CONTEXT_WORK_ITEM = "context.work_item"
     CONTEXT_SCHEDULE = "context.schedule"
     CONTEXT_OPERATION = "context.operation"
@@ -96,15 +99,19 @@ def accepts_partition_catalog(
     actual: tuple[ActorStatePartition, ...],
     expected: tuple[ActorStatePartition, ...],
 ) -> bool:
-    # Revision-one stores written before file publications omit the empty result store.
-    return actual == expected or (
-        expected == CONTEXT_STATE_PARTITIONS
-        and actual
-        == tuple(
-            partition
-            for partition in expected
-            if partition is not ActorStatePartition.CONTEXT_RESULT_STORE
-        )
+    if expected != CONTEXT_STATE_PARTITIONS:
+        return actual == expected
+    # Older stores omit these descriptors until the first write to the partition.
+    optional = {
+        ActorStatePartition.CONTEXT_RESULT_STORE,
+        ActorStatePartition.CONTEXT_CODE_RUN_PENDING,
+        ActorStatePartition.CONTEXT_CODE_RUN_ACTIVE,
+        ActorStatePartition.CONTEXT_CODE_RUN_SETTLED,
+    }
+    return actual == tuple(
+        partition
+        for partition in expected
+        if partition not in optional or partition in actual
     )
 
 

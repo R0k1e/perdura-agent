@@ -58,6 +58,10 @@ from perdura.kernel.context.aggregate_reduction import (
     select_context_work,
 )
 from perdura.kernel.context.change import context_changed_message_definition
+from perdura.kernel.context.code_run_definitions import (
+    code_run_command_definitions,
+    code_run_message_definitions,
+)
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
     AdmitRun,
@@ -960,6 +964,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *work_message_definitions(reduce_context_work),
         *publication_message_definitions(),
         *event_message_definitions(reduce_context_event),
+        *code_run_message_definitions(),
         *schedule_message_definitions(reduce_context_schedule),
         context_changed_message_definition(reduce_context_observation),
         *plugin_message_definitions(),
@@ -1067,6 +1072,7 @@ def context_command_definitions(
             )
         ),
         *schedule_command_definitions(select_context_schedules),
+        *code_run_command_definitions(),
         *event_command_definitions(
             EventCommandDependencies(state_selector=select_context_events)
         ),
