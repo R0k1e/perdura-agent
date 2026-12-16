@@ -1930,3 +1930,95 @@ pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
     pytest.mark.contract_family("runtime.sandbox"),
 ]
+
+
+async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
+    tmp_path: Path, process_registry: ProcessRegistry
+) -> None:
+    hub = ZMQHub()
+    sandbox = await _live_sandbox(tmp_path / "code", hub, process_registry)
+    reads: list[SandboxSyscallRequest] = []
+    release = anyio.Event()
+
+    class SharedResult(_DeterminismSyscalls):
+        async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
+            if request.name == "tool.result":
+                return SandboxSyscallReply(
+                    operation_id=request.operation_id,
+                    outcome=RecordedSyscallSuccess(result=SyscallResult(value=None)),
+                )
+            if request.name != "operation.result.read":
+                return await super().__call__(request)
+            reads.append(request)
+            if len(reads) == 3:
+                release.set()
+            window = request.arguments["settle_seconds"]
+            if window is None:
+                await release.wait()
+            value = (
+                None if window == 0 else {"kind": "succeeded", "result": {"value": 42}}
+            )
+            return SandboxSyscallReply(
+                operation_id=request.operation_id,
+                outcome=RecordedSyscallSuccess(result=SyscallResult(value=value)),
+            )
+
+    sandbox.set_syscall_handler(SharedResult())
+    try:
+        await sandbox.start()
+        deadline = OccurredAt(time.time() + RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        outcome = await sandbox.exec_block(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("two-handle-waiters"),
+                ordinal=0,
+            ),
+            canonical_code="""\
+import asyncio
+from perdura.abi.tool.async_result import HandleNotReady
+from perdura.plugins.builtin.web.driver import WebDownloadHandle
+
+handle = WebDownloadHandle(operation_id="shared-operation", download_id="download")
+
+async def wait(started):
+    started.set()
+    return await handle
+
+first_started = asyncio.Event()
+second_started = asyncio.Event()
+first = asyncio.create_task(wait(first_started))
+second = asyncio.create_task(wait(second_started))
+await first_started.wait()
+await second_started.wait()
+first.cancel()
+try:
+    await first
+except asyncio.CancelledError:
+    pass
+else:
+    raise AssertionError("The first wait was not cancelled")
+
+try:
+    await handle.get()
+except HandleNotReady:
+    pass
+else:
+    raise AssertionError("An immediate read should report pending")
+return await second
+""",
+            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
+            deadline_at=deadline,
+            kill_at=deadline,
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+        )
+        assert isinstance(outcome, SandboxFinishOutcome), str(outcome)
+        assert materialize_python_value(outcome.return_value) == 42
+        assert [read.arguments["settle_seconds"] for read in reads] == [None, None, 0]
+        assert {read.arguments["operation_id"] for read in reads} == {
+            "shared-operation"
+        }
+        assert len({read.operation_id for read in reads}) == 3
+    finally:
+        release.set()
+        await sandbox.aclose()
+        await hub.stop()
