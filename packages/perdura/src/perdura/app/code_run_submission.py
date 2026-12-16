@@ -15,6 +15,7 @@ from perdura.kernel.context.code_run_definitions import (
     RECORD_INFERENCE_REPLY,
     SUBMIT_CODE_RUN,
     CodeRunSubmitted,
+    InferenceReplyAnchor,
     InferenceReplyRecorded,
     RecordInferenceReply,
     SubmitCodeRun,
@@ -132,6 +133,7 @@ async def record_model_reply(
     completion: ModelCompletion,
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
+    reply_to: MessageId | None = None,
 ) -> None:
     if (
         completion.tool_calls
@@ -141,6 +143,15 @@ async def record_model_reply(
         raise ValueError("A reply record requires a tool-free completion")
     command_id = _inference_submission_id(context_id, inference_id)
     message_id = derive_message_id(command_id, 0)
+    anchor = (
+        InferenceReplyAnchor(
+            input_message_id=reply_to, reply_message_id=derive_message_id(command_id, 1)
+        )
+        if reply_to is not None
+        and completion.content.strip()
+        and completion.finish_reason not in {"length", "content_filter", "max_messages"}
+        else None
+    )
     receipt = await writer.submit(
         context_id,
         Command(
@@ -150,6 +161,7 @@ async def record_model_reply(
                 message_id=message_id,
                 occurred_at=occurred_at,
                 source=_SOURCE,
+                anchor=anchor,
                 reply=InferenceReplyRecorded(
                     context_id=context_id,
                     inference_id=inference_id,
@@ -160,7 +172,10 @@ async def record_model_reply(
         ),
         deadline=admission_deadline,
     )
-    if receipt.message_ids != (message_id,):
+    expected = (
+        (message_id,) if anchor is None else (message_id, anchor.reply_message_id)
+    )
+    if receipt.message_ids != expected:
         raise ValueError("Inference reply returned another command's receipt")
 
 

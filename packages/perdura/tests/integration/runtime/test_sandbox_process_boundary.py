@@ -56,6 +56,7 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
 from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.plugin.sandbox_bindings import (
@@ -92,6 +93,12 @@ from perdura.infra.runtime.sandbox.process import (
 )
 from perdura.infra.runtime.sandbox.python_value import materialize_python_value
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    PostCommunicationMessage,
+)
+from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
@@ -110,6 +117,7 @@ from perdura.kernel.execution.namespace_generation import (
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.namespace_transport import decode_generation
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
+from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import (
@@ -1354,21 +1362,46 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     )
                 ]
                 assert not current.code_runs.settled
-                await record_model_reply(
-                    opened.commands,
-                    context_id=owner,
-                    inference_id=OperationId("inference-reply"),
-                    goal_revision=current.code_runs.goal_revision.value,
-                    completion=ModelCompletion(
-                        content="Still working",
-                        finish_reason="stop",
-                        usage=UsageMetrics(),
+                anchor = MessageId("dashboard-code-status-request")
+                await opened.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId("dashboard-code-status"),
+                        name=POST_MESSAGE,
+                        data=PostCommunicationMessage(
+                            channel_id=operator_channel_id(owner),
+                            sender_endpoint_id=dashboard_endpoint_id(owner),
+                            content=TextMessageContent(
+                                kind=MessageContentKind.TEXT,
+                                text="How is the task going?",
+                            ),
+                            attachments=(),
+                            message_id=anchor,
+                            occurred_at=OccurredAt(time.time()),
+                            reply_to=None,
+                            origin=None,
+                        ),
                     ),
-                    occurred_at=OccurredAt(time.time()),
-                    admission_deadline=create_local_deadline(
-                        RUNTIME_OBSERVATION_BUDGET_SECONDS
-                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
+                for _ in range(2):
+                    await record_model_reply(
+                        opened.commands,
+                        context_id=owner,
+                        inference_id=OperationId("inference-reply"),
+                        goal_revision=current.code_runs.goal_revision.value,
+                        completion=ModelCompletion(
+                            content="Still working",
+                            finish_reason="stop",
+                            usage=UsageMetrics(),
+                        ),
+                        occurred_at=OccurredAt(time.time()),
+                        admission_deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        reply_to=anchor,
+                    )
+                assert not release.is_set()
                 subscription = contexts.subscribe(owner)
                 try:
                     release.set()
@@ -1399,6 +1432,13 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert reply is not None
             assert reply.receipt is None
             assert reply.completion.content == "Still working"
+            (posted_reply,) = tuple(
+                item for item in state.communication.messages if item.reply_to == anchor
+            )
+            assert posted_reply.sender_endpoint_id == context_endpoint_id(owner)
+            assert posted_reply.content == TextMessageContent(
+                kind=MessageContentKind.TEXT, text="Still working"
+            )
             (settlement,) = state.code_runs.settled
             assert settlement.claim.code_run_id == receipt.code_run_id
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED

@@ -11,6 +11,18 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.plugin.provider import ModelCompletion
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.message_commands import (
+    PostCommunicationMessage,
+    decide_post_message,
+)
+from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
+from perdura.kernel.communication.policy import (
+    validate_registered_context_resources,
+)
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunSettlement,
@@ -65,8 +77,16 @@ class InferenceReplyRecorded(BaseModel):
     ]
 
 
+class InferenceReplyAnchor(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    input_message_id: MessageId
+    reply_message_id: MessageId
+
+
 class RecordInferenceReply(RecordCodeRunTransition):
     reply: InferenceReplyRecorded
+    anchor: InferenceReplyAnchor | None = None
 
 
 class SubmitCodeRun(RecordCodeRunTransition):
@@ -173,6 +193,48 @@ def _authorize(data: BaseModel, state: BaseModel) -> bool:
     return isinstance(data, RecordCodeRunTransition) and isinstance(state, ContextState)
 
 
+def _operator_reply(
+    state: ContextState, command: RecordInferenceReply, anchor: InferenceReplyAnchor
+) -> tuple[Message, ...]:
+    owner = state.record.context_id
+    channel_id = operator_channel_id(owner)
+    original = state.communication.posted_message(anchor.input_message_id)
+    if (
+        original.channel_id != channel_id
+        or original.sender_endpoint_id != dashboard_endpoint_id(owner)
+    ):
+        raise ContextCommandRefused(
+            "Inference requires its own Dashboard message as a reply anchor"
+        )
+    completion = ModelCompletion.model_validate(command.reply.provider_completion)
+    text = completion.content.strip()
+    if (
+        not text
+        or completion.finish_reason in {"length", "content_filter", "max_messages"}
+        or completion.tool_calls
+        or completion.additional_calls
+        or completion.malformed_call is not None
+    ):
+        raise ContextCommandRefused("Inference has no complete text reply to publish")
+    return decide_post_message(
+        PostCommunicationMessage(
+            channel_id=channel_id,
+            sender_endpoint_id=context_endpoint_id(owner),
+            content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
+            attachments=(),
+            message_id=anchor.reply_message_id,
+            occurred_at=command.occurred_at,
+            reply_to=anchor.input_message_id,
+            caused_by=command.message_id,
+            origin=None,
+        ),
+        state.communication,
+        resources=state.resources,
+        resource_validator=validate_registered_context_resources,
+        delivery_planner=lambda _command, _state: (),
+    )
+
+
 def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     if not isinstance(state, ContextState):
         raise ValueError("Code run command requires Context state")
@@ -199,6 +261,11 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     else:
         raise ValueError("Unknown code run command")
     _transition(state, fact)
+    replies = (
+        _operator_reply(state, data, data.anchor)
+        if isinstance(data, RecordInferenceReply) and data.anchor is not None
+        else ()
+    )
     return (
         Message(
             meta=MessageMeta(
@@ -209,6 +276,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             ),
             data=fact,
         ),
+        *replies,
     )
 
 
@@ -221,7 +289,11 @@ def code_run_command_definitions() -> tuple[CommandDefinition, ...]:
             fingerprint_projector=default_fingerprint_projector(model),
             authorizer=_authorize,
             decision=_decide,
-            emitted_message_names=(parse_message_name(name),),
+            emitted_message_names=(
+                (parse_message_name(name), MESSAGE_POSTED)
+                if command == RECORD_INFERENCE_REPLY
+                else (parse_message_name(name),)
+            ),
         )
         for command, model, name, _ in _SPECS
     )

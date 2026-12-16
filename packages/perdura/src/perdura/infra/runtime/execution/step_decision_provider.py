@@ -75,6 +75,7 @@ from perdura.kernel.execution.step_sentences import (
 )
 from perdura.primitive.identities import (
     ContextId,
+    MessageId,
     OccurredAt,
     OperationId,
     RunId,
@@ -249,6 +250,7 @@ class RegistryCodeInference:
         deadline: LocalDeadline,
         admission_deadline: LocalDeadline,
         code_deadline: OccurredAt,
+        reply_to: MessageId | None = None,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
         recorded = await read_model_inference(
             self.reader, context_id=self.context_id, inference_id=inference_id
@@ -302,6 +304,7 @@ class RegistryCodeInference:
                 completion=completion,
                 occurred_at=self.clock(),
                 admission_deadline=admission_deadline,
+                reply_to=reply_to,
             )
         return Success(CodeInferenceCompletion(completion=completion, receipt=receipt))
 
