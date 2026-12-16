@@ -38,6 +38,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunState,
     CodeRunSubmission,
+    ContextInferenceOrigin,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
@@ -53,7 +54,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RunId,
     SchemaVersion,
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
@@ -72,16 +72,7 @@ class RecordCodeRunTransition(BaseModel):
     source: RuntimeMessageSource
 
 
-class ContextInferenceOrigin(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    run_id: RunId
-    operation_id: OperationId
-    input_message_id: MessageId
-
-
 class CodeRunSubmitted(CodeRunSubmission):
-    inference_origin: ContextInferenceOrigin | None = None
     provider_completion: Annotated[
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ] = None
@@ -113,7 +104,6 @@ class RecordInferenceReply(RecordCodeRunTransition):
 
 class SubmitCodeRun(RecordCodeRunTransition):
     submission: CodeRunSubmission
-    inference_origin: ContextInferenceOrigin | None = None
     provider_completion: Annotated[
         JsonValue, ExternalProtocolData(protocol="provider.model-completion")
     ] = None
@@ -174,7 +164,7 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
         return queue
     if isinstance(fact, CodeRunSubmitted):
         fact = CodeRunSubmission.model_validate(
-            fact.model_dump(exclude={"provider_completion", "inference_origin"})
+            fact.model_dump(exclude={"provider_completion"})
         )
         if fact.context_id != state.record.context_id:
             raise ContextCommandRefused("Code submission belongs to another Context")
@@ -334,7 +324,6 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         fact = CodeRunSubmitted(
             **data.submission.model_dump(),
             provider_completion=data.provider_completion,
-            inference_origin=data.inference_origin,
         )
         if data.occurred_at >= data.submission.deadline_at:
             raise ContextCommandRefused("Code submission deadline already elapsed")

@@ -15,13 +15,16 @@ from perdura.kernel.context.code_run_definitions import (
     RECORD_INFERENCE_REPLY,
     SUBMIT_CODE_RUN,
     CodeRunSubmitted,
-    ContextInferenceOrigin,
     InferenceReplyAnchor,
     InferenceReplyRecorded,
     RecordInferenceReply,
     SubmitCodeRun,
 )
-from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSubmission
+from perdura.kernel.context.code_run_state import (
+    CodeRunId,
+    CodeRunSubmission,
+    ContextInferenceOrigin,
+)
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import PythonValueGraph
@@ -223,6 +226,8 @@ async def submit_model_code(
         or len(completion.tool_calls) != 1
     ):
         raise ValueError("Code submission requires one complete native tool call")
+    if inference_origin is not None and inference_origin.operation_id != inference_id:
+        raise ValueError("Code submission must use its originating inference identity")
     call = completion.tool_calls[0]
     if call.name != CODE_TOOL_NAME:
         raise ValueError("Expected the code submission tool")
@@ -243,7 +248,6 @@ async def submit_model_code(
                 message_id=message_id,
                 occurred_at=occurred_at,
                 source=_SOURCE,
-                inference_origin=inference_origin,
                 provider_completion=completion.model_dump(mode="json"),
                 submission=CodeRunSubmission(
                     code_run_id=code_run_id,
@@ -254,6 +258,7 @@ async def submit_model_code(
                     ),
                     deadline_at=code_deadline,
                     goal_revision=goal_revision,
+                    inference_origin=inference_origin,
                     conversation_reply_to=reply_to,
                 ),
             ),

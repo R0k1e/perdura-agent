@@ -28,10 +28,13 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
-    ContextInferenceOrigin,
     inference_reply_input,
 )
-from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunSettlement
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunSettlement,
+    ContextInferenceOrigin,
+)
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (

@@ -103,12 +103,12 @@ from perdura.kernel.communication.message_commands import (
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.config import SecurityConfig
-from perdura.kernel.context.code_run_definitions import ContextInferenceOrigin
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunId,
     CodeRunOutcome,
     CodeRunSubmission,
+    ContextInferenceOrigin,
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry

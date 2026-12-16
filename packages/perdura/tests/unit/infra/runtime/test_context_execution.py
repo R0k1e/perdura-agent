@@ -92,7 +92,6 @@ from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     SUBMIT_CODE_RUN,
     ClaimCodeRun,
-    ContextInferenceOrigin,
     SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
@@ -103,6 +102,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunSubmission,
+    ContextInferenceOrigin,
 )
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
@@ -3117,8 +3117,9 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
     assert settlement.outcome is CodeRunOutcome.CANCELLED
 
 
-async def test_workspace_replies_keep_their_personal_anchor_on_restart(
-    tmp_path: Path,
+@pytest.mark.parametrize("submit_code", [False, True])
+async def test_workspace_inference_keeps_its_origin_on_restart(
+    tmp_path: Path, submit_code: bool
 ) -> None:
     async def post(
         opened: NativeExternalRuns,
@@ -3195,6 +3196,33 @@ async def test_workspace_replies_keep_their_personal_anchor_on_restart(
                 text: str = text,
             ) -> None:
                 assert origin.input_message_id == request
+                if submit_code:
+                    now = _now()
+                    await submit_model_code(
+                        opened.commands,
+                        context_id=state.record.context_id,
+                        inference_id=run.invocation.operation_id,
+                        inference_origin=origin,
+                        goal_revision=state.code_runs.goal_revision.value,
+                        completion=ModelCompletion(
+                            finish_reason="tool_calls",
+                            usage=UsageMetrics(),
+                            tool_calls=(
+                                ModelToolCall(
+                                    name="code",
+                                    call_id="handle-handoff",
+                                    arguments={"code": "return 42"},
+                                ),
+                            ),
+                        ),
+                        occurred_at=now,
+                        code_deadline=OccurredAt(
+                            now + RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        admission_deadline=create_local_deadline(2),
+                        reply_to=origin.input_message_id,
+                    )
+                    return
                 await record_model_reply(
                     opened.commands,
                     context_id=state.record.context_id,
@@ -3236,6 +3264,21 @@ async def test_workspace_replies_keep_their_personal_anchor_on_restart(
         await opened.conversation.dispatch_pending_context_conversation(second)
 
     async with native_external_runs(tmp_path, recover=True) as reopened:
+        if submit_code:
+            for workspace, request in (
+                (first, first_request),
+                (second, second_request),
+            ):
+                current = await reopened.contexts.current(workspace)
+                (run,) = current.runs
+                (submission,) = current.code_runs.pending
+                assert submission.inference_origin == ContextInferenceOrigin(
+                    run_id=run.invocation.run_id,
+                    operation_id=run.invocation.operation_id,
+                    input_message_id=request,
+                )
+                assert submission.conversation_reply_to == request
+            return
         for workspace in (first, second, first):
             await reopened.conversation.dispatch_pending_context_conversation(workspace)
         personal = await reopened.contexts.current(_OWNER)

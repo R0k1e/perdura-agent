@@ -48,7 +48,7 @@ from perdura.infra.runtime.execution.output_limit_code import (
 )
 from perdura.infra.runtime.inference.retry import _inference_deadline_error
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
-from perdura.kernel.context.code_run_definitions import ContextInferenceOrigin
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     AgentProviderMessage,

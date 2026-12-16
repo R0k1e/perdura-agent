@@ -54,7 +54,6 @@ from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     SETTLE_CODE_RUN,
     ClaimCodeRun,
-    ContextInferenceOrigin,
     SettleCodeRun,
     inference_reply_input,
 )
@@ -64,6 +63,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunSubmission,
+    ContextInferenceOrigin,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
