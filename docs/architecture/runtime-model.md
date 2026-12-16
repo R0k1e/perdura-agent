@@ -53,6 +53,11 @@ judgment wake can use its admitted Run as an inference envelope. The completion
 settles that Run and consumes its exact input in the same append as its reply
 or code submission. This path does not allocate a Python Step.
 
+An anchored handoff from Personal records its Dashboard input and Workspace
+message in the Workspace's parent channel. A direct text reply on that thread
+is projected back onto the original Personal Dashboard message. The projection
+uses the Workspace reply identity so retry or restart preserves one reply.
+
 ## Context provisioning and recovery
 
 The Instance directory records an exact provisioning intent before a Context

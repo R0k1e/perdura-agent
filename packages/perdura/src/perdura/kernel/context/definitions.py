@@ -167,6 +167,10 @@ from perdura.kernel.context.work.operation_wait_admission import (
 from perdura.kernel.context.work.publication_commands import (
     publication_message_definitions,
 )
+from perdura.kernel.context.workspace_handoff import (
+    workspace_handoff_command,
+    workspace_handoff_message,
+)
 from perdura.kernel.delivery.definitions import (
     DeliveryCommandDependencies,
     DeliveryPolicyResolver,
@@ -965,6 +969,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *publication_message_definitions(),
         *event_message_definitions(reduce_context_event),
         *code_run_message_definitions(),
+        workspace_handoff_message(),
         *schedule_message_definitions(reduce_context_schedule),
         context_changed_message_definition(reduce_context_observation),
         *plugin_message_definitions(),
@@ -1073,6 +1078,7 @@ def context_command_definitions(
         ),
         *schedule_command_definitions(select_context_schedules),
         *code_run_command_definitions(),
+        workspace_handoff_command(),
         *event_command_definitions(
             EventCommandDependencies(state_selector=select_context_events)
         ),

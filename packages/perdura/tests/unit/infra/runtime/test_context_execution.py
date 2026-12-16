@@ -47,7 +47,7 @@ from perdura.abi.notice.message_transform import (
     MessagePresentationRegistration,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
 from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.runtime_diagnostics import (
@@ -79,7 +79,10 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.context_opening import (
+    operator_channel_id,
+    parent_context_channel_id,
+)
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
@@ -3014,3 +3017,94 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
     (settlement,) = current.code_runs.settled
     assert settlement.claim.code_run_id == receipt.code_run_id
     assert settlement.outcome is CodeRunOutcome.CANCELLED
+
+
+async def test_workspace_replies_keep_their_personal_anchor_on_restart(
+    tmp_path: Path,
+) -> None:
+    async def post(
+        opened: NativeExternalRuns,
+        *,
+        owner: ContextId,
+        command: PostCommunicationMessage,
+    ) -> None:
+        await opened.commands.submit(
+            owner,
+            Command(
+                command_id=CommandId(f"post-{command.message_id}"),
+                name=POST_MESSAGE,
+                data=command,
+            ),
+            deadline=create_local_deadline(2),
+        )
+
+    first_anchor, second_anchor = (
+        MessageId("request-invoices"),
+        MessageId("request-receipts"),
+    )
+    async with native_external_runs(tmp_path) as opened:
+        first, _ = await _admit_external_run(opened, idempotency_key="route-invoices")
+        second, _ = await _admit_external_run(opened, idempotency_key="route-receipts")
+        for anchor in (first_anchor, second_anchor):
+            await post(
+                opened,
+                owner=_OWNER,
+                command=PostCommunicationMessage(
+                    channel_id=operator_channel_id(_OWNER),
+                    sender_endpoint_id=dashboard_endpoint_id(_OWNER),
+                    content=TextMessageContent(
+                        kind=MessageContentKind.TEXT, text=str(anchor)
+                    ),
+                    attachments=(),
+                    message_id=anchor,
+                    occurred_at=_now(),
+                    reply_to=None,
+                    origin=None,
+                ),
+            )
+        first_request = await opened.conversation.handoff_to_workspace(
+            personal_context_id=_OWNER,
+            workspace_context_id=first,
+            dashboard_request_id=first_anchor,
+            instruction="Check invoices",
+        )
+        second_request = await opened.conversation.handoff_to_workspace(
+            personal_context_id=_OWNER,
+            workspace_context_id=second,
+            dashboard_request_id=second_anchor,
+            instruction="Check receipts",
+        )
+        for workspace, request, text in (
+            (second, second_request, "Receipts are ready"),
+            (first, first_request, "Invoices are ready"),
+        ):
+            await post(
+                opened,
+                owner=workspace,
+                command=PostCommunicationMessage(
+                    channel_id=parent_context_channel_id(workspace, _OWNER),
+                    sender_endpoint_id=context_endpoint_id(workspace),
+                    content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
+                    attachments=(),
+                    message_id=MessageId(f"result-{workspace}"),
+                    occurred_at=_now(),
+                    reply_to=request,
+                    origin=None,
+                ),
+            )
+        await opened.conversation.dispatch_pending_context_conversation(second)
+
+    async with native_external_runs(tmp_path, recover=True) as reopened:
+        for workspace in (first, second, first):
+            await reopened.conversation.dispatch_pending_context_conversation(workspace)
+        personal = await reopened.contexts.current(_OWNER)
+        replies = tuple(
+            (item.reply_to, item.content.text)
+            for item in personal.communication.messages
+            if item.sender_endpoint_id == context_endpoint_id(_OWNER)
+            and isinstance(item.content, TextMessageContent)
+        )
+        assert replies == (
+            (second_anchor, "Receipts are ready"),
+            (first_anchor, "Invoices are ready"),
+        )
