@@ -349,6 +349,8 @@ submodules, and `_asyncio` raise the same in-Step waiting refusal as
 `time.sleep`. The import hook belongs only to Agent builtins; an imported
 library uses its own builtins and the real standard library. This supported
 import surface is not a security boundary against Python reflection.
+A successfully prepared, isolated Managed Code Resource can import native
+`asyncio` for concurrency within its code block.
 Tool calls return Handles; their reading methods read results. Waiting uses
 an explicit WorkItem wait and `suspend`, a suspend timeout, or an event timer
 where available. Runtime and provider concurrency keep their existing

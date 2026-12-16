@@ -25,6 +25,7 @@ from typing import Any, cast
 import anyio
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
+from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.canonical_code import (
     ReturnConstruct,
@@ -61,7 +62,7 @@ from perdura.abi.tool.specification import (
     ToolTier,
 )
 from perdura.infra.runtime.execution.sandbox_step_adapter import SandboxFailedOutcome
-from perdura.infra.runtime.sandbox import deadline_stop
+from perdura.infra.runtime.sandbox import bootstrap_commands, deadline_stop
 from perdura.infra.runtime.sandbox.blob_store import (
     SharedBlobStore,
     create_shared_blob_journal,
@@ -97,6 +98,7 @@ from perdura.kernel.execution.models import (
     StepError,
 )
 from perdura.kernel.execution.namespace_generation import dump_namespace, load_namespace
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.plugins.builtin.work.tools.work_tool_defs import WorkCreateTool
 from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq
@@ -535,6 +537,55 @@ async def _submit(
         context,
         tool_maps,
     )
+
+
+@pytest.mark.parametrize("prepared", [True, False])
+async def test_only_prepared_managed_code_imports_native_asyncio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepared: bool
+) -> None:
+    context, channel, namespace = _sandbox_runtime(tmp_path / "code")
+    context.patch["execution_mode"] = "agent_step"
+    request: dict[str, object] = {"type": "prepare_code_runtime", "_seq": 1}
+    if prepared:
+        payload = dump_namespace(
+            {"preparation": CodeRuntimePreparation(args=encoded_python_value({}))}
+        )
+        monkeypatch.setattr(bootstrap_commands, "read_shm", lambda *_a, **_kw: payload)
+        request["preparation_shm_uid"] = "code-preparation"
+    dispatch_command(
+        request, context, namespace, ToolMaps(), asyncio.get_running_loop()
+    )
+    expected_preparation = "ok" if prepared else "error"
+    assert (
+        channel.messages[-1]["type"] == f"prepare_code_runtime_{expected_preparation}"
+    ), channel.messages[-1]
+
+    await _submit(
+        context,
+        namespace,
+        ToolMaps(),
+        code=(
+            "import asyncio\n"
+            "values = await asyncio.gather(\n"
+            "    asyncio.sleep(0, result=1), asyncio.sleep(0, result=2)\n"
+            ")\n"
+        ),
+        step_id="asyncio-import",
+        submission_kind=(
+            SandboxSubmissionKind.CODE_RESOURCE
+            if prepared
+            else SandboxSubmissionKind.AGENT_STEP
+        ),
+    )
+
+    result = channel.exec_result()
+    if prepared:
+        assert result["exit"] == "normal"
+        assert namespace["values"] == [1, 2]
+    else:
+        assert result["exit"] == "failure"
+        assert "asyncio" in str(result["reason"])
+        assert "values" not in namespace
 
 
 @pytest.mark.anyio
