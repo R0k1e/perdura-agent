@@ -116,6 +116,7 @@ from perdura.kernel.communication.message_commands import (
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.code_run_state import (
+    WORKSPACE_HANDOFF_SYSCALL,
     CodeRunClaim,
     CodeRunId,
     CodeRunOutcome,
@@ -1311,6 +1312,13 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     entered = anyio.Event()
     release = anyio.Event()
     origins: list[CodeRunOperationOrigin] = []
+    handoffs: list[tuple[CodeRunClaim, ContextId, str]] = []
+
+    async def handoff(
+        *, claim: CodeRunClaim, workspace_context_id: ContextId, instruction: str
+    ) -> MessageId:
+        handoffs.append((claim, workspace_context_id, instruction))
+        return MessageId("handoff-receipt")
 
     class GatedEntropy:
         async def execute(
@@ -1394,6 +1402,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     clock=lambda: OccurredAt(time.time()),
                     origin_resolver=step_operation_origin,
                     value_repository=values,
+                    workspace_handoff=handoff,
                 )
             )
 
@@ -1521,7 +1530,11 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                                 name="code",
                                 call_id="call-judgment",
                                 arguments={
-                                    "code": "raise NeedsDecision('Pick an invoice')"
+                                    "code": (
+                                        "receipt = await handoff('invoices', 'Check the invoice')\n"
+                                        "assert receipt == 'handoff-receipt'\n"
+                                        "raise NeedsDecision('Pick an invoice')"
+                                    )
                                 },
                             ),
                         ),
@@ -1577,11 +1590,24 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 (entropy,) = tuple(
                     record
                     for record in state.operations.operations
-                    if record.origin
+                    if record.request.name == "entropy.bytes"
+                    and record.origin
                     == CodeRunOperationOrigin(claim_message_id=terminal.claim.claim_id)
                 )
                 assert entropy.run_id is None
                 assert entropy.outcome is OperationOutcome.SUCCEEDED
+            assert handoffs == [
+                (judgment.claim, ContextId("invoices"), "Check the invoice")
+            ]
+            (handoff_record,) = tuple(
+                record
+                for record in state.operations.operations
+                if record.request.name == WORKSPACE_HANDOFF_SYSCALL
+            )
+            assert handoff_record.origin == CodeRunOperationOrigin(
+                claim_message_id=judgment.claim.claim_id
+            )
+            assert handoff_record.outcome is OperationOutcome.SUCCEEDED
             assert judgment.claim.code_run_id == second.code_run_id
             assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
             assert (

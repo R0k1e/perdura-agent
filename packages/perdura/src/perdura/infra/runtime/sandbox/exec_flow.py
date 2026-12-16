@@ -91,7 +91,11 @@ from perdura.infra.runtime.sandbox.unawaited_calls import (
     UNAWAITED_CALL_SUMMARY,
     unawaited_calls_sentence,
 )
-from perdura.kernel.context.code_run_state import CodeDecisionRequest, NeedsDecision
+from perdura.kernel.context.code_run_state import (
+    WORKSPACE_HANDOFF_SYSCALL,
+    CodeDecisionRequest,
+    NeedsDecision,
+)
 from perdura.kernel.execution.namespace_generation import (
     KernelBindingPath,
     KernelBoundIdentity,
@@ -1666,6 +1670,21 @@ def _install_step_instrumentation(
     if isinstance(ns, _SandboxNS):
         if submission_kind is SandboxSubmissionKind.CODE_RESOURCE:
             ns.update_kernel("NeedsDecision", NeedsDecision)
+
+            async def handoff(workspace_context_id: str, instruction: str) -> str:
+                result = await _sys_call(
+                    ctx,
+                    str(WORKSPACE_HANDOFF_SYSCALL),
+                    {
+                        "workspace_context_id": workspace_context_id,
+                        "instruction": instruction,
+                    },
+                )
+                if not isinstance(result, str) or not result:
+                    raise ValueError("Workspace handoff did not return a message ID")
+                return result
+
+            ns.update_kernel("handoff", handoff)
         ns.update_kernel("_FinishSignal", _FinishSignal)
         ns.update_kernel(_AGENT_FINISH_FACTORY, finish_factory)
         ns.update_kernel(
@@ -2337,3 +2356,4 @@ async def exec_step_flow(
             if isinstance(ns, _SandboxNS):
                 ns.delete_kernel("args")
                 ns.delete_kernel("NeedsDecision")
+                ns.delete_kernel("handoff")

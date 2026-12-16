@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import NewType
 
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
+from perdura.abi.execution.syscall import SyscallName
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.primitive.identities import (
@@ -20,6 +21,14 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 CodeRunId = NewType("CodeRunId", str)
 CODE_RUN_SETTLED = parse_message_name("code_run.settled")
+WORKSPACE_HANDOFF_SYSCALL = SyscallName("workspace.handoff")
+
+
+class WorkspaceHandoffArguments(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    workspace_context_id: ContextId
+    instruction: str = Field(min_length=1)
 
 
 class ContextInferenceOrigin(BaseModel):
