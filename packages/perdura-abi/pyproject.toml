@@ -1,6 +1,6 @@
 [project]
 name = "perdura-abi"
-version = "0.1.2"
+version = "0.1.3"
 description = "Immutable plugin ABI and leaf value types for perdura"
 license = "Apache-2.0"
 authors = [{ name = "R0k1e" }]

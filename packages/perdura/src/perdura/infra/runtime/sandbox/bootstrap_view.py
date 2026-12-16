@@ -141,8 +141,7 @@ def receive_bootstrap_view(
     """
     if sys.platform not in ("linux", "darwin"):
         raise RuntimeError("Native bootstrap observations require Linux or macOS")
-    spawn = process.identity
-    if process.kind is not ManagedProcessKind.AGENT_BOOTSTRAP or spawn is None:
+    if process.kind is not ManagedProcessKind.AGENT_BOOTSTRAP:
         raise PermissionError("Bootstrap observation requires its actual spawn owner")
     descriptors: list[int] = []
     try:
@@ -173,6 +172,15 @@ def receive_bootstrap_view(
             raise ValueError("Unexpected bootstrap ancillary message")
         if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
             raise ValueError("Truncated bootstrap observation")
+        if not payload and not ancillary:
+            raise ConnectionResetError(
+                "Bootstrap exporter closed before sending a view"
+            )
+        spawn = process.identity
+        if spawn is None:
+            raise PermissionError(
+                "Bootstrap observation requires its actual spawn owner"
+            )
         if sys.platform == "darwin":
             # The broker gives this private endpoint only to this owned spawn;
             # sealed -I -S bootstrap exports before importing Task code. macOS

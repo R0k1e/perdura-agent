@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "quiet-current-update"
+
+[change.source]
+kind = "human_direction"
+summary = "Avoid showing an installer plan when the release and local installation are current."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized addressing misleading source update output during the update follow-up."
+
+[change.contract]
+version = 1
+approved_base = "af2dbe0900f9beba9397425f6a2c217db5beda0e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "An up-to-date healthy checkout reports status without upgrade steps."
+acceptance = ["Both update and update --check omit the upgrade plan when current, while available releases and local repairs still show their applicable instructions."]
+
+[change.contract.autonomy]
+allowed = []
+requires_confirmation = []
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Derive displayed instructions from the actual CLI update or repair decision and run focused CLI tests."
