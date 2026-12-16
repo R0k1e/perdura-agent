@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.syscall import operation_outcome_certainty
 from perdura.abi.notice.agent_context import TimezonePolicy
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.ownership import contribution_owner_chain
@@ -33,6 +34,7 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
+    CodeRunOutcome,
     CodeRunSettlement,
     ContextInferenceOrigin,
 )
@@ -228,9 +230,28 @@ def native_inference_prompt(
         else:
             current = {
                 "code_outcome": settlement.model_dump(
-                    mode="json", include={"outcome", "detail", "value_excerpt"}
+                    mode="json",
+                    include={"outcome", "detail", "value_excerpt"},
                 )
             }
+            if settlement.outcome in {
+                CodeRunOutcome.FAILED,
+                CodeRunOutcome.INTERRUPTED,
+            }:
+                current["recent_operations"] = [
+                    {
+                        "name": operation.request.name,
+                        "operation_id": operation.operation_id,
+                        "terminal_message_id": operation.terminal_message_id,
+                        "certainty": operation_outcome_certainty(
+                            operation.phase, operation.outcome
+                        ),
+                        "outcome": operation.outcome,
+                    }
+                    for operation in state.operations.recent_of_code_run(
+                        settlement.claim.claim_id, limit=16
+                    )
+                ]
     return AgentPromptSnapshot(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
         static_prompt_content=(

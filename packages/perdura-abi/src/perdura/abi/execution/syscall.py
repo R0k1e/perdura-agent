@@ -691,6 +691,7 @@ class _OperationIndex:
     __slots__ = (
         "_by_id",
         "_invoked",
+        "_of_claim",
         "_of_context",
         "_of_run",
         "_operations",
@@ -707,6 +708,7 @@ class _OperationIndex:
         submitted: dict[StepId, tuple[int, ...]] | None = None,
         originated: dict[StepId, tuple[int, ...]] | None = None,
         of_run: dict[RunId, tuple[int, ...]] | None = None,
+        of_claim: dict[MessageId, tuple[int, ...]] | None = None,
         of_context: dict[ContextId, tuple[int, ...]] | None = None,
         invoked: dict[tuple[RunId, str], tuple[int, ...]] | None = None,
         referring: dict[str, tuple[int, ...]] | None = None,
@@ -716,6 +718,7 @@ class _OperationIndex:
         self._submitted = submitted
         self._originated = originated
         self._of_run = of_run
+        self._of_claim = of_claim
         self._of_context = of_context
         self._invoked = invoked
         self._referring = referring
@@ -754,6 +757,17 @@ class _OperationIndex:
                 step_id: tuple(positions) for step_id, positions in grouped.items()
             }
         return self._originated
+
+    @property
+    def of_claim(self) -> dict[MessageId, tuple[int, ...]]:
+        if self._of_claim is None:
+            grouped: dict[MessageId, list[int]] = {}
+            for position, operation in enumerate(self._operations):
+                origin = operation.origin
+                if isinstance(origin, CodeRunOperationOrigin):
+                    grouped.setdefault(origin.claim_message_id, []).append(position)
+            self._of_claim = {key: tuple(value) for key, value in grouped.items()}
+        return self._of_claim
 
     @property
     def of_context(self) -> dict[ContextId, tuple[int, ...]]:
@@ -823,6 +837,7 @@ class _OperationIndex:
         submitted: dict[StepId, list[int]] = {}
         originated: dict[StepId, list[int]] = {}
         of_run: dict[RunId, list[int]] = {}
+        of_claim: dict[MessageId, list[int]] = {}
         of_context: dict[ContextId, list[int]] = {}
         invoked: dict[tuple[RunId, str], list[int]] = {}
         referring: dict[str, list[int]] = {}
@@ -834,6 +849,8 @@ class _OperationIndex:
             origin = record.origin
             if isinstance(origin, StepOperationOrigin):
                 _arrive(submitted, origin.step_id, position)
+            if isinstance(origin, CodeRunOperationOrigin):
+                _arrive(of_claim, origin.claim_message_id, position)
             _arrive(of_run, record.run_id, position)
             _arrive(of_context, record.context_id, position)
             _arrive(invoked, _invocation_key(record), position)
@@ -841,6 +858,7 @@ class _OperationIndex:
         extended._submitted = _joined(self._submitted, submitted)
         extended._originated = _joined(self._originated, originated)
         extended._of_run = _joined(self._of_run, of_run)
+        extended._of_claim = _joined(self._of_claim, of_claim)
         extended._of_context = _joined(self._of_context, of_context)
         extended._invoked = _joined(self._invoked, invoked)
         extended._referring = _joined(self._referring, referring)
@@ -867,6 +885,7 @@ class _OperationIndex:
             submitted=self._submitted,
             originated=self._originated,
             of_run=self._of_run,
+            of_claim=self._of_claim,
             of_context=self._of_context,
             invoked=self._invoked if request_kept else None,
             referring=self._referring if request_kept else None,
@@ -1093,6 +1112,15 @@ class OperationState(BaseModel, Generic[Record]):
                 f"operation_id={operation_id!r}"
             )
         return operation
+
+    def recent_of_code_run(
+        self, claim_id: MessageId, *, limit: int
+    ) -> tuple[OperationRecord, ...]:
+        """Return the latest recorded operations from this exact CodeRun claim."""
+        if limit <= 0:
+            raise ValueError("Recent operation limit must be positive")
+        index = _index_of(self)
+        return index.records(index.of_claim.get(claim_id, ())[-limit:])
 
     def submitted_by_step(self, step_id: StepId) -> tuple[OperationRecord, ...]:
         """Every operation this Step submitted itself, in recorded order."""

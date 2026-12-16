@@ -460,7 +460,7 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
             "I can reply while the job is running.",
             "The earlier job was interrupted.",
         ),
-    ):
+    ) as inference:
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             original = await post_directed_message(host, context, "Start the long job")
@@ -508,5 +508,15 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
             (settlement,) = recovered.code_runs.settled
             assert settlement.outcome is CodeRunOutcome.INTERRUPTED
             assert settlement.claim == claim
+            (progress,) = running.operations.recent_of_code_run(
+                claim.claim_id, limit=16
+            )
+            assert progress.request.name == "entropy.bytes"
+            assert progress.outcome is OperationOutcome.SUCCEEDED
+            assert any(
+                str(progress.terminal_message_id) in str(message.get("content"))
+                and "entropy.bytes" in str(message.get("content"))
+                for message in inference.received_payloads[-1]["messages"]
+            )
             assert recovered.code_runs.active is None
             assert not recovered.steps
