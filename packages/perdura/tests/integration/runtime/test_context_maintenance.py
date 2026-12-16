@@ -446,7 +446,6 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                         f"await handoff({workspace!r}, 'Check invoice 42')\nreturn",
                     ),
                     "Invoice 42 was checked.",
-                    "Invoice 42 was checked.",
                 )
             )
             anchor = await post_directed_message(
@@ -481,9 +480,14 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                     == "Invoice 42 was checked."
                     for message in snapshot.communication.messages
                 )
-                == 2,
-                what="the direct outcome and the forwarded Workspace reply",
+                == 1
+                and bool(snapshot.code_runs.settled),
+                what="the forwarded Workspace reply and the settled handoff",
             )
+            (delegation,) = observed.code_runs.settled
+            assert delegation.outcome is CodeRunOutcome.SUCCEEDED
+            assert delegation.conversation_reply_to is None
+            assert inference.request_count == 2
             assert not observed.steps
             provider_messages = inference.received_payloads[0]["messages"]
             assert any(

@@ -4,6 +4,7 @@ from typing import Annotated
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import (
     ExternalProtocolData,
     Message,
@@ -34,6 +35,7 @@ from perdura.kernel.communication.policy import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
+    WORKSPACE_HANDOFF_SYSCALL,
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
@@ -368,6 +370,24 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             if head is not None and head.inference_origin is not None
             else None
         )
+        if (
+            anchor is not None
+            and data.settlement.outcome is CodeRunOutcome.SUCCEEDED
+            and data.settlement.result is None
+            and data.settlement.value_excerpt is None
+            and state.record.layer is AgentRole.PERSONAL
+        ):
+            latest = state.operations.recent_of_code_run(
+                data.settlement.claim.claim_id, limit=1
+            )
+            if (
+                latest
+                and latest[0].request.name == WORKSPACE_HANDOFF_SYSCALL
+                and latest[0].outcome is OperationOutcome.SUCCEEDED
+            ):
+                # The target Workspace will reply on the durable handoff.
+                # Its dispatch receipt is not an answer to the user.
+                anchor = None
         edit = data.settlement.maintenance_output
         fact = data.settlement.model_copy(
             update={"conversation_reply_to": anchor, "maintenance_output": None}

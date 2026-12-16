@@ -23,6 +23,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.public_value_projection import PythonValueProjectionMode
 from perdura.kernel.execution.python_value import (
     PythonValueGraph,
     PythonValueProducer,
@@ -133,6 +134,13 @@ class ResidentCodeRunExecutor:
                 ),
             )
         if isinstance(result, SandboxFinishOutcome):
+            projection = result.public_projection
+            if (
+                projection is not None
+                and projection.mode is PythonValueProjectionMode.JSON
+                and projection.value is None
+            ):
+                return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
             value = result.return_value
             if isinstance(value, PythonValueGraph):
                 value = await to_thread.run_sync(
