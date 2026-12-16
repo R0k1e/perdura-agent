@@ -39,6 +39,7 @@ export const zhCNEvents = {
     seconds: { one: "{count} 秒", other: "{count} 秒" },
   },
   "source": {
+    "workItemEnds": "计划项 {id} 结束时",
     "every": "每 {interval}",
     "cronNext": "按计划触发 · 下次 {at}",
     "cronScheduled": "按计划触发",
@@ -82,6 +83,7 @@ export const zhCNEvents = {
     "active": "已启用",
     "paused": "已暂停",
     "exhausted": "已达触发上限",
+    "oneShotFired": "已触发",
     "cancelled": "已停止"
   },
   "lastRun": {

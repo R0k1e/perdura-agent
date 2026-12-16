@@ -221,8 +221,13 @@ export function heldFiringsPhrase(until: "retry" | "message"): string {
  * While the settled goal holds its firings an active one admits no work, so it
  * states the hold and until what, and no next fire.
  */
-export function presentedSubscription<T extends { status: DashboardContextEventOutput["status"]; next_fire_at?: number | null }>(rule: T, heldUntil: "retry" | "message" | null): { tone: StatusTone; label: string; rule: T } {
-  if (heldUntil === null || rule.status !== "active") return { tone: SUBSCRIPTION_STATUS_TONE[rule.status], label: subscriptionStatusLabel(rule.status), rule };
+export function presentedSubscription<T extends { status: DashboardContextEventOutput["status"]; source: EventSource; next_fire_at?: number | null }>(rule: T, heldUntil: "retry" | "message" | null): { tone: StatusTone; label: string; rule: T } {
+  if (heldUntil === null || rule.status !== "active") {
+    const label = rule.status === "exhausted" && "work_item_id" in rule.source
+      ? t("events.subscriptionStatus.oneShotFired")
+      : subscriptionStatusLabel(rule.status);
+    return { tone: SUBSCRIPTION_STATUS_TONE[rule.status], label, rule };
+  }
   return { tone: "wait", label: heldFiringsPhrase(heldUntil), rule: { ...rule, next_fire_at: null } };
 }
 
@@ -417,7 +422,7 @@ export function describeSource(event: Pick<RuleFact, "source" | "next_fire_at">)
   }
   if ("work_item_id" in source) {
     const kind = sourceKindLabel("work_item");
-    return { kind, headline: source.work_item_id, detail: [] };
+    return { kind, headline: t("events.source.workItemEnds", { id: source.work_item_id }), detail: [] };
   }
   return withoutRestatedDetail(timerSide(source, event.next_fire_at));
 }

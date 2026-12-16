@@ -46,6 +46,7 @@ export const events = {
     seconds: { one: "{count} second", other: "{count} seconds" },
   },
   source: {
+    workItemEnds: "When work item {id} ends",
     every: "Every {interval}",
     cronNext: "Scheduled by cron · next {at}",
     cronScheduled: "Scheduled by cron",
@@ -92,6 +93,7 @@ export const events = {
     active: "Enabled",
     paused: "Paused",
     exhausted: "Firing limit reached",
+    oneShotFired: "Fired",
     cancelled: "Stopped",
   },
   lastRun: {

@@ -95,6 +95,15 @@ describe("native AppShell navigation and startup", () => {
     await act(async () => container.querySelector<HTMLButtonElement>("[data-move]")?.click());
     expect(state.pushNotice).toHaveBeenCalledTimes(1);
   });
+  it("defers the startup upgrade notice until the restored event dialog closes", async () => {
+    state.update = { status: "available", current_product_version: "0.0.1", current_backend_version: "0.0.1", latest_product_version: "0.0.2", detail: "Perdura 0.0.2 is available." };
+    const item = encodeURIComponent(JSON.stringify({ kind: "event", eventId: "continuation", activityId: null }));
+    const container = await mount(`?center=work&connection=local&context=owner&page=records&item=${item}`);
+    expect(container.querySelector("[data-detail]")).not.toBeNull();
+    expect(state.pushNotice).not.toHaveBeenCalled();
+    await act(async () => container.querySelector<HTMLButtonElement>("[data-settings]")?.click());
+    expect(state.pushNotice).toHaveBeenCalledTimes(1);
+  });
 });
 
 it("commits repeated destinations and hydrates actual Back/Forward through the same navigation authority", async () => {
