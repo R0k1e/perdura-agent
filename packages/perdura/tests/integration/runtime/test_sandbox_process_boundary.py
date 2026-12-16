@@ -1301,6 +1301,20 @@ async def test_managed_code_reuses_one_live_python_process(
         assert materialize_python_value(initialized.return_value) == 2
         assert isinstance(reused, SandboxFinishOutcome)
         assert materialize_python_value(reused.return_value) == 43
+        following_step = await sandbox.exec_step(
+            step_id=StepId("step-after-code"),
+            step_index=StepSeq(2),
+            canonical_code=(
+                "try:\n"
+                "    leaked = args\n"
+                "except NameError:\n"
+                "    print('inputs cleared')\n"
+            ),
+            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
+            deadline_at=deadline,
+            kill_at=deadline,
+        )
+        assert "inputs cleared" in following_step.text_output
         assert sandbox.pid == pid
     finally:
         await sandbox.aclose()

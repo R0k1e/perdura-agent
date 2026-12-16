@@ -2317,3 +2317,8 @@ async def exec_step_flow(
             emit_escaped_failure(
                 ctx, seq=raw_seq if type(raw_seq) is int else 0, error=exc
             )
+    finally:
+        if ctx.patch.get("execution_mode") == "code":
+            ctx.patch.pop("execution_mode")
+            if isinstance(ns, _SandboxNS):
+                ns.delete_kernel("args")
