@@ -233,7 +233,7 @@
 .file-preview-identity,
 .file-preview-document { min-width: 0; }
 .file-preview-path { font-family: var(--font-mono); }
-.file-preview-document .markdown-block > :is(p, ul, ol, blockquote, h1, h2, h3, h4) { max-width: var(--reading-measure); }
+.file-preview-document .markdown-block { max-width: var(--reading-measure); }
 .files-node-size {
   margin-left: auto;
 }
