@@ -569,6 +569,15 @@ async def test_only_prepared_managed_code_imports_native_asyncio(
             "values = await asyncio.gather(\n"
             "    asyncio.sleep(0, result=1), asyncio.sleep(0, result=2)\n"
             ")\n"
+            "drained = False\n"
+            "async def background():\n"
+            "    global drained\n"
+            "    try:\n"
+            "        await asyncio.Event().wait()\n"
+            "    finally:\n"
+            "        drained = True\n"
+            "asyncio.create_task(background())\n"
+            "await asyncio.sleep(0)\n"
         ),
         step_id="asyncio-import",
         submission_kind=(
@@ -582,6 +591,7 @@ async def test_only_prepared_managed_code_imports_native_asyncio(
     if prepared:
         assert result["exit"] == "normal"
         assert namespace["values"] == [1, 2]
+        assert namespace["drained"] is True
     else:
         assert result["exit"] == "failure"
         assert "asyncio" in str(result["reason"])

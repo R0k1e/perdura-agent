@@ -13,7 +13,7 @@ import textwrap
 import traceback
 import types
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import asynccontextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import (
@@ -46,6 +46,7 @@ from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import failure_was_reported
 from perdura.abi.tool.unawaited_call import recording_unawaited_calls
 from perdura.infra.runtime.sandbox.bootstrap_builtins import ToolArgumentBindingError
+from perdura.infra.runtime.sandbox.code_task_scope import managed_code_tasks
 from perdura.infra.runtime.sandbox.deadline_stop import (
     AGENT_CODE_FILENAME,
     armed_deadline_stop,
@@ -743,8 +744,8 @@ def _evaluate_compiled_agent(
     return evaluator(compiled, namespace)
 
 
-@contextmanager
-def _agent_exec_scope(ctx: SandboxProcessContext):
+@asynccontextmanager
+async def _agent_exec_scope(ctx: SandboxProcessContext):
     previous = ctx.in_agent_exec
     ctx.in_agent_exec = True
     try:
@@ -752,7 +753,11 @@ def _agent_exec_scope(ctx: SandboxProcessContext):
             armed_deadline_stop(ctx),
             recording_unawaited_calls(ctx.step_unawaited_calls),
         ):
-            yield
+            if ctx.patch.get("execution_mode") == "code":
+                async with managed_code_tasks():
+                    yield
+            else:
+                yield
     finally:
         ctx.in_agent_exec = previous
 
@@ -787,7 +792,7 @@ async def _exec_block(
         )  # Type-boundary rationale: NodeTransformer.visit returns AST; concrete subclass always returns Module here
     ast.fix_missing_locations(transformed)
     compiled = compile(transformed, AGENT_CODE_FILENAME, "exec", flags=_COMPILE_FLAGS)
-    with _agent_exec_scope(ctx):
+    async with _agent_exec_scope(ctx):
         coro = _evaluate_compiled_agent(compiled, ns)
         if inspect.isawaitable(coro):
             await coro
@@ -2028,7 +2033,7 @@ async def _execute_with_compiled_exec(
                 "exec",
                 flags=_COMPILE_FLAGS,
             )
-            with _agent_exec_scope(ctx):
+            async with _agent_exec_scope(ctx):
                 coro = _evaluate_compiled_agent(compiled, ns)
                 if inspect.isawaitable(coro):
                     await coro
