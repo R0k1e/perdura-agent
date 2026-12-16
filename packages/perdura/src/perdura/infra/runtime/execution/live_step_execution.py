@@ -49,6 +49,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
 )
 from perdura.infra.telemetry.otel import get_tracer
 from perdura.kernel.context.permissions import GoalApprovalGrants, bind_allow_once_goal
+from perdura.kernel.execution.agent_projection import published_namespace_observation
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     render_agent_prompt,
@@ -420,16 +421,34 @@ class LiveAgentStepExecution:
         if self._closed:
             raise RuntimeError("LiveAgentStepExecution.run: runtime is closed")
         self._shown_namespace = None
-        startup = await self._start_sandbox(execution)
-        if startup is not None:
-            return startup
+        compression = execution.mode is StepMode.COMPRESSION
+        if not compression:
+            startup = await self._start_sandbox(execution)
+            if startup is not None:
+                return startup
         prepared = await self._prepare_execution(execution, execution_deadline)
         if isinstance(prepared, StepExecutionReport):
             return prepared
         prepared_execution, preparation = prepared
-        namespace = await self._prepare_namespace(prepared_execution, preparation)
-        if isinstance(namespace, StepExecutionReport):
-            return namespace
+        if compression:
+            # Compression reads the committed prefix without entering Python.
+            published = published_namespace_observation(
+                self._context_state.resident_state(self._context_id)
+            )
+            namespace = (
+                AgentDataPlaneNamespaceObservation(
+                    functions=(),
+                    handles=(),
+                    variables=(),
+                    variable_memory_total_bytes=0,
+                )
+                if published is None
+                else published.to_agent_observation()
+            )
+        else:
+            namespace = await self._prepare_namespace(prepared_execution, preparation)
+            if isinstance(namespace, StepExecutionReport):
+                return namespace
         decision = await self._resolve_decision(
             prepared_execution,
             namespace,
@@ -440,7 +459,7 @@ class LiveAgentStepExecution:
         if isinstance(parsed, StepExecutionReport):
             return parsed
         parsed_completion, canonical_code = parsed
-        if execution.mode is StepMode.COMPRESSION:
+        if compression:
             output = StepOutput(value=None)
             return StepExecutionReport(
                 exit=StepCompletedExit(kind=StepExitKind.COMPLETED, output=output),

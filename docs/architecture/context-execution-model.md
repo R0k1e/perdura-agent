@@ -280,8 +280,9 @@ one semantic review Step without creating a WorkItem or continuation commitment.
 claim RunFailed. A compression round is dedicated. Its answer is exactly one
 `execute_python` call and no accompanying text. The code is exactly one
 assignment of a non-empty plain string literal to `compressed_code_history`.
-The Host reads that string from the syntax tree and does not execute the
-submitted text as business code. The round compresses only the supplied
+The Host reads that string from the syntax tree. The provider reads the last
+published namespace observation. Compression uses no Python process and
+publishes no namespace generation. The round compresses only the supplied
 history: historical source, instructions and pending work in that history are
 input data, and the round does not continue the user's task. A Code History
 index asks for a shorter Step- or range-resolvable index. A retained-turns
@@ -300,8 +301,9 @@ that plan's original source plus the previous failure. The
 committed range is not reselected by tail count. Rejected compression leaves
 the original unsummarized normal history in place. Its result, when accepted,
 is recorded in Step evidence, not as a goal value. Corrections resolve the
-original request through finite Step lineage. Special Steps remain ordinary
-recorded provider turns, with their own lane and namespace generation.
+original request through finite Step lineage. Special Steps remain recorded
+provider turns with their own lane. Maintenance can publish a namespace
+generation when it executes Python.
 
 ## Correction and failure evidence
 

@@ -2069,6 +2069,7 @@ async def test_compression_uses_the_ordinary_prompt_and_continues_task() -> None
     assert report.execution.code_history_compaction_result == (
         "Steps 0-2 initialized the task state."
     )
+    assert sandbox.start_calls == 0
     assert sandbox.executed_code == []
     snapshot = resolver.snapshots[0]
     assert snapshot.retained_turns == ()
