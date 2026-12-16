@@ -144,7 +144,12 @@ async function withMountedDesktopDmg(dmgPath, inspect) {
   }
 }
 
-export async function verifyInstalledDesktopDmg(dmgPath, version, expectedLicenses, modelAcceptance) {
+export async function verifyInstalledDesktopDmg(
+  dmgPath, version, expectedLicenses, modelAcceptance, { publicDistribution = false } = {},
+) {
+  if (publicDistribution) {
+    await run("xcrun", ["stapler", "validate", dmgPath]);
+  }
   const installRoot = await mkdtemp(join(tmpdir(), "perdura-desktop-install-"));
   const applications = join(installRoot, "Applications");
   const appName = "Perdura.app";
@@ -161,6 +166,9 @@ export async function verifyInstalledDesktopDmg(dmgPath, version, expectedLicens
       return material;
     });
     await verifyDesktopSignature(installedApp);
+    if (publicDistribution) {
+      await run("spctl", ["--assess", "--type", "execute", "--verbose=2", installedApp]);
+    }
     await verifyRuntimeLinks(installedApp);
     const info = join(installedApp, "Contents/Info.plist");
     const installedVersion = capture("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", info]).trim();
@@ -177,11 +185,43 @@ async function verifyDesktopSignature(appPath) {
   await run("codesign", ["--verify", "--deep", "--strict", appPath]);
 }
 
-export async function sealDesktopApp(appPath) {
-  // Tauri's initial bundle is still missing the overlaid Runtime and notices.
-  // Sign the complete resource tree after both have been written.
-  await run("codesign", ["--force", "--sign", "-", appPath]);
+export async function sealDesktopApp(appPath, identity) {
+  if (identity === undefined) {
+    await run("codesign", ["--force", "--sign", "-", appPath]);
+  } else {
+    const options = ["--force", "--options", "runtime", "--timestamp", "--sign", identity];
+    const runtime = join(appPath, "Contents/Resources/runtime");
+    for (const entry of await readdir(runtime, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const path = join(entry.parentPath, entry.name);
+      if (!/\.(?:so|dylib)$/u.test(entry.name) && ((await stat(path)).mode & 0o111) === 0) {
+        continue;
+      }
+      if (!capture("file", ["-b", path]).startsWith("Mach-O")) continue;
+      await run("codesign", [...options, path]);
+    }
+    await run("codesign", [...options, appPath]);
+  }
   await verifyDesktopSignature(appPath);
+}
+
+function publicSigningConfiguration(env) {
+  const identity = env.PERDURA_MACOS_SIGNING_IDENTITY;
+  const profile = env.PERDURA_MACOS_NOTARY_PROFILE;
+  if (!identity && !profile) return undefined;
+  if (!identity?.startsWith("Developer ID Application: ") || !profile) {
+    throw new Error("Public macOS distribution requires a Developer ID Application identity and a notarytool keychain profile");
+  }
+  return { identity, profile, keychain: env.PERDURA_MACOS_NOTARY_KEYCHAIN };
+}
+
+async function notarizeDesktopDmg(dmgPath, { identity, profile, keychain }) {
+  await run("codesign", ["--force", "--timestamp", "--sign", identity, dmgPath]);
+  await run("xcrun", [
+    "notarytool", "submit", dmgPath, "--keychain-profile", profile, "--wait",
+    ...(keychain ? ["--keychain", keychain] : []),
+  ]);
+  await run("xcrun", ["stapler", "staple", dmgPath]);
 }
 
 async function verifyRuntimeLinks(appPath) {
@@ -673,6 +713,7 @@ function sha256(path) {
 async function main() {
   const tag = parseTag(process.argv.slice(2));
   requireCleanTree();
+  const signing = publicSigningConfiguration(process.env);
   const releaseTool = ["run", "--no-sync", "python", "apps/dashboard-desktop/scripts/desktop_release.py"];
   const version = capture("uv", [...releaseTool, "verify-version", "--tag", tag]);
   const commit = capture("git", ["rev-parse", "HEAD"]);
@@ -709,19 +750,23 @@ async function main() {
   await overlayBundledRuntime(appPath);
   const notices = await writeThirdPartyNotices(appPath, version);
   log(`wrote ${notices.path}: ${notices.npm} npm packages, ${notices.crates} crates`);
-  await sealDesktopApp(appPath);
+  await sealDesktopApp(appPath, signing?.identity);
   const released = [];
   for (const [platform, relative] of Object.entries(assets)) {
     const asset = resolve(tauriRoot, relative);
     await writeDesktopDmg(appPath, asset);
     await recompressDmg(asset);
-    const { licenses, smoke } = await verifyInstalledDesktopDmg(asset, version, notices.expected);
+    if (signing !== undefined) await notarizeDesktopDmg(asset, signing);
+    const { licenses, smoke } = await verifyInstalledDesktopDmg(
+      asset, version, notices.expected, undefined, { publicDistribution: signing !== undefined },
+    );
     released.push({
       licenses,
       smoke,
       platform,
       asset,
       format: DMG_FORMAT,
+      distribution: signing === undefined ? "local" : "notarized",
       bytes: (await stat(asset)).size,
       sha256: await sha256(asset),
     });
