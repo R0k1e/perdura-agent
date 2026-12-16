@@ -14,8 +14,12 @@ on:
         options:
           - published
           - candidate
+      candidate_run:
+        description: Existing candidate build run ID to retest without rebuilding
+        required: false
+        type: string
       sha256:
-        description: Expected SHA-256 of the published DMG
+        description: Expected SHA-256 of the published or previously built DMG
         required: false
         type: string
       model:
@@ -28,12 +32,11 @@ permissions:
 
 jobs:
   build-candidate:
-    if: inputs.asset_source == 'candidate'
+    if: inputs.asset_source == 'candidate' && inputs.candidate_run == ''
     runs-on: macos-latest
     timeout-minutes: 45
     outputs:
       sha256: ${{ steps.build.outputs.sha256 }}
-      source_commit: ${{ steps.build.outputs.source_commit }}
     steps:
       - name: Validate the candidate tag
         shell: bash
@@ -57,6 +60,7 @@ jobs:
           mise install python uv node rust
           mise exec -- uv sync --locked --all-extras --dev
           mise exec -- npm ci
+          mise exec -- npm --silent --workspace perdura-dashboard-desktop run doctor:desktop
 
       - name: Build the reviewed DMG
         id: build
@@ -69,7 +73,7 @@ jobs:
           source_commit="$(git rev-parse HEAD)"
           stage="$RUNNER_TEMP/desktop-candidate"
           mkdir "$stage"
-          mise exec -- npm --silent --workspace perdura-dashboard-desktop run release:desktop -- \
+          mise exec -- node apps/dashboard-desktop/scripts/build-desktop-release.mjs \
             --tag "$RELEASE_TAG" > "$stage/build-receipt.json"
           asset=$(jq -ec --arg tag "$RELEASE_TAG" --arg commit "$source_commit" '
             select(.tagged == true and .tag == $tag and .commit == $commit) |
@@ -79,7 +83,7 @@ jobs:
           name="Perdura_${RELEASE_TAG#v}_aarch64.dmg"
           cp "$(jq -er '.asset' <<< "$asset")" "$stage/$name"
           printf '%s  %s\n' "$sha256" "$stage/$name" | shasum -a 256 -c -
-          printf 'sha256=%s\nsource_commit=%s\n' "$sha256" "$source_commit" >> "$GITHUB_OUTPUT"
+          printf 'sha256=%s\n' "$sha256" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -92,12 +96,17 @@ jobs:
     needs: build-candidate
     if: >-
       !cancelled() && (needs.build-candidate.result == 'success' ||
-      (needs.build-candidate.result == 'skipped' && inputs.asset_source == 'published'))
+      (needs.build-candidate.result == 'skipped' &&
+      (inputs.asset_source == 'published' || inputs.candidate_run != '')))
+    permissions:
+      actions: read
+      contents: read
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: jdx/mise-action@v4
@@ -105,14 +114,18 @@ jobs:
           install: false
           cache: false
 
-      - name: Install the repository Node version
-        run: mise install node
+      - name: Install the verifier dependencies
+        run: |
+          mise install node
+          mise exec -- npm ci --ignore-scripts
 
       - name: Download the candidate from the build job
         if: inputs.asset_source == 'candidate'
         uses: actions/download-artifact@v4
         with:
           name: desktop-candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run || github.run_id }}
           path: ${{ runner.temp }}/desktop-candidate
 
       - name: Select and verify the DMG
@@ -129,6 +142,12 @@ jobs:
           [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
           name="Perdura_${RELEASE_TAG#v}_aarch64.dmg"
           if [[ "$ASSET_SOURCE" == candidate ]]; then
+            source_commit=$(git rev-parse --verify "${RELEASE_TAG}^{commit}")
+            jq -e --arg tag "$RELEASE_TAG" --arg source "$source_commit" --arg sha "$EXPECTED_SHA256" '
+              .tagged == true and .tag == $tag and .commit == $source and
+              ([.assets[] | select(.platform == "macos-arm64" and .sha256 == $sha)] | length == 1)
+            ' "$RUNNER_TEMP/desktop-candidate/build-receipt.json" >/dev/null
+            printf 'CANDIDATE_COMMIT=%s\n' "$source_commit" >> "$GITHUB_ENV"
             cp "$RUNNER_TEMP/desktop-candidate/$name" "$RUNNER_TEMP/Perdura.dmg"
           else
             gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
@@ -141,7 +160,6 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
           EXPECTED_SHA256: ${{ needs.build-candidate.outputs.sha256 || inputs.sha256 }}
-          CANDIDATE_COMMIT: ${{ needs.build-candidate.outputs.source_commit }}
           RELEASE_SMOKE_MODEL: ${{ inputs.model }}
           RELEASE_SMOKE_CREDENTIAL: ${{ inputs.model != '' && secrets.PERDURA_RELEASE_OPENAI_API_KEY || '' }}
         run: |
