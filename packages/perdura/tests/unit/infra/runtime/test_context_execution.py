@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from time import time
@@ -41,11 +42,14 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.endpoint import dashboard_endpoint_id
+from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
 )
 from perdura.abi.tool.availability import AgentRole
+from perdura.app.code_run_submission import submit_model_code
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_export_reads import ContextExportReads
 from perdura.app.context_step_admission import ContextStepAdmission
@@ -2715,14 +2719,13 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
     entered = anyio.Event()
     release = anyio.Event()
     second_entered = anyio.Event()
-    first_id = CodeRunId("background-first")
     claims: list[CodeRunClaim] = []
 
     async def execute(
         submission: CodeRunSubmission, claim: CodeRunClaim
     ) -> CodeRunSettlement:
         claims.append(claim)
-        if submission.code_run_id == first_id:
+        if submission.canonical_code.strip() == "return 1":
             entered.set()
             await release.wait()
         else:
@@ -2740,32 +2743,34 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
             execute_code=execute,
         ) as execution:
             await execution.start(_OWNER)
-            for identity in (first_id, CodeRunId("background-second")):
+            accepted = []
+            for value in (1, 2):
                 now = OccurredAt(time())
-                await contexts.submit(
-                    _OWNER,
-                    Command(
-                        command_id=CommandId(f"submit-{identity}"),
-                        name=SUBMIT_CODE_RUN,
-                        data=SubmitCodeRun(
-                            message_id=MessageId(f"submitted-{identity}"),
-                            occurred_at=now,
-                            source=_SOURCE,
-                            submission=CodeRunSubmission(
-                                code_run_id=identity,
-                                context_id=_OWNER,
-                                canonical_code="return None",
-                                inputs=CodeRuntimePreparation(
-                                    args=encoded_python_value({})
-                                ),
-                                deadline_at=OccurredAt(
-                                    now + RUNTIME_OBSERVATION_BUDGET_SECONDS
-                                ),
-                            ),
+                completion = ModelCompletion(
+                    usage=UsageMetrics(),
+                    finish_reason="tool_calls",
+                    tool_calls=(
+                        ModelToolCall(
+                            call_id="provider-call",
+                            name="code",
+                            arguments={"code": f"return {value}"},
                         ),
                     ),
-                    deadline=create_local_deadline(2),
                 )
+                submission = partial(
+                    submit_model_code,
+                    contexts,
+                    context_id=_OWNER,
+                    inference_id=OperationId(f"inference-{value}"),
+                    completion=completion,
+                    occurred_at=now,
+                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+                receipt = await submission(admission_deadline=create_local_deadline(2))
+                retry = await submission(admission_deadline=create_local_deadline(2))
+                assert retry == receipt
+                accepted.append(receipt.code_run_id)
+            assert accepted[0] != accepted[1]
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await entered.wait()
             await _admit(contexts)
@@ -2773,7 +2778,9 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
                 contexts, RunId("run"), RunPhase.SUCCEEDED
             )
             assert state.code_runs.active == claims[0]
-            assert len(state.code_runs.pending) == 2
+            assert tuple(item.code_run_id for item in state.code_runs.pending) == tuple(
+                accepted
+            )
             assert not second_entered.is_set()
             subscription = contexts.subscribe(_OWNER)
             try:
