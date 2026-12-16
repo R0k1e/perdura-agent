@@ -13,10 +13,10 @@ approved_base = "af2dbe0900f9beba9397425f6a2c217db5beda0e" # pragma: allowlist s
 [[change.contract.requirements]]
 id = "REQ-001"
 outcome = "The reviewed batch produces a coherent 0.1.3 source and macOS release candidate."
-acceptance = ["First-party package and desktop versions resolve to 0.1.3 with synchronized locks.", "Release notes describe the changes actually admitted into the batch."]
+acceptance = ["First-party package and desktop versions resolve to 0.1.3 with synchronized locks.", "Release notes describe the changes actually admitted into the batch.", "The exact reviewed source produces a local Apple Silicon Preview with a valid ad-hoc signature and a passing install smoke.", "Record the Preview source commit, DMG digest and local review path."]
 
 [change.contract.autonomy]
-allowed = ["Prepare and validate the release candidate."]
+allowed = ["Prepare, validate and present the local Preview from the release batch."]
 requires_confirmation = ["User review of the final batch and candidate before publishing."]
 
 [change.approval]
@@ -27,4 +27,4 @@ statement = "Authorized assembling and validating one 0.1.3 batch for review."
 [[change.execution.steps]]
 id = "STEP-001"
 requirements = ["REQ-001"]
-action = "Align manifests, locks and licenses, and reconcile the changelog against the final batch."
+action = "Align manifests, locks and licenses, reconcile the changelog, and verify the local Preview from the final batch."
