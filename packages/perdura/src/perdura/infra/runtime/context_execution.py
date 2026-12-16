@@ -372,6 +372,7 @@ class ContextRunLoop:
         self._leases: set[RunId] = set()
         self._resident_lock = anyio.Lock()
         self._code_value_lock = anyio.Lock()
+        self._code_execution_scope: tuple[int, anyio.CancelScope] | None = None
         self._dispatching: MessageId | None = None
         self._refused_command: CommandId | None = None
         self._consecutive_refusals = 0
@@ -1499,6 +1500,7 @@ class ContextRunLoop:
                         if self._stopping:
                             return
                         submission = state.code_runs.pending[0]
+                        control_revision = state.record.control_revision
                         try:
                             async with self._code_value_lock:
                                 claim = await self._claim_code_run(submission)
@@ -1532,11 +1534,27 @@ class ContextRunLoop:
                                 )
                                 if remaining <= 0:
                                     raise TimeoutError()
-                            with anyio.fail_after(remaining):
-                                settlement = await execute(submission, claim)
+                            with anyio.CancelScope() as running:
+                                self._code_execution_scope = (control_revision, running)
+                                try:
+                                    await self._observe_code_cancellation()
+                                    with anyio.fail_after(remaining):
+                                        settlement = await execute(submission, claim)
+                                finally:
+                                    self._code_execution_scope = None
+                            if running.cancel_called:
+                                await residency.aclose()
+                                execute = None
+                                settlement = CodeRunSettlement(
+                                    claim=claim,
+                                    outcome=CodeRunOutcome.CANCELLED,
+                                    detail="The operator cancelled this CodeRun",
+                                )
                             if settlement.claim != claim:
                                 raise ValueError("Code executor returned another claim")
                         except TimeoutError:
+                            await residency.aclose()
+                            execute = None
                             settlement = CodeRunSettlement(
                                 claim=claim,
                                 outcome=CodeRunOutcome.FAILED,
@@ -1546,6 +1564,8 @@ class ContextRunLoop:
                             logger.exception(
                                 "Code executor lost its claim: {}", claim.claim_id
                             )
+                            await residency.aclose()
+                            execute = None
                             settlement = CodeRunSettlement(
                                 claim=claim,
                                 outcome=CodeRunOutcome.INTERRUPTED,
@@ -1553,6 +1573,7 @@ class ContextRunLoop:
                         if settlement.outcome in {
                             CodeRunOutcome.FAILED,
                             CodeRunOutcome.INTERRUPTED,
+                            CodeRunOutcome.CANCELLED,
                         }:
                             await self._reconcile_code_effects(
                                 await self._contexts.current(self.context_id), claim
@@ -1562,9 +1583,23 @@ class ContextRunLoop:
             with anyio.CancelScope(shield=True):
                 await subscription.aclose()
 
+    async def _observe_code_cancellation(self) -> None:
+        active = self._code_execution_scope
+        if active is None:
+            return
+        state = await self._contexts.current(self.context_id)
+        revision, scope = active
+        if (
+            self._code_execution_scope is active
+            and state.record.control_revision > revision
+            and state.record.control_action is ContextControlAction.CANCEL
+        ):
+            scope.cancel()
+
     async def _watch(self, subscription: ContextLogAdvanceSubscription) -> None:
         while True:
             await subscription.receive()
+            await self._observe_code_cancellation()
             self._wake()
 
     async def run(

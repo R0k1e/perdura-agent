@@ -664,3 +664,76 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
             assert mailbox
             assert summary in prefix
             assert second.startswith(prefix + mailbox)
+
+
+@pytest.mark.anyio
+async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Run until cancelled.",
+                "import asyncio\nimport os\nos.urandom(7)\nawait asyncio.Event().wait()",
+            ),
+            "The job was cancelled.",
+            execute_python_turn("Calculate the new result.", "return 6 * 7"),
+            "The new result is 42.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            anchor = await post_directed_message(host, context, "Start a long task")
+            server = host_server_state(host.app)
+            running = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: snapshot.code_runs.active is not None
+                and any(
+                    operation.request.name == "entropy.bytes"
+                    and operation.outcome is OperationOutcome.SUCCEEDED
+                    for operation in snapshot.operations.operations
+                ),
+                what="committed work from the active CodeRun",
+            )
+            cancelled = await host.sdk.contexts.cancel(
+                PublicContextId(context),
+                PublicContextControlRequest(
+                    expected_revision=running.record.control_revision
+                ),
+                idempotency_key=IdempotencyKey("cancel-running-code"),
+            )
+            cancelled.unwrap()
+            stopped = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None)
+                    == "The job was cancelled."
+                    for message in snapshot.communication.messages
+                ),
+                what="the cancelled CodeRun's reply",
+            )
+            (stopped_code,) = stopped.code_runs.settled
+            assert stopped_code.outcome is CodeRunOutcome.CANCELLED
+            assert stopped_code.claim == running.code_runs.active
+
+            next_anchor = await post_directed_message(host, context, "Multiply 6 by 7")
+            completed = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    message.reply_to == next_anchor
+                    and getattr(message.content, "text", None)
+                    == "The new result is 42."
+                    for message in snapshot.communication.messages
+                ),
+                what="the next CodeRun to start in a new Python residency and finish",
+            )
+            assert completed.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert completed.code_runs.settled[-1].value_excerpt == "42"
+            assert not completed.steps
