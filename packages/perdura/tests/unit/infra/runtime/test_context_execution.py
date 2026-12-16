@@ -2654,6 +2654,48 @@ async def test_deterministic_step_preparation_failure_stops_without_retry(
         assert step.terminal.kind is StepTerminalKind.ERROR
 
 
+async def _record_unsettled_code_effects(
+    contexts: ContextSupervisor, claim: CodeRunClaim, now: OccurredAt
+) -> None:
+    for identity in ("started-effect", "pending-effect"):
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId(f"request-{identity}"),
+                name=RECORD_SYSCALL_REQUEST,
+                data=RecordSyscallRequest(
+                    operation_id=OperationId(identity),
+                    context_id=_OWNER,
+                    run_id=None,
+                    origin=CodeRunOperationOrigin(claim_message_id=claim.claim_id),
+                    request=SyscallRequest(
+                        name=SyscallName("entropy.bytes"),
+                        arguments={"n": 1},
+                        result_authority=MessageAuthority.RUNTIME,
+                    ),
+                    message_id=MessageId(f"requested-{identity}"),
+                    occurred_at=now,
+                    deadline_at=None,
+                    host_handle_source_operation_id=None,
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+    await contexts.submit(
+        _OWNER,
+        Command(
+            command_id=CommandId("started-effect"),
+            name=RECORD_SYSCALL_EXECUTION_STARTED,
+            data=RecordSyscallExecutionStarted(
+                operation_id=OperationId("started-effect"),
+                message_id=MessageId("started-effect"),
+                occurred_at=now,
+            ),
+        ),
+        deadline=create_local_deadline(2),
+    )
+
+
 async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) -> None:
     now = OccurredAt(time())
     pending = tuple(
@@ -2706,43 +2748,7 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
             deadline=create_local_deadline(2),
         )
 
-        for identity in ("started-effect", "pending-effect"):
-            await contexts.submit(
-                _OWNER,
-                Command(
-                    command_id=CommandId(f"request-{identity}"),
-                    name=RECORD_SYSCALL_REQUEST,
-                    data=RecordSyscallRequest(
-                        operation_id=OperationId(identity),
-                        context_id=_OWNER,
-                        run_id=None,
-                        origin=CodeRunOperationOrigin(claim_message_id=claim.claim_id),
-                        request=SyscallRequest(
-                            name=SyscallName("entropy.bytes"),
-                            arguments={"n": 1},
-                            result_authority=MessageAuthority.RUNTIME,
-                        ),
-                        message_id=MessageId(f"requested-{identity}"),
-                        occurred_at=now,
-                        deadline_at=None,
-                        host_handle_source_operation_id=None,
-                    ),
-                ),
-                deadline=create_local_deadline(2),
-            )
-        await contexts.submit(
-            _OWNER,
-            Command(
-                command_id=CommandId("started-effect"),
-                name=RECORD_SYSCALL_EXECUTION_STARTED,
-                data=RecordSyscallExecutionStarted(
-                    operation_id=OperationId("started-effect"),
-                    message_id=MessageId("started-effect"),
-                    occurred_at=now,
-                ),
-            ),
-            deadline=create_local_deadline(2),
-        )
+        await _record_unsettled_code_effects(contexts, claim, now)
 
     async with _context(tmp_path) as contexts:
         recovered = (await contexts.snapshot(_OWNER)).code_runs
@@ -2777,6 +2783,71 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
         assert remaining.pending == pending[1:]
         assert remaining.active is None
         assert remaining.settled == (interruption,)
+
+
+async def test_code_transport_loss_settles_effects_before_restart(
+    tmp_path: Path,
+) -> None:
+    now = OccurredAt(time())
+    async with _context(tmp_path) as contexts:
+
+        async def execute(
+            submission: CodeRunSubmission, claim: CodeRunClaim
+        ) -> CodeRunSettlement:
+            assert submission.code_run_id == claim.code_run_id
+            await _record_unsettled_code_effects(contexts, claim, now)
+            raise ConnectionError("Lost sandbox transport")
+
+        executor = _Executor()
+        async with build_native_execution_supervisor(
+            contexts,
+            tmp_path,
+            _ActorFactory(executor),
+            _Completions(executor),
+            owner=_OWNER,
+            execute_code=execute,
+        ) as execution:
+            subscription = contexts.subscribe(_OWNER)
+            try:
+                await execution.start(_OWNER)
+                await submit_model_code(
+                    contexts,
+                    context_id=_OWNER,
+                    inference_id=OperationId("lost-transport"),
+                    goal_revision=0,
+                    completion=ModelCompletion(
+                        finish_reason="tool_calls",
+                        usage=UsageMetrics(),
+                        tool_calls=(
+                            ModelToolCall(
+                                name="code",
+                                call_id="lost",
+                                arguments={"code": "return 42"},
+                            ),
+                        ),
+                    ),
+                    occurred_at=now,
+                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                    admission_deadline=create_local_deadline(2),
+                )
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while True:
+                        current = await contexts.snapshot(_OWNER)
+                        if current.code_runs.settled:
+                            break
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+            (settlement,) = current.code_runs.settled
+            assert settlement.outcome is CodeRunOutcome.INTERRUPTED
+            assert (
+                current.operations.require(OperationId("started-effect")).outcome
+                is OperationOutcome.OUTCOME_UNKNOWN
+            )
+            assert (
+                current.operations.require(OperationId("pending-effect")).outcome
+                is OperationOutcome.CANCELLED
+            )
 
 
 async def test_a_running_code_claim_does_not_block_the_context_run_loop(

@@ -1392,6 +1392,21 @@ class ContextRunLoop:
         )
         return None
 
+    async def _reconcile_code_effects(
+        self, state: ContextState, claim: CodeRunClaim
+    ) -> None:
+        for operation in state.current_operations.operations:
+            origin = operation.origin
+            if (
+                isinstance(origin, CodeRunOperationOrigin)
+                and origin.claim_message_id == claim.claim_id
+            ):
+                decision = self._operation_recovery(
+                    operation, occurred_at=self._clock()
+                )
+                if decision.command is not None:
+                    await self._submit_retry(decision.command)
+
     async def _settle_code_run(self, settlement: CodeRunSettlement) -> None:
         command_id = derive_downstream_command_id(
             settlement.claim.claim_id, SETTLE_CODE_RUN
@@ -1490,6 +1505,13 @@ class ContextRunLoop:
                             claim=claim,
                             outcome=CodeRunOutcome.INTERRUPTED,
                         )
+                    if settlement.outcome in {
+                        CodeRunOutcome.FAILED,
+                        CodeRunOutcome.INTERRUPTED,
+                    }:
+                        await self._reconcile_code_effects(
+                            await self._contexts.current(self.context_id), claim
+                        )
                     await self._settle_code_run(settlement)
         finally:
             with anyio.CancelScope(shield=True):
@@ -1542,17 +1564,7 @@ class ContextRunLoop:
                 for command in recovery_commands:
                     await self._submit_retry(command)
             if (claim := state.code_runs.active) is not None:
-                for operation in state.current_operations.operations:
-                    origin = operation.origin
-                    if (
-                        isinstance(origin, CodeRunOperationOrigin)
-                        and origin.claim_message_id == claim.claim_id
-                    ):
-                        decision = self._operation_recovery(
-                            operation, occurred_at=self._clock()
-                        )
-                        if decision.command is not None:
-                            await self._submit_retry(decision.command)
+                await self._reconcile_code_effects(state, claim)
                 await self._settle_code_run(
                     CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.INTERRUPTED)
                 )
