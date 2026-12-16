@@ -25,6 +25,7 @@ from typing import Any
 import anyio
 import pytest
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
+from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sandbox_process_launch import (
     bootstrap_peer,
@@ -39,6 +40,11 @@ from perdura.abi.execution.process_boundary import (
     ResolvedProcessBoundary,
 )
 from perdura.abi.execution.sandbox import SandboxPeerCapability
+from perdura.abi.execution.sandbox_submission import (
+    SandboxSubmission,
+    SandboxSubmissionKind,
+    SubmissionToken,
+)
 from perdura.abi.execution.syscall import (
     RecordedSyscallSuccess,
     SandboxSyscallReply,
@@ -79,6 +85,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationRead,
     NamespacePayloadChecksum,
 )
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.namespace_transport import decode_generation
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 from perdura.kernel.operation.deadline import LocalDeadline
@@ -92,6 +99,7 @@ from perdura.primitive.identities import (
     StepId,
     StepSeq,
 )
+from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 
 _TASK_ID = "task-sandbox-boundary"
 _CONTEXT_ID = ContextId("sandbox-boundary-context")
@@ -1239,6 +1247,60 @@ def _segment_exists(uid: str) -> bool:
         return False
     segment.close()
     return True
+
+
+async def test_managed_code_reuses_one_live_python_process(
+    tmp_path: Path, process_registry: ProcessRegistry
+) -> None:
+    hub = ZMQHub()
+    sandbox = await _live_sandbox(tmp_path / "code", hub, process_registry)
+    sandbox.set_syscall_handler(_DeterminismSyscalls())
+    try:
+        await sandbox.start()
+        pid = sandbox.pid
+        assert pid is not None
+        await sandbox.prepare_code_runtime(
+            CodeRuntimePreparation(args=encoded_python_value({"initial": 40}))
+        )
+        deadline = OccurredAt(time.time() + RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        initialized = await sandbox.exec_block(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("initialize"),
+                ordinal=0,
+            ),
+            canonical_code=(
+                "import asyncio\n"
+                "values = await asyncio.gather(\n"
+                "    asyncio.sleep(0, result=args['initial']), asyncio.sleep(0, result=2)\n"
+                ")\n"
+                "return len(values)\n"
+            ),
+            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
+            deadline_at=deadline,
+            kill_at=deadline,
+        )
+        assert isinstance(initialized, SandboxFinishOutcome)
+        assert materialize_python_value(initialized.return_value) == 2
+
+        deadline = OccurredAt(time.time() + RUNTIME_OBSERVATION_BUDGET_SECONDS)
+        reused = await sandbox.exec_block(
+            submission=SandboxSubmission(
+                kind=SandboxSubmissionKind.CODE_RESOURCE,
+                token=SubmissionToken("reuse"),
+                ordinal=1,
+            ),
+            canonical_code="return await asyncio.sleep(0, result=sum(values))\n",
+            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
+            deadline_at=deadline,
+            kill_at=deadline,
+        )
+        assert isinstance(reused, SandboxFinishOutcome)
+        assert materialize_python_value(reused.return_value) == 42
+        assert sandbox.pid == pid
+    finally:
+        await sandbox.aclose()
+        await hub.stop()
 
 
 @pytest.mark.parametrize(
