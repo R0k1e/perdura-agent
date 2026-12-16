@@ -35,6 +35,7 @@ from perdura import __main__ as cli_entrypoint
 from perdura.abi.execution.process_environment import PERDURA_DASHBOARD_PORT_ENV
 from perdura.app.update_models import GuidedUpgradePlan, ProductUpdateSummary
 from perdura.cli import app as cli
+from perdura.cli import version_switch
 from perdura.cli.composition import status as cli_status
 from perdura.cli.composition import update as cli_update
 from perdura.cli.version_switch import PREVIOUS_VERSION_REF
@@ -371,6 +372,30 @@ def test_a_confirmed_upgrade_drops_its_snapshot_and_rollback_returns(
     assert _stored_ceiling(source_fixture.instance) == _OBSERVATION_WINDOW_CEILING
 
 
+def test_current_upstream_skips_snapshot_and_installer(
+    source_fixture: SourceFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(cli_update, "installed_dashboard_issue", lambda: None)
+    launcher = source_fixture.checkout / ".venv-production/bin/perdura"
+    launcher.write_text("# Installed launcher identity\n", encoding="utf-8")
+
+    async def snapshot_is_unneeded(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("A confirmed no-op must not take an Instance snapshot.")
+
+    monkeypatch.setattr(version_switch, "take_upgrade_snapshot", snapshot_is_unneeded)
+
+    assert _update(source_fixture) == 0
+    assert "already current; nothing to reinstall" in capsys.readouterr().out
+    assert launcher.read_text(encoding="utf-8") == "# Installed launcher identity\n"
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    assert _recorded_previous_version(source_fixture.checkout) is None
+
+
 def test_a_stale_dashboard_is_reinstalled_at_the_same_revision(
     source_fixture: SourceFixture,
     monkeypatch: pytest.MonkeyPatch,
@@ -428,8 +453,8 @@ def test_a_stale_installed_version_is_reinstalled_at_the_same_revision(
         lambda **_kwargs: summary.model_copy(
             update={
                 "current_product_version": "0.9.0",
-                "latest_product_version": "0.9.0",
-                "status": ProductUpdateStatus.UP_TO_DATE,
+                "latest_product_version": "2.0.0",
+                "status": ProductUpdateStatus.AVAILABLE,
             }
         ),
     )

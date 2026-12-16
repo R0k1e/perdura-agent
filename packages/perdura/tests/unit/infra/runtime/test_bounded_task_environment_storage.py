@@ -11,6 +11,7 @@ import os
 import sys
 import uuid
 import zipfile
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
 import anyio
@@ -66,6 +67,9 @@ class _Runtime:
     @property
     def uv_cache(self) -> Path:
         return self._root / "uv"
+
+    def hold_build_inputs(self) -> AbstractAsyncContextManager[None]:
+        return SharedTaskEnvironmentCache(self._root).hold_build_inputs()
 
     async def entry(self) -> Path:
         entry = self._root / "entry"
@@ -249,7 +253,11 @@ def test_a_shared_cache_is_never_evicted(
     )
     kept = [_plant(cache, seed, used_at=1_000 + seed) for seed in (1, 2, 3)]
 
+    cache.uv_cache.mkdir()
+    (cache.uv_cache / "payload").write_bytes(b"shared")
     assert cache.evict_beyond_bound(_identity(1)) == ()
+    assert cache.reclaim_build_inputs() is None
+    assert (cache.uv_cache / "payload").read_bytes() == b"shared"
     assert all(entry.is_dir() for entry in kept)
 
 
@@ -296,3 +304,32 @@ async def test_a_uv_build_cache_within_its_bound_is_kept(tmp_path: Path) -> None
     await runtime.enforce_bound(_identity(1))
 
     assert (bucket / "payload").is_file()
+
+
+@pytest.mark.anyio
+async def test_build_inputs_are_reclaimed_only_after_all_builders_release(
+    tmp_path: Path,
+) -> None:
+    cache = SharedTaskEnvironmentCache(
+        tmp_path / "task-environments",
+        bound=SealedRuntimeBound(keep=1, uv_cache_max_bytes=32 * 1024),
+    )
+    current = _plant(cache, 1, used_at=1_000)
+    wheel_store = cache.root / "workspace-wheels"
+    for path in (cache.uv_cache, wheel_store):
+        path.mkdir()
+        (path / "input").write_bytes(b"x" * (24 * 1024))
+    runtime = SealedRuntime(seed=_Seed(), runner=_Runner(), shared_cache=cache)
+    second = SharedTaskEnvironmentCache(cache.root)
+
+    async with cache.hold_build_inputs():
+        async with second.hold_build_inputs():
+            await runtime.enforce_bound(_identity(1))
+            assert (cache.uv_cache / "input").is_file()
+        await runtime.enforce_bound(_identity(1))
+        assert (wheel_store / "input").is_file()
+    await runtime.enforce_bound(_identity(1))
+
+    assert not cache.uv_cache.exists()
+    assert not wheel_store.exists()
+    assert (current / "site").read_text(encoding="utf-8") == "runtime"

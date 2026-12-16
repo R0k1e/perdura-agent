@@ -11,7 +11,7 @@ import sysconfig
 import threading
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from email.parser import BytesParser
 from enum import StrEnum
 from functools import partial
@@ -38,6 +38,7 @@ from perdura.infra.runtime.execution.python_runtime_source import (
     capture_python_runtime_source,
 )
 from perdura.infra.runtime.execution.task_environment_cache import (
+    WORKSPACE_WHEELS_NAME,
     EnvironmentFingerprint,
     SharedTaskEnvironmentCache,
     remove_tree,
@@ -67,7 +68,6 @@ SANDBOX_RUNTIME_REQUIREMENTS_RESOURCE = Path(
     "perdura/assets/sandbox-runtime-requirements.txt"
 )
 _SEALED_WORKSPACE_PACKAGES = ("perdura", "perdura-abi")
-_WORKSPACE_WHEELS_NAME = "workspace-wheels"
 _TASK_RUNTIME_IDENTITY_SALT = b"perdura-sealed-sandbox-runtime-v3"
 _PERDURA_PACKAGE_RELATIVE_ROOT = Path("packages/perdura/src/perdura")
 _PERDURA_ABI_PACKAGE_RELATIVE_ROOT = Path("packages/perdura-abi/src/perdura")
@@ -282,7 +282,7 @@ class UvWorkspaceTaskEnvironmentSeed:
             environment=environment,
             environment_root=environment_root,
         )
-        wheel_store = uv_cache.parent / _WORKSPACE_WHEELS_NAME
+        wheel_store = uv_cache.parent / WORKSPACE_WHEELS_NAME
         wheels = [
             await self._workspace_wheel(
                 wheel_store,
@@ -1140,6 +1140,9 @@ class SealedRuntime:
     def uv_cache(self) -> Path:
         return self._shared_cache.uv_cache
 
+    def hold_build_inputs(self) -> AbstractAsyncContextManager[None]:
+        return self._shared_cache.hold_build_inputs()
+
     async def require_prepared_entry(self) -> Path:
         """Validate this seed's existing entry; never provision a replacement."""
         identity = await self._seed.identity()
@@ -1193,7 +1196,7 @@ class SealedRuntime:
             current = None
         if current is not None:
             if identity not in self._entries:
-                await to_thread.run_sync(cache.record_use, identity)
+                await self.enforce_bound(identity)
             self._entries[identity] = current
             return current
 
@@ -1222,10 +1225,11 @@ class SealedRuntime:
                     f"entry={str(entry_path)!r}"
                 )
             staging = await to_thread.run_sync(cache.open_staging, identity)
-            await self._create_seeded_environment(
-                staging,
-                location="task_environment.shared_cache",
-            )
+            async with cache.hold_build_inputs():
+                await self._create_seeded_environment(
+                    staging,
+                    location="task_environment.shared_cache",
+                )
             await to_thread.run_sync(seal_read_only, staging)
             fingerprint = await to_thread.run_sync(_environment_fingerprint, staging)
             if fingerprint is not None:
@@ -1252,12 +1256,11 @@ class SealedRuntime:
             downloads=await self._python_downloads(),
         )
         self._entries[identity] = entry
-        # Only a build grows the cache, so the bound is enforced after one.
         await self.enforce_bound(identity)
         return entry
 
     async def enforce_bound(self, identity: TaskEnvironmentSeedIdentity) -> None:
-        """Evict the least recently used other runtimes and cap the uv cache."""
+        """Enforce retention for sealed runtimes and rebuildable inputs."""
 
         cache = self._shared_cache
         bound = cache.bound
@@ -1267,41 +1270,19 @@ class SealedRuntime:
         evicted = await to_thread.run_sync(cache.evict_beyond_bound, identity)
         if evicted:
             logger.info("[task-environment] evicted sealed runtimes keys={}", evicted)
-        env = _uv_environment(cache.uv_cache)
-        measured = await _run_within(
-            self._runner,
-            (
-                "uv",
-                "cache",
-                "size",
-                "--preview-features",
-                "cache-size",
-                "--cache-dir",
-                str(cache.uv_cache),
-            ),
-            env=env,
-            location="task_environment.shared_cache",
-        )
         try:
-            size = int(measured.stdout.decode("utf-8").strip() or "0")
-        except ValueError:
-            size = 0
-        if measured.returncode != 0 or size <= bound.uv_cache_max_bytes:
+            reclaimed = await to_thread.run_sync(cache.reclaim_build_inputs)
+        except OSError as error:
+            logger.warning(
+                "[task-environment] could not retire build inputs: {}", error
+            )
             return
-        # uv refuses to clean a cache another uv process is using.
-        cleaned = await _run_within(
-            self._runner,
-            ("uv", "cache", "clean", "--cache-dir", str(cache.uv_cache)),
-            env=env,
-            location="task_environment.shared_cache",
-        )
-        logger.info(
-            "[task-environment] uv build cache over its bound; size={} "
-            "max_bytes={} clean_returncode={}",
-            size,
-            bound.uv_cache_max_bytes,
-            cleaned.returncode,
-        )
+        if reclaimed is not None:
+            logger.info(
+                "[task-environment] retired build inputs over budget; size={} max_bytes={}",
+                reclaimed,
+                bound.uv_cache_max_bytes,
+            )
 
     async def _python_downloads(self) -> Path:
         """Where uv puts a Python it downloads for this build, as uv resolves it.
@@ -1311,12 +1292,13 @@ class SealedRuntime:
         so the build's progress window watches it too.
         """
 
-        resolved = await _run_within(
-            self._runner,
-            ("uv", "python", "dir"),
-            env=_uv_environment(self._shared_cache.uv_cache),
-            location="task_environment.shared_cache",
-        )
+        async with self.hold_build_inputs():
+            resolved = await _run_within(
+                self._runner,
+                ("uv", "python", "dir"),
+                env=_uv_environment(self._shared_cache.uv_cache),
+                location="task_environment.shared_cache",
+            )
         if resolved.returncode != 0:
             raise RuntimeError(
                 "task_environment.shared_cache: uv could not name its Python "
@@ -1538,6 +1520,7 @@ class SealedRuntime:
 class TaskEnvironmentRuntimeSource(Protocol):
     @property
     def uv_cache(self) -> Path: ...
+    def hold_build_inputs(self) -> AbstractAsyncContextManager[None]: ...
     async def entry(self) -> Path: ...
 
 
@@ -1614,12 +1597,13 @@ class TaskEnvironmentManager:
             return True
 
     async def _freeze(self, interpreter: Path) -> str:
-        frozen = await _run_within(
-            self._runner,
-            ("uv", "pip", "freeze", "--python", str(interpreter)),
-            env=_uv_environment(self._runtime.uv_cache),
-            location="task_environment.evict",
-        )
+        async with self._runtime.hold_build_inputs():
+            frozen = await _run_within(
+                self._runner,
+                ("uv", "pip", "freeze", "--python", str(interpreter)),
+                env=_uv_environment(self._runtime.uv_cache),
+                location="task_environment.evict",
+            )
         if frozen.returncode != 0:
             raise RuntimeError(
                 "task_environment.evict: uv could not list the Context venv; "
@@ -1641,21 +1625,22 @@ class TaskEnvironmentManager:
             if interpreter is None:
                 return False
             try:
-                rebuilt = await self._runner.run(
-                    (
-                        "uv",
-                        "pip",
-                        "install",
-                        "--python",
-                        str(interpreter),
-                        "--requirements",
-                        str(record),
-                    ),
-                    env=_uv_environment(
-                        self._runtime.uv_cache, UV_PYTHON_DOWNLOADS="never"
-                    ),
-                    timeout=_ENVIRONMENT_REBUILD_TIMEOUT_SECONDS,
-                )
+                async with self._runtime.hold_build_inputs():
+                    rebuilt = await self._runner.run(
+                        (
+                            "uv",
+                            "pip",
+                            "install",
+                            "--python",
+                            str(interpreter),
+                            "--requirements",
+                            str(record),
+                        ),
+                        env=_uv_environment(
+                            self._runtime.uv_cache, UV_PYTHON_DOWNLOADS="never"
+                        ),
+                        timeout=_ENVIRONMENT_REBUILD_TIMEOUT_SECONDS,
+                    )
             except TimeoutError:
                 return False
             if rebuilt.returncode != 0:
@@ -1790,12 +1775,13 @@ class TaskEnvironmentManager:
                 "task_environment.ensure: the sealed runtime has no Python; "
                 f"runtime={str(runtime)!r}"
             )
-        created = await _run_within(
-            self._runner,
-            ("uv", "venv", "--python", str(runtime_python), str(venv)),
-            env=_uv_environment(self._runtime.uv_cache),
-            location="task_environment.ensure",
-        )
+        async with self._runtime.hold_build_inputs():
+            created = await _run_within(
+                self._runner,
+                ("uv", "venv", "--python", str(runtime_python), str(venv)),
+                env=_uv_environment(self._runtime.uv_cache),
+                location="task_environment.ensure",
+            )
         if created.returncode != 0:
             stderr = stderr_text(created.stderr)
             raise RuntimeError(

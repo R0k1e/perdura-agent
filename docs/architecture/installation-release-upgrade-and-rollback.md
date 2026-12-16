@@ -456,7 +456,11 @@ actions and require the repository's explicit approval flow.
 
 [`perdura.cli.version_switch`](../../apps/perdura-cli/src/perdura/cli/version_switch.py)
 runs one transaction for `perdura update` and `perdura update --rollback` on a
-source checkout and the selected Instance:
+source checkout and the selected Instance. An update with matching installed
+version and Dashboard identities can finish before the transaction if a
+read-only Git remote observation confirms that the configured upstream branch
+is exactly the unchanged local HEAD, the Instance lock is free and no
+unfinished snapshot exists. Otherwise the switch uses the existing transaction:
 
 1. It begins only while no Host holds the Instance. Under the Instance lock it
    takes the upgrade snapshot owned by
