@@ -4,7 +4,7 @@
 //   node ./scripts/build-desktop-release.mjs --tag vX.Y.Z
 //
 // stdout is one JSON line naming the asset and its SHA-256; progress and child
-// output go to stderr. Nothing is signed, notarized, or uploaded.
+// output go to stderr. The default build seals the app with an ad-hoc signature.
 
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -153,12 +153,14 @@ export async function verifyInstalledDesktopDmg(dmgPath, version, expectedLicens
     await mkdir(applications);
     const licenses = await withMountedDesktopDmg(dmgPath, async (mountpoint) => {
       const mountedApp = join(mountpoint, appName);
+      await verifyDesktopSignature(mountedApp);
       const material = expectedLicenses === undefined
         ? null
         : await verifyAppLicenseMaterial(mountedApp, expectedLicenses);
       await run("ditto", [mountedApp, installedApp], { timeout: 120_000 });
       return material;
     });
+    await verifyDesktopSignature(installedApp);
     await verifyRuntimeLinks(installedApp);
     const info = join(installedApp, "Contents/Info.plist");
     const installedVersion = capture("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", info]).trim();
@@ -169,6 +171,17 @@ export async function verifyInstalledDesktopDmg(dmgPath, version, expectedLicens
   } finally {
     await rm(installRoot, { recursive: true, force: true });
   }
+}
+
+async function verifyDesktopSignature(appPath) {
+  await run("codesign", ["--verify", "--deep", "--strict", appPath]);
+}
+
+export async function sealDesktopApp(appPath) {
+  // Tauri's initial bundle is still missing the overlaid Runtime and notices.
+  // Sign the complete resource tree after both have been written.
+  await run("codesign", ["--force", "--sign", "-", appPath]);
+  await verifyDesktopSignature(appPath);
 }
 
 async function verifyRuntimeLinks(appPath) {
@@ -696,6 +709,7 @@ async function main() {
   await overlayBundledRuntime(appPath);
   const notices = await writeThirdPartyNotices(appPath, version);
   log(`wrote ${notices.path}: ${notices.npm} npm packages, ${notices.crates} crates`);
+  await sealDesktopApp(appPath);
   const released = [];
   for (const [platform, relative] of Object.entries(assets)) {
     const asset = resolve(tauriRoot, relative);
