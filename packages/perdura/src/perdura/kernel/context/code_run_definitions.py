@@ -1,7 +1,14 @@
 """Commit code admission, exclusive claim, and terminal outcomes in the Context."""
 
+from typing import Annotated
+
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.notice.message import Message, MessageMeta, RuntimeMessageSource
+from perdura.abi.notice.message import (
+    ExternalProtocolData,
+    Message,
+    MessageMeta,
+    RuntimeMessageSource,
+)
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.context.code_run_state import (
@@ -23,7 +30,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 SUBMIT_CODE_RUN = CommandName("code_run.submit")
 CLAIM_CODE_RUN = CommandName("code_run.claim")
@@ -38,8 +45,17 @@ class RecordCodeRunTransition(BaseModel):
     source: RuntimeMessageSource
 
 
+class CodeRunSubmitted(CodeRunSubmission):
+    provider_completion: Annotated[
+        JsonValue, ExternalProtocolData(protocol="provider.model-completion")
+    ] = None
+
+
 class SubmitCodeRun(RecordCodeRunTransition):
     submission: CodeRunSubmission
+    provider_completion: Annotated[
+        JsonValue, ExternalProtocolData(protocol="provider.model-completion")
+    ] = None
 
 
 class ClaimCodeRun(RecordCodeRunTransition):
@@ -52,7 +68,10 @@ class SettleCodeRun(RecordCodeRunTransition):
 
 def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
     queue = state.code_runs
-    if isinstance(fact, CodeRunSubmission):
+    if isinstance(fact, CodeRunSubmitted):
+        fact = CodeRunSubmission.model_validate(
+            fact.model_dump(exclude={"provider_completion"})
+        )
         if fact.context_id != state.record.context_id:
             raise ContextCommandRefused("Code submission belongs to another Context")
         if state.record.lifecycle is not ContextLifecycle.OPEN:
@@ -97,7 +116,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
 
 
 _SPECS = (
-    (SUBMIT_CODE_RUN, SubmitCodeRun, "code_run.submitted", CodeRunSubmission),
+    (SUBMIT_CODE_RUN, SubmitCodeRun, "code_run.submitted", CodeRunSubmitted),
     (CLAIM_CODE_RUN, ClaimCodeRun, "code_run.claimed", CodeRunClaim),
     (SETTLE_CODE_RUN, SettleCodeRun, "code_run.settled", CodeRunSettlement),
 )
@@ -125,8 +144,10 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         raise ValueError("Code run command requires Context state")
     if isinstance(data, SubmitCodeRun):
         name = "code_run.submitted"
-        fact = data.submission
-        if data.occurred_at >= fact.deadline_at:
+        fact = CodeRunSubmitted(
+            **data.submission.model_dump(), provider_completion=data.provider_completion
+        )
+        if data.occurred_at >= data.submission.deadline_at:
             raise ContextCommandRefused("Code submission deadline already elapsed")
     elif isinstance(data, ClaimCodeRun):
         name = "code_run.claimed"

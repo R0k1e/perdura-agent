@@ -35,8 +35,10 @@ from perdura.abi.plugin.provider import (
 from perdura.abi.plugin.upstream_error import UPSTREAM_ERROR_KEY, UpstreamErrorText
 from perdura.app.code_run_submission import (
     CODE_TOOL_NAME,
+    CodeSubmissionReader,
     CodeSubmissionReceipt,
     CodeSubmissionWriter,
+    read_model_code,
     submit_model_code,
 )
 from perdura.app.recorded_step_decision import UncommittedStepInputProvider
@@ -232,6 +234,7 @@ class RegistryCodeInference:
     context_id: ContextId
     chain: ContributionOwnerChain
     writer: CodeSubmissionWriter
+    reader: CodeSubmissionReader
     clock: Callable[[], OccurredAt]
     retry: RetryConfig = field(default_factory=RetryConfig)
 
@@ -246,6 +249,15 @@ class RegistryCodeInference:
         admission_deadline: LocalDeadline,
         code_deadline: OccurredAt,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
+        recorded = await read_model_code(
+            self.reader, context_id=self.context_id, inference_id=inference_id
+        )
+        if recorded is not None:
+            return Success(
+                CodeInferenceCompletion(
+                    completion=recorded.completion, receipt=recorded.receipt
+                )
+            )
         code_tool = _python_tool(
             name=CODE_TOOL_NAME,
             description="Queue the Python body and receive a durable submission receipt.",

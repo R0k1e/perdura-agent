@@ -1,5 +1,6 @@
 """Translate a provider's native code call into a committed queue receipt."""
 
+from dataclasses import dataclass
 from typing import Protocol
 
 from perdura.abi.execution.canonical_code import parse_agent_code
@@ -10,14 +11,18 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.plugin.provider import ModelCompletion
-from perdura.kernel.context.code_run_definitions import SUBMIT_CODE_RUN, SubmitCodeRun
+from perdura.kernel.context.code_run_definitions import (
+    SUBMIT_CODE_RUN,
+    CodeRunSubmitted,
+    SubmitCodeRun,
+)
 from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSubmission
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
-from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -56,6 +61,58 @@ class CodeSubmissionWriter(Protocol):
     ) -> AppendReceipt: ...
 
 
+class CodeSubmissionReader(Protocol):
+    async def get_message(
+        self, context_id: ContextId, message_id: MessageId
+    ) -> PositionedMessage | None: ...
+
+
+@dataclass(frozen=True)
+class RecordedCodeSubmission:
+    completion: ModelCompletion
+    receipt: CodeSubmissionReceipt
+
+
+def _inference_submission_id(
+    context_id: ContextId, inference_id: OperationId
+) -> CommandId:
+    return CommandId(
+        derive_intent_digest("code-run.submit", str(context_id), str(inference_id))
+    )
+
+
+async def read_model_code(
+    reader: CodeSubmissionReader,
+    *,
+    context_id: ContextId,
+    inference_id: OperationId,
+) -> RecordedCodeSubmission | None:
+    command_id = _inference_submission_id(context_id, inference_id)
+    message_id = derive_message_id(command_id, 0)
+    found = await reader.get_message(context_id, message_id)
+    if found is None:
+        return None
+    fact = found[2].data
+    if (
+        not isinstance(fact, CodeRunSubmitted)
+        or fact.provider_completion is None
+        or fact.context_id != context_id
+        or fact.code_run_id != CodeRunId(str(command_id))
+    ):
+        raise ValueError("Recorded code submission does not match the inference")
+    completion = ModelCompletion.model_validate(fact.provider_completion)
+    if len(completion.tool_calls) != 1:
+        raise ValueError("Recorded code submission requires one provider call")
+    return RecordedCodeSubmission(
+        completion=completion,
+        receipt=CodeSubmissionReceipt(
+            code_run_id=fact.code_run_id,
+            message_id=message_id,
+            call_id=completion.tool_calls[0].call_id,
+        ),
+    )
+
+
 async def submit_model_code(
     writer: CodeSubmissionWriter,
     *,
@@ -83,11 +140,8 @@ async def submit_model_code(
     if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
         raise ValueError(parsed.error or "Code submission requires executable Python")
 
-    identity = derive_intent_digest(
-        "code-run.submit", str(context_id), str(inference_id), call.call_id
-    )
-    command_id = CommandId(identity)
-    code_run_id = CodeRunId(identity)
+    command_id = _inference_submission_id(context_id, inference_id)
+    code_run_id = CodeRunId(str(command_id))
     message_id = derive_message_id(command_id, 0)
     receipt = await writer.submit(
         context_id,
@@ -98,6 +152,7 @@ async def submit_model_code(
                 message_id=message_id,
                 occurred_at=occurred_at,
                 source=_SOURCE,
+                provider_completion=completion.model_dump(mode="json"),
                 submission=CodeRunSubmission(
                     code_run_id=code_run_id,
                     context_id=context_id,

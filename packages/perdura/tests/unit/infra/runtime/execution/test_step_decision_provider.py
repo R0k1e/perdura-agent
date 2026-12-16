@@ -20,6 +20,8 @@ from perdura.abi.notice.agent_context import (
     AgentPromptWindowPolicy,
     TimezonePolicy,
 )
+from perdura.abi.notice.message import Message, MessageMeta
+from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindow,
     RetainedTurnWindowMode,
@@ -52,7 +54,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
     is_missing_native_tool_call,
     is_output_limit_stop,
 )
-from perdura.kernel.context.code_run_definitions import SubmitCodeRun
+from perdura.kernel.context.code_run_definitions import CodeRunSubmitted, SubmitCodeRun
 from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -80,7 +82,7 @@ from perdura.kernel.execution.models import (
 )
 from perdura.kernel.execution.usage import total_usage
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.message_log import AppendReceipt
+from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
@@ -90,6 +92,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     OperationId,
     RunId,
+    SchemaVersion,
     StepId,
     StepSeq,
 )
@@ -459,11 +462,38 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
                 message_ids=(command.data.message_id,),
             )
 
+        async def get_message(
+            self, context_id: ContextId, message_id: MessageId
+        ) -> PositionedMessage | None:
+            assert context_id == owner
+            if not submitted:
+                return None
+            (command,) = submitted
+            assert command.message_id == message_id
+            return (
+                LogPosition(1),
+                SchemaVersion(1),
+                Message(
+                    meta=MessageMeta(
+                        id=message_id,
+                        name=parse_message_name("code_run.submitted"),
+                        at=command.occurred_at,
+                        source=command.source,
+                    ),
+                    data=CodeRunSubmitted(
+                        **command.submission.model_dump(),
+                        provider_completion=command.provider_completion,
+                    ),
+                ),
+            )
+
+    writer = Writer()
     inference = RegistryCodeInference(
         registry=registry,
         context_id=owner,
         chain=INSTANCE_CONFIGURATION_CHAIN,
-        writer=Writer(),
+        writer=writer,
+        reader=writer,
         clock=lambda: OccurredAt(1.0),
     )
     result = (
@@ -492,6 +522,20 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
         assert result.receipt is not None
         assert result.receipt.message_id == recorded.message_id
         assert recorded.submission.goal_revision == 2
+        replay = (
+            await inference.complete(
+                model_id="provider/selected",
+                snapshot=_snapshot(),
+                inference_id=OperationId("inference-a"),
+                goal_revision=2,
+                deadline=create_local_deadline(60.0),
+                admission_deadline=create_local_deadline(60.0),
+                code_deadline=OccurredAt(200.0),
+            )
+        ).unwrap()
+        assert replay == result
+        assert registry.requested == ["provider/selected"]
+        assert len(submitted) == 1
     else:
         assert result.receipt is None
         assert not submitted
