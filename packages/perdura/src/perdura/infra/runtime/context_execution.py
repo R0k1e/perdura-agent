@@ -215,7 +215,7 @@ class ExecuteCodeRun(Protocol):
 
 class CodeRunRuntimeFactory(Protocol):
     def __call__(
-        self, context_id: ContextId
+        self, first_submission: CodeRunSubmission
     ) -> AbstractAsyncContextManager[ExecuteCodeRun]: ...
 
 
@@ -1457,6 +1457,23 @@ class ContextRunLoop:
         )
         return claim
 
+    async def _cancel_obsolete_code_claim(self, claim: CodeRunClaim) -> bool:
+        current = await self._contexts.current(self.context_id)
+        if (
+            current.record.lifecycle is ContextLifecycle.OPEN
+            and claim.goal_revision == current.code_runs.goal_revision.value
+            and not self._stopping
+        ):
+            return False
+        await self._settle_code_run(
+            CodeRunSettlement(
+                claim=claim,
+                outcome=CodeRunOutcome.CANCELLED,
+                detail="The Context stopped or its goal changed before code execution",
+            )
+        )
+        return True
+
     async def _run_code_queue(self, factory: CodeRunRuntimeFactory) -> None:
         subscription = self._contexts.subscribe(self.context_id)
         execute: ExecuteCodeRun | None = None
@@ -1481,15 +1498,7 @@ class ContextRunLoop:
                             if current.record.lifecycle is not ContextLifecycle.OPEN:
                                 return
                             raise
-                        current = await self._contexts.current(self.context_id)
-                        if claim.goal_revision != current.code_runs.goal_revision.value:
-                            await self._settle_code_run(
-                                CodeRunSettlement(
-                                    claim=claim,
-                                    outcome=CodeRunOutcome.CANCELLED,
-                                    detail="The Context goal changed before code execution",
-                                )
-                            )
+                        if await self._cancel_obsolete_code_claim(claim):
                             continue
                         remaining = float(submission.deadline_at - self._clock())
                         try:
@@ -1497,8 +1506,10 @@ class ContextRunLoop:
                                 raise TimeoutError()
                             if execute is None:
                                 execute = await residency.enter_async_context(
-                                    factory(self.context_id)
+                                    factory(submission)
                                 )
+                                if await self._cancel_obsolete_code_claim(claim):
+                                    continue
                                 remaining = float(
                                     submission.deadline_at - self._clock()
                                 )

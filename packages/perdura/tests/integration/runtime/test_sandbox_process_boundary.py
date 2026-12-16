@@ -1319,12 +1319,17 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     released = anyio.Event()
 
     @asynccontextmanager
-    async def resident(context_id: ContextId) -> AsyncIterator[ResidentCodeRunExecutor]:
-        assert context_id == owner
+    async def resident(
+        first_submission: CodeRunSubmission,
+    ) -> AsyncIterator[ResidentCodeRunExecutor]:
+        assert first_submission.context_id == owner
         try:
             await sandbox.start()
             yield ResidentCodeRunExecutor(
-                context_id, sandbox, values, lambda: OccurredAt(time.time())
+                first_submission.context_id,
+                sandbox,
+                values,
+                lambda: OccurredAt(time.time()),
             )
         finally:
             with anyio.CancelScope(shield=True):

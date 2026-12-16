@@ -39,6 +39,7 @@ from perdura.infra.runtime.run_opening_facts import FilesystemRunOpeningFacts
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
+from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
@@ -263,8 +264,10 @@ def build_native_execution_supervisor(
         )
 
     @asynccontextmanager
-    async def callback_runtime(context_id: ContextId) -> AsyncIterator[ExecuteCodeRun]:
-        if execute_code is None or context_id != owner:
+    async def callback_runtime(
+        first_submission: CodeRunSubmission,
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        if execute_code is None or first_submission.context_id != owner:
             raise ValueError("Test code executor does not belong to this Context")
         yield execute_code
 

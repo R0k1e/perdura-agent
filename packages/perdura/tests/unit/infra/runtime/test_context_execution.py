@@ -3040,8 +3040,10 @@ async def test_code_judgment_is_a_durable_context_input(
         )
 
 
+@pytest.mark.parametrize("revise_during_startup", [False, True])
 async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
     tmp_path: Path,
+    revise_during_startup: bool,
 ) -> None:
     invoked: list[CodeRunClaim] = []
 
@@ -3053,10 +3055,24 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
 
     opened: list[ContextId] = []
 
-    @asynccontextmanager
-    async def open_runtime(context_id: ContextId):
-        opened.append(context_id)
-        yield execute
+    async def revise(contexts: ContextSupervisor) -> None:
+        state = await contexts.current(_OWNER)
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId("revise-queued-code-goal"),
+                name=CHANGE_CONTEXT_METADATA,
+                data=ChangeContextMetadata(
+                    context_id=_OWNER,
+                    expected_revision=state.record.revision,
+                    goal="A different goal",
+                    message_id=MessageId("queued-code-goal-revised"),
+                    occurred_at=_now(),
+                    source=_SOURCE,
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
 
     async with _context(tmp_path) as contexts:
         now = OccurredAt(time())
@@ -3079,25 +3095,19 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
             code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
             admission_deadline=create_local_deadline(2),
         )
-        await contexts.submit(
-            _OWNER,
-            Command(
-                command_id=CommandId("revise-queued-code-goal"),
-                name=CHANGE_CONTEXT_METADATA,
-                data=ChangeContextMetadata(
-                    context_id=_OWNER,
-                    expected_revision=state.record.revision,
-                    goal="A different goal",
-                    message_id=MessageId("queued-code-goal-revised"),
-                    occurred_at=now,
-                    source=_SOURCE,
-                ),
-            ),
-            deadline=create_local_deadline(2),
-        )
+        if not revise_during_startup:
+            await revise(contexts)
     async with _context(tmp_path) as contexts:
         reopened = await contexts.current(_OWNER)
-        assert reopened.code_runs.goal_revision.value == 1
+        assert reopened.code_runs.goal_revision.value == int(not revise_during_startup)
+
+        @asynccontextmanager
+        async def open_runtime(submission: CodeRunSubmission):
+            opened.append(submission.context_id)
+            if revise_during_startup:
+                await revise(contexts)
+            yield execute
+
         worker = _Executor()
         async with build_native_execution_supervisor(
             contexts,
@@ -3118,7 +3128,7 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
                         await subscription.receive()
             finally:
                 await subscription.aclose()
-    assert not opened
+    assert opened == ([_OWNER] if revise_during_startup else [])
     assert not invoked
     (settlement,) = current.code_runs.settled
     assert settlement.claim.code_run_id == receipt.code_run_id
