@@ -3051,6 +3051,13 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
         invoked.append(claim)
         return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
 
+    opened: list[ContextId] = []
+
+    @asynccontextmanager
+    async def open_runtime(context_id: ContextId):
+        opened.append(context_id)
+        yield execute
+
     async with _context(tmp_path) as contexts:
         now = OccurredAt(time())
         state = await contexts.current(_OWNER)
@@ -3098,7 +3105,7 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
             _ActorFactory(worker),
             _Completions(worker),
             owner=_OWNER,
-            execute_code=execute,
+            code_runtime_factory=open_runtime,
         ) as supervisor:
             subscription = contexts.subscribe(_OWNER)
             try:
@@ -3111,6 +3118,7 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
                         await subscription.receive()
             finally:
                 await subscription.aclose()
+    assert not opened
     assert not invoked
     (settlement,) = current.code_runs.settled
     assert settlement.claim.code_run_id == receipt.code_run_id

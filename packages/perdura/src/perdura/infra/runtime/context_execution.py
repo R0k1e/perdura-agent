@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import TracebackType
@@ -1457,72 +1457,79 @@ class ContextRunLoop:
         )
         return claim
 
-    async def _serve_code_runtime(self, factory: CodeRunRuntimeFactory) -> None:
-        async with factory(self.context_id) as execute:
-            await self._run_code_queue(execute)
-
-    async def _run_code_queue(self, execute: ExecuteCodeRun) -> None:
+    async def _run_code_queue(self, factory: CodeRunRuntimeFactory) -> None:
         subscription = self._contexts.subscribe(self.context_id)
+        execute: ExecuteCodeRun | None = None
         try:
-            while not self._stopping:
-                state = await self._contexts.current(self.context_id)
-                if state.record.lifecycle is not ContextLifecycle.OPEN:
-                    return
-                if not state.code_runs.pending:
-                    await subscription.receive()
-                    continue
-                async with self._code_capacity:
-                    if self._stopping:
+            async with AsyncExitStack() as residency:
+                while not self._stopping:
+                    state = await self._contexts.current(self.context_id)
+                    if state.record.lifecycle is not ContextLifecycle.OPEN:
                         return
-                    submission = state.code_runs.pending[0]
-                    try:
-                        async with self._code_value_lock:
-                            claim = await self._claim_code_run(submission)
-                    except ContextCommandRefused:
-                        current = await self._contexts.current(self.context_id)
-                        if current.record.lifecycle is not ContextLifecycle.OPEN:
-                            return
-                        raise
-                    current = await self._contexts.current(self.context_id)
-                    if claim.goal_revision != current.code_runs.goal_revision.value:
-                        await self._settle_code_run(
-                            CodeRunSettlement(
-                                claim=claim,
-                                outcome=CodeRunOutcome.CANCELLED,
-                                detail="The Context goal changed before code execution",
-                            )
-                        )
+                    if not state.code_runs.pending:
+                        await subscription.receive()
                         continue
-                    remaining = float(submission.deadline_at - self._clock())
-                    try:
-                        if remaining <= 0:
-                            raise TimeoutError()
-                        with anyio.fail_after(remaining):
-                            settlement = await execute(submission, claim)
-                        if settlement.claim != claim:
-                            raise ValueError("Code executor returned another claim")
-                    except TimeoutError:
-                        settlement = CodeRunSettlement(
-                            claim=claim,
-                            outcome=CodeRunOutcome.FAILED,
-                            detail="Code run deadline elapsed",
-                        )
-                    except Exception:
-                        logger.exception(
-                            "Code executor lost its claim: {}", claim.claim_id
-                        )
-                        settlement = CodeRunSettlement(
-                            claim=claim,
-                            outcome=CodeRunOutcome.INTERRUPTED,
-                        )
-                    if settlement.outcome in {
-                        CodeRunOutcome.FAILED,
-                        CodeRunOutcome.INTERRUPTED,
-                    }:
-                        await self._reconcile_code_effects(
-                            await self._contexts.current(self.context_id), claim
-                        )
-                    await self._settle_code_run(settlement)
+                    async with self._code_capacity:
+                        if self._stopping:
+                            return
+                        submission = state.code_runs.pending[0]
+                        try:
+                            async with self._code_value_lock:
+                                claim = await self._claim_code_run(submission)
+                        except ContextCommandRefused:
+                            current = await self._contexts.current(self.context_id)
+                            if current.record.lifecycle is not ContextLifecycle.OPEN:
+                                return
+                            raise
+                        current = await self._contexts.current(self.context_id)
+                        if claim.goal_revision != current.code_runs.goal_revision.value:
+                            await self._settle_code_run(
+                                CodeRunSettlement(
+                                    claim=claim,
+                                    outcome=CodeRunOutcome.CANCELLED,
+                                    detail="The Context goal changed before code execution",
+                                )
+                            )
+                            continue
+                        remaining = float(submission.deadline_at - self._clock())
+                        try:
+                            if remaining <= 0:
+                                raise TimeoutError()
+                            if execute is None:
+                                execute = await residency.enter_async_context(
+                                    factory(self.context_id)
+                                )
+                                remaining = float(
+                                    submission.deadline_at - self._clock()
+                                )
+                                if remaining <= 0:
+                                    raise TimeoutError()
+                            with anyio.fail_after(remaining):
+                                settlement = await execute(submission, claim)
+                            if settlement.claim != claim:
+                                raise ValueError("Code executor returned another claim")
+                        except TimeoutError:
+                            settlement = CodeRunSettlement(
+                                claim=claim,
+                                outcome=CodeRunOutcome.FAILED,
+                                detail="Code run deadline elapsed",
+                            )
+                        except Exception:
+                            logger.exception(
+                                "Code executor lost its claim: {}", claim.claim_id
+                            )
+                            settlement = CodeRunSettlement(
+                                claim=claim,
+                                outcome=CodeRunOutcome.INTERRUPTED,
+                            )
+                        if settlement.outcome in {
+                            CodeRunOutcome.FAILED,
+                            CodeRunOutcome.INTERRUPTED,
+                        }:
+                            await self._reconcile_code_effects(
+                                await self._contexts.current(self.context_id), claim
+                            )
+                        await self._settle_code_run(settlement)
         finally:
             with anyio.CancelScope(shield=True):
                 await subscription.aclose()
@@ -1582,9 +1589,7 @@ class ContextRunLoop:
                 self._group = group
                 group.start_soon(self._watch, subscription)
                 if self._code_runtime_factory is not None:
-                    group.start_soon(
-                        self._serve_code_runtime, self._code_runtime_factory
-                    )
+                    group.start_soon(self._run_code_queue, self._code_runtime_factory)
                 task_status.started()
                 while True:
                     remaining = None
