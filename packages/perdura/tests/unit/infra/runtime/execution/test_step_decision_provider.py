@@ -47,10 +47,12 @@ from perdura.abi.plugin.upstream_error import UPSTREAM_ERROR_KEY, upstream_error
 from perdura.abi.tool.availability import AgentRole
 from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
+    RegistryCodeInference,
     RegistryStepLlm,
     is_missing_native_tool_call,
     is_output_limit_stop,
 )
+from perdura.kernel.context.code_run_definitions import SubmitCodeRun
 from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -77,10 +79,13 @@ from perdura.kernel.execution.models import (
     AttemptOrdinal,
 )
 from perdura.kernel.execution.usage import total_usage
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.identities import (
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -207,6 +212,9 @@ class _Llm:
 class _Service:
     request_kwargs: dict[str, object] | None = None
 
+    def __init__(self, response: ModelCompletion | None = None) -> None:
+        self.response = response
+
     async def complete(
         self,
         messages: object,
@@ -226,6 +234,8 @@ class _Service:
         content = messages[1]["content"]
         assert isinstance(content, str)
         assert content.endswith("\n\ndo it")
+        if self.response is not None:
+            return Success(self.response)
         return Success(
             execute_python_completion(
                 "Computing the answer.",
@@ -239,6 +249,7 @@ class _Service:
 class _Registry:
     requested: list[str | None] = field(default_factory=list)
     service: _Service | None = None
+    response: ModelCompletion | None = None
 
     async def prepare(
         self, model_name: str | None, *, chain: ContributionOwnerChain
@@ -253,7 +264,7 @@ class _Registry:
     ) -> _Service:
         del chain
         self.requested.append(model_name)
-        self.service = _Service()
+        self.service = _Service(self.response)
         return self.service
 
     def invalidate(self) -> None:
@@ -410,6 +421,80 @@ async def test_registry_llm_is_the_only_provider_shape_adapter() -> None:
         registry.service.request_kwargs["native_tool_choice_policy"]
         is NativeToolChoicePolicy.REQUIRED_SINGLE
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("submits_code", [False, True])
+async def test_code_inference_can_answer_or_submit_without_a_step(
+    submits_code: bool,
+) -> None:
+    owner = ContextId("job-a")
+    response = ModelCompletion(
+        content="Here is the answer",
+        finish_reason="tool_calls" if submits_code else "stop",
+        usage=UsageMetrics(),
+        tool_calls=(
+            (
+                ModelToolCall(
+                    call_id="native-code", name="code", arguments={"code": "return 42"}
+                ),
+            )
+            if submits_code
+            else ()
+        ),
+    )
+    registry = _Registry(response=response)
+    submitted: list[SubmitCodeRun] = []
+
+    class Writer:
+        async def submit(
+            self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
+        ) -> AppendReceipt:
+            assert context_id == owner
+            assert isinstance(command.data, SubmitCodeRun)
+            submitted.append(command.data)
+            return AppendReceipt(
+                first_position=LogPosition(1),
+                last_position=LogPosition(1),
+                message_ids=(command.data.message_id,),
+            )
+
+    inference = RegistryCodeInference(
+        registry=registry,
+        context_id=owner,
+        chain=INSTANCE_CONFIGURATION_CHAIN,
+        writer=Writer(),
+        clock=lambda: OccurredAt(1.0),
+    )
+    result = (
+        await inference.complete(
+            model_id="provider/selected",
+            snapshot=_snapshot(),
+            inference_id=OperationId("inference-a"),
+            goal_revision=2,
+            deadline=create_local_deadline(60.0),
+            admission_deadline=create_local_deadline(60.0),
+            code_deadline=OccurredAt(180.0),
+        )
+    ).unwrap()
+    assert registry.service is not None
+    kwargs = registry.service.request_kwargs
+    assert kwargs is not None
+    tools = kwargs["tools"]
+    assert isinstance(tools, list) and tools[0]["name"] == "code"
+    assert "native_tool_choice_policy" not in kwargs
+    assert kwargs[PROMPT_SESSION_ID_KEY] == derive_prompt_session_id(
+        context_id=owner, model_id="provider/selected"
+    )
+    assert result.completion == response
+    if submits_code:
+        (recorded,) = submitted
+        assert result.receipt is not None
+        assert result.receipt.message_id == recorded.message_id
+        assert recorded.submission.goal_revision == 2
+    else:
+        assert result.receipt is None
+        assert not submitted
 
 
 async def _step_request_kwargs(
