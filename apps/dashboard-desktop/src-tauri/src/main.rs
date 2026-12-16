@@ -189,7 +189,9 @@ fn inspect_running_host<R: Runtime>(
         .args(&launch.inspection_args)
         .args(["--product-version", product_version]);
     if let Some(path) = &launch.path {
-        command = command.env("PATH", path).env("PYTHONDONTWRITEBYTECODE", "1");
+        command = command
+            .env("PATH", path)
+            .env("PYTHONDONTWRITEBYTECODE", "1");
     }
     let (mut events, child) = command
         .spawn()
@@ -447,7 +449,9 @@ fn start_runtime<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 
     let mut command = app.shell().command(&launch.program).args(&launch.args);
     if let Some(path) = &launch.path {
-        command = command.env("PATH", path).env("PYTHONDONTWRITEBYTECODE", "1");
+        command = command
+            .env("PATH", path)
+            .env("PYTHONDONTWRITEBYTECODE", "1");
     }
     let (mut events, child) = command.spawn().map_err(|error| {
         format!(
