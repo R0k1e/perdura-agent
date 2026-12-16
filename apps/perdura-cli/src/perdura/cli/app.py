@@ -294,6 +294,8 @@ def resolve_cli_update_plan() -> CliUpdatePlan | None:
 def _print_update_summary(
     summary: ProductUpdateSummary,
     plan: CliUpdatePlan | None,
+    *,
+    needs_repair: bool,
 ) -> None:
     print(f"Current version: {summary.current_product_version}")
     if summary.latest_product_version is not None:
@@ -305,19 +307,22 @@ def _print_update_summary(
     print(f"Latest version: {latest_version}")
     print(f"Status: {summary.status}")
     print(summary.detail)
-    if summary.status in {
-        ProductUpdateStatus.UNKNOWN,
-        ProductUpdateStatus.UNPUBLISHED,
-    }:
+    has_upgrade = summary.status is ProductUpdateStatus.AVAILABLE
+    if not has_upgrade and not needs_repair:
         return
     if plan is None:
         print("Chosen path: guided-upgrade")
         return
     print(f"Chosen path: {plan.label}")
-    print(plan.summary)
+    pull_steps = (shlex.join(plan.checkout.pull_command()),) if has_upgrade else ()
+    print(
+        plan.summary
+        if has_upgrade
+        else "Repair the installed checkout at its current revision."
+    )
     steps = (
         "For a change or repair, stop any running Host and snapshot this Instance's stores.",
-        shlex.join(plan.checkout.pull_command()),
+        *pull_steps,
         shlex.join(plan.checkout.install_command()),
         "Start the installed version on this Instance and open every Context. If "
         "any step fails, restore the snapshot and reinstall the previous commit.",
@@ -351,7 +356,6 @@ def run_update(
         current_backend_version=current_version,
     )
     plan = resolve_cli_update_plan()
-    _print_update_summary(summary, plan)
     issues = (
         ()
         if plan is None
@@ -364,13 +368,11 @@ def run_update(
             if issue is not None
         )
     )
+    _print_update_summary(summary, plan, needs_repair=bool(issues))
     for issue in issues:
         typer.echo(f"Local installation: {issue}")
     if check_only:
-        if summary.status in (
-            ProductUpdateStatus.AVAILABLE,
-            ProductUpdateStatus.UP_TO_DATE,
-        ):
+        if summary.status is ProductUpdateStatus.AVAILABLE:
             _print_guided_upgrade(summary.guided_upgrade)
         return int(summary.status is ProductUpdateStatus.UNKNOWN or bool(issues))
     pull_release = summary.status is ProductUpdateStatus.AVAILABLE
