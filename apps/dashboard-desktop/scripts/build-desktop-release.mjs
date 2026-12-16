@@ -9,7 +9,7 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -499,28 +499,16 @@ export function assertBundledInterpreter(appPath, version) {
 }
 
 export async function writeDesktopDmg(appPath, dmgPath) {
-  const stage = await mkdtemp(join(tmpdir(), "perdura-desktop-dmg-"));
+  await mkdir(dirname(dmgPath), { recursive: true });
+  const draft = `${dmgPath}.udzo.dmg`;
+  await rm(draft, { force: true });
   try {
-    await cp(appPath, join(stage, "Perdura.app"), { recursive: true, verbatimSymlinks: true });
-    await symlink("/Applications", join(stage, "Applications"));
-    await mkdir(dirname(dmgPath), { recursive: true });
-    const udzo = `${dmgPath}.udzo.dmg`;
-    await rm(udzo, { force: true });
-    await rm(dmgPath, { force: true });
-    await run("hdiutil", [
-      "create",
-      "-srcfolder",
-      stage,
-      "-volname",
-      "Perdura",
-      "-format",
-      "UDZO",
-      "-o",
-      udzo,
+    await run("uv", [
+      "run", "--locked", "--script", join(scriptDir, "dmg_layout.py"), appPath, draft,
     ]);
-    await rename(udzo, dmgPath);
+    await rename(draft, dmgPath);
   } finally {
-    await rm(stage, { recursive: true, force: true });
+    await rm(draft, { force: true });
   }
 }
 
