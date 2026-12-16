@@ -329,6 +329,8 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 read_segments=lambda state: (
                     CONTEXT_CODE_GOAL_REVISION.segment(
                         (state.code_runs.goal_revision,)
+                        if state.code_runs.goal_revision.value > 0
+                        else (),
                     ),
                 ),
             ),
@@ -472,19 +474,31 @@ def prepare_context_state_keys(state: ContextState) -> None:
     prepare_projected_partition_keys(CONTEXT_PARTITION_PROJECTIONS, state)
 
 
+_DEFERRED_NATIVE_PARTITIONS = frozenset(
+    {
+        CONTEXT_MAINTAINED_HISTORY.partition,
+        CONTEXT_CODE_GOAL_REVISION.partition,
+        CONTEXT_CODE_RUN_ACTIVE.partition,
+        CONTEXT_CODE_RUN_PENDING.partition,
+        CONTEXT_CODE_RUN_SETTLED.partition,
+    }
+)
+
+
 def plan_initial_context_state(state: ContextState) -> ActorStateInitialPlan:
     if state.log_position != 0:
         raise ValueError("Initial Context state must precede its first Message")
+    deltas = tuple(
+        initial_partition_delta(partition=projection.partition, values=values)
+        for projection in CONTEXT_PARTITION_PROJECTIONS
+        if (values := projection.read_values(state))
+        or projection.partition not in _DEFERRED_NATIVE_PARTITIONS
+    )
     return ActorStateInitialPlan(
         scope=MessageScope.CONTEXT,
         owner_id=ActorStateOwnerId(str(state.record.context_id)),
-        required_partitions=CONTEXT_STATE_PARTITIONS,
-        partition_deltas=tuple(
-            initial_partition_delta(
-                partition=projection.partition, values=projection.read_values(state)
-            )
-            for projection in CONTEXT_PARTITION_PROJECTIONS
-        ),
+        required_partitions=tuple(delta.partition for delta in deltas),
+        partition_deltas=deltas,
     )
 
 
