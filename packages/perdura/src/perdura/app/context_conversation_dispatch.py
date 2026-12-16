@@ -465,21 +465,6 @@ class ContextConversationDispatcher:
                     context_id, command, deadline=self._deadline()
                 )
 
-    async def handoff_to_workspace(
-        self,
-        *,
-        personal_context_id: ContextId,
-        workspace_context_id: ContextId,
-        dashboard_request_id: MessageId,
-        instruction: str,
-    ) -> MessageId:
-        async with self._coordinator.hold():
-            await self._configurations.require_context_access_held(personal_context_id)
-            personal = await self._contexts.current(personal_context_id)
-            return await self._post_handoff_held(
-                personal, workspace_context_id, dashboard_request_id, instruction
-            )
-
     async def handoff_from_code(
         self, *, claim: CodeRunClaim, workspace_context_id: ContextId, instruction: str
     ) -> MessageId:

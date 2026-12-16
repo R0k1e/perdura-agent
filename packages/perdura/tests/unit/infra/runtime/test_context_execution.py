@@ -3195,7 +3195,8 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
     async with native_external_runs(tmp_path) as opened:
         first = await create_workspace(opened, "route-invoices")
         second = await create_workspace(opened, "route-receipts")
-        for anchor in (first_anchor, second_anchor):
+
+        async def post_request(anchor: MessageId) -> None:
             await post(
                 opened,
                 owner=_OWNER,
@@ -3212,93 +3213,107 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                     origin=None,
                 ),
             )
-        if submit_code:
 
-            async def route_inference(
-                state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
-            ) -> None:
-                assert origin.input_message_id == first_anchor
-                now = _now()
-                await submit_model_code(
+        async def route_inference(
+            state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+        ) -> None:
+            if origin.input_message_id not in routes:
+                assert (
+                    state.inbox.frame(origin.input_message_id).meta.name
+                    == CODE_RUN_SETTLED
+                )
+                await record_model_reply(
                     opened.commands,
                     context_id=_OWNER,
-                    inference_id=run.invocation.operation_id,
+                    inference_id=origin.operation_id,
                     goal_revision=state.code_runs.goal_revision.value,
-                    inference_origin=origin,
-                    reply_to=origin.input_message_id,
                     completion=ModelCompletion(
-                        finish_reason="tool_calls",
-                        usage=UsageMetrics(),
-                        tool_calls=(
-                            ModelToolCall(
-                                name="code",
-                                call_id="route-first",
-                                arguments={"code": "return None"},
-                            ),
+                        finish_reason="stop", usage=UsageMetrics()
+                    ),
+                    occurred_at=_now(),
+                    admission_deadline=create_local_deadline(2),
+                    inference_origin=origin,
+                )
+                return
+            now = _now()
+            await submit_model_code(
+                opened.commands,
+                context_id=_OWNER,
+                inference_id=run.invocation.operation_id,
+                goal_revision=state.code_runs.goal_revision.value,
+                inference_origin=origin,
+                reply_to=origin.input_message_id,
+                completion=ModelCompletion(
+                    finish_reason="tool_calls",
+                    usage=UsageMetrics(),
+                    tool_calls=(
+                        ModelToolCall(
+                            name="code",
+                            call_id=f"route-{origin.input_message_id}",
+                            arguments={"code": "return None"},
                         ),
                     ),
-                    occurred_at=now,
-                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
-                    admission_deadline=create_local_deadline(2),
-                )
-
-            routed: list[MessageId] = []
-
-            async def route_code(
-                submission: CodeRunSubmission, claim: CodeRunClaim
-            ) -> CodeRunSettlement:
-                assert submission.conversation_reply_to == first_anchor
-                routed.append(
-                    await opened.conversation.handoff_from_code(
-                        claim=claim,
-                        workspace_context_id=first,
-                        instruction="Check invoices",
-                    )
-                )
-                return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
-
-            await opened.conversation.dispatch_pending_context_conversation(_OWNER)
-            worker = _Executor()
-            async with build_native_execution_supervisor(
-                opened.contexts,
-                tmp_path,
-                _ActorFactory(worker),
-                _Completions(worker),
-                owner=_OWNER,
-                execute_code=route_code,
-                execute_inference=route_inference,
-            ) as supervisor:
-                subscription = opened.contexts.subscribe(_OWNER)
-                try:
-                    await supervisor.start(_OWNER)
-                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                        while not (
-                            await opened.contexts.current(_OWNER)
-                        ).code_runs.settled:
-                            await subscription.receive()
-                finally:
-                    await subscription.aclose()
-            (first_request,) = routed
-            (settled_route,) = (await opened.contexts.current(_OWNER)).code_runs.settled
-            with pytest.raises(ContextAccessDenied, match="current CodeRun claim"):
-                await opened.conversation.handoff_from_code(
-                    claim=settled_route.claim,
-                    workspace_context_id=second,
-                    instruction="Use the expired claim",
-                )
-        else:
-            first_request = await opened.conversation.handoff_to_workspace(
-                personal_context_id=_OWNER,
-                workspace_context_id=first,
-                dashboard_request_id=first_anchor,
-                instruction="Check invoices",
+                ),
+                occurred_at=now,
+                code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                admission_deadline=create_local_deadline(2),
             )
-        second_request = await opened.conversation.handoff_to_workspace(
-            personal_context_id=_OWNER,
-            workspace_context_id=second,
-            dashboard_request_id=second_anchor,
-            instruction="Check receipts",
-        )
+
+        routes = {
+            first_anchor: (first, "Check invoices"),
+            second_anchor: (second, "Check receipts"),
+        }
+        routed: dict[MessageId, MessageId] = {}
+
+        async def route_code(
+            submission: CodeRunSubmission, claim: CodeRunClaim
+        ) -> CodeRunSettlement:
+            anchor = submission.conversation_reply_to
+            assert anchor is not None
+            workspace, instruction = routes[anchor]
+            routed[anchor] = await opened.conversation.handoff_from_code(
+                claim=claim, workspace_context_id=workspace, instruction=instruction
+            )
+            return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
+
+        worker = _Executor()
+        async with build_native_execution_supervisor(
+            opened.contexts,
+            tmp_path,
+            _ActorFactory(worker),
+            _Completions(worker),
+            owner=_OWNER,
+            execute_code=route_code,
+            execute_inference=route_inference,
+        ) as supervisor:
+            subscription = opened.contexts.subscribe(_OWNER)
+            try:
+                await supervisor.start(_OWNER)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    for count, anchor in enumerate(routes, start=1):
+                        await post_request(anchor)
+                        while (
+                            len(
+                                (
+                                    await opened.contexts.current(_OWNER)
+                                ).code_runs.settled
+                            )
+                            < count
+                        ):
+                            await opened.conversation.dispatch_pending_context_conversation(
+                                _OWNER
+                            )
+                            await subscription.receive()
+            finally:
+                await subscription.aclose()
+        first_request, second_request = routed[first_anchor], routed[second_anchor]
+        settled_route = (await opened.contexts.current(_OWNER)).code_runs.settled[0]
+        with pytest.raises(ContextAccessDenied, match="current CodeRun claim"):
+            await opened.conversation.handoff_from_code(
+                claim=settled_route.claim,
+                workspace_context_id=second,
+                instruction="Use the expired claim",
+            )
         for workspace, request, text in (
             (second, second_request, "Receipts are ready"),
             (first, first_request, "Invoices are ready"),

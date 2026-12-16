@@ -95,7 +95,9 @@ names = [
 reason = "Called from a module excluded from vulture in [tool.vulture] exclude (the sandbox exec flow, its patches and the gateway server)"
 names = [
   "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:step_return_refusals",
+  "packages/perdura/src/perdura/kernel/context/code_run_state.py:NeedsDecision",
   "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py:write_raw_shm",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/code_task_scope.py:managed_code_tasks",
   "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:binds_kernel_name",
   "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:drain_module_changes",
   "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:flush_memory_accounting",

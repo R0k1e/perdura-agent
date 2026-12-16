@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from re import fullmatch
 from time import time
 
 import anyio
@@ -67,6 +68,11 @@ from perdura.sdk import (
 )
 from perdura.sdk import ContextId as PublicContextId
 from returns.result import Success
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
@@ -376,6 +382,16 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
             assert not observed.steps
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Accepts one hex Context ID as data in a fixed sandbox handoff program.",
+)
+def _invoice_handoff_program(workspace_id: str) -> str:
+    if fullmatch(r"[0-9a-f]{64}", workspace_id) is None:
+        raise ValueError("Expected a hex Workspace Context ID")
+    return f"await handoff({workspace_id!r}, 'Check invoice 42')\nreturn"
+
+
 @pytest.mark.anyio
 async def test_native_host_routes_after_workspace_changes_working_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -448,7 +464,7 @@ async def test_native_host_routes_after_workspace_changes_working_directory(
                 (
                     execute_python_turn(
                         "Delegate the invoice work.",
-                        f"await handoff({workspace!r}, 'Check invoice 42')\nreturn",
+                        _invoice_handoff_program(workspace),
                     ),
                     "Invoice 42 was checked.",
                 )
