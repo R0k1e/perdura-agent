@@ -66,6 +66,7 @@ from perdura.infra.runtime.sandbox.exec_output import (
     RETURN_CONTRACT_REJECTION_LOCATION,
 )
 from perdura.infra.telemetry import otel as observability_otel
+from perdura.kernel.context.code_run_state import CodeDecisionRequest
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepError,
@@ -1405,7 +1406,8 @@ async def deserialize_result(
                     captured_file_reads=captured_file_reads,
                     workdir_delta=workdir_delta,
                 )
-            return _failed_sandbox_outcome(
+            decision = msg.get("code_decision")
+            failure = _failed_sandbox_outcome(
                 reason=reason,
                 location=location,
                 failed_line=failed_line,
@@ -1426,6 +1428,11 @@ async def deserialize_result(
                 stated_by_tool_result=stated_by_tool_result,
                 failure_code=failure_code,
                 exception_type=exception_type,
+            )
+            if decision is None:
+                return failure
+            return failure.model_copy(
+                update={"code_decision": CodeDecisionRequest.model_validate(decision)}
             )
 
 

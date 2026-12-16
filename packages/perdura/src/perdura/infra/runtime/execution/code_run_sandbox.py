@@ -88,6 +88,12 @@ class ResidentCodeRunExecutor:
             code_preparation=submission.inputs,
         )
         if isinstance(result, SandboxFailedOutcome):
+            if result.code_decision is not None:
+                return CodeRunSettlement(
+                    claim=claim,
+                    outcome=CodeRunOutcome.NEEDS_DECISION,
+                    decision=result.code_decision,
+                )
             return CodeRunSettlement(
                 claim=claim,
                 outcome=CodeRunOutcome.FAILED,

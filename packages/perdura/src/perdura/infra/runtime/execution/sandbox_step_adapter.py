@@ -22,6 +22,7 @@ from perdura.abi.tool.results import ToolCallRecord
 from perdura.infra.runtime.execution.long_text_spill import spill_json_value
 from perdura.infra.runtime.execution.python_result import admit_python_result
 from perdura.infra.runtime.execution.step_text_output import build_step_text_output
+from perdura.kernel.context.code_run_state import CodeDecisionRequest
 from perdura.kernel.execution.directives import StepExecutionReport
 from perdura.kernel.execution.models import (
     StepCompletedExit,
@@ -155,6 +156,7 @@ class SandboxFailedOutcome(BaseModel):
     step_error: StepError
     run_error: RunFailure
     run_failure: bool = False
+    code_decision: CodeDecisionRequest | None = None
     text_output: str
     resource_usage: SandboxResourceUsage | None = None
     assert_executed: bool = False

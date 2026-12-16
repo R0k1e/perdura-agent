@@ -1348,6 +1348,27 @@ async def test_managed_code_reuses_one_live_python_process(
         assert settlement.outcome is CodeRunOutcome.SUCCEEDED
         assert isinstance(settlement.result, PythonValueRef)
         assert materialize_python_value(values.read(settlement.result)) == 84
+        judgment_id = CodeRunId("request-judgment")
+        judgment = await execute(
+            CodeRunSubmission(
+                context_id=_CONTEXT_ID,
+                code_run_id=judgment_id,
+                canonical_code=(
+                    "raise NeedsDecision('Choose an invoice', evidence=['invoice-v1'])"
+                ),
+                inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                deadline_at=deadline,
+            ),
+            CodeRunClaim(
+                context_id=_CONTEXT_ID,
+                code_run_id=judgment_id,
+                claim_id=MessageId("judgment-claimed"),
+            ),
+        )
+        assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
+        assert judgment.decision is not None
+        assert judgment.decision.reason == "Choose an invoice"
+        assert judgment.decision.evidence == (MessageId("invoice-v1"),)
         assert sandbox.pid == pid
     finally:
         await sandbox.aclose()

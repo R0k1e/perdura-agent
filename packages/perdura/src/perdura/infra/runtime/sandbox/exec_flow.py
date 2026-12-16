@@ -91,6 +91,7 @@ from perdura.infra.runtime.sandbox.unawaited_calls import (
     UNAWAITED_CALL_SUMMARY,
     unawaited_calls_sentence,
 )
+from perdura.kernel.context.code_run_state import CodeDecisionRequest, NeedsDecision
 from perdura.kernel.execution.namespace_generation import (
     KernelBindingPath,
     KernelBoundIdentity,
@@ -1234,6 +1235,7 @@ def _emit_failure_result(
     failure_code: str | None = None,
     exception_type: str | None = None,
     deadline_stop: bool = False,
+    code_decision: CodeDecisionRequest | None = None,
 ) -> None:
     _write_msg(
         ctx,
@@ -1257,6 +1259,9 @@ def _emit_failure_result(
             # and whether a reported tool result row already states it (the
             # invocation marked this exact exception object), so no report need
             # repeat it.
+            "code_decision": None
+            if code_decision is None
+            else code_decision.model_dump(mode="json"),
             "failure_sentence": failure_sentence,
             "failure_stated": failure_sentence is not None and failure_stated,
             # Set only when the raise is a typed operation failure: the code of
@@ -1659,6 +1664,8 @@ def _install_step_instrumentation(
         waits_for_step_output=submission_kind is SandboxSubmissionKind.AGENT_STEP,
     )
     if isinstance(ns, _SandboxNS):
+        if submission_kind is SandboxSubmissionKind.CODE_RESOURCE:
+            ns.update_kernel("NeedsDecision", NeedsDecision)
         ns.update_kernel("_FinishSignal", _FinishSignal)
         ns.update_kernel(_AGENT_FINISH_FACTORY, finish_factory)
         ns.update_kernel(
@@ -2010,6 +2017,12 @@ async def _handle_uncaught_exception(
         failure_code=exc.error.code if isinstance(exc, OperationFailure) else None,
         exception_type=type(exc).__name__,
         deadline_stop=deadline_stop,
+        code_decision=(
+            exc.request
+            if isinstance(exc, NeedsDecision)
+            and step_ctx.submission_kind is SandboxSubmissionKind.CODE_RESOURCE
+            else None
+        ),
     )
 
 
@@ -2323,3 +2336,4 @@ async def exec_step_flow(
             ctx.patch.pop("execution_mode")
             if isinstance(ns, _SandboxNS):
                 ns.delete_kernel("args")
+                ns.delete_kernel("NeedsDecision")

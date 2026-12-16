@@ -1,5 +1,6 @@
 """Durable code queue owned by one Context."""
 
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import NewType
 
@@ -37,6 +38,21 @@ class CodeRunOutcome(StrEnum):
     NEEDS_DECISION = "needs_decision"
 
 
+class CodeDecisionRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(min_length=1, max_length=2000)
+    evidence: tuple[MessageId, ...] = Field(default=(), max_length=32)
+
+
+class NeedsDecision(Exception):
+    """Ask for a new inference after this code invocation settles."""
+
+    def __init__(self, reason: str, *, evidence: Sequence[MessageId] = ()) -> None:
+        self.request = CodeDecisionRequest(reason=reason, evidence=tuple(evidence))
+        super().__init__(self.request.reason)
+
+
 class CodeRunSettlement(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -44,6 +60,7 @@ class CodeRunSettlement(BaseModel):
     outcome: CodeRunOutcome
     detail: str = ""
     result: PythonValueRef | HandleResultRef | None = None
+    decision: CodeDecisionRequest | None = None
 
 
 class CodeRunState(BaseModel):
