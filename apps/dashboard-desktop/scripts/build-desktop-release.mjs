@@ -378,6 +378,14 @@ async function buildRuntimeBundle(commit, version) {
     ]);
     const pruned = await pruneRuntimeTree(runtimeTarget);
     log(`pruned ${pruned.length} test and build-only entries from the bundled Runtime`);
+    // A Task venv shares this standard library. Some Python launches use -I
+    // and ignore PYTHONDONTWRITEBYTECODE, so ship the stdlib caches sealed
+    // while leaving third-party distribution caches out of the bundle.
+    const stdlib = await stdlibRoot(runtimeTarget);
+    await run(interpreter, [
+      "-B", "-S", "-m", "compileall", "-q", "--invalidation-mode", "checked-hash",
+      "-s", stdlib, "-x", "(^|/)site-packages(/|$)", stdlib,
+    ]);
 
     const uvPath = capture("sh", ["-c", "command -v uv"]);
     await cp(uvPath, join(runtimeTarget, "bin/uv"));
