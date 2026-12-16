@@ -25,7 +25,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -50,7 +49,6 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
-from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
@@ -58,6 +56,7 @@ from perdura.kernel.context.code_run_definitions import (
     ClaimCodeRun,
     ContextInferenceOrigin,
     SettleCodeRun,
+    inference_reply_input,
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -876,10 +875,7 @@ class ContextRunLoop:
             input_id = communication.message_id
             if communication.source_context_id != self.context_id:
                 return None
-            posted = state.communication.posted_message(input_id)
-            if posted.channel_id != operator_channel_id(
-                self.context_id
-            ) or posted.sender_endpoint_id != dashboard_endpoint_id(self.context_id):
+            if inference_reply_input(state, input_id) is None:
                 return None
         return ContextInferenceOrigin(
             run_id=invocation.run_id,

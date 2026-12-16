@@ -142,7 +142,7 @@ async def read_code_reply_anchor(
         fact.code_run_id,
     ) != (context_id, code_run_id):
         raise ValueError("Code reply anchor belongs to another submission")
-    return fact.dashboard_reply_to
+    return fact.conversation_reply_to
 
 
 async def record_model_reply(
@@ -254,7 +254,7 @@ async def submit_model_code(
                     ),
                     deadline_at=code_deadline,
                     goal_revision=goal_revision,
-                    dashboard_reply_to=reply_to,
+                    conversation_reply_to=reply_to,
                 ),
             ),
         ),

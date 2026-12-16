@@ -55,7 +55,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.code_run_submission import submit_model_code
+from perdura.app.code_run_submission import record_model_reply, submit_model_code
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_export_reads import ContextExportReads
 from perdura.app.context_step_admission import ContextStepAdmission
@@ -81,7 +81,6 @@ from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosti
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
-    parent_context_channel_id,
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -93,6 +92,7 @@ from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     SUBMIT_CODE_RUN,
     ClaimCodeRun,
+    ContextInferenceOrigin,
     SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
@@ -3038,13 +3038,22 @@ async def test_workspace_replies_keep_their_personal_anchor_on_restart(
             deadline=create_local_deadline(2),
         )
 
+    async def create_workspace(opened: NativeExternalRuns, key: str) -> ContextId:
+        response = await opened.client.post(
+            "/api/v1/contexts",
+            headers={"Idempotency-Key": key},
+            json={"goal": key, "spec": {"model_id": "model", "mcp_servers": []}},
+        )
+        assert response.status_code == 200, response.text
+        return ContextCreated.model_validate_json(response.content).context_id
+
     first_anchor, second_anchor = (
         MessageId("request-invoices"),
         MessageId("request-receipts"),
     )
     async with native_external_runs(tmp_path) as opened:
-        first, _ = await _admit_external_run(opened, idempotency_key="route-invoices")
-        second, _ = await _admit_external_run(opened, idempotency_key="route-receipts")
+        first = await create_workspace(opened, "route-invoices")
+        second = await create_workspace(opened, "route-receipts")
         for anchor in (first_anchor, second_anchor):
             await post(
                 opened,
@@ -3078,20 +3087,54 @@ async def test_workspace_replies_keep_their_personal_anchor_on_restart(
             (second, second_request, "Receipts are ready"),
             (first, first_request, "Invoices are ready"),
         ):
-            await post(
-                opened,
-                owner=workspace,
-                command=PostCommunicationMessage(
-                    channel_id=parent_context_channel_id(workspace, _OWNER),
-                    sender_endpoint_id=context_endpoint_id(workspace),
-                    content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
-                    attachments=(),
-                    message_id=MessageId(f"result-{workspace}"),
+
+            async def infer(
+                state: ContextState,
+                run: RunRecord,
+                origin: ContextInferenceOrigin,
+                *,
+                request: str = request,
+                text: str = text,
+            ) -> None:
+                assert origin.input_message_id == request
+                await record_model_reply(
+                    opened.commands,
+                    context_id=state.record.context_id,
+                    inference_id=run.invocation.operation_id,
+                    goal_revision=state.code_runs.goal_revision.value,
+                    completion=ModelCompletion(
+                        content=text, finish_reason="stop", usage=UsageMetrics()
+                    ),
                     occurred_at=_now(),
-                    reply_to=request,
-                    origin=None,
-                ),
-            )
+                    admission_deadline=create_local_deadline(2),
+                    reply_to=origin.input_message_id,
+                    inference_origin=origin,
+                )
+
+            await opened.conversation.dispatch_pending_context_conversation(workspace)
+            queued = await opened.contexts.current(workspace)
+            (run,) = queued.runs
+            assert run.invocation.communication_origin is not None
+            assert run.invocation.communication_origin.message_id == request
+            executor = _Executor()
+            factory = _ActorFactory(executor)
+            async with build_native_execution_supervisor(
+                opened.contexts,
+                tmp_path,
+                factory,
+                _Completions(executor),
+                owner=workspace,
+                execute_inference=infer,
+            ) as execution:
+                await execution.start(workspace)
+                settled = await _wait_for_external_run_phase(
+                    opened.contexts,
+                    workspace,
+                    run.invocation.run_id,
+                    RunPhase.SUCCEEDED,
+                )
+                assert not settled.steps
+                assert not factory.activations
         await opened.conversation.dispatch_pending_context_conversation(second)
 
     async with native_external_runs(tmp_path, recover=True) as reopened:

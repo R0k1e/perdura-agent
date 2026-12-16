@@ -27,7 +27,10 @@ from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.code_run_definitions import ContextInferenceOrigin
+from perdura.kernel.context.code_run_definitions import (
+    ContextInferenceOrigin,
+    inference_reply_input,
+)
 from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunSettlement
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.state import ContextState
@@ -40,7 +43,7 @@ from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import OccurredAt
+from perdura.primitive.identities import MessageId, OccurredAt
 from returns.result import Failure, Result
 
 
@@ -146,12 +149,22 @@ def native_inference_prompt(
     origin: ContextInferenceOrigin,
     *,
     history_limit: int,
+    reply_to: MessageId | None = None,
 ) -> AgentPromptSnapshot:
     """Assemble the Context-owned input and visible Dashboard history."""
     owner = state.record.context_id
-    dashboard_channel = operator_channel_id(owner)
+    original = (
+        inference_reply_input(state, reply_to)
+        if reply_to is not None
+        else inference_reply_input(state, origin.input_message_id)
+    )
+    channel = operator_channel_id(owner) if original is None else original.channel_id
     context_endpoint = context_endpoint_id(owner)
-    dashboard_endpoint = dashboard_endpoint_id(owner)
+    requester = (
+        dashboard_endpoint_id(owner)
+        if original is None
+        else original.sender_endpoint_id
+    )
     before_input = run.invocation.communication_origin is None
     history: list[dict[str, str]] = []
     for message in reversed(state.communication.messages):
@@ -162,26 +175,20 @@ def native_inference_prompt(
             continue
         if (
             not before_input
-            or message.channel_id != dashboard_channel
+            or message.channel_id != channel
             or not isinstance(message.content, TextMessageContent)
         ):
             continue
         if message.sender_endpoint_id == context_endpoint:
             role = "assistant"
-        elif message.sender_endpoint_id == dashboard_endpoint:
+        elif message.sender_endpoint_id == requester:
             role = "user"
         else:
             continue
         history.append({"role": role, "text": message.content.text})
     if run.invocation.communication_origin is not None:
-        original = state.communication.posted_message(origin.input_message_id)
-        if (
-            original.channel_id != dashboard_channel
-            or original.sender_endpoint_id != dashboard_endpoint
-        ):
-            raise ValueError("Conversation inference requires its Dashboard input")
-        if not isinstance(original.content, TextMessageContent):
-            raise ValueError("Native inference requires a text Dashboard input")
+        if original is None or not isinstance(original.content, TextMessageContent):
+            raise ValueError("Native inference requires its owned text input")
         current = {"user_message": original.content.text}
     else:
         frame = state.inbox.frame(origin.input_message_id)
@@ -280,7 +287,11 @@ class ContextCodeInferenceExecutor:
         result = await adapter.complete(
             model_id=model_id,
             snapshot=native_inference_prompt(
-                state, run, origin, history_limit=configured.code_context_keep_steps
+                state,
+                run,
+                origin,
+                history_limit=configured.code_context_keep_steps,
+                reply_to=reply_to,
             ),
             inference_id=origin.operation_id,
             goal_revision=state.code_runs.goal_revision.value,

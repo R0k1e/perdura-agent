@@ -15,15 +15,24 @@ from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion
-from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.context_opening import (
+    operator_channel_id,
+    parent_context_channel_id,
+)
 from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
     decide_post_message,
 )
-from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
+from perdura.kernel.communication.models import (
+    MessageContentKind,
+    PostedCommunicationMessage,
+    TextMessageContent,
+)
 from perdura.kernel.communication.policy import (
     validate_registered_context_resources,
 )
+from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunSettlement,
@@ -118,15 +127,37 @@ class SettleCodeRun(RecordCodeRunTransition):
     settlement: CodeRunSettlement
 
 
-def _require_dashboard_anchor(state: ContextState, input_message_id: MessageId) -> None:
-    owner = state.record.context_id
-    original = state.communication.posted_message(input_message_id)
-    if original.channel_id != operator_channel_id(
-        owner
-    ) or original.sender_endpoint_id != dashboard_endpoint_id(owner):
+def inference_reply_input(
+    state: ContextState, input_message_id: MessageId
+) -> PostedCommunicationMessage | None:
+    original = message_by_id(state.communication, input_message_id)
+    if original is None or not isinstance(original.content, TextMessageContent):
+        return None
+    record = state.record
+    if original.channel_id == operator_channel_id(
+        record.context_id
+    ) and original.sender_endpoint_id == dashboard_endpoint_id(record.context_id):
+        return original
+    parent = record.parent_context_id
+    if (
+        record.layer is AgentRole.WORKSPACE
+        and parent is not None
+        and original.channel_id == parent_context_channel_id(record.context_id, parent)
+        and original.sender_endpoint_id == context_endpoint_id(parent)
+    ):
+        return original
+    return None
+
+
+def _require_reply_input(
+    state: ContextState, message_id: MessageId
+) -> PostedCommunicationMessage:
+    original = inference_reply_input(state, message_id)
+    if original is None:
         raise ContextCommandRefused(
-            "Inference requires its own Dashboard message as a reply anchor"
+            "Inference requires an owned Dashboard or Workspace handoff message"
         )
+    return original
 
 
 def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
@@ -151,8 +182,8 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             raise ContextCommandRefused("Context is not open for code submissions")
         if fact.goal_revision != queue.goal_revision.value:
             raise ContextCommandRefused("Code submission belongs to a superseded goal")
-        if fact.dashboard_reply_to is not None:
-            _require_dashboard_anchor(state, fact.dashboard_reply_to)
+        if fact.conversation_reply_to is not None:
+            _require_reply_input(state, fact.conversation_reply_to)
         if any(item.code_run_id == fact.code_run_id for item in queue.pending) or any(
             item.claim.code_run_id == fact.code_run_id for item in queue.settled
         ):
@@ -265,8 +296,7 @@ def _operator_reply(
     state: ContextState, command: RecordInferenceReply, anchor: InferenceReplyAnchor
 ) -> tuple[Message, ...]:
     owner = state.record.context_id
-    channel_id = operator_channel_id(owner)
-    _require_dashboard_anchor(state, anchor.input_message_id)
+    original = _require_reply_input(state, anchor.input_message_id)
     completion = ModelCompletion.model_validate(command.reply.provider_completion)
     text = completion.content.strip()
     if (
@@ -279,7 +309,7 @@ def _operator_reply(
         raise ContextCommandRefused("Inference has no complete text reply to publish")
     return decide_post_message(
         PostCommunicationMessage(
-            channel_id=channel_id,
+            channel_id=original.channel_id,
             sender_endpoint_id=context_endpoint_id(owner),
             content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
             attachments=(),

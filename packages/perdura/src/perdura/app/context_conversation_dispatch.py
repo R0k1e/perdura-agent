@@ -308,7 +308,9 @@ class ContextConversationDispatcher:
                         failed.transitioned_at,
                         recovery_of=failed.invocation.run_id,
                     )
-                elif opening is not None:
+                elif opening is not None and not (
+                    pending_conversation and state.record.layer is AgentRole.WORKSPACE
+                ):
                     await self._admit_wake(
                         state, opening, self._directory_occurrence(state)
                     )

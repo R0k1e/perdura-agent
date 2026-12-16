@@ -10,7 +10,7 @@ from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 CodeRunId = NewType("CodeRunId", str)
 CODE_RUN_SETTLED = parse_message_name("code_run.settled")
@@ -25,7 +25,10 @@ class CodeRunSubmission(BaseModel):
     inputs: CodeRuntimePreparation
     deadline_at: OccurredAt
     goal_revision: int = Field(default=0, ge=0)
-    dashboard_reply_to: MessageId | None = None
+    conversation_reply_to: MessageId | None = Field(
+        default=None,
+        validation_alias=AliasChoices("conversation_reply_to", "dashboard_reply_to"),
+    )
 
 
 class CodeRunClaim(BaseModel):
