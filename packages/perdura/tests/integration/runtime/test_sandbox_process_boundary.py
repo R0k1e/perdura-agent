@@ -124,6 +124,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     ContextInferenceOrigin,
 )
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
@@ -1358,9 +1359,9 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
 
     @asynccontextmanager
     async def resident(
-        first_submission: CodeRunSubmission,
+        first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
     ) -> AsyncIterator[ResidentCodeRunExecutor]:
-        assert first_submission.context_id == owner
+        assert first_submission.context_id == file_policy.context_id == owner
         try:
             await sandbox.start()
             yield ResidentCodeRunExecutor(

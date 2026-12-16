@@ -132,6 +132,7 @@ from perdura.kernel.context.definitions import (
     context_message_definitions,
 )
 from perdura.kernel.context.execution_input import pending_context_event_origins
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
     build_context_filesystem_projection,
@@ -3122,7 +3123,10 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
         assert reopened.code_runs.goal_revision.value == int(not revise_during_startup)
 
         @asynccontextmanager
-        async def open_runtime(submission: CodeRunSubmission):
+        async def open_runtime(
+            submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+        ):
+            assert file_policy.context_id == submission.context_id
             opened.append(submission.context_id)
             if revise_during_startup:
                 await revise(contexts)

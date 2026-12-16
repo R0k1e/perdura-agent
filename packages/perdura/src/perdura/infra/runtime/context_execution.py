@@ -198,6 +198,8 @@ class ExecutionConfigurations(Protocol):
         self, context_id: ContextId
     ) -> tuple[ContextState, CurrentFilePolicy]: ...
 
+    async def runtime_file_policy(self, state: ContextState) -> CurrentFilePolicy: ...
+
     async def require_context_access(self, context_id: ContextId) -> None: ...
 
 
@@ -215,7 +217,7 @@ class ExecuteCodeRun(Protocol):
 
 class CodeRunRuntimeFactory(Protocol):
     def __call__(
-        self, first_submission: CodeRunSubmission
+        self, first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
     ) -> AbstractAsyncContextManager[ExecuteCodeRun]: ...
 
 
@@ -1505,8 +1507,16 @@ class ContextRunLoop:
                             if remaining <= 0:
                                 raise TimeoutError()
                             if execute is None:
+                                state = await self._contexts.current(self.context_id)
+                                file_policy = (
+                                    await self._configurations.runtime_file_policy(
+                                        state
+                                    )
+                                )
+                                if await self._cancel_obsolete_code_claim(claim):
+                                    continue
                                 execute = await residency.enter_async_context(
-                                    factory(submission)
+                                    factory(submission, file_policy=file_policy)
                                 )
                                 if await self._cancel_obsolete_code_claim(claim):
                                     continue

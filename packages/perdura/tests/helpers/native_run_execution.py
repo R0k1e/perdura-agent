@@ -265,9 +265,13 @@ def build_native_execution_supervisor(
 
     @asynccontextmanager
     async def callback_runtime(
-        first_submission: CodeRunSubmission,
+        first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
     ) -> AsyncIterator[ExecuteCodeRun]:
-        if execute_code is None or first_submission.context_id != owner:
+        if (
+            execute_code is None
+            or first_submission.context_id != owner
+            or file_policy.context_id != owner
+        ):
             raise ValueError("Test code executor does not belong to this Context")
         yield execute_code
 
