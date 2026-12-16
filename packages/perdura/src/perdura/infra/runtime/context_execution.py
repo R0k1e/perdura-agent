@@ -50,6 +50,8 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.ref import ActorCaller, actor_caller
 from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
+from perdura.kernel.context.code_run_definitions import SETTLE_CODE_RUN, SettleCodeRun
+from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -1285,6 +1287,29 @@ class ContextRunLoop:
         )
         return None
 
+    async def _recover_code_run(self, state: ContextState) -> None:
+        claim = state.code_runs.active
+        if claim is None:
+            return
+        command_id = derive_downstream_command_id(claim.claim_id, SETTLE_CODE_RUN)
+        message_id = derive_message_id(command_id, 0)
+        await self._submit_retry(
+            Command(
+                command_id=command_id,
+                name=SETTLE_CODE_RUN,
+                data=SettleCodeRun(
+                    message_id=message_id,
+                    occurred_at=self._clock(),
+                    source=_SOURCE,
+                    settlement=CodeRunSettlement(
+                        claim=claim,
+                        outcome=CodeRunOutcome.INTERRUPTED,
+                    ),
+                ),
+            ),
+            required_message_id=message_id,
+        )
+
     async def _watch(self, subscription: ContextLogAdvanceSubscription) -> None:
         while True:
             await subscription.receive()
@@ -1331,6 +1356,7 @@ class ContextRunLoop:
                 # two Steps, lost nothing: reconciliation admits its next Step.
                 for command in recovery_commands:
                     await self._submit_retry(command)
+            await self._recover_code_run(state)
             async with anyio.create_task_group() as group:
                 self._group = group
                 group.start_soon(self._watch, subscription)

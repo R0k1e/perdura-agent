@@ -29,8 +29,8 @@ transaction. An execution or Python runtime owns no separate MessageLog.
 The CodeRun queue records the submitted program and inputs before returning its
 append receipt. A Context grants an exclusive claim for the queue head. Only
 that claim may settle the run. The current-state store retains pending entries,
-the active claim, and settled outcomes across Context reopen. A caller recovering
-an interrupted claim can settle it before claiming the next queued entry.
+the active claim, and settled outcomes across Context reopen. The execution supervisor
+settles a recovered claim as interrupted before its loop reports ready.
 
 ## Context provisioning and recovery
 

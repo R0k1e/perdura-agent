@@ -78,10 +78,8 @@ from perdura.kernel.communication.models import MessageContentKind, TextMessageC
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
-    SETTLE_CODE_RUN,
     SUBMIT_CODE_RUN,
     ClaimCodeRun,
-    SettleCodeRun,
     SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
@@ -2693,20 +2691,15 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
         interruption = CodeRunSettlement(
             claim=claim, outcome=CodeRunOutcome.INTERRUPTED
         )
-        await contexts.submit(
-            _OWNER,
-            Command(
-                command_id=CommandId("interrupt-first"),
-                name=SETTLE_CODE_RUN,
-                data=SettleCodeRun(
-                    message_id=MessageId("interrupted-first"),
-                    occurred_at=now,
-                    source=_SOURCE,
-                    settlement=interruption,
-                ),
-            ),
-            deadline=create_local_deadline(2),
-        )
+        executor = _Executor()
+        factory = _ActorFactory(executor)
+        completions = _Completions(executor)
+        for _ in range(2):
+            async with build_native_execution_supervisor(
+                contexts, tmp_path, factory, completions, owner=_OWNER
+            ) as execution:
+                await execution.start(_OWNER)
+        assert not factory.activations
         remaining = (await contexts.snapshot(_OWNER)).code_runs
         assert remaining.pending == pending[1:]
         assert remaining.active is None
