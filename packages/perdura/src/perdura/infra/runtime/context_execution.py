@@ -25,6 +25,7 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
+from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -66,6 +67,7 @@ from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalSignature
@@ -110,7 +112,12 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
-from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
+from perdura.kernel.messaging.message_log import (
+    AppendReceipt,
+    CommandCommitReceipt,
+    MessageLogPage,
+    PositionedMessage,
+)
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
 from perdura.kernel.run.commands import (
     CancelRun,
@@ -164,6 +171,7 @@ from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     RunId,
@@ -182,6 +190,17 @@ _SOURCE = RuntimeMessageSource(
 
 
 class ExecutionContexts(Protocol):
+    async def get_message(
+        self, context_id: ContextId, message_id: MessageId
+    ) -> PositionedMessage | None: ...
+    async def read_by_name(
+        self,
+        context_id: ContextId,
+        name: MessageName,
+        *,
+        after: LogPosition,
+        limit: int,
+    ) -> MessageLogPage: ...
     async def snapshot(self, context_id: ContextId) -> ContextState: ...
     async def current(self, context_id: ContextId) -> ContextState: ...
     async def request_close_reconciliation(self, context_id: ContextId) -> None: ...
@@ -372,7 +391,9 @@ class ContextRunLoop:
         self._leases: set[RunId] = set()
         self._resident_lock = anyio.Lock()
         self._code_value_lock = anyio.Lock()
-        self._code_execution_scope: tuple[int, anyio.CancelScope] | None = None
+        self._code_execution_scope: (
+            tuple[int, MessageId | None, anyio.CancelScope] | None
+        ) = None
         self._dispatching: MessageId | None = None
         self._refused_command: CommandId | None = None
         self._consecutive_refusals = 0
@@ -1501,6 +1522,7 @@ class ContextRunLoop:
                             return
                         submission = state.code_runs.pending[0]
                         control_revision = state.record.control_revision
+                        control_message_id = state.record.control_message_id
                         try:
                             async with self._code_value_lock:
                                 claim = await self._claim_code_run(submission)
@@ -1535,7 +1557,11 @@ class ContextRunLoop:
                                 if remaining <= 0:
                                     raise TimeoutError()
                             with anyio.CancelScope() as running:
-                                self._code_execution_scope = (control_revision, running)
+                                self._code_execution_scope = (
+                                    control_revision,
+                                    control_message_id,
+                                    running,
+                                )
                                 try:
                                     await self._observe_code_cancellation()
                                     with anyio.fail_after(remaining):
@@ -1587,13 +1613,32 @@ class ContextRunLoop:
         active = self._code_execution_scope
         if active is None:
             return
+        revision, message_id, scope = active
         state = await self._contexts.current(self.context_id)
-        revision, scope = active
-        if (
-            self._code_execution_scope is active
-            and state.record.control_revision > revision
-            and state.record.control_action is ContextControlAction.CANCEL
-        ):
+        current_revision = state.record.control_revision
+        if current_revision <= revision:
+            return
+        cancelled = state.record.control_action is ContextControlAction.CANCEL
+        if not cancelled and current_revision > revision + 1:
+            cursor = LogPosition(0)
+            if message_id is not None:
+                previous = await self._contexts.get_message(self.context_id, message_id)
+                if previous is None:
+                    raise ValueError("CodeRun control baseline is missing from history")
+                cursor = previous[0]
+            while self._code_execution_scope is active:
+                page = await self._contexts.read_by_name(
+                    self.context_id, CONTEXT_CONTROLLED, after=cursor, limit=32
+                )
+                cancelled = any(
+                    isinstance(message.data, ContextControlled)
+                    and message.data.action is ContextControlAction.CANCEL
+                    for _, _, message in page
+                )
+                if cancelled or len(page) < 32:
+                    break
+                cursor = page[-1][0]
+        if self._code_execution_scope is active and cancelled:
             scope.cancel()
 
     async def _watch(self, subscription: ContextLogAdvanceSubscription) -> None:

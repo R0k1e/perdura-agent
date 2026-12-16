@@ -1,5 +1,7 @@
 """Maintenance uses the durable history and idle deadline of a Context."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from time import time
 
@@ -30,14 +32,17 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.infra.runtime.context_host import ContextHostRuntime
+from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSubmission
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.maintenance_history import (
     COMMIT_MAINTAINED_HISTORY,
     CommitMaintainedHistory,
@@ -667,10 +672,32 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("coalesced", [False, True])
 async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coalesced: bool
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    starting = anyio.Event()
+    release = anyio.Event()
+    open_residency = ContextCodeRuntimeFactory.__call__
+
+    @asynccontextmanager
+    async def hold_initial_residency(
+        self: ContextCodeRuntimeFactory,
+        submission: CodeRunSubmission,
+        *,
+        file_policy: CurrentFilePolicy,
+    ) -> AsyncIterator[ResidentCodeRunExecutor]:
+        async with open_residency(self, submission, file_policy=file_policy) as execute:
+            if not starting.is_set():
+                starting.set()
+                await release.wait()
+            yield execute
+
+    if coalesced:
+        monkeypatch.setattr(
+            ContextCodeRuntimeFactory, "__call__", hold_initial_residency
+        )
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -688,25 +715,55 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
             context = await personal_context_id(host)
             anchor = await post_directed_message(host, context, "Start a long task")
             server = host_server_state(host.app)
+            if coalesced:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await starting.wait()
             running = await wait_for_context_state(
                 server,
                 context_id=context,
                 predicate=lambda snapshot: snapshot.code_runs.active is not None
-                and any(
-                    operation.request.name == "entropy.bytes"
-                    and operation.outcome is OperationOutcome.SUCCEEDED
-                    for operation in snapshot.operations.operations
+                and (
+                    coalesced
+                    or any(
+                        operation.request.name == "entropy.bytes"
+                        and operation.outcome is OperationOutcome.SUCCEEDED
+                        for operation in snapshot.operations.operations
+                    )
                 ),
-                what="committed work from the active CodeRun",
+                what="the active CodeRun before Context control",
             )
-            cancelled = await host.sdk.contexts.cancel(
-                PublicContextId(context),
-                PublicContextControlRequest(
-                    expected_revision=running.record.control_revision
-                ),
-                idempotency_key=IdempotencyKey("cancel-running-code"),
-            )
-            cancelled.unwrap()
+            owner = PublicContextId(context)
+            try:
+                cancelled = (
+                    await host.sdk.contexts.cancel(
+                        owner,
+                        PublicContextControlRequest(
+                            expected_revision=running.record.control_revision
+                        ),
+                        idempotency_key=IdempotencyKey("cancel-running-code"),
+                    )
+                ).unwrap()
+                if coalesced:
+                    paused = (
+                        await host.sdk.contexts.pause(
+                            owner,
+                            PublicContextControlRequest(
+                                expected_revision=cancelled.control_revision
+                            ),
+                            idempotency_key=IdempotencyKey("pause-after-cancel"),
+                        )
+                    ).unwrap()
+                    (
+                        await host.sdk.contexts.resume(
+                            owner,
+                            PublicContextControlRequest(
+                                expected_revision=paused.control_revision
+                            ),
+                            idempotency_key=IdempotencyKey("resume-after-cancel"),
+                        )
+                    ).unwrap()
+            finally:
+                release.set()
             stopped = await wait_for_context_state(
                 server,
                 context_id=context,
