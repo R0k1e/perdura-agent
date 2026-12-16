@@ -23,6 +23,7 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
+from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -441,3 +442,71 @@ async def test_native_host_routes_a_workspace_reply_back_to_personal(
                 and "Review invoices" in str(message.get("content"))
                 for message in provider_messages
             )
+
+
+@pytest.mark.anyio
+async def test_native_host_replies_during_code_and_recovers_its_interrupted_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Record some progress and wait for more work.",
+                "import asyncio\nimport os\nos.urandom(7)\nawait asyncio.Event().wait()",
+            ),
+            "I can reply while the job is running.",
+            "The earlier job was interrupted.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            original = await post_directed_message(host, context, "Start the long job")
+            server = host_server_state(host.app)
+            running = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: snapshot.code_runs.active is not None
+                and any(
+                    str(operation.request.name) == "entropy.bytes"
+                    and operation.outcome is OperationOutcome.SUCCEEDED
+                    for operation in snapshot.operations.operations
+                ),
+                what="committed progress from the live Python process",
+            )
+            claim = running.code_runs.active
+            assert claim is not None
+            follow_up = await post_directed_message(host, context, "Can you reply now?")
+            replied = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    message.reply_to == follow_up
+                    and getattr(message.content, "text", None)
+                    == "I can reply while the job is running."
+                    for message in snapshot.communication.messages
+                ),
+                what="an independent inference while the CodeRun waits",
+            )
+            assert replied.code_runs.active == claim
+
+        async with open_lane_host(tmp_path) as host:
+            (await host.sdk.contexts.state(PublicContextId(context))).unwrap()
+            recovered = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    message.reply_to == original
+                    and getattr(message.content, "text", None)
+                    == "The earlier job was interrupted."
+                    for message in snapshot.communication.messages
+                ),
+                what="the recovered CodeRun outcome to wake the original conversation",
+            )
+            (settlement,) = recovered.code_runs.settled
+            assert settlement.outcome is CodeRunOutcome.INTERRUPTED
+            assert settlement.claim == claim
+            assert recovered.code_runs.active is None
+            assert not recovered.steps
