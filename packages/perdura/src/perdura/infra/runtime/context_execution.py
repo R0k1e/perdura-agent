@@ -16,6 +16,7 @@ from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
+from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
@@ -26,6 +27,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
+from perdura.abi.plugin.events import CodeActionSpec, EventSubscriptionOrigin
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -54,13 +56,16 @@ from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
 from perdura.kernel.context.code_run_definitions import (
     CLAIM_CODE_RUN,
     SETTLE_CODE_RUN,
+    SUBMIT_CODE_RUN,
     ClaimCodeRun,
     SettleCodeRun,
+    SubmitCodeRun,
     inference_reply_input,
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunClaim,
+    CodeRunId,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunSubmission,
@@ -68,6 +73,8 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
+from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalSignature
@@ -92,10 +99,16 @@ from perdura.kernel.execution.models import (
     StepErroredExit,
     StepFailedExit,
 )
+from perdura.kernel.execution.namespace_generation import dump_namespace
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.opening_brief import opening_brief_message_ids
 from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.python_runtime_actor import PythonRuntimeActor
-from perdura.kernel.execution.python_value import PythonValueCorrupt
+from perdura.kernel.execution.python_value import (
+    EventActionArguments,
+    PythonValueCorrupt,
+    PythonValueGraph,
+)
 from perdura.kernel.execution.sandbox_errors import (
     error_category,
     is_dead_residency_error,
@@ -1505,9 +1518,90 @@ class ContextRunLoop:
         )
         return True
 
+    async def _enqueue_event_code(
+        self, state: ContextState, *, after: LogPosition
+    ) -> LogPosition:
+        native_runs = {
+            run.invocation.run_id
+            for run in state.runs
+            if run.phase is RunPhase.SUCCEEDED
+            and not run.step_ids
+            and run.invocation.communication_origin is not None
+        }
+        subscriptions = {
+            record.subscription.subscription_id: record.subscription
+            for record in state.events.subscriptions
+            if not record.cancelled
+            and record.subscription.origin is EventSubscriptionOrigin.AGENT
+            and record.subscription.owner_context_id == self.context_id
+            and record.subscription.registered_by_run_id in native_runs
+            and isinstance(record.subscription.action, CodeActionSpec)
+        }
+        if not subscriptions or state.record.paused:
+            return after
+        admitted = {item.code_run_id for item in state.code_runs.pending} | {
+            item.claim.code_run_id for item in state.code_runs.settled
+        }
+        values = FilesystemPythonValueRepository(
+            context_store_root(self._instance_root, self.context_id)
+        )
+        page = await self._contexts.read_by_name(
+            self.context_id, EVENT_FIRED, after=after, limit=64
+        )
+        for _, _, message in page:
+            fire = message.data
+            if not isinstance(fire, EventFired) or not isinstance(
+                fire.action, CodeActionSpec
+            ):
+                continue
+            subscription = subscriptions.get(fire.subscription_id)
+            if subscription is None or fire.action != subscription.action:
+                continue
+            command_id = derive_downstream_command_id(message.meta.id, SUBMIT_CODE_RUN)
+            code_run_id = CodeRunId(str(command_id))
+            if code_run_id in admitted:
+                continue
+            parsed = parse_agent_code(fire.action.program)
+            arguments = EventActionArguments(
+                static_arguments=await to_thread.run_sync(
+                    values.read, fire.action.arguments_ref
+                ),
+                event=fire.source.model_dump(mode="json"),
+            )
+            now = self._clock()
+            message_id = derive_message_id(command_id, 0)
+            await self._submit_retry(
+                Command(
+                    command_id=command_id,
+                    name=SUBMIT_CODE_RUN,
+                    data=SubmitCodeRun(
+                        message_id=message_id,
+                        occurred_at=now,
+                        source=_SOURCE,
+                        submission=CodeRunSubmission(
+                            code_run_id=code_run_id,
+                            context_id=self.context_id,
+                            canonical_code=parsed.canonical_code
+                            if parsed.error is None
+                            else fire.action.program,
+                            inputs=CodeRuntimePreparation(
+                                args=PythonValueGraph(payload=dump_namespace(arguments))
+                            ),
+                            deadline_at=OccurredAt(
+                                now + self._execution.runtime_operation_timeout_seconds
+                            ),
+                            goal_revision=state.code_runs.goal_revision.value,
+                        ),
+                    ),
+                ),
+                required_message_id=message_id,
+            )
+        return page[-1][0] if page else after
+
     async def _run_code_queue(self, factory: CodeRunRuntimeFactory) -> None:
         subscription = self._contexts.subscribe(self.context_id)
         execute: ExecuteCodeRun | None = None
+        event_cursor = LogPosition(0)
         try:
             async with AsyncExitStack() as residency:
                 while not self._stopping:
@@ -1515,6 +1609,12 @@ class ContextRunLoop:
                     if state.record.lifecycle is not ContextLifecycle.OPEN:
                         return
                     if not state.code_runs.pending:
+                        observed = await self._enqueue_event_code(
+                            state, after=event_cursor
+                        )
+                        if observed != event_cursor:
+                            event_cursor = observed
+                            continue
                         await subscription.receive()
                         continue
                     async with self._code_capacity:
