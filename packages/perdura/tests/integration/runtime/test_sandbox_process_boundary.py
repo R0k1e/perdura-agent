@@ -75,6 +75,7 @@ from perdura.app.code_run_submission import (
 )
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.bootstrap.context_inference import native_inference_prompt
+from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_runtime_root,
@@ -1312,13 +1313,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     entered = anyio.Event()
     release = anyio.Event()
     origins: list[CodeRunOperationOrigin] = []
-    handoffs: list[tuple[CodeRunClaim, ContextId, str]] = []
-
-    async def handoff(
-        *, claim: CodeRunClaim, workspace_context_id: ContextId, instruction: str
-    ) -> MessageId:
-        handoffs.append((claim, workspace_context_id, instruction))
-        return MessageId("handoff-receipt")
 
     class GatedEntropy:
         async def execute(
@@ -1383,6 +1377,16 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     try:
         async with native_external_runs(root) as opened:
             contexts = opened.contexts
+            created = await opened.client.post(
+                "/api/v1/contexts",
+                headers={"Idempotency-Key": "sandbox-invoice-handoff"},
+                json={
+                    "goal": "Invoices",
+                    "spec": {"model_id": "model", "mcp_servers": []},
+                },
+            )
+            assert created.status_code == 200, created.text
+            workspace = ContextCreated.model_validate_json(created.content).context_id
             sandbox.bind_python_value_repository(values)
             sandbox.set_syscall_handler(
                 RecordedSandboxSyscallDispatcher(
@@ -1402,18 +1406,58 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     clock=lambda: OccurredAt(time.time()),
                     origin_resolver=step_operation_origin,
                     value_repository=values,
-                    workspace_handoff=handoff,
+                    workspace_handoff=opened.conversation.handoff_from_code,
                 )
             )
 
             committed_reply = anyio.Event()
+            code_submitted = anyio.Event()
             inference_ids: list[OperationId] = []
+            route_inferences: list[OperationId] = []
+            route_anchor = MessageId("dashboard-invoice-handoff")
 
             async def infer(
                 state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
             ) -> None:
                 assert state.code_runs.active is not None
                 assert not release.is_set()
+                if origin.input_message_id == route_anchor:
+                    now = OccurredAt(time.time())
+                    await submit_model_code(
+                        opened.commands,
+                        context_id=owner,
+                        inference_id=origin.operation_id,
+                        inference_origin=origin,
+                        goal_revision=state.code_runs.goal_revision.value,
+                        completion=ModelCompletion(
+                            usage=UsageMetrics(),
+                            finish_reason="tool_calls",
+                            tool_calls=(
+                                ModelToolCall(
+                                    name="code",
+                                    call_id="call-judgment",
+                                    arguments={
+                                        "code": (
+                                            f"receipt = await handoff({str(workspace)!r}, 'Check the invoice')\n"
+                                            "assert receipt\n"
+                                            "raise NeedsDecision('Pick an invoice')"
+                                        )
+                                    },
+                                ),
+                            ),
+                        ),
+                        occurred_at=now,
+                        code_deadline=OccurredAt(
+                            now + RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        admission_deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        reply_to=origin.input_message_id,
+                    )
+                    route_inferences.append(origin.operation_id)
+                    code_submitted.set()
+                    return
                 prompt = native_inference_prompt(state, run, origin, history_limit=3)
                 assert (
                     json.loads(prompt.current_mailbox_content)["user_message"]
@@ -1517,35 +1561,29 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 assert len(replied.runs) == 1
                 assert replied.runs[0].phase is RunPhase.SUCCEEDED
                 assert replied.inbox.has_consumed(anchor)
-                second = await submit_model_code(
-                    opened.commands,
-                    context_id=owner,
-                    inference_id=OperationId("inference-code-judgment"),
-                    goal_revision=replied.code_runs.goal_revision.value,
-                    completion=ModelCompletion(
-                        usage=UsageMetrics(),
-                        finish_reason="tool_calls",
-                        tool_calls=(
-                            ModelToolCall(
-                                name="code",
-                                call_id="call-judgment",
-                                arguments={
-                                    "code": (
-                                        "receipt = await handoff('invoices', 'Check the invoice')\n"
-                                        "assert receipt == 'handoff-receipt'\n"
-                                        "raise NeedsDecision('Pick an invoice')"
-                                    )
-                                },
+                await opened.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId("dashboard-invoice-handoff"),
+                        name=POST_MESSAGE,
+                        data=PostCommunicationMessage(
+                            channel_id=operator_channel_id(owner),
+                            sender_endpoint_id=dashboard_endpoint_id(owner),
+                            content=TextMessageContent(
+                                kind=MessageContentKind.TEXT, text="Check an invoice"
                             ),
+                            attachments=(),
+                            message_id=route_anchor,
+                            occurred_at=OccurredAt(time.time()),
+                            reply_to=None,
+                            origin=None,
                         ),
                     ),
-                    occurred_at=now,
-                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
-                    admission_deadline=create_local_deadline(
-                        RUNTIME_OBSERVATION_BUDGET_SECONDS
-                    ),
-                    reply_to=anchor,
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
+                await opened.conversation.dispatch_pending_context_conversation(owner)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await code_submitted.wait()
                 assert not release.is_set()
                 subscription = contexts.subscribe(owner)
                 try:
@@ -1596,9 +1634,10 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 )
                 assert entropy.run_id is None
                 assert entropy.outcome is OperationOutcome.SUCCEEDED
-            assert handoffs == [
-                (judgment.claim, ContextId("invoices"), "Check the invoice")
-            ]
+            route = await read_model_inference(
+                recovered.contexts, context_id=owner, inference_id=route_inferences[0]
+            )
+            assert route is not None and route.receipt is not None
             (handoff_record,) = tuple(
                 record
                 for record in state.operations.operations
@@ -1608,7 +1647,16 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 claim_message_id=judgment.claim.claim_id
             )
             assert handoff_record.outcome is OperationOutcome.SUCCEEDED
-            assert judgment.claim.code_run_id == second.code_run_id
+            assert judgment.claim.code_run_id == route.receipt.code_run_id
+            target = await recovered.contexts.current(workspace)
+            assert handoff_record.result is not None
+            posted_handoff = target.communication.posted_message(
+                MessageId(str(handoff_record.result.value))
+            )
+            assert posted_handoff.sender_endpoint_id == context_endpoint_id(owner)
+            assert posted_handoff.content == TextMessageContent(
+                kind=MessageContentKind.TEXT, text="Check the invoice"
+            )
             assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
             assert (
                 await read_code_reply_anchor(
@@ -1616,7 +1664,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     context_id=owner,
                     code_run_id=judgment.claim.code_run_id,
                 )
-                == anchor
+                == route_anchor
             )
             assert settlement.claim.code_run_id == receipt.code_run_id
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED
