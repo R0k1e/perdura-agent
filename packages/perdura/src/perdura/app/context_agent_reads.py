@@ -5,7 +5,7 @@ from collections.abc import Callable
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.json import JsonObject
+from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.tool.handle_status import ReferenceState
 from perdura.abi.tool.search_plane import SearchPlane
 from perdura.app.context_actor_access import (
@@ -236,7 +236,8 @@ class ContextAgentReads:
                 )
             else:
                 items = [_step_history_item(step) for step in selected]
-            return {"context_id": context_id, "n": len(items), "items": items}
+            rows: list[JsonValue] = [*items]
+            return {"context_id": context_id, "n": len(rows), "items": rows}
 
 
 def _step_history_item(step: StepProjection) -> JsonObject:
