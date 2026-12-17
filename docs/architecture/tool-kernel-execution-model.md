@@ -389,6 +389,9 @@ different sibling scopes remain isolated.
   installs Runtime drivers and builds the VFS dispatcher.
 - [`perdura.infra.runtime.execution.run_owned_operation_executor`](../../packages/perdura/src/perdura/infra/runtime/execution/run_owned_operation_executor.py)
   executes admitted execution operations through the canonical Context writer.
+- [`perdura.infra.runtime.execution.web_transfer_operation`](../../packages/perdura/src/perdura/infra/runtime/execution/web_transfer_operation.py)
+  rechecks the current permission lineage for the registered transfer's network and write effects.
+  Run-owned and CodeRun-owned transfers use the same effect admission.
 - [`perdura.infra.runtime.plugin_ui`](../../packages/perdura/src/perdura/infra/runtime/plugin_ui.py)
   serves the exact app descriptor, assets and declared ports to the browser
   route under the owning Context and current execution.

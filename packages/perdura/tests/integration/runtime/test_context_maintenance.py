@@ -547,6 +547,10 @@ async def test_native_code_restores_the_committed_context_namespace(
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The Python program only interpolates a repr-quoted URL from the local streaming fixture and reads its downloaded file.",
+)
 async def test_native_download_waits_for_the_body_without_blocking_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
