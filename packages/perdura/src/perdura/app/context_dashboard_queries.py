@@ -18,7 +18,6 @@ from perdura.abi.execution.syscall import (
     EventOperationOrigin,
     OperationPhase,
 )
-from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.message import Message, MessageAuthority
 from perdura.abi.observability import ContextUnavailableCause
 from perdura.abi.plugin.events import (
@@ -53,6 +52,7 @@ from perdura.app.context_receipt_period import (
 from perdura.app.context_receipt_projection import (
     ReceiptStepIndex,
     opening_receipt_item,
+    read_receipt_spawn_subscriptions,
     receipt_outcome,
     receipt_spawn_subscriptions,
     receipt_step_groups,
@@ -171,7 +171,7 @@ from perdura.kernel.context.goal_status import (
 )
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
 from perdura.kernel.context.scheduling.models import SchedulePhase, SchedulePurpose
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import event_firings_held
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.context.work.wait import MessageWorkWait
@@ -193,9 +193,11 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.instance.dashboard_seen import InstanceDashboardSeenState
 from perdura.kernel.messaging.message_log import CommandCommitReceipt
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.display_name import RunDisplay, run_display, run_displays
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.kernel.run.models import RunNameRecord, RunRecord
+from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.kernel.syscall.recorded_prompt import state_prompt_namespace
 from perdura.primitive.dashboard_seen import DashboardSeenKind
 from perdura.primitive.identities import (
@@ -599,6 +601,15 @@ class ContextDashboardQueries:
         clock: Callable[[], OccurredAt],
         result_queries: ContextResultQueries,
         activity_queries: ContextActivityQueries | None = None,
+        read_operation: Callable[
+            [BoundaryCallContext, ContextId, OperationId],
+            Awaitable[NativeOperationRecord | None],
+        ]
+        | None = None,
+        read_step: Callable[
+            [BoundaryCallContext, ContextId, StepId], Awaitable[StepProjectionFacts]
+        ]
+        | None = None,
         receipt_work: Callable[
             [BoundaryCallContext, ContextState], Awaitable[ReceiptWorkHistory | None]
         ]
@@ -627,6 +638,8 @@ class ContextDashboardQueries:
         self._clock = clock
         self._results = result_queries
         self._receipt_activity = activity_queries
+        self._read_operation = read_operation
+        self._read_step = read_step
         self._receipt_work = receipt_work
         self._receipt_buckets = receipt_buckets
         self._receipt_positions = receipt_positions
@@ -846,19 +859,26 @@ class ContextDashboardQueries:
             isinstance(event.subscription.action, SpawnActionSpec)
             for event in state.events.subscriptions
         )
-        # Activity facts may refer to historical Operations, including
-        # operation-backed Work waits without a Spawn subscription.
-        source = await self._snapshot(call, state.record.context_id)
+        source = state
+        read_step = None
+        if isinstance(state, CurrentContextState):
+            if self._read_step is None or self._read_operation is None:
+                source = await self._snapshot(call, state.record.context_id)
+            else:
+                read_step = partial(self._read_step, call, state.record.context_id)
         identities: list[MessageId] = []
         opening = None
         if single_opening:
-            opening = opening_receipt_item(
+            opening = await opening_receipt_item(
                 source,
                 opening_words=await self._originating_requests(call, source),
-                opened_at=await self._created_at(call, source),
+                opened_at=await self._created_at(call, source, kept=history),
                 goal_revised=history.goal_revised,
+                read_step=read_step,
             )
-        questions = self._receipt_questions(source, opening).get(owner, ())
+        questions = (await self._receipt_questions(source, opening, read_step)).get(
+            owner, ()
+        )
         latest_question = max(
             questions, key=lambda message: message.occurred_at, default=None
         )
@@ -890,7 +910,16 @@ class ContextDashboardQueries:
         if result is not None:
             identities.append(result.ref.version_id)
         if spawning:
-            spawns = receipt_spawn_subscriptions(source, owner)
+            spawns = (
+                await read_receipt_spawn_subscriptions(
+                    source,
+                    owner,
+                    partial(self._read_operation, call, source.record.context_id),
+                    read_step,
+                )
+                if read_step is not None and self._read_operation is not None
+                else receipt_spawn_subscriptions(source, owner)
+            )
             identities.extend(
                 event.last_fired_message_id
                 for event in source.events.subscriptions
@@ -898,12 +927,19 @@ class ContextDashboardQueries:
                 and event.last_fired_message_id is not None
             )
         return await self._receipt_activity_queries().receipt_facts(
-            call, source, tuple(identities), frozenset(), kept=kept
+            call,
+            source,
+            tuple(identities),
+            frozenset(),
+            kept=kept,
+            read_operation=self._read_operation,
         )
 
     @staticmethod
-    def _receipt_questions(
-        state: ContextState, opening_item: WorkItemId | None
+    async def _receipt_questions(
+        state: ContextState,
+        opening_item: WorkItemId | None,
+        read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None = None,
     ) -> defaultdict[WorkItemId | None, list[PostedCommunicationMessage]]:
         waiting_for = {
             match.reply_to: item.work_item_id
@@ -920,18 +956,16 @@ class ContextDashboardQueries:
         for message in state.communication.messages:
             if not isinstance(message.content, InteractionRequestContent):
                 continue
+            owner = opening_item or waiting_for.get(message.message_id)
             origin = message.origin
-            step = (
-                state.find_step(origin.step_id)
-                if origin is not None and origin.context_id == context_id
-                else None
-            )
-            scope = () if step is None else step.work_item_ids
-            owner = (
-                opening_item
-                or waiting_for.get(message.message_id)
-                or (scope[0] if len(scope) == 1 else None)
-            )
+            if owner is None and origin is not None and origin.context_id == context_id:
+                step = (
+                    state.find_step(origin.step_id)
+                    if read_step is None
+                    else await read_step(origin.step_id)
+                )
+                if step is not None and len(step.work_item_ids) == 1:
+                    owner = step.work_item_ids[0]
             asked[owner].append(message)
         return asked
 
@@ -1942,7 +1976,7 @@ class ContextDashboardQueries:
     ) -> _ReceiptDirectory:
         base = await self._read_summary(call, state, prices, period, work=work)
         context_id = state.record.context_id
-        opening_item = opening_receipt_item(
+        opening_item = await opening_receipt_item(
             state,
             opening_words=base.originating_requests,
             opened_at=base.created_at,
@@ -1987,7 +2021,7 @@ class ContextDashboardQueries:
             events.update((at, owner) for at in item.events)
             messages[owner].extend(item.activity)
 
-        asked = self._receipt_questions(state, opening_item)
+        asked = await self._receipt_questions(state, opening_item)
         pending_requests = await self._pending_requests(call, state)
         pending_by_id = {request.message_id: request for request in pending_requests}
         pending = set(pending_by_id)
@@ -2302,12 +2336,18 @@ class ContextDashboardQueries:
         if state.record.layer is not AgentRole.WORKSPACE or creator is None:
             return ()
         try:
-            personal = await self._snapshot(call, creator.context_id)
+            personal = await self._port.current(call, creator.context_id)
+            if personal.record.layer is not AgentRole.PERSONAL:
+                return ()
+            if self._read_operation is None:
+                personal = await self._snapshot(call, creator.context_id)
+                operation = personal.operations.get(creator.operation_id)
+            else:
+                operation = await self._read_operation(
+                    call, creator.context_id, creator.operation_id
+                )
         except ContextRuntimeUnavailableError:
             return ()
-        if personal.record.layer is not AgentRole.PERSONAL:
-            return ()
-        operation = personal.operations.get(creator.operation_id)
         if (
             operation is None
             or operation.request.name != ContextHostOperation.OPEN.value
@@ -2315,16 +2355,14 @@ class ContextDashboardQueries:
         ):
             return ()
         if operation.result is None:
-            # The visible tool can record the returned handle before the native
-            # opening operation records its terminal result.
-            step_id = personal.operations.origin_step_id(operation)
-            if step_id is None or not any(
-                report.request.name == TOOL_OUTCOME_SYSCALL
-                and report.request.tool_name == ContextHostOperation.OPEN.value
-                and report.result is not None
-                and isinstance(value := report.result.value, dict)
-                and value.get("context_id") == state.record.context_id
-                for report in personal.operations.originated_by_step(step_id)
+            # The creation is committed before the operation returns the
+            # Workspace's eventual goal outcome.
+            entry = (await self._port.directory(call)).entry(state.record.context_id)
+            if (
+                entry is None
+                or entry.phase is not ContextProvisioningPhase.READY
+                or entry.intent.source_operation_identity
+                != (creator.context_id, creator.execution_id, creator.operation_id)
             ):
                 return ()
 
@@ -2332,9 +2370,15 @@ class ContextDashboardQueries:
         origin = run.invocation.communication_origin
         if origin is None or run.admitted_at is None:
             return ()
-        first_step_inputs = (
-            personal.step(run.step_ids[0]).inbox_message_ids if run.step_ids else ()
-        )
+        first_step_inputs: tuple[MessageId, ...] = ()
+        if run.step_ids:
+            step_id = run.step_ids[0]
+            first_step = (
+                personal.step(step_id)
+                if self._read_step is None
+                else await self._read_step(call, creator.context_id, step_id)
+            )
+            first_step_inputs = first_step.inbox_message_ids
         users = {
             binding.endpoint_id
             for binding in personal.communication.endpoint_authority_bindings()

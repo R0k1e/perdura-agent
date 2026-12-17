@@ -81,10 +81,21 @@ RECORD_EXTERNAL_EVENT_FIRE = CommandName("event.record_external_fire")
 FIRE_EVENT_TIMER = CommandName("event.fire_timer")
 
 
+_REGISTERED_SUBSCRIPTION_PREFIX = "event:"
+
+
 def registered_subscription_id(operation_id: str) -> SubscriptionId:
     """The subscription one ``event.register_subscription`` operation registers."""
 
-    return SubscriptionId(f"event:{operation_id}")
+    return SubscriptionId(f"{_REGISTERED_SUBSCRIPTION_PREFIX}{operation_id}")
+
+
+def subscription_registration_key(subscription_id: SubscriptionId) -> str | None:
+    """Recover the registration key from a canonical subscription identity."""
+    prefix, separator, key = str(subscription_id).partition(":")
+    return (
+        key if prefix + separator == _REGISTERED_SUBSCRIPTION_PREFIX and key else None
+    )
 
 
 WEBHOOK_ENDPOINT_NOT_REGISTERED = "event_webhook_endpoint_not_registered"
@@ -752,5 +763,6 @@ __all__ = [
     "event_firing_facts",
     "event_task_argument",
     "registered_subscription_id",
+    "subscription_registration_key",
     "watched_patterns",
 ]

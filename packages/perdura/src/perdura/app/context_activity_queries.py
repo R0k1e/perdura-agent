@@ -1,6 +1,6 @@
 """Bounded activity reads over authorized immutable Context facts."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from math import isfinite
@@ -74,7 +74,7 @@ from perdura.kernel.context.messages import (
     ContextOpened,
 )
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.work.messages import (
     WORK_CANCELLED,
     WORK_COMPLETED,
@@ -217,10 +217,15 @@ class ContextActivityQueries:
         spawn_subscriptions: frozenset[SubscriptionId],
         *,
         kept: tuple[PositionedMessage, ...] = (),
+        read_operation: Callable[
+            [BoundaryCallContext, ContextId, OperationId],
+            Awaitable[NativeOperationRecord | None],
+        ]
+        | None = None,
     ) -> tuple[DashboardWorkActivityItem, ...]:
         """Project the receipt's exact evidence, with identity-indexed reads."""
         context_id = state.record.context_id
-        facts = _ScopedFacts(self._port, call, context_id, state)
+        facts = _ScopedFacts(self._port, call, context_id, state, read_operation)
         items: list[DashboardWorkActivityItem] = []
         by_id = {positioned[2].meta.id: positioned for positioned in kept}
         for identity in dict.fromkeys((*by_id, *identities)):
@@ -935,6 +940,13 @@ class _ScopedFacts:
     call: BoundaryCallContext
     context_id: ContextId
     state: ContextState
+    read_operation: (
+        Callable[
+            [BoundaryCallContext, ContextId, OperationId],
+            Awaitable[NativeOperationRecord | None],
+        ]
+        | None
+    ) = None
 
     returned: _ReturnedFacts | None = field(default=None, init=False)
     work_results: dict[WorkItemId, dict[RunId, list[tuple[LogPosition, MessageId]]]] = (
@@ -1006,8 +1018,16 @@ class _ScopedFacts:
             or approval_still_applies(self.state, posted.content)
         )
 
-    def operation_tool_name(self, operation_id: OperationId) -> str | None:
-        record = self.state.operations.get(operation_id)
+    async def operation_tool_name(self, operation_id: OperationId) -> str | None:
+        state = self.state
+        if isinstance(state, CurrentContextState):
+            record = state.current_operations.get(operation_id)
+            if record is None and self.read_operation is not None:
+                record = await self.read_operation(
+                    self.call, self.context_id, operation_id
+                )
+        else:
+            record = state.operations.get(operation_id)
         return None if record is None else record.request.tool_name
 
     async def returned_run(
