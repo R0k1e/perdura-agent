@@ -664,7 +664,7 @@ class InstalledDistributionTaskEnvironmentSeed:
         )
 
 
-async def publish_shared_task_environment(cache_root: Path) -> None:
+async def publish_shared_task_environment(cache_root: Path) -> Path:
     """Build this checkout's sealed runtime before any worker needs it.
 
     The integration shard's workers otherwise all build against an empty cache
@@ -676,7 +676,7 @@ async def publish_shared_task_environment(cache_root: Path) -> None:
     async with ProcessBroker.running() as broker:
         registry = ProcessRegistry(broker)
         try:
-            await SealedRuntime(
+            return await SealedRuntime(
                 seed=production_task_environment_seed(registry),
                 runner=registry,
                 shared_cache=SharedTaskEnvironmentCache(cache_root),
