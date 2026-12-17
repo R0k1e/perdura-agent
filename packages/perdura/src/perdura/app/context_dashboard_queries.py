@@ -846,14 +846,9 @@ class ContextDashboardQueries:
             isinstance(event.subscription.action, SpawnActionSpec)
             for event in state.events.subscriptions
         )
-        # Whether later Runs entered a single opening item's episode, and which
-        # Steps registered a command subscription, are history: a card that
-        # needs either reads the complete state, every other one current state.
-        source = (
-            await self._snapshot(call, state.record.context_id)
-            if spawning or (single_opening and len(state.runs) > 1)
-            else state
-        )
+        # Activity facts may refer to historical Operations, including
+        # operation-backed Work waits without a Spawn subscription.
+        source = await self._snapshot(call, state.record.context_id)
         identities: list[MessageId] = []
         opening = None
         if single_opening:
