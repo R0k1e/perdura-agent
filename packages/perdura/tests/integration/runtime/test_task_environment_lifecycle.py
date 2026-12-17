@@ -925,7 +925,7 @@ class _RecordingRunner:
         env: dict[str, str] | None,
         timeout: float | None,
     ) -> ProcessOutput:
-        del env, timeout
+        del timeout
         stdout = b""
         if command[1:3] == ("python", "dir"):
             stdout = str(self.root / "python").encode()
@@ -942,6 +942,8 @@ class _RecordingRunner:
                 encoding="utf-8",
             )
         elif command[1:2] == ("-c",):
+            assert env is not None
+            assert env["PYTHONDONTWRITEBYTECODE"] == "1"
             self.probes += 1
             environment = Path(command[0]).parent.parent
             stdout = str(

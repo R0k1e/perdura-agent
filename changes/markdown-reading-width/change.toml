@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "markdown-reading-width"
+
+[change.source]
+kind = "human_direction"
+summary = "Align Markdown tables and code with prose in preview and submission surfaces as requested in requirement 48."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized implementing confirmed product interface improvements. Requirement 48 defines the expected Markdown width behavior."
+
+[change.contract]
+version = 1
+approved_base = "af2dbe0900f9beba9397425f6a2c217db5beda0e" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Markdown blocks share the same width within each constrained reading surface."
+acceptance = ["Prose, tables, and code align on desktop and mobile. Wide content scrolls inside its owning block."]
+
+[change.contract.autonomy]
+allowed = []
+requires_confirmation = []
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Audit reading-measure rules, apply the measure to the whole Markdown document, and validate desktop and compact rendering."

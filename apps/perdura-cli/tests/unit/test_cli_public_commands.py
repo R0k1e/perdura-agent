@@ -401,6 +401,35 @@ def test_cli_update_check_and_cancel_are_observable(
     assert cli_entrypoint.main(["update", "--rollback"]) == 1
 
 
+@pytest.mark.parametrize("options", [[], ["--check"]])
+def test_current_installation_reports_status_without_upgrade_steps(
+    options: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    git = shutil.which("git")
+    assert git is not None
+    plan = _checkout_plan(tmp_path, git=git)
+    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    monkeypatch.setattr(cli_update, "installed_dashboard_issue", lambda: None)
+    monkeypatch.setattr(
+        cli_update,
+        "build_cli_product_update_summary",
+        lambda **_kwargs: _summary(ProductUpdateStatus.UP_TO_DATE).model_copy(
+            update={"latest_product_version": "1.0.0"}
+        ),
+    )
+    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: plan)
+
+    assert cli_entrypoint.main(["update", *options]) == 0
+    output = capsys.readouterr().out
+    assert "Status: up-to-date" in output
+    assert "Chosen path:" not in output
+    assert "Step 1:" not in output
+    assert "Primary command:" not in output
+
+
 def test_cli_update_check_unknown_exits_nonzero_without_an_upgrade_path(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
