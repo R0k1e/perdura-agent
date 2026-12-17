@@ -16,11 +16,13 @@ from perdura.kernel.messaging.command import (
 )
 from perdura.kernel.run.maintenance_round import (
     MaintainedContextHistory,
+    MaintenanceChannelBoundary,
     MaintenanceEdit,
     MaintenanceEntry,
     is_idle_maintenance,
 )
 from perdura.primitive.identities import (
+    ChannelId,
     CommandName,
     MessageId,
     OccurredAt,
@@ -48,43 +50,59 @@ class CommitMaintainedHistory(BaseModel):
 def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory | None:
     previous = state.maintained_history
     owner = context_endpoint_id(state.record.context_id)
-    if previous is not None:
-        channel = previous.channel_id
-    elif state.communication.messages:
-        channel = state.communication.messages[-1].channel_id
-    else:
+    if not state.communication.messages:
         return None
+    latest = state.communication.messages[-1]
     entries: list[MaintenanceEntry] = []
-    boundary = None
+    boundaries: dict[ChannelId, MessageId] = {}
+    covered: set[ChannelId] = set()
+    prior = (
+        {}
+        if previous is None
+        else {
+            item.channel_id: item.through_message_id for item in previous.boundaries()
+        }
+    )
     for message in reversed(state.communication.messages):
-        if message.channel_id != channel:
+        channel = message.channel_id
+        boundaries.setdefault(channel, message.message_id)
+        if channel in covered:
             continue
-        if boundary is None:
-            boundary = message.message_id
-        if previous is not None and message.message_id == previous.through_message_id:
-            break
-        if isinstance(message.content, TextMessageContent):
+        if prior.get(channel) == message.message_id:
+            covered.add(channel)
+            continue
+        if len(entries) < 128 and isinstance(message.content, TextMessageContent):
             role = "Assistant" if message.sender_endpoint_id == owner else "User"
             entries.append(
                 MaintenanceEntry(
                     id=str(message.message_id),
                     text=f"{role}: {message.content.text}"[:24000],
                     sources=(message.message_id,),
+                    channel_id=channel,
                 )
             )
-            if len(entries) == 128:
-                break
-    if boundary is None:
-        return None
     if previous is None:
         older = MaintenanceEdit(standing_context=(), history=())
     elif previous.edit is not None:
         older = previous.edit
+        if not previous.channel_boundaries:
+            older = MaintenanceEdit(
+                standing_context=tuple(
+                    entry.model_copy(update={"channel_id": previous.channel_id})
+                    for entry in older.standing_context
+                ),
+                history=tuple(
+                    entry.model_copy(update={"channel_id": previous.channel_id})
+                    for entry in older.history
+                ),
+            )
     else:
         older = MaintenanceEdit(
             standing_context=(),
             history=tuple(
-                MaintenanceEntry(id=f"legacy-{index}", text=entry)
+                MaintenanceEntry(
+                    id=f"legacy-{index}", text=entry, channel_id=previous.channel_id
+                )
                 for index, entry in enumerate(previous.entries)
                 if entry
             ),
@@ -101,8 +119,12 @@ def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory
         new.append(entry.model_copy(update={"id": entry_id}))
     return MaintainedContextHistory(
         revision=1 if previous is None else previous.revision + 1,
-        channel_id=channel,
-        through_message_id=boundary,
+        channel_id=latest.channel_id,
+        through_message_id=latest.message_id,
+        channel_boundaries=tuple(
+            MaintenanceChannelBoundary(channel_id=channel, through_message_id=through)
+            for channel, through in sorted(boundaries.items())
+        ),
         edit=MaintenanceEdit(
             standing_context=older.standing_context,
             history=(*older.history, *new)[-128:],
@@ -117,29 +139,43 @@ def apply_maintained_history(
     if history.revision != (1 if previous is None else previous.revision + 1):
         raise ContextCommandRefused("Maintenance read an outdated history revision")
     positions = {
-        message.message_id: index
+        message.message_id: (message.channel_id, index)
         for index, message in enumerate(state.communication.messages)
-        if message.channel_id == history.channel_id
     }
-    boundary = positions.get(history.through_message_id)
-    if boundary is None or (
-        previous is not None
-        and (
-            previous.channel_id != history.channel_id
-            or positions.get(previous.through_message_id, boundary + 1) > boundary
-        )
-    ):
-        raise ContextCommandRefused(
-            "Maintenance requires a current conversation boundary"
-        )
-    if history.edit is not None and any(
-        positions.get(source, boundary + 1) > boundary
-        for entry in (*history.edit.standing_context, *history.edit.history)
-        for source in entry.sources
-    ):
-        raise ContextCommandRefused(
-            "Maintenance sources must belong to its frozen conversation range"
-        )
+    advanced: dict[ChannelId, int] = {}
+    for boundary in history.boundaries():
+        placed = positions.get(boundary.through_message_id)
+        if placed is None or placed[0] != boundary.channel_id:
+            raise ContextCommandRefused(
+                "Maintenance requires current conversation boundaries"
+            )
+        advanced[boundary.channel_id] = placed[1]
+    if previous is not None:
+        for boundary in previous.boundaries():
+            placed = positions.get(boundary.through_message_id)
+            if placed is None or advanced.get(boundary.channel_id, -1) < placed[1]:
+                raise ContextCommandRefused(
+                    "Maintenance cannot retreat from a committed boundary"
+                )
+    if history.edit is not None:
+        for entry in (*history.edit.standing_context, *history.edit.history):
+            channel = entry.channel_id
+            if channel is None and not history.channel_boundaries:
+                channel = history.channel_id
+            for source in entry.sources:
+                placed = positions.get(source)
+                if (
+                    placed is None
+                    or placed[0] != channel
+                    or placed[1] > advanced.get(placed[0], -1)
+                ):
+                    raise ContextCommandRefused(
+                        "Maintenance sources must belong to the entry's frozen channel range"
+                    )
+            if channel is not None and channel not in advanced:
+                raise ContextCommandRefused(
+                    "Maintenance entry references an unfrozen channel"
+                )
     return state.model_copy(update={"maintained_history": history})
 
 

@@ -44,6 +44,9 @@ class MaintenanceEntry(BaseModel):
     id: str = Field(min_length=1, max_length=128)
     text: str = Field(min_length=1, max_length=24000)
     sources: tuple[MessageId, ...] = Field(default=(), max_length=128)
+    channel_id: ChannelId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class MaintenanceEdit(BaseModel):
@@ -58,6 +61,13 @@ class MaintenanceEdit(BaseModel):
         if len(ids) != len(set(ids)):
             raise ValueError("Maintenance entry IDs must be unique across both tiers")
         return self
+
+
+class MaintenanceChannelBoundary(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    channel_id: ChannelId
+    through_message_id: MessageId
 
 
 class MaintainedContextHistory(BaseModel):
@@ -75,10 +85,36 @@ class MaintainedContextHistory(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
 
+    channel_boundaries: tuple[MaintenanceChannelBoundary, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
+
+    def boundaries(self) -> tuple[MaintenanceChannelBoundary, ...]:
+        return self.channel_boundaries or (
+            MaintenanceChannelBoundary(
+                channel_id=self.channel_id, through_message_id=self.through_message_id
+            ),
+        )
+
+    def through(self, channel: ChannelId) -> MessageId | None:
+        return next(
+            (
+                item.through_message_id
+                for item in self.boundaries()
+                if item.channel_id == channel
+            ),
+            None,
+        )
+
     @model_validator(mode="after")
     def _single_representation(self) -> MaintainedContextHistory:
         if self.entries and self.edit is not None:
             raise ValueError("Maintenance must have one editable representation")
+        channels = tuple(item.channel_id for item in self.channel_boundaries)
+        if len(channels) != len(set(channels)):
+            raise ValueError("Maintenance requires one boundary per channel")
+        if self.through(self.channel_id) != self.through_message_id:
+            raise ValueError("Maintenance primary boundary must be in its channel set")
         return self
 
     def accepts_output(self, output: MaintainedContextHistory) -> bool:

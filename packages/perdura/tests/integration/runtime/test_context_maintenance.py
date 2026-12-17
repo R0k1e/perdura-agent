@@ -54,6 +54,7 @@ from perdura.infra.persistence.message_log.current_state_record import (
 from perdura.infra.runtime.context_execution import ContextRunLoop, ExecuteCodeRun
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
+from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
@@ -61,10 +62,13 @@ from perdura.kernel.communication.message_commands import (
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.context.code_run_definitions import InferenceReplyRecorded
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSubmission
+from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.maintenance_history import (
     COMMIT_MAINTAINED_HISTORY,
     CommitMaintainedHistory,
+    apply_maintained_history,
+    prepare_maintenance_history,
 )
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
@@ -1098,6 +1102,93 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
             )
             assert recovered.code_runs.active is None
             assert not recovered.steps
+
+
+@pytest.mark.anyio
+async def test_maintenance_freezes_each_workspace_channel_independently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path, monkeypatch, ("Workspace opened.", "Invoice status noted.")
+    ):
+        async with open_lane_host(tmp_path) as host:
+            personal = ContextId(await personal_context_id(host))
+            created = (
+                await host.sdk.contexts.create(
+                    ContextCreateRequest(
+                        goal="Review invoices",
+                        spec=ContextCreateSpec(
+                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("maintenance-workspace-channels"),
+                )
+            ).unwrap()
+            owner = ContextId(str(created.context_id))
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            await wait_for_context_state(
+                server,
+                context_id=str(owner),
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                what="the Workspace to complete opening",
+            )
+            await converse(host, str(owner), "Record the invoice status")
+            parent_channel = parent_context_channel_id(owner, personal)
+
+            async def report(identity: str) -> MessageId:
+                message_id = MessageId(identity)
+                await runtime.commands.submit(
+                    owner,
+                    Command(
+                        command_id=CommandId(identity),
+                        name=POST_MESSAGE,
+                        data=PostCommunicationMessage(
+                            channel_id=parent_channel,
+                            sender_endpoint_id=context_endpoint_id(owner),
+                            content=TextMessageContent(
+                                kind=MessageContentKind.TEXT, text=identity
+                            ),
+                            attachments=(),
+                            message_id=message_id,
+                            occurred_at=OccurredAt(time()),
+                            reply_to=None,
+                            origin=None,
+                        ),
+                    ),
+                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+                return message_id
+
+            parent_source = await report("Invoice status for Personal")
+            before = await runtime.contexts.snapshot(owner)
+            prepared = prepare_maintenance_history(before)
+            assert prepared is not None and prepared.edit is not None
+            assert prepared.through(parent_channel) == parent_source
+            assert len(prepared.boundaries()) == 2
+            assert len({entry.channel_id for entry in prepared.edit.history}) == 2
+
+            late = await report("Late parent-channel update")
+            current = await runtime.contexts.snapshot(owner)
+            conflicting = prepared.edit.history[-1].model_copy(
+                update={"sources": (late,)}
+            )
+            invalid = prepared.model_copy(
+                update={
+                    "edit": prepared.edit.model_copy(update={"history": (conflicting,)})
+                }
+            )
+            with pytest.raises(ContextCommandRefused, match="frozen channel range"):
+                apply_maintained_history(current, invalid)
+            accepted = apply_maintained_history(current, prepared)
+            assert accepted.maintained_history == prepared
+            next_edit = prepare_maintenance_history(accepted)
+            assert next_edit is not None and next_edit.edit is not None
+            assert next_edit.through(parent_channel) == late
+            assert next_edit.edit.history[-1].sources == (late,)
 
 
 @pytest.mark.anyio

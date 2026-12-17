@@ -187,11 +187,12 @@ def native_inference_prompt(
     maintained = state.maintained_history
     messages = state.communication.messages
     first_visible = 0
-    if maintained is not None and maintained.channel_id == channel:
+    through = None if maintained is None else maintained.through(channel)
+    if through is not None:
         for index, message in enumerate(messages):
             if not before_input and message.message_id == origin.input_message_id:
                 break
-            if message.message_id == maintained.through_message_id:
+            if message.message_id == through:
                 first_visible = index + 1
                 break
     history: list[dict[str, str]] = []
@@ -275,6 +276,7 @@ def native_inference_prompt(
                         [
                             entry.model_dump(mode="json")
                             for entry in edit.standing_context
+                            if entry.channel_id is None or entry.channel_id == channel
                         ],
                         ensure_ascii=False,
                     ),
@@ -288,7 +290,11 @@ def native_inference_prompt(
                 body=json.dumps(
                     maintained.entries
                     if edit is None
-                    else [entry.model_dump(mode="json") for entry in edit.history],
+                    else [
+                        entry.model_dump(mode="json")
+                        for entry in edit.history
+                        if entry.channel_id is None or entry.channel_id == channel
+                    ],
                     ensure_ascii=False,
                 ),
                 placement=SectionPlacement.DEFINITION,
@@ -312,8 +318,8 @@ def native_inference_prompt(
             "read-only execution history in this Context, or pass step_seq for an exact legacy Step."
             + (
                 " For Maintenance, edit args['standing_context'] and args['history'], then return args."
-                " Each list entry has id, text and sources. Move, edit, add or delete entries."
-                " Use a unique string ID for a new entry. Sources must be original message IDs within the frozen conversation."
+                " Each list entry has id, text, sources and an optional channel_id. Move, edit, add or delete entries."
+                " Use a unique string ID for a new entry. Sources must be original message IDs from the entry's frozen channel."
                 if maintenance_input is not None
                 else ""
             )
