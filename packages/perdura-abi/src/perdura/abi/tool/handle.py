@@ -265,7 +265,7 @@ class HandleToolMeta(ABCMeta):
         def _bound(*args: object, **kwargs: object) -> Awaitable[object]:
             call = _dispatch(*args, **kwargs)
             ctx = get_sandbox_ctx_optional()
-            if ctx is None or ctx.execution_mode == "code":
+            if ctx is None or getattr(ctx, "execution_mode", None) == "code":
                 return call
             return UnawaitedCallGuard(
                 call, callee=f"<{type(obj).__name__}>.{cls.__name__}"
