@@ -10,6 +10,10 @@ from typing import Annotated, Never
 from anyio import CancelScope, to_thread
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.canonical_code import parse_agent_code
+from perdura.abi.execution.context_operations import (
+    ContextHistoryRequest,
+    ContextHostOperation,
+)
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.entropy import EntropyRequest
 from perdura.abi.execution.expected_failure import expected_syscall_error
@@ -50,6 +54,7 @@ from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.result_reference import PublicationFile
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_agent_reads import context_execution_history
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
@@ -193,6 +198,19 @@ class ContextCodeEffects:
         step_index: int | None = None,
     ) -> RecordedSyscallOutcome:
         del step_id, step_index
+        if request.name == ContextHostOperation.HISTORY:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("History requires a CodeRun claim")
+                history = ContextHistoryRequest.model_validate(request.arguments)
+                result = await self._read_task_history(history, origin)
+            except (LookupError, PermissionDeniedError, OSError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=result))
         if request.name == "event.register_subscription":
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
@@ -271,6 +289,48 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=intent.host_result())
             )
+
+    async def _read_task_history(
+        self, request: ContextHistoryRequest, origin: CodeRunOperationOrigin
+    ) -> JsonObject:
+        runtime = self.runtime
+        if request.context_id != self.context_id:
+            raise PermissionError("Task history requires its own Context")
+        if not runtime.bootstrap.runtime.ablation.past_is_retrievable:
+            raise PermissionError("Exact task history is outside the admitted window")
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.snapshot(self.context_id)
+            claim = state.code_runs.active
+            if (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                or state.record.paused
+                or claim is None
+                or claim.claim_id != origin.claim_message_id
+                or claim.goal_revision != state.code_runs.goal_revision.value
+            ):
+                raise PermissionError("Task history requires its live CodeRun claim")
+            policy = await runtime.configurations.runtime_file_policy(state)
+            requirement = PermissionRequirement(
+                object=ContextPermissionObject(
+                    instance_id=policy.instance_id, context_id=self.context_id
+                ),
+                level=PermissionLevel.READ,
+            )
+            decision = policy.resolve((requirement,), ownership=(requirement,))
+            if decision.denied:
+                raise PermissionDeniedError(
+                    decision.denied,
+                    writable_roots_only=decision.writable_roots_only,
+                    refusal=decision.refusal,
+                )
+            items = await context_execution_history(
+                runtime.contexts,
+                state,
+                steps=state.steps[-request.limit :],
+                limit=request.limit,
+                step_seq=request.step_seq,
+            )
+            return {"context_id": self.context_id, "n": len(items), "items": [*items]}
 
     async def _register_event_code(
         self,

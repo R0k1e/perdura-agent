@@ -285,7 +285,8 @@ def native_inference_prompt(
             "For a durable timer, call await events.subscribe with "
             "events.source.timer.every(seconds, max_fires=...) and "
             "events.action.code(program, arguments={...}). The program receives "
-            "args['input'] and args['event']."
+            "args['input'] and args['event']. Use await task.history(limit=20) for "
+            "read-only execution history in this Context, or pass step_seq for an exact legacy Step."
             + (
                 " For Maintenance, edit the list in args['history'] and return the resulting list of strings."
                 if maintenance_input is not None

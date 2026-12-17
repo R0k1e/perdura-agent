@@ -445,7 +445,12 @@ async def test_native_code_restores_the_committed_context_namespace(
                 "invoice_values.append(8)\nreturn sum(invoice_values)",
             ),
             "The new total is 50.",
-            execute_python_turn("Read the saved values.", "return sum(invoice_values)"),
+            execute_python_turn(
+                "Read the saved values and check their provenance.",
+                "assert (await task.history(limit=1))['items'][0]['result'] == '50'\n"
+                "assert (await task.history(step_seq=0))['items'][0]['step'] == 0\n"
+                "return sum(invoice_values)",
+            ),
             "The saved total is 50.",
         ),
     ):

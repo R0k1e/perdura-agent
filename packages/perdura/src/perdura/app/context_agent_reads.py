@@ -207,10 +207,8 @@ class ContextAgentReads:
                 )
             )
             if step_seq is not None:
-                selected = tuple(step for step in steps if int(step.seq) == step_seq)
-                if not selected:
-                    raise LookupError("Run has no Step at the selected index")
-                chosen = selected[0]
+                chosen = _history_step(steps, step_seq)
+                selected = (chosen,)
                 if reading is not None and not step_is_inside(
                     chosen, reading=reading, floor=floor
                 ):
@@ -240,6 +238,13 @@ class ContextAgentReads:
             return {"context_id": context_id, "n": len(rows), "items": rows}
 
 
+def _history_step(steps: tuple[StepProjection, ...], step_seq: int) -> StepProjection:
+    for step in steps:
+        if int(step.seq) == step_seq:
+            return step
+    raise LookupError("Run has no Step at the selected index")
+
+
 def _step_history_item(step: StepProjection) -> JsonObject:
     execution = step.execution
     terminal = step.terminal
@@ -264,8 +269,12 @@ async def context_execution_history(
     *,
     steps: tuple[StepProjection, ...],
     limit: int,
+    step_seq: int | None = None,
 ) -> list[JsonObject]:
     """Project exact execution facts after the caller has been authorized."""
+    if step_seq is not None:
+        return [_step_history_item(_history_step(state.steps, step_seq))]
+
     context_id = state.record.context_id
     rows: list[tuple[LogPosition, JsonObject]] = []
     for step in steps:
