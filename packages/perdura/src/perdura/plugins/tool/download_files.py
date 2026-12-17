@@ -23,10 +23,11 @@ from perdura.abi.execution.context import (
     FilesystemCreationPort,
     FilesystemDirectoryPort,
     FilesystemEntryPort,
+    FilesystemSourcePort,
     FilesystemTargetPort,
     StepKernelCtx,
 )
-from perdura.abi.execution.verified_route import VerifiedRoute
+from perdura.abi.execution.verified_route import FilesystemAdmission, VerifiedRoute
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.permission import (
     FilesystemObjectExtent,
@@ -105,6 +106,36 @@ def _same_directory(first: int, second: int) -> bool:
     return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
 
 
+class DownloadDestinationAuthority(Protocol):
+    """Prepare and revalidate the native directory used by a transfer."""
+
+    def prepare_filesystem_target(
+        self,
+        path: str,
+        *,
+        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
+        follow_final_symlink: bool = True,
+    ) -> FilesystemTargetPort: ...
+
+    def prepare_filesystem_creation(self, path: str) -> FilesystemCreationPort: ...
+
+    async def admit_filesystem(
+        self,
+        target: FilesystemSourcePort,
+        *,
+        required_access: FileAccess,
+        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
+    ) -> FilesystemAdmission: ...
+
+    def admit_filesystem_route(
+        self,
+        target: FilesystemSourcePort,
+        *,
+        required_access: FileAccess,
+        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
+    ) -> AbstractAsyncContextManager[VerifiedRoute]: ...
+
+
 @dataclass
 class DownloadDestination:
     """Preparation owns the ticket until an actual download takes its lease."""
@@ -117,7 +148,9 @@ class DownloadDestination:
     transferred: bool = False
 
     @classmethod
-    async def prepare(cls, path: str, ctx: StepKernelCtx) -> "DownloadDestination":
+    async def prepare(
+        cls, path: str, ctx: DownloadDestinationAuthority
+    ) -> "DownloadDestination":
         directory = None
         creation = None
         try:
@@ -156,7 +189,9 @@ class DownloadDestination:
         """The aliases the destination was admitted with, for the operator's card."""
         return ((self.requirement, self.aliases),)
 
-    async def readmit(self, ctx: StepKernelCtx) -> FilesystemRefusalAliases:
+    async def readmit(
+        self, ctx: DownloadDestinationAuthority
+    ) -> FilesystemRefusalAliases:
         """Admit the destination again once the approval wait has ended."""
         entry = self.directory if self.directory is not None else self.creation
         if entry is None:
@@ -172,7 +207,7 @@ class DownloadDestination:
             raise
         return ((self.requirement, admission.refusal_aliases),)
 
-    async def acquire(self, ctx: StepKernelCtx) -> "DownloadDirectory":
+    async def acquire(self, ctx: DownloadDestinationAuthority) -> "DownloadDirectory":
         if self.transferred:
             raise PermissionError("Download destination lease was already transferred")
         directory = self.directory
