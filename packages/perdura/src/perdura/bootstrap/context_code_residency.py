@@ -164,6 +164,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -967,55 +968,83 @@ class ContextCodeEffects:
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
     ) -> JsonObject:
-        if request.context_id != self.context_id:
-            raise PermissionError("WorkItem belongs to another Context")
         runtime = self.runtime
-        subscription = runtime.contexts.subscribe(self.context_id)
-        cursor = None
+        subscription = runtime.contexts.subscribe_changes()
+        cursor: LogPosition | None = None
         try:
             while True:
                 async with runtime.coordinator.hold():
-                    state = await runtime.contexts.current(self.context_id)
-                    claim = state.code_runs.active
+                    source = await runtime.contexts.current(self.context_id)
+                    claim = source.code_runs.active
+                    operation = source.current_operations.get(operation_id)
                     if (
-                        state.record.lifecycle is not ContextLifecycle.OPEN
-                        or state.record.paused
+                        source.record.lifecycle is not ContextLifecycle.OPEN
+                        or source.record.paused
                         or claim is None
                         or claim.claim_id != origin.claim_message_id
-                        or claim.goal_revision != state.code_runs.goal_revision.value
+                        or claim.goal_revision != source.code_runs.goal_revision.value
+                        or operation is None
+                        or operation.origin != origin
+                        or operation.phase is not OperationPhase.EXECUTING
                     ):
                         raise PermissionError(
                             "WorkItem waiting requires a live CodeRun claim"
                         )
-                    policy = await runtime.configurations.runtime_file_policy(state)
+                    source_policy = await runtime.configurations.runtime_file_policy(
+                        source
+                    )
+                    target = (
+                        source
+                        if request.context_id == self.context_id
+                        else await runtime.contexts.current(request.context_id)
+                    )
+                    policy = (
+                        source_policy
+                        if target is source
+                        else await runtime.configurations.runtime_file_policy(target)
+                    )
+                    item = target.work.get(request.work_item_id)
+                    if item is None or item.context_id != request.context_id:
+                        raise PermissionError("WorkItem is unavailable in this Context")
+                    handoff = (
+                        None
+                        if target is source
+                        else await self.conversations.work_handoff_held(
+                            target, item.work_item_id, self.context_id
+                        )
+                    )
+                    if handoff is None:
+                        require_context_control_access(
+                            policy.lineage, self.context_id, FileAccess.READ_ONLY
+                        )
                     read = PermissionRequirement(
                         object=ContextPermissionObject(
-                            instance_id=policy.instance_id, context_id=self.context_id
+                            instance_id=policy.instance_id,
+                            context_id=request.context_id,
                         ),
                         level=PermissionLevel.READ,
                     )
                     decision = policy.resolve((read,), ownership=(read,))
-                    if decision.denied:
+                    if not decision.permits_effect:
                         raise PermissionDeniedError(
-                            decision.denied,
+                            tuple(dict.fromkeys((*decision.denied, *decision.missing))),
                             writable_roots_only=decision.writable_roots_only,
                             refusal=decision.refusal,
                         )
-                    item = state.work.get(request.work_item_id)
-                    if item is None or item.context_id != self.context_id:
-                        raise PermissionError("WorkItem is unavailable in this Context")
                     if cursor is None:
-                        operation = state.operations.require(operation_id)
-                        request_fact = await runtime.contexts.get_message(
-                            self.context_id, operation.request_message_id
-                        )
-                        if request_fact is None or operation.origin != origin:
-                            raise PermissionError(
-                                "WorkItem wait has no committed request"
+                        if target is source:
+                            request_fact = await runtime.contexts.get_message(
+                                self.context_id, operation.request_message_id
                             )
-                        cursor = request_fact[0]
+                            if request_fact is None:
+                                raise PermissionError(
+                                    "WorkItem wait has no committed request"
+                                )
+                            cursor = request_fact[0]
+                        else:
+                            cursor = target.log_position
                     page = await runtime.contexts.read_after(
-                        self.context_id, cursor, limit=64
+                        request.context_id, cursor, limit=64
                     )
                     for _, _, message in page:
                         fact = message.data
@@ -1024,7 +1053,7 @@ class ContextCodeEffects:
                             and fact.work_item_id == item.work_item_id
                         ):
                             return project_work_terminal_fact(
-                                state.work, message, state.results
+                                target.work, message, target.results
                             )
                     if page:
                         cursor = page[-1][0]
@@ -1032,13 +1061,21 @@ class ContextCodeEffects:
                         continue
                     if item.phase.is_terminal:
                         return project_work_item_handle_data(
-                            state.work,
+                            target.work,
                             item.work_item_id,
                             user_timezone=None,
                             ref_locations={},
-                            results=state.results,
+                            results=target.results,
                         )
-                await subscription.receive()
+                    relevant = frozenset(
+                        node.context_id
+                        for lineage in (source_policy.lineage, policy.lineage)
+                        for node in lineage.nodes
+                    )
+                while True:
+                    changes = await subscription.receive()
+                    if changes.unscoped or not relevant.isdisjoint(changes.contexts):
+                        break
         finally:
             with CancelScope(shield=True):
                 await subscription.aclose()

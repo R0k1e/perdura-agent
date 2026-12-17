@@ -685,6 +685,22 @@ class ContextConversationDispatcher:
             raise ValueError("Workspace reply does not match its recorded handoff")
         return handoff
 
+    async def work_handoff_held(
+        self, workspace: ContextState, work_item_id: WorkItemId, parent_id: ContextId
+    ) -> WorkspaceHandoff | None:
+        """The exact delegation this Workspace WorkItem cites for its parent."""
+        self._coordinator.require_held()
+        if workspace.record.parent_context_id != parent_id:
+            return None
+        item = workspace.work.require(work_item_id)
+        for ref in item.refs:
+            handoff = await self._workspace_handoff(
+                workspace.record.context_id, parent_id, ref.message_id
+            )
+            if handoff is not None:
+                return handoff
+        return None
+
     async def _forward_workspace_work_results(self, workspace: ContextState) -> None:
         workspace_id = workspace.record.context_id
         parent_id = workspace.record.parent_context_id

@@ -401,6 +401,13 @@ different sibling scopes remain isolated.
 Dispatch consumes installed Plugin declarations, prepared frozen effect inputs,
 canonical object requirements, current Context permission lineage, ownership
 defaults and Resource scopes.
+A CodeRun can await a WorkItem in a Context it is authorized to read. The
+recorded Workspace handoff and the WorkItem's citation authorize the sending
+Personal Context to observe that delegated item. This authority is scoped to
+the cited item. Other cross-Context WorkItem reads require a control grant.
+The waiting CodeRun reads the Workspace's committed completion or cancellation
+and rechecks its own and the target's authority when either Context advances.
+
 Agent-visible catalogs, Sandbox bindings, and Message presentations consume the
 same contracts without owning execution or minting permission.
 

@@ -1051,6 +1051,116 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
 
 
 @pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The programs quote the streaming fixture URL and the recorded Workspace WorkItem identity as literal data.",
+)
+async def test_personal_can_await_a_delegated_workspace_work_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    with StreamingOrigin() as origin:
+        async with scripted_inference(
+            tmp_path, monkeypatch, ("Workspace ready.",)
+        ) as inference:
+            run_permissions_preview(tmp_path)
+            async with open_lane_host(tmp_path) as host:
+                personal = await personal_context_id(host)
+                created = (
+                    await host.sdk.contexts.create(
+                        ContextCreateRequest(
+                            goal="Review invoices",
+                            spec=ContextCreateSpec(
+                                model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                            ),
+                        ),
+                        idempotency_key=IdempotencyKey("await-delegated-workspace"),
+                    )
+                ).unwrap()
+                workspace = str(created.context_id)
+                server = host_server_state(host.app)
+                await wait_for_context_state(
+                    server,
+                    context_id=workspace,
+                    predicate=lambda state: bool(state.runs)
+                    and state.runs[-1].phase in SETTLED_RUN_PHASES,
+                    what="the Workspace to finish opening",
+                )
+                inference.load(
+                    (
+                        execute_python_turn(
+                            "Delegate invoice verification.",
+                            _invoice_handoff_program(workspace),
+                        ),
+                        execute_python_turn(
+                            "Start the delegated WorkItem while fetching its evidence.",
+                            "item = await work.create('Verify invoice 42', done_when='The invoice has been checked.')\n"
+                            "await item.start()\n"
+                            f"invoice = await web.download({origin.url('/gated?count=2')!r}, timeout=45)\n"
+                            "await invoice\n"
+                            "await item.complete()\n"
+                            "return item.phase",
+                        ),
+                    )
+                )
+                await post_directed_message(
+                    host, personal, "Delegate invoice verification"
+                )
+                workspace_waiting = await wait_for_context_state(
+                    server,
+                    context_id=workspace,
+                    predicate=lambda state: any(
+                        op.request.name == "operation.result.read"
+                        and op.phase is OperationPhase.EXECUTING
+                        for op in state.operations.operations
+                    )
+                    or bool(state.code_runs.settled),
+                    what="the Workspace to start its delegated WorkItem",
+                )
+                assert workspace_waiting.code_runs.active is not None, (
+                    workspace_waiting.code_runs.settled
+                )
+                (child_item,) = workspace_waiting.work.items
+                inference.load(
+                    (
+                        execute_python_turn(
+                            "Watch the active Workspace WorkItem.",
+                            "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
+                            f"child = WorkItemHandle(context_id={workspace!r}, work_item_id={str(child_item.work_item_id)!r})\n"
+                            "result = await child\n"
+                            "return result['phase']",
+                        ),
+                        "The delegated work has finished.",
+                        "Invoice verification is complete.",
+                    )
+                )
+                await post_directed_message(
+                    host, personal, "Wait for the Workspace to finish"
+                )
+                waiting = await wait_for_context_state(
+                    server,
+                    context_id=personal,
+                    predicate=lambda state: any(
+                        op.request.name == "work.await_completion"
+                        and op.phase is OperationPhase.EXECUTING
+                        for op in state.operations.operations
+                    )
+                    or len(state.code_runs.settled) > 1,
+                    what="Personal to wait on the active Workspace WorkItem",
+                )
+                assert waiting.code_runs.active is not None, waiting.code_runs.settled
+                origin.release.set()
+                done = await wait_for_context_state(
+                    server,
+                    context_id=personal,
+                    predicate=lambda state: len(state.code_runs.settled) > 1,
+                    what="the same Personal CodeRun to receive the Workspace terminal",
+                )
+                assert done.code_runs.settled[-1].claim == waiting.code_runs.active
+                assert done.code_runs.settled[-1].value_excerpt == "'completed'"
+
+
+@pytest.mark.anyio
 async def test_native_host_routes_interleaved_workspace_results_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
