@@ -4,6 +4,7 @@ from typing import Self
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationOrigin,
     OperationRecord,
     OperationState,
@@ -74,10 +75,19 @@ def validate_native_source(
     origin: OperationOrigin,
 ) -> None:
     """Keep native source linkage inseparable from its closed admission facts."""
-    if handle_source_operation_id is not None and (
-        handle_source_operation_id == operation_id or run_id is None
-    ):
-        raise ValueError("Host Handle requires a distinct invoking Run operation")
+    if handle_source_operation_id is not None:
+        code_download = (
+            isinstance(admission, WebTransferAdmission)
+            and admission.transfer_kind is WebTransferKind.DOWNLOAD
+            and admission.code_run_claim_id is not None
+            and handle_source_operation_id == source_operation_id
+        )
+        if handle_source_operation_id == operation_id or (
+            run_id is None and not code_download
+        ):
+            raise ValueError(
+                "Host Handle requires a distinct invoking execution operation"
+            )
     if (admission is None) != (source_operation_id is None):
         raise ValueError("Native admission requires its exact invoking operation")
     if admission is not None:
@@ -99,12 +109,21 @@ def validate_native_source(
             raise ValueError(
                 "Web transfer admission source linkage must match its native record"
             )
-        if isinstance(admission, WebTransferAdmission) and (
-            admission.context_id != context_id
-            or admission.run_id != run_id
-            or not isinstance(origin, StepOperationOrigin)
-            or admission.step_id != origin.step_id
-        ):
-            raise ValueError(
-                "Web transfer admission differs from its native Context, Run or Step"
-            )
+        if isinstance(admission, WebTransferAdmission):
+            if admission.code_run_claim_id is not None:
+                matches = (
+                    run_id is None
+                    and handle_source_operation_id == source_operation_id
+                    and isinstance(origin, CodeRunOperationOrigin)
+                    and admission.code_run_claim_id == origin.claim_message_id
+                )
+            else:
+                matches = (
+                    admission.run_id == run_id
+                    and isinstance(origin, StepOperationOrigin)
+                    and admission.step_id == origin.step_id
+                )
+            if not matches or admission.context_id != context_id:
+                raise ValueError(
+                    "Web transfer admission differs from its native Context or execution"
+                )

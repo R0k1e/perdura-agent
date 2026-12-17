@@ -123,10 +123,10 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="84c4eedaa164334bd57917b0e28f7dfe9c696407df8e5986eacb3de44d84feb2"
     ),
     ActorStatePartition.CONTEXT_OPERATION: PersistedStructure(
-        digest="b3852d643572b8f03e35875af5905a77a702111ced50e763e361f5b00338d50a"
+        digest="3494f5d3f384cf8e4e063bf087fdf2dc1d9d9b962ec2c983ab93002816291142"
     ),
     ActorStatePartition.CONTEXT_CURRENT_OPERATION: PersistedStructure(
-        digest="b3852d643572b8f03e35875af5905a77a702111ced50e763e361f5b00338d50a"  # pragma: allowlist secret
+        digest="3494f5d3f384cf8e4e063bf087fdf2dc1d9d9b962ec2c983ab93002816291142"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_PLUGIN_BINDING: PersistedStructure(
         digest="29e10ef37f96b3042df3172eb91f46312ea4c93185601cbfd1ba5417315b325e"
@@ -582,7 +582,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="8ca3a839351a6efd4e41adf795c891e98e08b0ce077a8b3b8124c9d6cf46d0d5"
     ),
     MessageName("syscall.requested"): PersistedStructure(
-        digest="565ff8d572602ed1bdcd1318c2e4cdbc93b73db18296881dfa3f24d81647e448"
+        digest="bd480efaf17828f2474cc987f37f69bc5d2f5ae339de17095ae68055fb1841de"
     ),
     MessageName("syscall.succeeded"): PersistedStructure(
         digest="5e28394f37547aa5dbbb1170411d310a8bdaa28f2a093c5b7339d28c0316ca4d"
