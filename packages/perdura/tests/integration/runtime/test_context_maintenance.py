@@ -2285,7 +2285,7 @@ async def test_native_work_item_wait_releases_on_durable_completion(
             )
             assert refused.code_runs.settled[-1].outcome is CodeRunOutcome.FAILED
             assert (
-                "WorkItem belongs to another Context"
+                "WorkItem is unavailable in this Context"
                 in refused.code_runs.settled[-1].detail
             )
 

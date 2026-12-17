@@ -60,6 +60,7 @@ from perdura.abi.result_reference import PublicationFile
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.app.context_actor_access import (
+    ContextNotFoundError,
     ContextRuntimeUnavailableError,
     require_context_control_access,
 )
@@ -1158,11 +1159,16 @@ class ContextCodeEffects:
                     source_policy = await runtime.configurations.runtime_file_policy(
                         source
                     )
-                    target = (
-                        source
-                        if request.context_id == self.context_id
-                        else await runtime.contexts.current(request.context_id)
-                    )
+                    try:
+                        target = (
+                            source
+                            if request.context_id == self.context_id
+                            else await runtime.contexts.current(request.context_id)
+                        )
+                    except ContextNotFoundError:
+                        raise PermissionError(
+                            "WorkItem is unavailable in this Context"
+                        ) from None
                     policy = (
                         source_policy
                         if target is source
