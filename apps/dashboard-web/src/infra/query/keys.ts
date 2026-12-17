@@ -10,6 +10,7 @@ export const queryKeys = {
   contextDirectory: (connectionId: string) => ["contexts", connectionId, "directory"] as const,
   homeDirectory: (connectionId: string) => ["contexts", connectionId, "directory", "home"] as const,
   personalContext: (connectionId: string) => ["contexts", connectionId, "personal"] as const,
+  personalDelegations: (connectionId: string, requestIds: readonly string[]) => ["contexts", connectionId, "personal-delegations", requestIds] as const,
   contextAttention: (connectionId: string) => ["contexts", connectionId, "attention"] as const,
   workspaceApplications: (connectionId: string) => ["contexts", connectionId, "applications"] as const,
   contextSearch: (connectionId: string, query: string, contextId: string | null) => ["contexts", connectionId, "search", query, contextId] as const,

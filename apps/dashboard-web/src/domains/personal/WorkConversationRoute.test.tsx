@@ -45,8 +45,23 @@ it("reconciles the first stream join and keeps newer reply counts while paging t
   const row = (id: string, position: number, count = 1) => ({ channel: "channel", message_id: id, observation_position: position, created_at: 1, data: { kind: "text", text: id }, attachments: [], run_inbox_deliveries: [], meta: { name: "message.text", origin: null, reply_summary: { reply_count: count }, reply_parent: id.startsWith("reply-") ? { message_id: "outside-loaded-pages", preview: "Earlier question", sender_identity: { avatar_label: "O", display_name: "Operator", endpoint_id: "operator", endpoint_kind: "im", is_user: true, is_operator: true } } : null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "O", display_name: "Operator", endpoint_id: "operator", endpoint_kind: "im", is_user: true, is_operator: true } } });
   let position = 10;
   const requests: URL[] = [];
-  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL) => {
+  let stopped = false;
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
     const url = new URL(String(input)); requests.push(url);
+    if (url.pathname.endsWith("/personal-context")) return Response.json({ context_id: "owner", responsible: null });
+    if (url.pathname.endsWith("/personal/delegations/target-workspace/active-item:cancel")) {
+      expect(options?.method).toBe("POST");
+      expect(url.searchParams.get("request_message_id")).toBe("root");
+      stopped = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname.endsWith("/personal/delegations")) {
+      expect(url.searchParams.getAll("request_message_id")).toEqual(["root"]);
+      return Response.json([
+        { request_message_id: "root", workspace_id: "target-workspace", work_item_id: "delegated-item", goal: "Check the invoice", phase: "completed" },
+        { request_message_id: "root", workspace_id: "target-workspace", work_item_id: "active-item", goal: "Verify the amount", phase: stopped ? "cancelled" : "active" },
+      ]);
+    }
     if (url.pathname.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
     if (url.pathname.endsWith("/messages")) return Response.json({ messages: [row("root", position, position === 10 ? 1 : 3)], has_more: false, next_cursor: null, stream_cursor: String(position) });
     if (url.pathname.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
@@ -57,13 +72,23 @@ it("reconciles the first stream join and keeps newer reply counts while paging t
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
   const target = { connectionId: "native", contextId: "owner", runId: null };
-  const view = (thread = false) => <QueryClientProvider client={client}><WorkConversationRoute target={target} focus={thread ? { kind: "thread", channelId: "channel", messageId: "root" } : null} onNavigate={vi.fn()} /></QueryClientProvider>;
+  const navigate = vi.fn();
+  const view = (thread = false) => <QueryClientProvider client={client}><WorkConversationRoute target={target} focus={thread ? { kind: "thread", channelId: "channel", messageId: "root" } : null} onNavigate={navigate} /></QueryClientProvider>;
   try {
     await act(async () => root.render(view()));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".task-chat-textarea")).not.toBeNull(), untilObserved); });
     expect(container.querySelector(".chat-bubble-row [role=img]")?.getAttribute("aria-label")).toBe("You");
     const duplicateConversationHeadings = container.querySelectorAll(".personal-conversation h1, .personal-conversation h2, .agent-chat-head");
     expect(duplicateConversationHeadings).toHaveLength(0);
+    const button = (label: string) => [...container.querySelectorAll("button")].find(item => item.textContent === label);
+    await act(async () => { await vi.waitFor(() => expect(button("Check the invoice")).toBeDefined(), untilObserved); });
+    await act(async () => button("Check the invoice")?.click());
+    expect(navigate).toHaveBeenLastCalledWith({ connectionId: "native", contextId: "target-workspace", runId: null }, "progress", { kind: "work_item", workItemId: "delegated-item" });
+    await act(async () => button(t("personal.delegation.receipt"))?.click());
+    expect(navigate).toHaveBeenLastCalledWith({ connectionId: "native", contextId: "target-workspace", runId: null }, "progress", { kind: "receipt", workItemId: "delegated-item" });
+    await act(async () => button(t("personal.delegation.cancel"))?.click());
+    await act(async () => { await vi.waitFor(() => expect(button(t("personal.delegation.cancel"))).toBeUndefined(), untilObserved); });
+    expect(stopped).toBe(true);
     position = 12;
     await act(async () => sources[0]?.onopen?.());
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".chat-bubble-reply-history")?.textContent).toBe("3"), untilObserved); });
@@ -220,9 +245,9 @@ it("pages and searches only the selected conversation history and clears an old-
   expect(container.querySelector<HTMLElement>(".personal-conversation-chat")?.style.display).toBe("none");
   expect(container.querySelector(".personal-conversation-history-results")).not.toBeNull();
   await act(async () => { await vi.waitFor(() => expect(container.querySelector(".personal-conversation-history")?.textContent).toContain("worker newest source"), untilObserved); });
-  const older = [...container.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === "Load older messages");
-  expect(older).toBeDefined();
-  await act(async () => older?.click());
+  const olderButton = () => [...container.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === "Load older messages");
+  await act(async () => { await vi.waitFor(() => expect(olderButton()).toBeDefined(), untilObserved); });
+  await act(async () => olderButton()?.click());
   await act(async () => { await vi.waitFor(() => expect(container.querySelector(".personal-conversation-history")?.textContent).toContain("worker older source"), untilObserved); });
   const search = container.querySelector<HTMLInputElement>(".personal-conversation-history input")!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "older"); search.dispatchEvent(new Event("input", { bubbles: true })); });

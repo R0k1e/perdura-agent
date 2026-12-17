@@ -38,7 +38,7 @@ from perdura.kernel.context.work.state import WorkTransitionError, item_for_regi
 from perdura.kernel.context.work.wait import MessageWorkWait, WorkWaitWakeReason
 from perdura.kernel.context.work.wait_decisions import (
     ResolveWaitDecision,
-    _pending_deadline,
+    pending_work_deadline,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.messaging.idempotency import derive_intent_digest
@@ -237,7 +237,7 @@ def decide_refuse_wait(
             "decide_refuse_wait: refusal does not name a reply_to of this wait; "
             f"outbound_message_id={outbound_message_id!r}"
         )
-    schedule = _pending_deadline(item, schedules)
+    schedule = pending_work_deadline(item, schedules)
     schedule_cancelled = None
     if schedule is not None:
         schedule_cancelled = decide_cancel_schedule(

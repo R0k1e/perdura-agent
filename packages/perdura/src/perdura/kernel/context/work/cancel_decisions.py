@@ -30,7 +30,7 @@ from perdura.kernel.context.work.refusal_sentences import (
     over_long_cancel_note_sentence,
 )
 from perdura.kernel.context.work.state import WorkRefusal, require_phase
-from perdura.kernel.context.work.wait_decisions import _pending_deadline
+from perdura.kernel.context.work.wait_decisions import pending_work_deadline
 
 
 @dataclass(frozen=True)
@@ -56,7 +56,7 @@ def decide_cancel_work_item(
     item = state.require(command.work_item_id)
     require_phase(item, "cancel", call="cancel")
     _require_cancel_note(item, command)
-    schedule = _pending_deadline(item, schedules)
+    schedule = pending_work_deadline(item, schedules)
     schedule_cancelled = None
     if schedule is not None:
         schedule_cancelled = decide_cancel_schedule(

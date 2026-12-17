@@ -10856,6 +10856,42 @@
         "title": "DashboardPersonalContextView",
         "type": "object"
       },
+      "DashboardPersonalDelegationView": {
+        "additionalProperties": false,
+        "properties": {
+          "goal": {
+            "title": "Goal",
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/DashboardContextWorkPhase"
+          },
+          "request_message_id": {
+            "minLength": 1,
+            "title": "Request Message Id",
+            "type": "string"
+          },
+          "work_item_id": {
+            "minLength": 1,
+            "title": "Work Item Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "minLength": 1,
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_message_id",
+          "workspace_id",
+          "work_item_id",
+          "goal",
+          "phase"
+        ],
+        "title": "DashboardPersonalDelegationView",
+        "type": "object"
+      },
       "DashboardPlaintextSecretAnswer": {
         "additionalProperties": false,
         "description": "Transient Dashboard input that is never valid Message content.",
@@ -45603,6 +45639,296 @@
           }
         },
         "summary": "Dashboard Personal Context"
+      }
+    },
+    "/ui-api/v1/personal/delegations": {
+      "get": {
+        "operationId": "dashboard.personal_delegations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "request_message_id",
+            "required": true,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 80,
+              "minItems": 1,
+              "title": "Request Message Id",
+              "type": "array"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DashboardPersonalDelegationView"
+                  },
+                  "title": "Response Dashboard.Personal Delegations",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Personal Delegations"
+      }
+    },
+    "/ui-api/v1/personal/delegations/{context_id}/{work_item_id}:cancel": {
+      "post": {
+        "operationId": "dashboard.cancel_personal_delegation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "work_item_id",
+            "required": true,
+            "schema": {
+              "title": "Work Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "request_message_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Request Message Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Cancel Personal Delegation"
       }
     },
     "/ui-api/v1/plugins/catalog": {

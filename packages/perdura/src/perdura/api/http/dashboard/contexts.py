@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from perdura.api.http.boundary import invoke_application, request_call_context
 from perdura.api.http.deps import ApplicationServicesDep, DashboardMutationContextDep
 from perdura.api.http.response_docs import APPLICATION_PROBLEM_RESPONSES
@@ -37,10 +37,57 @@ from perdura.contracts.dashboard.runs import (
     DashboardRunDetailView,
     DashboardRunListView,
 )
-from perdura.contracts.dashboard.work_items import DashboardContextWorkItemDetailView
+from perdura.contracts.dashboard.work_items import (
+    DashboardContextWorkItemDetailView,
+    DashboardPersonalDelegationView,
+)
 from perdura.primitive.identities import ContextId, MessageId, RunId, WorkItemId
 
 router = APIRouter(prefix="/ui-api/v1", responses=APPLICATION_PROBLEM_RESPONSES)
+
+
+@router.get(
+    "/personal/delegations",
+    response_model=tuple[DashboardPersonalDelegationView, ...],
+    operation_id="dashboard.personal_delegations",
+)
+async def personal_delegations(
+    request: Request,
+    application: ApplicationServicesDep,
+    request_message_id: Annotated[list[str], Query(min_length=1, max_length=80)],
+) -> tuple[DashboardPersonalDelegationView, ...]:
+    call = request_call_context(request, source_plane=BoundarySourcePlane.DASHBOARD)
+    return await invoke_application(
+        request,
+        application.contexts.personal_delegations(
+            call, frozenset(MessageId(identity) for identity in request_message_id)
+        ),
+    )
+
+
+@router.post(
+    "/personal/delegations/{context_id}/{work_item_id}:cancel",
+    status_code=204,
+    operation_id="dashboard.cancel_personal_delegation",
+)
+async def cancel_personal_delegation(
+    request: Request,
+    context_id: str,
+    work_item_id: str,
+    request_message_id: Annotated[str, Query(min_length=1)],
+    application: ApplicationServicesDep,
+    call: DashboardMutationContextDep,
+) -> Response:
+    await invoke_application(
+        request,
+        application.contexts.cancel_personal_delegation(
+            call,
+            ContextId(context_id),
+            MessageId(request_message_id),
+            WorkItemId(work_item_id),
+        ),
+    )
+    return Response(status_code=204)
 
 
 @router.get(

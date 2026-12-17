@@ -185,6 +185,7 @@ export const zhCNPersonal = {
   noArchivedWork: "没有已归档的工作",
   noArchivedWorkBody: "归档后的工作会显示在这里。",
   runPhase: { queued: "排队中", running: "执行中", pausing: "暂停中", paused: "已暂停", cancelling: "取消中", waiting: "等待中", succeeded: "已成功", failed: "已失败", cancelled: "已取消" },
+  delegation: { phase: { ready: "待开始", active: "进行中", completed: "已完成", cancelled: "已取消" }, receipt: "回执", cancel: "取消此项" },
   runWaitReason: { approvalPending: "等待你的批准" },
   pauseContext: "暂停 Perdura",
   resumeContext: "恢复 Perdura",

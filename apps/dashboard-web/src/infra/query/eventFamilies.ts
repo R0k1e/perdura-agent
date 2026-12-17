@@ -6,15 +6,15 @@ import { queryIsContextOwned } from "./keys";
  * the read shows ("progress", "files", "directory"); `readKind` derives it from `keys.ts`.
  */
 export const FAMILY_READS: Readonly<Record<string, readonly string[]>> = {
-  contexts: ["directory", "personal", "receipt-period"],
+  contexts: ["directory", "personal", "personal-delegations", "receipt-period"],
   context_detail: ["detail", "state", "lifecycle", "events", "summary", "receipts"],
   runs: ["runs"],
   run_detail: ["run"],
   steps: ["receipt-period", "run", "summary", "receipts", "observability:usage", "observability:traces"],
-  conversation: ["receipt-period", "conversation", "summary", "receipts", "channels", "channel-messages", "channel-reply-thread", "history", "personal", "observability:message-history"],
+  conversation: ["receipt-period", "conversation", "summary", "receipts", "channels", "channel-messages", "channel-reply-thread", "history", "personal", "personal-delegations", "observability:message-history"],
   attention: ["attention"],
   results: ["receipt-period", "results", "workspace-results", "result", "resource", "goal-result", "receipts"],
-  progress: ["receipt-period", "progress", "activity", "summary", "receipts"],
+  progress: ["receipt-period", "progress", "activity", "summary", "receipts", "personal-delegations"],
   applications: ["applications"],
   files: ["files"],
   settings: ["settings"],

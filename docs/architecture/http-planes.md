@@ -69,6 +69,12 @@ one change per advanced Context in a coalescing window. A change without a
 the `backend` family, and any other concerns every Context-owned read. The
 document's generated Dashboard client is the only reader.
 
+Personal delegation progress is read for the operator's loaded request
+identities. It joins the canonical Workspace handoff to its WorkItem and is
+refreshed by the existing projection stream when Conversation or Progress
+changes. Its cancellation route checks the request, Workspace and WorkItem
+together under admission and submits the existing WorkItem cancel command.
+
 Framework request-validation failures use `RemoteProblemEnvelope` with
 `code=validation`, HTTP 400 and the middleware request ID. The existing
 `boundary_problem_response` serializer owns the response; missing mutation

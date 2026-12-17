@@ -8,11 +8,13 @@ import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarg
 import type { WorkspaceUrlSnapshot } from "@/app/workspaceUrlState";
 import { messageDashboardSnapshot } from "@/domains/chat/messageDashboardLinks";
 import { useConnectionApi } from "@/app/useConnectionApi";
-import { getDashboardChannelsEventsUrl, uploadUiApiV1ContextsContextIdUploadPost } from "@/generated/ui/client";
+import { dashboardCancelPersonalDelegation, getDashboardChannelsEventsUrl, uploadUiApiV1ContextsContextIdUploadPost } from "@/generated/ui/client";
+import type { DashboardPersonalDelegationViewOutput } from "@/generated/ui/schemas";
 import { sendChannelMessage } from "@/domains/channels/channelCommands";
 import { conversationSendKey } from "./useHeaderAgentStatus";
 import { MessageReferenceContext } from "@/domains/chat/MessageReferenceCards";
 import { ChannelChatSurface } from "@/domains/chat/ChannelChatSurface";
+import type { FlowNote } from "@/domains/chat/ChannelFlow";
 import type { ChannelSendSnapshot } from "@/domains/chat/channelComposerModel";
 import { parseSerializedChannelMessage, type ChannelChatEventViewModel } from "@/domains/chat/channelChatViewModel";
 import { useChannelChatEvents, useLiveChannelMessages } from "@/domains/chat/useLiveChannelMessages";
@@ -20,7 +22,8 @@ import { useAcknowledgeChannelRead } from "@/domains/chat/useAcknowledgeChannelR
 import { useContextChannelsQuery, useChannelMessagesQuery, useChannelReplyThreadQuery } from "@/domains/channels/channelQueries";
 import { flattenChannelMessagePages } from "@/infra/channelMessagePagination";
 import { openManagedEventSource } from "@/infra/eventSourceLifecycle";
-import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
+import { createMutationIntent, mutationRequestOptions, type MutationIntent } from "@/infra/platform/mutationIntent";
+import { requireApiClient } from "@/infra/platform/apiClient";
 import { queryKeys } from "@/infra/query/keys";
 import { t } from "@/infra/i18n/t";
 import { tooltip } from "@/primitives/tooltip";
@@ -30,7 +33,7 @@ import { orderChannelsForRail } from "@/domains/channels/channelRailOrder";
 import { TextField } from "@/primitives/TextField";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
 import { SurfaceEmptyState } from "@/primitives/SurfaceEmptyState";
-import { useContextDetailQuery, useContextProgressQuery, useContextRunQuery, usePersonalContextQuery } from "./contextQueries";
+import { useContextDetailQuery, useContextProgressQuery, useContextRunQuery, usePersonalContextQuery, usePersonalDelegationsQuery } from "./contextQueries";
 import { receiverExecution } from "./contextExecutionState";
 import { ConversationRunFailure } from "./runFailure";
 import { agentStatus } from "./agentStatus";
@@ -81,6 +84,20 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
   const personalTitle = personal.data?.title ?? undefined;
   const eventOptions = useMemo(() => api === null ? null : { apiRootUrl: api.rootUrl(), target, personalContextId: personalId, personalTitle }, [api, target, personalId, personalTitle]);
   const events = useChannelChatEvents(live.messages, eventOptions);
+  const requestIds = useMemo(() => personalId === target.contextId
+    ? [...new Set(events.filter(event => event.senderIsOperator === true).map(event => event.messageId))]
+    : [], [events, personalId, target.contextId]);
+  const delegations = usePersonalDelegationsQuery(api, target.connectionId, requestIds);
+  const cancelDelegation = useMutation({
+    mutationFn: (intent: MutationIntent<DashboardPersonalDelegationViewOutput>) =>
+      dashboardCancelPersonalDelegation(intent.workspace_id, intent.work_item_id,
+        { request_message_id: intent.request_message_id }, mutationRequestOptions(intent),
+        requireApiClient(api, "cancelPersonalDelegation").fetch),
+    onSettled: (_result, _error, intent) => Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.personalDelegations(target.connectionId, requestIds) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.contextScope(target.connectionId, intent.workspace_id) }),
+    ]),
+  });
   const threadMessages = useMemo(() => thread.data === undefined ? [] : [thread.data.pages[0].root, ...thread.data.pages.flatMap((page) => page.replies)], [thread.data]);
   const threadEvents = useChannelChatEvents(threadMessages, eventOptions);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -182,11 +199,29 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
   const invite = inline && progress.isSuccess && progress.data.runs.length === 0;
   // The failed Run the runtime still retries: the Context's latest work, shown while nothing newer runs.
   const retryableRunId = status === "problem" ? progress.data?.attention_run_id ?? null : null;
-  const flowNotes = failedRunIds(events, retryableRunId).map((runId) => ({
+  const flowNotes: FlowNote[] = failedRunIds(events, retryableRunId).map((runId) => ({
     key: runId,
     afterMessageId: runMessageId(events, runId),
     content: <ConversationRunFailure api={api} target={target} runId={runId} run={progress.data?.runs.find((run) => run.run_id === runId && run.phase === "failed")} retryable={runId === retryableRunId} folder={context.data?.workspace_folder?.path ?? null} onNavigate={onNavigate} />,
   }));
+  for (const item of delegations.data ?? []) {
+    const workspace = { connectionId: target.connectionId, contextId: item.workspace_id, runId: null };
+    flowNotes.push({
+      key: JSON.stringify([item.workspace_id, item.work_item_id]),
+      afterMessageId: item.request_message_id,
+      content: <Stack gap="tight">
+        <Cluster gap="tight">
+          <Text role="metadata">{t(`personal.delegation.phase.${item.phase}`)}</Text>
+          <Button variant="secondary" size="sm" onClick={() => onNavigate(workspace, "progress", { kind: "work_item", workItemId: item.work_item_id })}>{item.goal}</Button>
+          {item.phase === "completed" || item.phase === "cancelled" ?
+            <Button variant="secondary" size="sm" onClick={() => onNavigate(workspace, "progress", { kind: "receipt", workItemId: item.work_item_id })}>{t("personal.delegation.receipt")}</Button> :
+            <Button variant="secondary" size="sm" disabled={cancelDelegation.isPending} onClick={() => cancelDelegation.mutate(createMutationIntent(item))}>{t("personal.delegation.cancel")}</Button>}
+        </Cluster>
+        {cancelDelegation.isError && cancelDelegation.variables?.workspace_id === item.workspace_id && cancelDelegation.variables.work_item_id === item.work_item_id ?
+          <RetryableFailure connectionId={target.connectionId} failure={cancelDelegation.error} onRetry={() => { if (cancelDelegation.variables !== undefined) cancelDelegation.mutate(cancelDelegation.variables); }} /> : null}
+      </Stack>,
+    });
+  }
   const jumpStep = (step: { context_id: string; run_id: string; step_id: string }) => onNavigate({ connectionId: target.connectionId, contextId: step.context_id, runId: step.run_id }, "records", { kind: "step", stepId: step.step_id });
   return <Stack gap="0" className="personal-conversation" data-run-phase={execution?.phase}>
     {channels.data.length > 1 ? <AgentPanelAction><Button variant="icon" {...tooltip(t("personal.conversationHistory"))} aria-pressed={historyOpen} onClick={() => setHistoryOpen((value) => !value)}><ClockCounterClockwise aria-hidden="true" size={16} /></Button></AgentPanelAction> : null}

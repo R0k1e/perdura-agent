@@ -8,6 +8,7 @@ import {
   dashboardContextState,
   dashboardWorkspacesList,
   dashboardPersonalContextUiApiV1PersonalContextGet,
+  dashboardPersonalDelegations,
   dashboardContextUiApiV1ContextsContextIdGet,
   dashboardContextResultsUiApiV1ContextsContextIdResultsGet,
   dashboardContextResultUiApiV1ContextsContextIdResultsResultIdGet,
@@ -69,6 +70,22 @@ export function personalContextQueryOptions(api: ApiClient | null, connectionId:
 
 export function usePersonalContextQuery(api: ApiClient | null, connectionId: string | null) {
   return useQuery(personalContextQueryOptions(api, connectionId));
+}
+
+export function usePersonalDelegationsQuery(api: ApiClient | null, connectionId: string, requestIds: readonly string[]) {
+  return useQuery({
+    queryKey: queryKeys.personalDelegations(connectionId, requestIds),
+    queryFn: async ({ signal }) => {
+      const fetch = requireApiClient(api, "personalDelegations").fetch;
+      const batches = Array.from({ length: Math.ceil(requestIds.length / 80) }, (_, index) =>
+        requestIds.slice(index * 80, (index + 1) * 80),
+      );
+      return (await Promise.all(batches.map(request_message_id =>
+        dashboardPersonalDelegations({ request_message_id }, { signal }, fetch),
+      ))).flat();
+    },
+    enabled: api !== null && requestIds.length > 0,
+  });
 }
 
 export function contextApplicationsQueryOptions(api: ApiClient | null, target: ContextTarget | null) {

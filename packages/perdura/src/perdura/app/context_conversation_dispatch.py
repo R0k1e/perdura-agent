@@ -95,8 +95,15 @@ from perdura.kernel.context.received_message import (
 )
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import context_input_wakes
+from perdura.kernel.context.work.commands import CANCEL_WORK
 from perdura.kernel.context.work.messages import WORK_COMPLETED
-from perdura.kernel.context.work.models import WorkCompleted
+from perdura.kernel.context.work.models import CancelWorkItem, WorkCompleted
+from perdura.kernel.context.work.records import (
+    WorkCancellationReason,
+    WorkItemRecord,
+    WorkPhase,
+)
+from perdura.kernel.context.work.wait_decisions import pending_work_deadline
 from perdura.kernel.context.workspace_handoff import (
     POST_WORKSPACE_HANDOFF,
     PostWorkspaceHandoff,
@@ -791,27 +798,121 @@ class ContextConversationDispatcher:
         if workspace.record.parent_context_id != parent_id:
             return None
         item = workspace.work.require(work_item_id)
-        for ref in item.refs:
-            handoff = await self._workspace_handoff(
-                workspace.record.context_id, parent_id, ref.message_id
-            )
-            if handoff is not None:
-                return handoff
-        return None
-
-    async def _forward_workspace_work_results(self, workspace: ContextState) -> None:
         workspace_id = workspace.record.context_id
-        parent_id = workspace.record.parent_context_id
-        if workspace.record.layer is not AgentRole.WORKSPACE or parent_id is None:
-            return
-        channel = parent_context_channel_id(workspace_id, parent_id)
-        origins = {
+        cited: WorkspaceHandoff | None = None
+        for anchor in dict.fromkeys(ref.message_id for ref in item.refs):
+            handoff = await self._workspace_handoff(workspace_id, parent_id, anchor)
+            if handoff is not None:
+                if cited is not None:
+                    return None
+                cited = handoff
+        if cited is not None or item.created_by_run_id is None:
+            return cited
+        anchor = self._workspace_work_origins(workspace, parent_id).get(
+            item.created_by_run_id
+        )
+        if anchor is None:
+            return None
+        return await self._workspace_handoff(workspace_id, parent_id, anchor)
+
+    async def workspace_work_handoffs(
+        self,
+        workspace_id: ContextId,
+        parent_id: ContextId,
+        request_ids: frozenset[MessageId],
+    ) -> tuple[tuple[WorkspaceHandoff, WorkItemRecord], ...]:
+        async with self._coordinator.hold():
+            try:
+                await self._configurations.require_context_access_held(workspace_id)
+            except ContextAccessDenied:
+                return ()
+            workspace = await self._contexts.current(workspace_id)
+            if workspace.record.layer is not AgentRole.WORKSPACE:
+                return ()
+            found = []
+            for item in workspace.work.items:
+                handoff = await self.work_handoff_held(
+                    workspace, item.work_item_id, parent_id
+                )
+                if handoff is not None and handoff.dashboard_request_id in request_ids:
+                    found.append((handoff, item))
+            return tuple(found)
+
+    async def cancel_workspace_delegation(
+        self,
+        workspace_id: ContextId,
+        request_id: MessageId,
+        work_id: WorkItemId,
+        *,
+        idempotency_key: IdempotencyKey,
+        occurred_at: OccurredAt,
+    ) -> None:
+        async with self._coordinator.hold():
+            await self._configurations.require_context_access_held(workspace_id)
+            workspace = await self._contexts.current(workspace_id)
+            parent_id = workspace.record.parent_context_id
+            if workspace.record.layer is not AgentRole.WORKSPACE or parent_id is None:
+                raise LookupError("Personal delegation is absent")
+            await self._configurations.require_context_access_held(parent_id)
+            if (
+                await self._contexts.current(parent_id)
+            ).record.layer is not AgentRole.PERSONAL:
+                raise LookupError("Personal delegation is absent")
+            handoff = await self.work_handoff_held(workspace, work_id, parent_id)
+            if handoff is None or handoff.dashboard_request_id != request_id:
+                raise LookupError("WorkItem does not belong to the Personal request")
+            item = workspace.work.require(work_id)
+            if item.phase is WorkPhase.CANCELLED:
+                return
+            command_id = CommandId(
+                derive_intent_digest(
+                    "workspace.handoff.cancel",
+                    str(idempotency_key),
+                    str(request_id),
+                    str(workspace_id),
+                    str(work_id),
+                )
+            )
+            await self._commands.submit_held(
+                workspace_id,
+                Command(
+                    command_id=command_id,
+                    name=CANCEL_WORK,
+                    data=CancelWorkItem(
+                        work_item_id=work_id,
+                        reason=WorkCancellationReason.REQUESTED,
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=occurred_at,
+                        deadline_cancel_message_id=(
+                            derive_message_id(command_id, 1)
+                            if pending_work_deadline(item, workspace.schedules)
+                            is not None
+                            else None
+                        ),
+                    ),
+                ),
+                deadline=self._deadline(),
+            )
+
+    @staticmethod
+    def _workspace_work_origins(
+        workspace: ContextState, parent_id: ContextId
+    ) -> dict[RunId, MessageId]:
+        channel = parent_context_channel_id(workspace.record.context_id, parent_id)
+        return {
             run.invocation.run_id: origin.message_id
             for run in workspace.runs
             if (origin := run.invocation.communication_origin) is not None
             and origin.channel_id == channel
             and run.permission_goal_epoch == workspace.record.permission_goal_epoch
         }
+
+    async def _forward_workspace_work_results(self, workspace: ContextState) -> None:
+        workspace_id = workspace.record.context_id
+        parent_id = workspace.record.parent_context_id
+        if workspace.record.layer is not AgentRole.WORKSPACE or parent_id is None:
+            return
+        origins = self._workspace_work_origins(workspace, parent_id)
         request_ids = frozenset(origins.values())
         anchors: dict[WorkItemId, MessageId] = {}
         for item in workspace.work.items:

@@ -183,6 +183,7 @@ export const personal = {
   noArchivedWork: "No archived work",
   noArchivedWorkBody: "Archived work will appear here.",
   runPhase: { queued: "Queued", running: "Running", pausing: "Pausing", paused: "Paused", cancelling: "Cancelling", waiting: "Waiting", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled" },
+  delegation: { phase: { ready: "Ready", active: "In progress", completed: "Completed", cancelled: "Cancelled" }, receipt: "Receipt", cancel: "Cancel work" },
   runWaitReason: { approvalPending: "Waiting for your approval" },
   pauseContext: "Pause Perdura",
   resumeContext: "Resume Perdura",
