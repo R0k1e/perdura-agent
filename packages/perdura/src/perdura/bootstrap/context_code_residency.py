@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 from secrets import token_hex
 from typing import TYPE_CHECKING, Annotated, Never
@@ -175,7 +176,11 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 if TYPE_CHECKING:
-    from perdura.plugins.builtin.web.driver import WebDownloadDriver
+    from perdura.plugins.builtin.web.driver import (
+        PreparedDownloadStart,
+        WebDownloadDriver,
+    )
+    from perdura.plugins.tool.download_files import DownloadDestination
 
 _WORK_ITEM_MUTATIONS = frozenset({CREATE_WORK, START_WORK, COMPLETE_WORK})
 
@@ -498,14 +503,6 @@ class ContextCodeEffects:
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
     ) -> JsonValue:
-        # Host metadata reads do not activate executable Plugin modules.
-        from perdura.plugins.builtin.web.driver import (  # noqa: PLC0415
-            PreparedDownloadStart,
-        )
-        from perdura.plugins.tool.download_files import (  # noqa: PLC0415
-            DownloadDestination,
-        )
-
         runtime = self.runtime
         projection = self.publications.projection
         async with runtime.coordinator.hold():
@@ -525,7 +522,14 @@ class ContextCodeEffects:
         arguments = validate_json_object_projection(
             request.arguments, location="CodeRun download"
         )
-        start = PreparedDownloadStart.from_request(
+        # Resolve the executable classes only after admission to the Web tool.
+        start_type: type[PreparedDownloadStart] = import_module(
+            "perdura.plugins.builtin.web.driver"
+        ).PreparedDownloadStart
+        destination_type: type[DownloadDestination] = import_module(
+            "perdura.plugins.tool.download_files"
+        ).DownloadDestination
+        start = start_type.from_request(
             arguments,
             context_id=self.context_id,
             origin=origin,
@@ -549,7 +553,7 @@ class ContextCodeEffects:
         resolved = await owner.resolve_secret_inputs(
             arguments, registry.resolve_tool_secret_inputs("web.download")
         )
-        destination = await DownloadDestination.prepare(
+        destination = await destination_type.prepare(
             str(projection.shared_root / PRIVATE_DOWNLOADS_ROOT_RELATIVE), owner
         )
         try:
@@ -1411,11 +1415,10 @@ class ContextCodeRuntimeFactory:
         values = FilesystemPythonValueRepository(context_store_root(root, owner))
         process.bind_python_value_repository(values)
         # The driver is first needed when opening an executable residency.
-        from perdura.plugins.builtin.web.driver import (  # noqa: PLC0415
-            WebDownloadDriver,
-        )
-
-        downloads = WebDownloadDriver()
+        download_type: type[WebDownloadDriver] = import_module(
+            "perdura.plugins.builtin.web.driver"
+        ).WebDownloadDriver
+        downloads = download_type()
         network = TaskEgressAuthority(
             instance_id=file_policy.instance_id,
             task_environment=build_task_process_environment(
