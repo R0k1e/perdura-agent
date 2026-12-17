@@ -31,7 +31,6 @@ from perdura.abi.execution.canonical_code import (
     parse_agent_code,
     step_return_refusals,
 )
-from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.expected_failure import expected_failure_sentence
 from perdura.abi.execution.python_value import HandleIdentityField, HandleResultRef
 from perdura.abi.execution.run_failure import RunFailed
@@ -42,6 +41,7 @@ from perdura.abi.execution.value_preview import (
     python_value_text,
 )
 from perdura.abi.json import validate_json_value
+from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.async_result import PendingHandleReference
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import failure_was_reported
@@ -1687,25 +1687,11 @@ def _install_step_instrumentation(
                     raise ValueError("Workspace handoff did not return a message ID")
                 return result
 
-            async def history(
-                *,
-                limit: int = 20,
-                step_seq: int | None = None,
-                before: str | None = None,
-            ):
-                return await _sys_call(
-                    ctx,
-                    str(ContextHostOperation.HISTORY),
-                    {
-                        "context_id": ctx.context_id,
-                        "limit": limit,
-                        "step_seq": step_seq,
-                        "before": before,
-                    },
-                )
-
             ns.update_kernel("handoff", handoff)
-            ns.update_kernel("task", types.SimpleNamespace(history=history))
+            ns.update_kernel(
+                "me",
+                types.SimpleNamespace(context=AgentHandle(context_id=ctx.context_id)),
+            )
             ns.update_kernel("events", native_code_events(ctx))
         ns.update_kernel("_FinishSignal", _FinishSignal)
         ns.update_kernel(_AGENT_FINISH_FACTORY, finish_factory)
@@ -2382,7 +2368,7 @@ async def exec_step_flow(
                 ns.delete_kernel("args")
                 ns.delete_kernel("NeedsDecision")
                 ns.delete_kernel("handoff")
-                ns.delete_kernel("task")
+                ns.delete_kernel("me")
                 if original_events is None:
                     ns.delete_kernel("events")
                 else:

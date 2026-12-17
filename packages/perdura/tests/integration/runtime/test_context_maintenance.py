@@ -451,11 +451,11 @@ async def test_native_code_restores_the_committed_context_namespace(
             "The new total is 50.",
             execute_python_turn(
                 "Read the saved values and check their provenance.",
-                "page = await task.history(limit=1)\n"
+                "page = await me.context.history(limit=1)\n"
                 "assert page['items'][0]['result'] == '50'\n"
-                "older = await task.history(limit=1, before=page['next_before'])\n"
+                "older = await me.context.history(limit=1, before=page['next_before'])\n"
                 "assert older['items'][0]['step'] == 0 and 'next_before' not in older\n"
-                "assert (await task.history(step_seq=0))['items'][0]['step'] == 0\n"
+                "assert (await me.context.history(step_seq=0))['items'][0]['step'] == 0\n"
                 "return sum(invoice_values)",
             ),
             "The saved total is 50.",
