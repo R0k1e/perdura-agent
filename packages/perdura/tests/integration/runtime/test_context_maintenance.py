@@ -564,8 +564,10 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
             (
                 execute_python_turn(
                     "Download a file and report its size.",
+                    "import asyncio\n"
                     "from pathlib import Path\n"
-                    f"path = await web.download_file({url!r}, filename='sample.bin', timeout=45)\n"
+                    f"transfer = asyncio.create_task(web.download_file({url!r}, filename='sample.bin', timeout=45))\n"
+                    "path = await transfer\n"
                     "return Path(path).stat().st_size",
                 ),
                 "The download is still running.",
@@ -715,11 +717,12 @@ async def test_native_download_cancellation_reaches_the_awaiting_python(
             (
                 execute_python_turn(
                     "Cancel the download when the operator replies.",
+                    "import asyncio\n"
                     "from perdura.abi.execution.syscall import OperationCancelled\n"
                     "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
                     f"download = await web.download({origin.url('/gated?count=2&size=65536')!r})\n"
                     "await CommunicationMessageHandle(message_id=args['input_message_id'])\n"
-                    "await download.cancel()\n"
+                    "await asyncio.create_task(download.cancel())\n"
                     "try:\n"
                     "    await download\n"
                     "except OperationCancelled:\n"
