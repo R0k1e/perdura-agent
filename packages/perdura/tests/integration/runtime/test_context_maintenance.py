@@ -26,7 +26,7 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -2263,6 +2263,111 @@ async def test_native_conversation_stays_native_after_goal_edit(
             latest = after.code_runs.settled[-1]
             assert latest.outcome is CodeRunOutcome.SUCCEEDED
             assert latest.value_excerpt == "42"
+
+
+@pytest.mark.anyio
+async def test_parent_goal_change_interrupts_waiting_workspace_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Keep the Workspace available.",
+                "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
+                'action=events.action.msg(text="tick"))\nreturn True',
+            ),
+            execute_python_turn(
+                "Wait in the Workspace until it is safe to proceed.",
+                "import asyncio\nimport os\nos.urandom(7)\nawait asyncio.Event().wait()",
+            ),
+            "The authority changed.",
+            "The authority changed.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            parent = ContextId(await personal_context_id(host))
+            opened = (
+                await host.sdk.contexts.create(
+                    ContextCreateRequest(
+                        goal="Check the invoice",
+                        spec=ContextCreateSpec(
+                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("ancestor-policy-workspace"),
+                )
+            ).unwrap()
+            workspace = str(opened.context_id)
+            server = host_server_state(host.app)
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                what="the Workspace to finish opening",
+            )
+            await post_directed_message(host, workspace, "Begin the check")
+            active = await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: (claim := snapshot.code_runs.active)
+                is not None
+                and any(
+                    op.origin == CodeRunOperationOrigin(claim_message_id=claim.claim_id)
+                    and op.request.name == "entropy.bytes"
+                    and op.outcome is OperationOutcome.SUCCEEDED
+                    for op in snapshot.operations.operations
+                ),
+                what="the Workspace to reach its live code wait",
+            )
+            assert active.record.parent_context_id == parent
+            previous = await runtime.contexts.current(parent)
+            await runtime.commands.submit(
+                parent,
+                Command(
+                    command_id=CommandId("change-ancestor-goal"),
+                    name=CHANGE_CONTEXT_METADATA,
+                    data=ChangeContextMetadata(
+                        context_id=parent,
+                        expected_revision=previous.record.revision,
+                        goal="Review all approved invoices",
+                        message_id=MessageId("changed-ancestor-goal"),
+                        occurred_at=OccurredAt(time()),
+                        source=RuntimeMessageSource(
+                            kind=MessageSourceKind.RUNTIME,
+                            content_authority=MessageAuthority.RUNTIME,
+                            component_id=RuntimeComponentId("test"),
+                        ),
+                    ),
+                ),
+                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            )
+            revised = await runtime.contexts.current(parent)
+            assert (
+                revised.record.permission_goal_epoch
+                != previous.record.permission_goal_epoch
+            )
+            stopped = await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: any(
+                    item.claim == active.code_runs.active
+                    for item in snapshot.code_runs.settled
+                ),
+                what="the parent's change to interrupt Workspace code",
+            )
+            latest = stopped.code_runs.settled[-1]
+            assert latest.outcome is CodeRunOutcome.CANCELLED
+            assert (
+                latest.detail
+                == "The Context execution authority changed during this CodeRun"
+            )
+            assert latest.namespace_commit is None
 
 
 @pytest.mark.anyio

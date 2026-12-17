@@ -34,7 +34,11 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
     RuntimeDiagnosticSeverity,
 )
-from perdura.app.context_actor_access import ContextLogAdvanceSubscription
+from perdura.app.context_actor_access import (
+    ContextChangeSubscription,
+    ContextLogAdvanceSubscription,
+    ContextRuntimeUnavailableError,
+)
 from perdura.app.context_step_admission import StepAdmissionReplanRequired
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.runtime.context_observer_supervisor import (
@@ -221,6 +225,7 @@ class ExecutionContexts(Protocol):
     async def current(self, context_id: ContextId) -> ContextState: ...
     async def request_close_reconciliation(self, context_id: ContextId) -> None: ...
     def subscribe(self, context_id: ContextId) -> ContextLogAdvanceSubscription: ...
+    def subscribe_changes(self) -> ContextChangeSubscription: ...
     def artifacts_for(self, context_id: ContextId) -> ContextActorArtifacts: ...
     async def read_command_receipt(
         self, context_id: ContextId, command_id: CommandId
@@ -1704,8 +1709,8 @@ class ContextRunLoop:
                                 )
                                 self._code_execution_scope = active
                                 try:
-                                    await self._observe_code_cancellation()
                                     with anyio.fail_after(remaining):
+                                        await self._observe_code_cancellation()
                                         settlement = await execute(submission, claim)
                                         await self._observe_code_cancellation()
                                 finally:
@@ -1768,7 +1773,12 @@ class ContextRunLoop:
             return
         revision = active.control_revision
         message_id = active.control_message_id
-        state = await self._contexts.current(self.context_id)
+        try:
+            state = await self._contexts.current(self.context_id)
+        except ContextRuntimeUnavailableError:
+            if self._code_execution_scope is active:
+                active.cancel("The Context execution authority became unavailable")
+            return
         claim = state.code_runs.active
         if (
             claim is not None
@@ -1779,10 +1789,13 @@ class ContextRunLoop:
             return
         try:
             policy = await self._configurations.runtime_file_policy(state)
-        except (ContextCommandRefused, PermissionError):
+        except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
             policy = None
         if policy is None or not active.policy.same_execution_authority(policy):
-            current = await self._contexts.current(self.context_id)
+            try:
+                current = await self._contexts.current(self.context_id)
+            except ContextRuntimeUnavailableError:
+                current = state
             if self._code_execution_scope is active:
                 active.cancel(
                     "The Context goal changed during this CodeRun"
@@ -2228,6 +2241,29 @@ class ContextExecutionSupervisor:
                     f"Context execution resource release failed: {context_id}"
                 ) from outcome.failure()
 
+    async def _watch_inherited_code_authority(
+        self, subscription: ContextChangeSubscription
+    ) -> None:
+        try:
+            while True:
+                changes = await subscription.receive()
+                for loop in tuple(self._loops.values()):
+                    running = loop._code_execution_scope
+                    if running is None:
+                        continue
+                    if (
+                        changes.unscoped
+                        or not changes.contexts
+                        or any(
+                            node.context_id in changes.contexts
+                            for node in running.policy.lineage.nodes[:-1]
+                        )
+                    ):
+                        await loop._observe_code_cancellation()
+        finally:
+            with anyio.CancelScope(shield=True):
+                await subscription.aclose()
+
     @asynccontextmanager
     async def running(self) -> AsyncIterator[ContextExecutionSupervisor]:
         if self._group is not None:
@@ -2235,6 +2271,11 @@ class ContextExecutionSupervisor:
         async with anyio.create_task_group() as group:
             self._group = group
             try:
+                if self._code_runtime_factory is not None:
+                    group.start_soon(
+                        self._watch_inherited_code_authority,
+                        self._contexts.subscribe_changes(),
+                    )
                 yield self
             finally:
                 failures: list[Exception] = []
@@ -2245,5 +2286,6 @@ class ContextExecutionSupervisor:
                         except Exception as error:
                             failures.append(error)
                 self._group = None
+                group.cancel_scope.cancel()
                 if failures:
                     raise ExceptionGroup("Context execution shutdown failed", failures)
