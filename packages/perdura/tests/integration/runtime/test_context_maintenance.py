@@ -451,7 +451,10 @@ async def test_native_code_restores_the_committed_context_namespace(
             "The new total is 50.",
             execute_python_turn(
                 "Read the saved values and check their provenance.",
-                "assert (await task.history(limit=1))['items'][0]['result'] == '50'\n"
+                "page = await task.history(limit=1)\n"
+                "assert page['items'][0]['result'] == '50'\n"
+                "older = await task.history(limit=1, before=page['next_before'])\n"
+                "assert older['items'][0]['step'] == 0 and 'next_before' not in older\n"
                 "assert (await task.history(step_seq=0))['items'][0]['step'] == 0\n"
                 "return sum(invoice_values)",
             ),
@@ -508,9 +511,8 @@ async def test_native_code_restores_the_committed_context_namespace(
             )
             runtime = host_server_state(host.app).services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            history = await context_execution_history(
-                runtime.contexts, observed, steps=observed.steps, limit=3
-            )
+            page = await context_execution_history(runtime.contexts, observed, limit=3)
+            history = page.items
             assert len(history) == 3
             assert history[0]["step_id"] == observed.steps[0].step_id
             assert history[1]["code_run_id"] != history[2]["code_run_id"]
@@ -520,6 +522,13 @@ async def test_native_code_restores_the_committed_context_namespace(
             )
             assert history[2]["result"] == "50"
             assert "step" not in history[2]
+            cursor = history[1]["terminal_message_id"]
+            assert isinstance(cursor, str)
+            older = await context_execution_history(
+                runtime.contexts, observed, limit=1, before=MessageId(cursor)
+            )
+            assert older.next_before is None
+            assert older.items == [history[0]]
 
 
 @pytest.mark.anyio

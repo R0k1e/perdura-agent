@@ -191,6 +191,9 @@ class ContextReferenceRequest(ContextTargetRequest):
 class ContextHistoryRequest(ContextTargetRequest):
     limit: int = Field(default=20, ge=1)
     step_seq: int | None = Field(default=None, ge=0)
+    before: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ContextFetchRequest(ContextTargetRequest):

@@ -287,8 +287,8 @@ class AgentHandle(ResultCapability, BaseHandle):
             context_control_method_contract(
                 "history",
                 ContextHostOperation.HISTORY,
-                "async def history(*, limit: int = 20, step_seq: int | None = None) -> dict[str, object]",
-                "Read this Agent's recorded Steps by Step number.",
+                "async def history(*, limit: int = 20, step_seq: int | None = None, before: str | None = None) -> dict[str, object]",
+                "Read this Agent's recorded execution. Pass next_before as before for older rows, or select an exact Step by number.",
             ),
             context_control_method_contract(
                 "deliveries",
@@ -404,22 +404,32 @@ class AgentHandle(ResultCapability, BaseHandle):
 
     class history(HandleTool):
         async def __call__(
-            self, *, limit: int = 20, step_seq: int | None = None
+            self,
+            *,
+            limit: int = 20,
+            step_seq: int | None = None,
+            before: str | None = None,
         ) -> JsonObject:
+            arguments: JsonObject = {"limit": limit, "step_seq": step_seq}
+            if before is not None:
+                arguments["before"] = before
             result = _JSON_OBJECT.validate_python(
                 await _context_call(
                     self._handle,
                     ContextHostOperation.HISTORY,
-                    {"limit": limit, "step_seq": step_seq},
+                    arguments,
                 )
             )
-            return {
+            page: JsonObject = {
                 "n": result["n"],
                 "items": [
                     {key: value for key, value in row.items() if key != "step_id"}
                     for row in _JSON_ROWS.validate_python(result["items"])
                 ],
             }
+            if "next_before" in result:
+                page["next_before"] = result["next_before"]
+            return page
 
     class deliveries(HandleTool):
         async def __call__(self) -> list[JsonObject]:

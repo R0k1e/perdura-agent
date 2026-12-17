@@ -1,6 +1,7 @@
 """Agent observations over explicitly authorized canonical Context snapshots."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextCaller, ContextHostOperation
@@ -22,7 +23,6 @@ from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     code_run_settlement_command_id,
 )
-from perdura.kernel.context.code_run_state import CodeRunSettlement
 from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.admitted_history import (
@@ -37,7 +37,7 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import CommandId, ContextId, LogPosition
+from perdura.primitive.identities import CommandId, ContextId, LogPosition, MessageId
 from pydantic import TypeAdapter
 
 _JSON = TypeAdapter(JsonObject)
@@ -182,7 +182,10 @@ class ContextAgentReads:
         limit: int,
         step_seq: int | None,
         arguments: JsonObject,
+        before: MessageId | None = None,
     ) -> JsonObject:
+        if before is not None and step_seq is not None:
+            raise ValueError("History cursor and Step index cannot be combined")
         if limit < 1 or (step_seq is not None and step_seq < 0):
             raise ValueError(
                 "Run history requires a positive limit and nonnegative Step index"
@@ -228,14 +231,28 @@ class ContextAgentReads:
                     )
                 )
                 selected = visible[-limit:]
-            if step_seq is None and reading is None and state.code_runs.settled:
-                items = await context_execution_history(
-                    self._messages, state, steps=selected, limit=limit
+            if (
+                step_seq is None
+                and reading is None
+                and (state.code_runs.settled or before is not None)
+            ):
+                page = await context_execution_history(
+                    self._messages, state, limit=limit, before=before
                 )
-            else:
-                items = [_step_history_item(step) for step in selected]
-            rows: list[JsonValue] = [*items]
-            return {"context_id": context_id, "n": len(rows), "items": rows}
+                return page.response(context_id)
+            if before is not None:
+                raise ValueError("Cursor history requires a retrievable past")
+            first = (
+                selected[0]
+                if step_seq is None and reading is None and len(steps) > limit
+                else None
+            )
+            return ContextHistoryPage(
+                items=[_step_history_item(step) for step in selected],
+                next_before=None
+                if first is None
+                else first.terminal_message_id or first.started_message_id,
+            ).response(context_id)
 
 
 def _history_step(steps: tuple[StepProjection, ...], step_seq: int) -> StepProjection:
@@ -263,49 +280,79 @@ def _step_history_item(step: StepProjection) -> JsonObject:
     }
 
 
+@dataclass(frozen=True)
+class ContextHistoryPage:
+    items: list[JsonObject]
+    next_before: MessageId | None = None
+
+    def response(self, context_id: ContextId) -> JsonObject:
+        rows: list[JsonValue] = [*self.items]
+        response: JsonObject = {"context_id": context_id, "n": len(rows), "items": rows}
+        if self.next_before is not None:
+            response["next_before"] = self.next_before
+        return response
+
+
 async def context_execution_history(
     messages: ContextExecutionMessages,
     state: ContextState,
     *,
-    steps: tuple[StepProjection, ...],
     limit: int,
     step_seq: int | None = None,
-) -> list[JsonObject]:
+    before: MessageId | None = None,
+) -> ContextHistoryPage:
     """Project exact execution facts after the caller has been authorized."""
     if step_seq is not None:
-        return [_step_history_item(_history_step(state.steps, step_seq))]
+        if before is not None:
+            raise ValueError("History cursor and Step index cannot be combined")
+        return ContextHistoryPage(
+            items=[_step_history_item(_history_step(state.steps, step_seq))]
+        )
 
     context_id = state.record.context_id
-    rows: list[tuple[LogPosition, JsonObject]] = []
-    for step in steps:
-        located = await messages.get_message(
-            context_id, step.terminal_message_id or step.started_message_id
-        )
+    cutoff = None
+    if before is not None:
+        found = await messages.get_message(context_id, before)
+        if found is None:
+            raise LookupError("History cursor was not found in this Context")
+        cutoff = found[0]
+
+    rows: list[tuple[LogPosition, MessageId, JsonObject]] = []
+    for step in reversed(state.steps):
+        terminal_id = step.terminal_message_id or step.started_message_id
+        located = await messages.get_message(context_id, terminal_id)
         if located is None:
             raise LookupError("Execution history is missing a recorded Step")
-        rows.append((located[0], _step_history_item(step)))
+        if cutoff is not None and located[0] >= cutoff:
+            continue
+        rows.append((located[0], terminal_id, _step_history_item(step)))
+        if len(rows) > limit:
+            break
 
-    for outcome in state.code_runs.settled[-limit:]:
+    code_count = 0
+    for outcome in reversed(state.code_runs.settled):
         claim = outcome.claim
-        submission_id = derive_message_id(CommandId(str(claim.code_run_id)), 0)
         terminal_id = derive_message_id(
             code_run_settlement_command_id(claim.claim_id), 0
         )
-        submitted = await messages.get_message(context_id, submission_id)
         settled = await messages.get_message(context_id, terminal_id)
+        if settled is None or settled[2].data != outcome:
+            raise LookupError("Execution history is missing its exact CodeRun terminal")
+        if cutoff is not None and settled[0] >= cutoff:
+            continue
+        submission_id = derive_message_id(CommandId(str(claim.code_run_id)), 0)
+        submitted = await messages.get_message(context_id, submission_id)
         source = None if submitted is None else submitted[2].data
         if (
             not isinstance(source, CodeRunSubmitted)
             or source.context_id != context_id
             or source.code_run_id != claim.code_run_id
-            or settled is None
-            or not isinstance(settled[2].data, CodeRunSettlement)
-            or settled[2].data != outcome
         ):
-            raise LookupError("Execution history is missing its exact CodeRun facts")
+            raise LookupError("Execution history is missing its exact CodeRun source")
         rows.append(
             (
                 settled[0],
+                terminal_id,
                 {
                     "code_run_id": claim.code_run_id,
                     "source_message_id": submission_id,
@@ -317,8 +364,14 @@ async def context_execution_history(
                 },
             )
         )
+        code_count += 1
+        if code_count > limit:
+            break
     rows.sort(key=lambda row: row[0])
-    return [item for _, item in rows[-limit:]]
+    return ContextHistoryPage(
+        items=[item for _, _, item in rows[-limit:]],
+        next_before=rows[-limit][1] if len(rows) > limit else None,
+    )
 
 
 class _SearchReads:

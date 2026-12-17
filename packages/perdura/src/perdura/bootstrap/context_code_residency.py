@@ -323,14 +323,14 @@ class ContextCodeEffects:
                     writable_roots_only=decision.writable_roots_only,
                     refusal=decision.refusal,
                 )
-            items = await context_execution_history(
+            page = await context_execution_history(
                 runtime.contexts,
                 state,
-                steps=state.steps[-request.limit :],
                 limit=request.limit,
                 step_seq=request.step_seq,
+                before=request.before,
             )
-            return {"context_id": self.context_id, "n": len(items), "items": [*items]}
+            return page.response(self.context_id)
 
     async def _register_event_code(
         self,

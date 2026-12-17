@@ -858,6 +858,7 @@ class ContextHostOperations:
                     limit=request.limit,
                     step_seq=request.step_seq,
                     arguments=arguments,
+                    before=request.before,
                 )
             case _:
                 assert_never(operation)

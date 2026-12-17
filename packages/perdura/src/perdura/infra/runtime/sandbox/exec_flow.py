@@ -1687,7 +1687,12 @@ def _install_step_instrumentation(
                     raise ValueError("Workspace handoff did not return a message ID")
                 return result
 
-            async def history(*, limit: int = 20, step_seq: int | None = None):
+            async def history(
+                *,
+                limit: int = 20,
+                step_seq: int | None = None,
+                before: str | None = None,
+            ):
                 return await _sys_call(
                     ctx,
                     str(ContextHostOperation.HISTORY),
@@ -1695,6 +1700,7 @@ def _install_step_instrumentation(
                         "context_id": ctx.context_id,
                         "limit": limit,
                         "step_seq": step_seq,
+                        "before": before,
                     },
                 )
 

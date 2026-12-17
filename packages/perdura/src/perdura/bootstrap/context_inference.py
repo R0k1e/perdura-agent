@@ -315,7 +315,7 @@ def native_inference_prompt(
             "events.source.timer.every(seconds, max_fires=...) and "
             "events.action.code(program, arguments={...}). The program receives "
             "args['input'] and args['event']. Use await task.history(limit=20) for "
-            "read-only execution history in this Context, or pass step_seq for an exact legacy Step."
+            "read-only execution history in this Context. Pass next_before as before to read older entries, or pass step_seq for an exact legacy Step."
             + (
                 " For Maintenance, edit args['standing_context'] and args['history'], then return args."
                 " Each list entry has id, text, sources and an optional channel_id. Move, edit, add or delete entries."
