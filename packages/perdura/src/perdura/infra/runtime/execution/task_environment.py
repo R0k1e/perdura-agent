@@ -1458,7 +1458,11 @@ class SealedRuntime:
         completed = await _run_within(
             self._runner,
             (str(environment_python), "-c", probe),
-            env=bounded_child_environment(CORE_ENVIRONMENT_NAMES),
+            # The venv uses the base interpreter's standard library, which can
+            # be inside the sealed macOS application bundle.
+            env=bounded_child_environment(
+                CORE_ENVIRONMENT_NAMES, PYTHONDONTWRITEBYTECODE="1"
+            ),
             location="task_environment.SealedRuntime._prove_environment",
         )
         source.require_current()
