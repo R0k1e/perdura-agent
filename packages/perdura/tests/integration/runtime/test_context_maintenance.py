@@ -2400,6 +2400,8 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
                 )
                 assert runtime.resident_state(owner).code_runs.goal_revision.value == 1
 
+        if revise_goal:
+            inference.enqueue_response("I can calculate the replacement invoice.")
         async with open_lane_host(tmp_path) as host:
             (
                 await host.sdk.contexts.resume(
@@ -2418,7 +2420,14 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
                 observed = runtime.resident_state(owner)
                 assert observed.code_runs.settled == (registration,)
                 assert not observed.code_runs.pending
-                assert inference.request_count == 2
+                assert await anyio.to_thread.run_sync(
+                    inference.all_scripted_responses_sent.wait,
+                    RUNTIME_OBSERVATION_BUDGET_SECONDS,
+                )
+                assert inference.request_count == 3
+                assert "Calculate the replacement invoice." in str(
+                    inference.received_payloads[-1]["messages"]
+                )
                 activity = await host.http.get(
                     f"/ui-api/v1/contexts/{context}/events/activity"
                 )
