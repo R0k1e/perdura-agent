@@ -101,14 +101,15 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationAvailability,
     NamespaceHandleBinding,
     NamespacePayloadChecksum,
-    NamespaceRestorePayload,
-    dump_namespace,
 )
 from perdura.kernel.execution.namespace_state import (
     StepRuntimeMailboxHandleBinding,
     StepRuntimePreparation,
 )
-from perdura.kernel.execution.namespace_transport import decode_generation
+from perdura.kernel.execution.namespace_transport import (
+    decode_generation,
+    encode_namespace_restore,
+)
 from perdura.kernel.execution.opening_bound_mcp import with_bound_mcp_handles
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
@@ -1287,27 +1288,9 @@ class LiveAgentStepExecution:
             or unsaved
             else None
         )
-        stored_buffers = tuple(
-            buffer
-            for buffer in generation.value_graph_buffers
-            if isinstance(buffer, bytes)
-        )
-        if len(stored_buffers) != len(generation.value_graph_buffers):
-            raise ValueError(
-                "LiveAgentStepExecution.restore_namespace: a read generation "
-                "carries every buffer's bytes"
-            )
         try:
             await self._sandbox.restore_namespace(
-                dump_namespace(
-                    NamespaceRestorePayload(
-                        value_graph=generation.value_graph,
-                        value_graph_buffers=stored_buffers,
-                        handles=plan.handles,
-                        previous_functions=generation.observation.functions,
-                        previous_variables=generation.observation.variables,
-                    )
-                )
+                encode_namespace_restore(generation, handles=plan.handles)
             )
         except Exception:
             self._namespace_recovery = AgentDataPlaneNamespaceRecovery(

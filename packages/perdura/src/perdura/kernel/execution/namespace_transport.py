@@ -13,7 +13,10 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGraphBuffer,
     NamespaceHandleBinding,
     NamespacePayloadChecksum,
+    NamespaceRestorePayload,
+    RestoredHandleBinding,
     UnavailableNamespaceValueGraph,
+    dump_namespace,
 )
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -132,4 +135,26 @@ def decode_generation(payload: bytes) -> NamespaceGenerationPayload:
         value_graph_buffers=buffers,
         handle_bindings=metadata.handle_bindings,
         observation=metadata.observation,
+    )
+
+
+def encode_namespace_restore(
+    generation: NamespaceGenerationPayload,
+    *,
+    handles: tuple[RestoredHandleBinding, ...],
+) -> bytes:
+    """Build the restore IPC payload after storage and Handle recovery."""
+    buffers = tuple(
+        buffer for buffer in generation.value_graph_buffers if isinstance(buffer, bytes)
+    )
+    if len(buffers) != len(generation.value_graph_buffers):
+        raise ValueError("A read namespace generation must carry every buffer's bytes")
+    return dump_namespace(
+        NamespaceRestorePayload(
+            value_graph=generation.value_graph,
+            value_graph_buffers=buffers,
+            handles=handles,
+            previous_functions=generation.observation.functions,
+            previous_variables=generation.observation.variables,
+        )
     )

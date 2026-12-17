@@ -137,7 +137,10 @@ from perdura.kernel.execution.namespace_generation import (
     NamespacePayloadChecksum,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
-from perdura.kernel.execution.namespace_transport import decode_generation
+from perdura.kernel.execution.namespace_transport import (
+    decode_generation,
+    encode_namespace_restore,
+)
 from perdura.kernel.execution.sandbox_errors import SandboxCrashError
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
@@ -1837,6 +1840,35 @@ async def test_managed_code_reuses_one_live_python_process(
         assert judgment.decision.reason == "Choose an invoice"
         assert judgment.decision.evidence == (MessageId("invoice-v1"),)
         assert sandbox.pid == pid
+        checkpoint = await sandbox.dump_current_task_namespace()
+        assert checkpoint is not None
+        generation = decode_generation(checkpoint)
+        assert not generation.handle_bindings
+        await sandbox.aclose()
+
+        restored = await _live_sandbox(tmp_path / "restored", hub, process_registry)
+        restored.set_syscall_handler(_DeterminismSyscalls())
+        try:
+            await restored.start()
+            await restored.restore_current_task_namespace(
+                encode_namespace_restore(generation, handles=())
+            )
+            recovered = await restored.exec_block(
+                submission=SandboxSubmission(
+                    kind=SandboxSubmissionKind.CODE_RESOURCE,
+                    token=SubmissionToken("recover"),
+                    ordinal=0,
+                ),
+                canonical_code="return sum(values)\n",
+                first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
+                deadline_at=deadline,
+                kill_at=deadline,
+                code_preparation=CodeRuntimePreparation(args=encoded_python_value({})),
+            )
+            assert isinstance(recovered, SandboxFinishOutcome)
+            assert materialize_python_value(recovered.return_value) == 42
+        finally:
+            await restored.aclose()
     finally:
         await sandbox.aclose()
         await hub.stop()
