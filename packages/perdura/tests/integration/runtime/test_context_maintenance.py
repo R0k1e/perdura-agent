@@ -2266,10 +2266,25 @@ async def test_native_conversation_stays_native_after_goal_edit(
 
 
 @pytest.mark.anyio
-async def test_goal_change_cancels_an_active_code_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("change_goal", [False, True], ids=["policy", "goal"])
+async def test_changed_authority_cancels_an_active_code_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_goal: bool
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    changed = False
+    original = ContextRuntimeQueries.runtime_file_policy
+
+    async def policy(
+        queries: ContextRuntimeQueries, state: ContextState
+    ) -> CurrentFilePolicy:
+        current = await original(queries, state)
+        if not changed:
+            return current
+        return current.model_copy(
+            update={"lineage": current.lineage.model_copy(update={"network": False})}
+        )
+
+    monkeypatch.setattr(ContextRuntimeQueries, "runtime_file_policy", policy)
     async with scripted_inference(
         tmp_path,
         monkeypatch,
@@ -2281,8 +2296,9 @@ async def test_goal_change_cancels_an_active_code_run(
                 "os.urandom(7)\n"
                 "await asyncio.Event().wait()",
             ),
+            *(("I will use the revised goal.",) if change_goal else ()),
         ),
-    ) as inference:
+    ):
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             owner = ContextId(context)
@@ -2302,6 +2318,7 @@ async def test_goal_change_cancels_an_active_code_run(
             assert running.code_runs.active is not None
             runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
+            changed = not change_goal
             await runtime.commands.submit(
                 owner,
                 Command(
@@ -2310,7 +2327,8 @@ async def test_goal_change_cancels_an_active_code_run(
                     data=ChangeContextMetadata(
                         context_id=owner,
                         expected_revision=running.record.revision,
-                        goal="Check the replacement invoice.",
+                        goal="Check the replacement invoice." if change_goal else None,
+                        title=None if change_goal else "Invoice review",
                         message_id=MessageId("replacement-invoice-goal"),
                         occurred_at=OccurredAt(time()),
                         source=RuntimeMessageSource(
@@ -2331,6 +2349,22 @@ async def test_goal_change_cancels_an_active_code_run(
             (settled,) = stopped.code_runs.settled
             assert settled.claim == running.code_runs.active
             assert settled.outcome is CodeRunOutcome.CANCELLED
-            assert settled.detail == "The Context goal changed during this CodeRun"
+            assert settled.detail == (
+                "The Context goal changed during this CodeRun"
+                if change_goal
+                else "The Context execution authority changed during this CodeRun"
+            )
             assert not stopped.code_runs.pending
-            assert inference.request_count == 1
+            assert stopped.namespace_head is None
+            if change_goal:
+                await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda snapshot: any(
+                        run.invocation.wake_message_id
+                        == MessageId("replacement-invoice-goal")
+                        and run.phase in SETTLED_RUN_PHASES
+                        for run in snapshot.runs
+                    ),
+                    what="the revised goal inference to settle",
+                )

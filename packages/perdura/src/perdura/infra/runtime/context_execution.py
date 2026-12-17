@@ -246,6 +246,20 @@ class RunRuntimeFactory(Protocol):
     ) -> AbstractAsyncContextManager[PythonRuntimeActor]: ...
 
 
+@dataclass
+class _RunningCode:
+    control_revision: int
+    control_message_id: MessageId | None
+    policy: CurrentFilePolicy
+    scope: anyio.CancelScope
+    cancellation_detail: str | None = None
+
+    def cancel(self, detail: str) -> None:
+        if self.cancellation_detail is None:
+            self.cancellation_detail = detail
+            self.scope.cancel()
+
+
 class ExecuteCodeRun(Protocol):
     async def __call__(
         self, submission: CodeRunSubmission, claim: CodeRunClaim
@@ -407,9 +421,7 @@ class ContextRunLoop:
         self._leases: set[RunId] = set()
         self._resident_lock = anyio.Lock()
         self._code_value_lock = anyio.Lock()
-        self._code_execution_scope: (
-            tuple[int, MessageId | None, anyio.CancelScope] | None
-        ) = None
+        self._code_execution_scope: _RunningCode | None = None
         self._dispatching: MessageId | None = None
         self._refused_command: CommandId | None = None
         self._consecutive_refusals = 0
@@ -1684,33 +1696,28 @@ class ContextRunLoop:
                             if remaining <= 0:
                                 raise TimeoutError()
                             with anyio.CancelScope() as running:
-                                self._code_execution_scope = (
+                                active = _RunningCode(
                                     control_revision,
                                     control_message_id,
+                                    file_policy,
                                     running,
                                 )
+                                self._code_execution_scope = active
                                 try:
                                     await self._observe_code_cancellation()
                                     with anyio.fail_after(remaining):
                                         settlement = await execute(submission, claim)
+                                        await self._observe_code_cancellation()
                                 finally:
                                     self._code_execution_scope = None
                             if running.cancel_called:
                                 await residency.aclose()
                                 execute = None
-                                current = await self._contexts.current(self.context_id)
-                                superseded = (
-                                    claim.goal_revision
-                                    != current.code_runs.goal_revision.value
-                                )
                                 settlement = CodeRunSettlement(
                                     claim=claim,
                                     outcome=CodeRunOutcome.CANCELLED,
-                                    detail=(
-                                        "The Context goal changed during this CodeRun"
-                                        if superseded
-                                        else "The operator cancelled this CodeRun"
-                                    ),
+                                    detail=active.cancellation_detail
+                                    or "The CodeRun was cancelled",
                                 )
                             if settlement.claim != claim:
                                 raise ValueError("Code executor returned another claim")
@@ -1759,7 +1766,8 @@ class ContextRunLoop:
         active = self._code_execution_scope
         if active is None:
             return
-        revision, message_id, scope = active
+        revision = active.control_revision
+        message_id = active.control_message_id
         state = await self._contexts.current(self.context_id)
         claim = state.code_runs.active
         if (
@@ -1767,7 +1775,21 @@ class ContextRunLoop:
             and claim.goal_revision != state.code_runs.goal_revision.value
         ):
             if self._code_execution_scope is active:
-                scope.cancel()
+                active.cancel("The Context goal changed during this CodeRun")
+            return
+        try:
+            policy = await self._configurations.runtime_file_policy(state)
+        except (ContextCommandRefused, PermissionError):
+            policy = None
+        if policy is None or not active.policy.same_execution_authority(policy):
+            current = await self._contexts.current(self.context_id)
+            if self._code_execution_scope is active:
+                active.cancel(
+                    "The Context goal changed during this CodeRun"
+                    if claim is not None
+                    and claim.goal_revision != current.code_runs.goal_revision.value
+                    else "The Context execution authority changed during this CodeRun"
+                )
             return
         current_revision = state.record.control_revision
         if current_revision <= revision:
@@ -1793,7 +1815,7 @@ class ContextRunLoop:
                     break
                 cursor = page[-1][0]
         if self._code_execution_scope is active and cancelled:
-            scope.cancel()
+            active.cancel("The operator cancelled this CodeRun")
 
     async def _watch(self, subscription: ContextLogAdvanceSubscription) -> None:
         while True:
