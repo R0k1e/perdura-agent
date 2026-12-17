@@ -30,6 +30,7 @@ from perdura.abi.execution.web_transfer_admission import (
     WebTransferOperationPort,
 )
 from perdura.abi.execution.workdir import FileAccess
+from perdura.abi.json import JsonObject
 from perdura.abi.plugin.host_egress import http_destination
 from perdura.abi.plugin.network_permission import network_endpoint_requirement
 from perdura.abi.plugin.permission import (
@@ -37,13 +38,25 @@ from perdura.abi.plugin.permission import (
     FilesystemRefusalAliases,
     NetworkNamespace,
     PermissionDeniedError,
+    PermissionDisclosureContext,
     PermissionLevel,
     PermissionRequirement,
     PermissionUnavailableError,
     PermissionUnavailableReason,
 )
 from perdura.abi.plugin.secret_binding_permission import owned_secret_requirements
-from perdura.abi.plugin.security import SecretBindingMetadata, referenced_secret_names
+from perdura.abi.plugin.secret_boundary import (
+    ResolvedSecretArguments,
+    declared_secret_leaves,
+    fill_secret_leaves,
+    leaves_secret_names,
+)
+from perdura.abi.plugin.secret_materialization import SecretMaterializationRequest
+from perdura.abi.plugin.security import (
+    SecretBindingMetadata,
+    SecretNotBoundError,
+    referenced_secret_names,
+)
 from perdura.abi.tool.handle_ready import (
     HandleCompletion,
     HandleOperationSubmission,
@@ -53,7 +66,12 @@ from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.secret_materialization import select_secret_materialization
+from perdura.app.secret_materialization import (
+    current_secret_binding,
+    materialize_current_secrets,
+    select_secret_materialization,
+)
+from perdura.app.secret_operations import SecretOperationPort
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.egress_grant import grant_egress
 from perdura.infra.runtime.execution.host_execution_file_admission import (
@@ -87,6 +105,7 @@ from perdura.kernel.syscall.commands import (
     record_handle_request,
 )
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId
+from perdura.primitive.secret_input import SecretInput
 from returns.result import Failure
 
 
@@ -102,6 +121,7 @@ class CodeRunDownload:
     coordinator: ContextAdmissionCoordinator
     commands: ContextCommandAdmission
     instance_state: Callable[[], InstanceState]
+    secret_backend: SecretOperationPort
     clock: Callable[[], OccurredAt]
     deadline: Callable[[], LocalDeadline]
 
@@ -239,6 +259,54 @@ class CodeRunDownload:
                 writable_roots_only=decision.writable_roots_only,
                 refusal=decision.refusal,
             )
+
+    async def resolve_secret_inputs(
+        self, arguments: JsonObject, inputs: tuple[SecretInput, ...]
+    ) -> ResolvedSecretArguments | None:
+        leaves = declared_secret_leaves(arguments, inputs)
+        if not leaves:
+            return None
+        async with self.coordinator.hold():
+            state = await self.contexts.snapshot(self.context_id)
+            self._live_source(state)
+            policy = await self.configurations.runtime_file_policy(state)
+            configuration = self.configurations.resolve_lineage(policy.lineage)
+            bindings: list[SecretBindingMetadata] = []
+            for name in leaves_secret_names(leaves):
+                binding = current_secret_binding(
+                    name, configuration=configuration, instance=self.instance_state()
+                )
+                if binding is None:
+                    raise SecretNotBoundError(
+                        f"Secret reference has no committed binding; name={name!r}"
+                    )
+                bindings.append(binding)
+            retained_bindings = tuple(bindings)
+
+            async def authorize(
+                requirements: tuple[PermissionRequirement, ...],
+                ownership: tuple[PermissionRequirement, ...],
+                disclosure: PermissionDisclosureContext,
+            ) -> None:
+                decision = policy.resolve(requirements, ownership=ownership)
+                if not decision.permits_effect:
+                    raise PermissionDeniedError(
+                        tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                        refusal=decision.refusal,
+                        disclosure=disclosure,
+                    )
+
+            resolver = await materialize_current_secrets(
+                SecretMaterializationRequest(bindings=retained_bindings),
+                context_id=self.context_id,
+                current_configuration=lambda: configuration,
+                binding_configuration=lambda current: current,
+                instance_state=self.instance_state,
+                inheritance_units=(),
+                authorize=authorize,
+                backend=self.secret_backend,
+            )
+            return fill_secret_leaves(arguments, leaves, resolver, retained_bindings)
 
     async def prepare_web_transfer_admission(
         self,

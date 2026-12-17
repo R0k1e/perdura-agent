@@ -53,6 +53,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     RuntimeResourcePermissionObject,
 )
+from perdura.abi.plugin.secret_boundary import bound_secret_arguments
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.result_reference import PublicationFile
 from perdura.abi.tool.availability import AgentRole
@@ -210,6 +211,12 @@ class CodeHandleRead(BaseModel):
     settle_seconds: float | None = Field(default=0, ge=0, allow_inf_nan=False)
 
 
+class CodeDownloadCancel(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    operation_id: OperationId = Field(min_length=1)
+    download_id: str = Field(min_length=1)
+
+
 @dataclass(frozen=True)
 class ContextCodeEffects:
     runtime: ContextPythonRuntimeFactory
@@ -248,6 +255,32 @@ class ContextCodeEffects:
                 if not isinstance(origin, CodeRunOperationOrigin):
                     raise PermissionError("A download requires its current CodeRun")
                 value = await self._start_download(request, origin, operation_id)
+            except (OSError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name == "web.download_cancel":
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError(
+                        "Download cancellation requires its current CodeRun"
+                    )
+                cancel = CodeDownloadCancel.model_validate(request.arguments)
+                async with self.runtime.coordinator.hold():
+                    target = await self._download_access_held(
+                        cancel.operation_id,
+                        origin,
+                        operation_id,
+                        resource_kind="web_download",
+                        level=PermissionLevel.READ_WRITE,
+                    )
+                value = validate_json_object_projection(
+                    await self.downloads.cancel_download(target, cancel.download_id),
+                    location="CodeRun download cancellation",
+                )
             except (OSError, ValueError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
@@ -404,10 +437,11 @@ class ContextCodeEffects:
                 raise PermissionError(
                     "Web download is outside the current tool availability"
                 )
+        arguments = validate_json_object_projection(
+            request.arguments, location="CodeRun download"
+        )
         start = PreparedDownloadStart.from_request(
-            validate_json_object_projection(
-                request.arguments, location="CodeRun download"
-            ),
+            arguments,
             context_id=self.context_id,
             origin=origin,
             operation_id=operation_id,
@@ -423,24 +457,98 @@ class ContextCodeEffects:
             runtime.coordinator,
             runtime.authorities.commands,
             lambda: runtime.catalog.state,
+            runtime.secret_backend,
             runtime.clock,
             runtime.deadline,
+        )
+        resolved = await owner.resolve_secret_inputs(
+            arguments, registry.resolve_tool_secret_inputs("web.download")
         )
         destination = await DownloadDestination.prepare(
             str(projection.shared_root / PRIVATE_DOWNLOADS_ROOT_RELATIVE), owner
         )
         try:
-            return await self.downloads.start_download(
-                start,
-                destination,
-                files=owner,
-                operations=owner,
-                network=self.network,
-                instance_id=policy.instance_id,
-                run_id=None,
-            )
+            with bound_secret_arguments(resolved):
+                return await self.downloads.start_download(
+                    start,
+                    destination,
+                    files=owner,
+                    operations=owner,
+                    network=self.network,
+                    instance_id=policy.instance_id,
+                    run_id=None,
+                )
         finally:
             destination.close()
+
+    async def _download_access_held(
+        self,
+        target_id: OperationId,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        *,
+        resource_kind: str,
+        level: PermissionLevel,
+    ) -> NativeOperationRecord:
+        runtime = self.runtime
+        runtime.coordinator.require_held()
+        state = await runtime.contexts.current(self.context_id)
+        queue = state.code_runs
+        claim = queue.active
+        caller = state.current_operations.get(operation_id)
+        if (
+            state.record.lifecycle is not ContextLifecycle.OPEN
+            or state.record.paused
+            or claim is None
+            or claim.claim_id != origin.claim_message_id
+            or claim.goal_revision != queue.goal_revision.value
+            or caller is None
+            or caller.origin != origin
+            or caller.phase is not OperationPhase.EXECUTING
+        ):
+            raise PermissionError("Download access requires the active CodeRun")
+        target = state.current_operations.get(target_id)
+        if target is None:
+            target = (await runtime.contexts.snapshot(self.context_id)).operations.get(
+                target_id
+            )
+        if (
+            not isinstance(target, NativeOperationRecord)
+            or target.context_id != self.context_id
+            or target.request.name != "web.download"
+            or not isinstance(admission := target.host_admission, WebTransferAdmission)
+            or admission.code_run_claim_id is None
+            or admission.goal_epoch != state.record.permission_goal_epoch
+        ):
+            raise PermissionError(
+                "Download Handle belongs to another execution authority"
+            )
+
+        policy = await runtime.configurations.runtime_file_policy(state)
+        requirements = (
+            PermissionRequirement(
+                object=ContextPermissionObject(
+                    instance_id=policy.instance_id, context_id=self.context_id
+                ),
+                level=PermissionLevel.READ,
+            ),
+            PermissionRequirement(
+                object=RuntimeResourcePermissionObject(
+                    instance_id=policy.instance_id,
+                    context_id=self.context_id,
+                    resource_kind=resource_kind,
+                    resource_identity=str(target_id),
+                ),
+                level=level,
+            ),
+        )
+        decision = policy.resolve(requirements, ownership=requirements)
+        if not decision.permits_effect:
+            raise PermissionDeniedError(
+                tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                refusal=decision.refusal,
+            )
+        return target
 
     async def _read_handle_result(
         self,
@@ -452,65 +560,13 @@ class ContextCodeEffects:
 
         async def observe() -> NativeOperationRecord:
             async with runtime.coordinator.hold():
-                state = await runtime.contexts.current(self.context_id)
-                queue = state.code_runs
-                claim = queue.active
-                caller = state.current_operations.get(operation_id)
-                if (
-                    state.record.lifecycle is not ContextLifecycle.OPEN
-                    or state.record.paused
-                    or claim is None
-                    or claim.claim_id != origin.claim_message_id
-                    or claim.goal_revision != queue.goal_revision.value
-                    or caller is None
-                    or caller.origin != origin
-                    or caller.phase is not OperationPhase.EXECUTING
-                ):
-                    raise PermissionError("Handle reading requires the active CodeRun")
-                target = state.current_operations.get(read.operation_id)
-                if target is None:
-                    target = (
-                        await runtime.contexts.snapshot(self.context_id)
-                    ).operations.get(read.operation_id)
-                if (
-                    not isinstance(target, NativeOperationRecord)
-                    or target.context_id != self.context_id
-                    or target.request.name != "web.download"
-                    or not isinstance(
-                        admission := target.host_admission, WebTransferAdmission
-                    )
-                    or admission.code_run_claim_id is None
-                    or admission.goal_epoch != state.record.permission_goal_epoch
-                ):
-                    raise PermissionError(
-                        "Download Handle belongs to another execution authority"
-                    )
-
-                policy = await runtime.configurations.runtime_file_policy(state)
-                requirements = (
-                    PermissionRequirement(
-                        object=ContextPermissionObject(
-                            instance_id=policy.instance_id, context_id=self.context_id
-                        ),
-                        level=PermissionLevel.READ,
-                    ),
-                    PermissionRequirement(
-                        object=RuntimeResourcePermissionObject(
-                            instance_id=policy.instance_id,
-                            context_id=self.context_id,
-                            resource_kind="operation",
-                            resource_identity=str(read.operation_id),
-                        ),
-                        level=PermissionLevel.READ,
-                    ),
+                return await self._download_access_held(
+                    read.operation_id,
+                    origin,
+                    operation_id,
+                    resource_kind="operation",
+                    level=PermissionLevel.READ,
                 )
-                decision = policy.resolve(requirements, ownership=requirements)
-                if not decision.permits_effect:
-                    raise PermissionDeniedError(
-                        tuple(dict.fromkeys((*decision.denied, *decision.missing))),
-                        refusal=decision.refusal,
-                    )
-                return target
 
         subscription = runtime.contexts.subscribe(self.context_id)
         try:

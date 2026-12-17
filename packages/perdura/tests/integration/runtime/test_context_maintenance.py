@@ -25,6 +25,7 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.streaming_origin import StreamingOrigin
+from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
@@ -613,6 +614,135 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                 (completed,) = settled.code_runs.settled
                 assert completed.outcome is CodeRunOutcome.SUCCEEDED
                 assert completed.value_excerpt == "131072"
+
+
+@pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The program interpolates a repr-quoted local fixture URL and uses an opaque credential reference.",
+)
+async def test_native_download_resolves_an_opaque_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    with WireRecordingOrigin() as origin:
+        async with scripted_inference(
+            tmp_path,
+            monkeypatch,
+            (
+                execute_python_turn(
+                    "Download the protected file.",
+                    "from pathlib import Path\n"
+                    "from perdura.abi.plugin.security import OpaqueSecretRef\n"
+                    "reference = str(OpaqueSecretRef(name='download_token'))\n"
+                    f"download = await web.download({origin.url('/fixture')!r}, "
+                    "headers={'Authorization': reference})\n"
+                    "return Path(await download).stat().st_size",
+                ),
+                "The protected file was downloaded.",
+            ),
+        ):
+            run_permissions_preview(tmp_path)
+            async with open_lane_host(tmp_path) as host:
+                context = await personal_context_id(host)
+                settings = await host.http.get(
+                    f"/ui-api/v1/contexts/{context}/settings"
+                )
+                bound = await host.http.patch(
+                    f"/ui-api/v1/contexts/{context}/secrets/download_token",
+                    json={
+                        "expected_revision": settings.json()["revision"],
+                        "decision": "bind",
+                        "value": "fixture-download-credential",
+                    },
+                    headers={"Idempotency-Key": "native-download-credential"},
+                )
+                assert bound.status_code == 200, bound.text
+                await post_directed_message(
+                    host, context, "Download the protected file"
+                )
+                state = await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                    what="the credentialed download to settle",
+                )
+                assert state.code_runs.settled[0].outcome is CodeRunOutcome.SUCCEEDED
+                assert (
+                    dict(origin.only_request_for("/fixture").headers)["authorization"]
+                    == "fixture-download-credential"
+                )
+
+
+@pytest.mark.anyio
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The program interpolates a repr-quoted local fixture URL and cancels the resulting download.",
+)
+async def test_native_download_cancellation_reaches_the_awaiting_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    with StreamingOrigin() as origin:
+        async with scripted_inference(
+            tmp_path,
+            monkeypatch,
+            (
+                execute_python_turn(
+                    "Cancel the download when the operator replies.",
+                    "from perdura.abi.execution.syscall import OperationCancelled\n"
+                    "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
+                    f"download = await web.download({origin.url('/gated?count=2&size=65536')!r})\n"
+                    "await CommunicationMessageHandle(message_id=args['input_message_id'])\n"
+                    "await download.cancel()\n"
+                    "try:\n"
+                    "    await download\n"
+                    "except OperationCancelled:\n"
+                    "    return 1\n"
+                    "return 0",
+                ),
+                "The download was cancelled.",
+            ),
+        ):
+            run_permissions_preview(tmp_path)
+            async with open_lane_host(tmp_path) as host:
+                context = await personal_context_id(host)
+                anchor = await post_directed_message(host, context, "Start a download")
+                server = host_server_state(host.app)
+                waiting = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: any(
+                        op.request.name == AWAIT_MESSAGE_REPLY
+                        and op.phase is OperationPhase.EXECUTING
+                        for op in state.operations.operations
+                    )
+                    or bool(state.code_runs.settled),
+                    what="the CodeRun to wait for the cancellation message",
+                )
+                assert waiting.code_runs.active is not None, waiting.code_runs.settled
+                assert await anyio.to_thread.run_sync(
+                    origin.first_block_written.wait, 10
+                )
+                channel = operator_channel_id(ContextId(context))
+                posted = await host.http.post(
+                    f"/api/v1/contexts/{context}/channels/{channel}/messages",
+                    json={"message": "Cancel", "reply_to_message_id": anchor},
+                    headers={"Idempotency-Key": "native-download-cancel"},
+                )
+                assert posted.status_code == 200, posted.text
+                state = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                    what="the CodeRun to observe its cancelled download",
+                )
+                assert state.code_runs.settled[0].value_excerpt == "1"
+                assert any(
+                    op.request.name == "web.download"
+                    and op.outcome is OperationOutcome.CANCELLED
+                    for op in state.operations.operations
+                )
 
 
 @pytest.mark.anyio

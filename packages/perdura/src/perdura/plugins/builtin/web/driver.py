@@ -2128,6 +2128,14 @@ class WebDownloadDriver(ResourceDriver):
                 "WebDownloadDriver.web_download_cancel: operation access denied; "
                 f"operation_id={operation_id!r} context_id={current_context_id!r}"
             )
+        try:
+            return await self.cancel_download(record, download_id)
+        except PermissionError as refusal:
+            raise RuntimeError(str(refusal)) from refusal
+
+    async def cancel_download(
+        self, record: OperationRecord, download_id: str
+    ) -> dict[str, object]:
         arguments = record.request.arguments
         if not isinstance(arguments, dict):
             raise ValueError(
@@ -2135,19 +2143,15 @@ class WebDownloadDriver(ResourceDriver):
             )
         identity = WebDownloadIdentity.model_validate(arguments.get("identity"))
         if identity.download_id != download_id:
-            raise RuntimeError(
-                "WebDownloadDriver.web_download_cancel: download identity mismatch; "
-                f"operation_id={operation_id!r} download_id={download_id!r}"
+            raise PermissionError(
+                "The requested download differs from its recorded Handle"
             )
-        if record.result is not None or record.error is not None:
+        if record.outcome is not None:
             return {"ok": True, "cancelled": False, "download_id": download_id}
         if not self._is_authorized_live_download_access(
-            current_context_id, download_id
+            str(record.context_id), download_id
         ):
-            raise RuntimeError(
-                "[WebDownloadDriver] live download access denied: "
-                f"download_id={download_id!r}, current_run_id={current_run_id!r}"
-            )
+            raise PermissionError("The download is outside this live driver")
         resource = self._downloads.get(download_id)
         if resource is None:
             return {"ok": True, "cancelled": False, "download_id": download_id}
