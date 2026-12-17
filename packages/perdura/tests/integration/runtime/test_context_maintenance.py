@@ -2625,10 +2625,24 @@ async def test_managed_python_creates_and_completes_its_work_item(
             ),
             "Invoice 42 has been checked.",
             execute_python_turn(
+                "Recheck the amount of the same invoice.",
+                "await item.start()\nawait item.complete()\nreturn 'second check'",
+            ),
+            "I checked it again.",
+            execute_python_turn(
+                "Create a separate WorkItem.",
+                "await work.create('Unrelated purchase', done_when='Purchase checked.')",
+            ),
+            "I recorded the separate purchase.",
+            execute_python_turn(
                 "Read the work item's original execution.",
-                "page = await me.context.history(work_item_id=item.work_item_id)\n"
+                "page = await me.context.history(limit=1, work_item_id=item.work_item_id)\n"
                 "assert len(page['items']) == 1\n"
-                "assert 'Review invoice' in page['items'][0]['code']\n"
+                "assert 'second check' in page['items'][0]['code']\n"
+                "older = await me.context.history(limit=1, work_item_id=item.work_item_id, before=page['next_before'])\n"
+                "assert len(older['items']) == 1\n"
+                "assert 'Review invoice' in older['items'][0]['code']\n"
+                "assert 'next_before' not in older\n"
                 "assert not (await me.context.history(work_item_id='unrelated'))['items']\n"
                 "return page['items'][0]['status']",
             ),
@@ -2658,6 +2672,21 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 for op in settled.operations.operations
             )
             assert not settled.steps
+            for instruction, reply in (
+                ("Check invoice 42 again", "I checked it again."),
+                ("Record a separate purchase", "I recorded the separate purchase."),
+            ):
+                request = await post_directed_message(host, context, instruction)
+                await wait_for_context_state(
+                    host_server_state(host.app),
+                    context_id=context,
+                    predicate=lambda snapshot, request=request, reply=reply: any(
+                        message.reply_to == request
+                        and getattr(message.content, "text", None) == reply
+                        for message in snapshot.communication.messages
+                    ),
+                    what=reply,
+                )
             history_anchor = await post_directed_message(
                 host, context, "Find the original check for invoice 42"
             )
