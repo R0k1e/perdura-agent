@@ -1609,6 +1609,7 @@ class ContextRunLoop:
     async def _run_code_queue(self, factory: CodeRunRuntimeFactory) -> None:
         subscription = self._contexts.subscribe(self.context_id)
         execute: ExecuteCodeRun | None = None
+        resident_policy: CurrentFilePolicy | None = None
         event_cursor = LogPosition(0)
         try:
             async with AsyncExitStack() as residency:
@@ -1656,25 +1657,30 @@ class ContextRunLoop:
                         try:
                             if remaining <= 0:
                                 raise TimeoutError()
-                            if execute is None:
-                                state = await self._contexts.current(self.context_id)
-                                file_policy = (
-                                    await self._configurations.runtime_file_policy(
-                                        state
-                                    )
+                            state = await self._contexts.current(self.context_id)
+                            file_policy = (
+                                await self._configurations.runtime_file_policy(state)
+                            )
+                            if execute is not None and (
+                                resident_policy is None
+                                or not resident_policy.same_execution_authority(
+                                    file_policy
                                 )
-                                if await self._cancel_obsolete_code_claim(claim):
-                                    continue
+                            ):
+                                await residency.aclose()
+                                execute = None
+                            if await self._cancel_obsolete_code_claim(claim):
+                                continue
+                            if execute is None:
                                 execute = await residency.enter_async_context(
                                     factory(submission, file_policy=file_policy)
                                 )
-                                if await self._cancel_obsolete_code_claim(claim):
-                                    continue
-                                remaining = float(
-                                    submission.deadline_at - self._clock()
-                                )
-                                if remaining <= 0:
-                                    raise TimeoutError()
+                                resident_policy = file_policy
+                            if await self._cancel_obsolete_code_claim(claim):
+                                continue
+                            remaining = float(submission.deadline_at - self._clock())
+                            if remaining <= 0:
+                                raise TimeoutError()
                             with anyio.CancelScope() as running:
                                 self._code_execution_scope = (
                                     control_revision,

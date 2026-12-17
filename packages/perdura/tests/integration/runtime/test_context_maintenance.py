@@ -46,6 +46,7 @@ from perdura.abi.result_reference import PublicationFile
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_reads import context_execution_history
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.current_state_record import (
@@ -2118,6 +2119,64 @@ async def test_managed_judgment_runs_without_another_user_message(
                 == 1
             )
             assert inference.request_count == 3
+
+
+@pytest.mark.anyio
+async def test_policy_change_replaces_idle_code_residency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    changed = False
+    original = ContextRuntimeQueries.runtime_file_policy
+
+    async def policy(
+        queries: ContextRuntimeQueries, state: ContextState
+    ) -> CurrentFilePolicy:
+        current = await original(queries, state)
+        if not changed:
+            return current
+        return current.model_copy(
+            update={"lineage": current.lineage.model_copy(update={"network": False})}
+        )
+
+    monkeypatch.setattr(ContextRuntimeQueries, "runtime_file_policy", policy)
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Remember the prior interpreter and invoice value.",
+                "import os\nprior_pid = os.getpid()\ninvoice_value = 42\nreturn invoice_value",
+            ),
+            "The amount is 42.",
+            execute_python_turn(
+                "Check the replacement interpreter can read committed values.",
+                "import os\nassert os.getpid() != prior_pid\nreturn invoice_value",
+            ),
+            "The amount is still 42.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Record the invoice amount")
+            server = host_server_state(host.app)
+            await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: snapshot.namespace_head is not None,
+                what="the original CodeRun namespace to commit",
+            )
+            changed = True
+            await converse(host, context, "Check the posted amount")
+            after = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                what="code under the changed policy to settle",
+            )
+            latest = after.code_runs.settled[-1]
+            assert latest.outcome is CodeRunOutcome.SUCCEEDED
+            assert latest.value_excerpt == "42"
 
 
 @pytest.mark.anyio

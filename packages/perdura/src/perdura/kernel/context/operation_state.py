@@ -29,6 +29,7 @@ from perdura.kernel.context.events.spawn import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_prompt_record import definition_segment_digest
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import RecordSyscallRequest
 from perdura.kernel.syscall.messages import (
     SpawnTerminalNotice,
@@ -166,7 +167,7 @@ def _code_run_transfer_source_is_live(
         return True
     source = state.operations.get(admission.source_operation_id)
     return (
-        source is not None
+        isinstance(source, NativeOperationRecord)
         and source.context_id == context_id
         and source.origin == origin
         and source.phase is OperationPhase.EXECUTING
