@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "development-runtime-cache-retention"
+
+[change.source]
+kind = "human_direction"
+summary = "Reduce rebuildable development storage while preserving active validation and runtime use."
+
+[change.contract]
+version = 1
+approved_base = "82d3e91250b67e60d7a8d3b4d2c0e8d67b5444e1" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Repository-owned preparation cache has bounded retention while prepared and active workspaces keep their required runtime identities."
+acceptance = ["A paused consumer between preflight and worker launch prevents cleanup, including overlapping gates and explicit preparation.", "A consumer with an active reader or build remains usable, lock inodes remain stable, and reclaimable runtime entries are removed under the repository retention policy.", "The measured reclaimed bytes and retained entries are reported for the development preparation root."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate cleanup of rebuildable repository caches under the existing preparation and validation ownership boundaries."]
+requires_confirmation = ["Reclaim authoritative Instance or Workspace state."]
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing and delivering measured disk footprint improvements."
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Stabilize per-entry locks and lease preparation and validation use for the entire shared cache lifetime; prune obsolete identities through the preparation owner."
