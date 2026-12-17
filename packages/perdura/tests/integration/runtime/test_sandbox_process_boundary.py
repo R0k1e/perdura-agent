@@ -123,6 +123,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    WorkspaceHandoffArguments,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.maintenance_history import prepare_maintenance_history
@@ -1331,8 +1332,18 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             deadline: LocalDeadline,
             step_index: int | None = None,
         ) -> RecordedSyscallSuccess:
-            del operation_id, step_id, deadline, step_index
+            del step_id, deadline, step_index
             assert isinstance(origin, CodeRunOperationOrigin)
+            if request.name == WORKSPACE_HANDOFF_SYSCALL:
+                message_id = await opened.conversation.handoff_from_code_operation(
+                    owner,
+                    origin,
+                    operation_id,
+                    WorkspaceHandoffArguments.model_validate(request.arguments),
+                )
+                return RecordedSyscallSuccess(
+                    result=SyscallResult(value=str(message_id))
+                )
             assert str(request.name) == "entropy.bytes"
             origins.append(origin)
             entered.set()
@@ -1412,7 +1423,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     clock=lambda: OccurredAt(time.time()),
                     origin_resolver=step_operation_origin,
                     value_repository=values,
-                    workspace_handoff=opened.conversation.handoff_from_code,
                 )
             )
 

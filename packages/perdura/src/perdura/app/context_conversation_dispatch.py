@@ -8,6 +8,7 @@ from typing import Protocol
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOrigin
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -44,7 +45,10 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.code_run_state import CodeRunClaim
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    WorkspaceHandoffArguments,
+)
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
     AdmitRun,
@@ -481,6 +485,33 @@ class ContextConversationDispatcher:
                 await self._commands.submit_held(
                     context_id, command, deadline=self._deadline()
                 )
+
+    async def handoff_from_code_operation(
+        self,
+        context_id: ContextId,
+        origin: OperationOrigin,
+        operation_id: OperationId,
+        handoff: WorkspaceHandoffArguments,
+    ) -> MessageId:
+        state = await self._contexts.current(context_id)
+        claim = state.code_runs.active
+        operation = state.current_operations.get(operation_id)
+        if (
+            not isinstance(origin, CodeRunOperationOrigin)
+            or claim is None
+            or claim.claim_id != origin.claim_message_id
+            or operation is None
+            or operation.origin != origin
+        ):
+            raise ContextAccessDenied(
+                "Workspace handoff requires its current CodeRun operation"
+            )
+        return await self.handoff_from_code(
+            claim=claim,
+            operation_id=operation_id,
+            workspace_context_id=handoff.workspace_context_id,
+            instruction=handoff.instruction,
+        )
 
     async def handoff_from_code(
         self,

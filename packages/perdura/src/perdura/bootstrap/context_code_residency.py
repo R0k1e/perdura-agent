@@ -21,6 +21,7 @@ from perdura.abi.execution.process_boundary import ProcessBoundaryKind
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOrigin,
+    OperationPhase,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
@@ -30,6 +31,7 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.execution.work_claim import validate_claim
+from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.events import (
     REGISTER_EVENT_SUBSCRIPTION,
@@ -53,7 +55,10 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.result_reference import PublicationFile
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_actor_access import ContextRuntimeUnavailableError
+from perdura.app.context_actor_access import (
+    ContextRuntimeUnavailableError,
+    require_context_control_access,
+)
 from perdura.app.context_agent_reads import context_execution_history
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
@@ -98,10 +103,12 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.kernel.context.code_run_definitions import code_run_settlement_command_id
 from perdura.kernel.context.code_run_state import (
+    WORKSPACE_HANDOFF_SYSCALL,
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunSubmission,
+    WorkspaceHandoffArguments,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.observation import active_agent_subscriptions
@@ -186,6 +193,7 @@ class ContextCodeEffects:
     runtime: ContextPythonRuntimeFactory
     context_id: ContextId
     publications: ManagedPublicationFileSource
+    conversations: ContextConversationDispatcher
 
     async def execute(
         self,
@@ -198,12 +206,25 @@ class ContextCodeEffects:
         step_index: int | None = None,
     ) -> RecordedSyscallOutcome:
         del step_id, step_index
+        if request.name == WORKSPACE_HANDOFF_SYSCALL:
+            try:
+                handoff = WorkspaceHandoffArguments.model_validate(request.arguments)
+                message_id = await self.conversations.handoff_from_code_operation(
+                    self.context_id, origin, operation_id, handoff
+                )
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=str(message_id)))
         if request.name == ContextHostOperation.HISTORY:
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
                     raise PermissionError("History requires a CodeRun claim")
                 history = ContextHistoryRequest.model_validate(request.arguments)
-                result = await self._read_task_history(history, origin)
+                result = await self._read_agent_history(history, origin, operation_id)
             except (LookupError, PermissionDeniedError, OSError, ValueError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
@@ -290,33 +311,70 @@ class ContextCodeEffects:
                 result=SyscallResult(value=intent.host_result())
             )
 
-    async def _read_task_history(
-        self, request: ContextHistoryRequest, origin: CodeRunOperationOrigin
+    async def _read_agent_history(
+        self,
+        request: ContextHistoryRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
     ) -> JsonObject:
         runtime = self.runtime
-        if request.context_id != self.context_id:
-            raise PermissionError("Task history requires its own Context")
         if not runtime.bootstrap.runtime.ablation.past_is_retrievable:
-            raise PermissionError("Exact task history is outside the admitted window")
+            raise PermissionError("Exact Agent history is outside the admitted window")
         async with runtime.coordinator.hold():
             state = await runtime.contexts.snapshot(self.context_id)
             claim = state.code_runs.active
+            operation = state.current_operations.get(operation_id)
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN
                 or state.record.paused
                 or claim is None
                 or claim.claim_id != origin.claim_message_id
                 or claim.goal_revision != state.code_runs.goal_revision.value
+                or operation is None
+                or operation.origin != origin
+                or operation.phase is not OperationPhase.EXECUTING
             ):
-                raise PermissionError("Task history requires its live CodeRun claim")
+                raise PermissionError(
+                    "Agent history requires its live CodeRun operation"
+                )
+            await runtime.configurations.require_context_access_held(self.context_id)
+            target = (
+                state
+                if request.context_id == self.context_id
+                else await runtime.contexts.snapshot(request.context_id)
+            )
+            require_context_control_access(
+                await runtime.configurations.lineage_for_held(target),
+                self.context_id,
+                FileAccess.READ_ONLY,
+            )
+            configuration = await runtime.configurations.configuration_for_held(state)
+            registry = runtime.configurations.runtime_for(configuration).registry
+            availability = registry.resolve_syscall_availability(
+                ContextHostOperation.HISTORY.value
+            )
+            if availability is None or not availability.allows(
+                configuration.layer,
+                caller=self.context_id,
+                arguments=request.model_dump(mode="json", exclude_unset=True),
+            ):
+                raise PermissionError(
+                    "Agent history is unavailable to this caller and target"
+                )
             policy = await runtime.configurations.runtime_file_policy(state)
             requirement = PermissionRequirement(
                 object=ContextPermissionObject(
-                    instance_id=policy.instance_id, context_id=self.context_id
+                    instance_id=policy.instance_id, context_id=request.context_id
                 ),
                 level=PermissionLevel.READ,
             )
-            decision = policy.resolve((requirement,), ownership=(requirement,))
+            owned = (
+                request.context_id == self.context_id
+                or target.record.parent_context_id == self.context_id
+            )
+            decision = policy.resolve(
+                (requirement,), ownership=(requirement,) if owned else ()
+            )
             if decision.denied:
                 raise PermissionDeniedError(
                     decision.denied,
@@ -325,12 +383,12 @@ class ContextCodeEffects:
                 )
             page = await context_execution_history(
                 runtime.contexts,
-                state,
+                target,
                 limit=request.limit,
                 step_seq=request.step_seq,
                 before=request.before,
             )
-            return page.response(self.context_id)
+            return page.response(request.context_id)
 
     async def _register_event_code(
         self,
@@ -811,7 +869,10 @@ class ContextCodeRuntimeFactory:
                 run_id=None,
                 access=runtime.contexts,
                 executor=ContextCodeEffects(
-                    runtime, owner, ManagedPublicationFileSource(process, filesystem)
+                    runtime,
+                    owner,
+                    ManagedPublicationFileSource(process, filesystem),
+                    self.conversations,
                 ),
                 argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
                     repository=values, transfer_reader=process, clock=runtime.clock
@@ -824,7 +885,6 @@ class ContextCodeRuntimeFactory:
                 clock=runtime.clock,
                 origin_resolver=step_operation_origin,
                 value_repository=values,
-                workspace_handoff=self.conversations.handoff_from_code,
             )
         )
         try:

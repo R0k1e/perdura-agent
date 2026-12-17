@@ -159,11 +159,6 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
 )
 from perdura.kernel.communication.queries import interaction_response_for, message_by_id
-from perdura.kernel.context.code_run_state import (
-    WORKSPACE_HANDOFF_SYSCALL,
-    CodeRunClaim,
-    WorkspaceHandoffArguments,
-)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.permissions import (
@@ -955,17 +950,6 @@ class CallableResultAuthorityResolver(Protocol):
     def __call__(self, callable_name: str, /) -> MessageAuthority: ...
 
 
-class CodeWorkspaceHandoff(Protocol):
-    async def __call__(
-        self,
-        *,
-        claim: CodeRunClaim,
-        operation_id: OperationId,
-        workspace_context_id: ContextId,
-        instruction: str,
-    ) -> MessageId: ...
-
-
 class OperationOriginResolver(Protocol):
     def __call__(self, request: SandboxSyscallRequest) -> OperationOrigin: ...
 
@@ -1124,7 +1108,6 @@ class RecordedSandboxSyscallDispatcher:
             [str], CallableDocumentationLike | None
         ] = no_callable_documentation,
         hook_timeout_seconds: float = HOOK_TIMEOUT_SECONDS,
-        workspace_handoff: CodeWorkspaceHandoff | None = None,
     ) -> None:
         if not math.isfinite(hook_timeout_seconds) or hook_timeout_seconds <= 0:
             raise ValueError("Hook timeout must be finite and positive")
@@ -1143,7 +1126,6 @@ class RecordedSandboxSyscallDispatcher:
         self._secret_parameters = secret_parameters
         self._callable_documentation = callable_documentation
         self._hook_timeout_seconds = hook_timeout_seconds
-        self._workspace_handoff = workspace_handoff
         self._operation_locks: dict[str, anyio.Lock] = {}
         self._effect_claims: dict[tuple[str, str, str], _EffectStartClaim] = {}
         if isinstance(executor, BoundVfsSyscallExecutor):
@@ -2043,9 +2025,7 @@ class RecordedSandboxSyscallDispatcher:
                 # VFS marks provider entry after permission checks. An executor
                 # that is itself the provider must cross the barrier first, so
                 # a result, a crash, or a deadline is an executing effect.
-                if request.name == WORKSPACE_HANDOFF_SYSCALL or not isinstance(
-                    self._executor, BoundVfsSyscallExecutor
-                ):
+                if not isinstance(self._executor, BoundVfsSyscallExecutor):
                     await self._mark_effect_started(request)
                 outcome = await self._terminal_outcome(
                     canonical_request,
@@ -2342,25 +2322,6 @@ class RecordedSandboxSyscallDispatcher:
 
         if request.name == TOOL_OUTCOME_SYSCALL:
             return _reported_tool_outcome(request)
-        if request.name == WORKSPACE_HANDOFF_SYSCALL:
-            claim = self._access.resident_state(self._context_id).code_runs.active
-            if (
-                self._workspace_handoff is None
-                or not isinstance(origin, CodeRunOperationOrigin)
-                or claim is None
-                or claim.claim_id != origin.claim_message_id
-            ):
-                raise PermissionError(
-                    "Workspace handoff requires a current CodeRun claim"
-                )
-            handoff = WorkspaceHandoffArguments.model_validate(request.arguments)
-            message_id = await self._workspace_handoff(
-                claim=claim,
-                operation_id=operation_id,
-                workspace_context_id=handoff.workspace_context_id,
-                instruction=handoff.instruction,
-            )
-            return RecordedSyscallSuccess(result=SyscallResult(value=str(message_id)))
         return await self._executor.execute(
             request,
             operation_id=operation_id,
