@@ -220,7 +220,11 @@ def native_inference_prompt(
             continue
         history.append({"role": role, "text": message.content.text})
     if maintenance_input is not None:
-        current = {"maintenance": maintenance_input.entries}
+        current = {
+            "maintenance": maintenance_input.entries
+            if maintenance_input.edit is None
+            else maintenance_input.edit.model_dump(mode="json")
+        }
     elif run.invocation.communication_origin is not None:
         if original is None or not isinstance(original.content, TextMessageContent):
             raise ValueError("Native inference requires its owned text input")
@@ -259,18 +263,37 @@ def native_inference_prompt(
                 ]
     # Keep the committed revision ahead of the changing conversation and mailbox
     # so new inputs do not invalidate its provider prompt prefix.
-    maintained_prefix = (
-        (
+    maintained_prefix: tuple[AgentDataPlaneSection, ...] = ()
+    if maintained is not None and first_visible:
+        edit = maintained.edit
+        if edit is not None:
+            maintained_prefix = (
+                AgentDataPlaneSection(
+                    kind=AgentDataPlaneSectionKind.CONTEXT,
+                    title="Maintained standing context",
+                    body=json.dumps(
+                        [
+                            entry.model_dump(mode="json")
+                            for entry in edit.standing_context
+                        ],
+                        ensure_ascii=False,
+                    ),
+                    placement=SectionPlacement.DEFINITION,
+                ),
+            )
+        maintained_prefix += (
             AgentDataPlaneSection(
                 kind=AgentDataPlaneSectionKind.COMPACTED_TRANSCRIPT,
                 title="Maintained conversation history",
-                body=json.dumps(maintained.entries, ensure_ascii=False),
+                body=json.dumps(
+                    maintained.entries
+                    if edit is None
+                    else [entry.model_dump(mode="json") for entry in edit.history],
+                    ensure_ascii=False,
+                ),
                 placement=SectionPlacement.DEFINITION,
             ),
         )
-        if maintained is not None and first_visible
-        else ()
-    )
     return AgentPromptSnapshot(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
         static_prompt_content=(
@@ -288,7 +311,9 @@ def native_inference_prompt(
             "args['input'] and args['event']. Use await task.history(limit=20) for "
             "read-only execution history in this Context, or pass step_seq for an exact legacy Step."
             + (
-                " For Maintenance, edit the list in args['history'] and return the resulting list of strings."
+                " For Maintenance, edit args['standing_context'] and args['history'], then return args."
+                " Each list entry has id, text and sources. Move, edit, add or delete entries."
+                " Use a unique string ID for a new entry. Sources must be original message IDs within the frozen conversation."
                 if maintenance_input is not None
                 else ""
             )

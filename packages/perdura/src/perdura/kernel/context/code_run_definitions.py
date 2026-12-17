@@ -438,15 +438,15 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             )
         if edit is not None:
             planned = None if head is None else head.maintenance_input
-            if (
-                planned is None
-                or planned.model_copy(update={"entries": edit.entries}) != edit
-                or fact.outcome is not CodeRunOutcome.SUCCEEDED
-            ):
-                raise ContextCommandRefused(
-                    "Maintenance output must match its claimed input"
-                )
             try:
+                if (
+                    planned is None
+                    or not planned.accepts_output(edit)
+                    or fact.outcome is not CodeRunOutcome.SUCCEEDED
+                ):
+                    raise ContextCommandRefused(
+                        "Maintenance output must match its claimed input"
+                    )
                 if fact.claim.goal_revision != state.code_runs.goal_revision.value:
                     raise ContextCommandRefused(
                         "Maintenance belongs to a superseded goal"

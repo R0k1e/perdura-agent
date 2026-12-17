@@ -32,8 +32,10 @@ from perdura.kernel.execution.python_value import (
     PythonValueRepository,
     PythonValueSlot,
 )
+from perdura.kernel.run.maintenance_round import MaintenanceEdit
 from perdura.primitive.identities import ContextId, OccurredAt
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
+from pydantic import ValidationError
 
 
 class CodeRunSandbox(Protocol):
@@ -113,6 +115,22 @@ class ResidentCodeRunExecutor:
                 else None
             )
             entries = None if projection is None else projection.value
+            if submission.maintenance_input.edit is not None:
+                try:
+                    edit = MaintenanceEdit.model_validate(entries)
+                except ValidationError:
+                    return CodeRunSettlement(
+                        claim=claim,
+                        outcome=CodeRunOutcome.FAILED,
+                        detail="Maintenance must return standing_context and history entry lists.",
+                    )
+                return CodeRunSettlement(
+                    claim=claim,
+                    outcome=CodeRunOutcome.SUCCEEDED,
+                    maintenance_output=submission.maintenance_input.model_copy(
+                        update={"edit": edit}
+                    ),
+                )
             if (
                 not isinstance(entries, list)
                 or len(entries) > 128

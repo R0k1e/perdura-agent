@@ -1444,7 +1444,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                                     name="code",
                                     call_id="edit-history",
                                     arguments={
-                                        "code": "history = args['history']\nassert history\nhistory[:] = ['The invoice is still under review.']\nreturn history"
+                                        "code": "history = args['history']\nassert history\nhistory[:] = [dict(history[-1], text='The invoice is still under review.')]\nreturn args"
                                     },
                                 ),
                             ),
@@ -1675,9 +1675,9 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             settlement, judgment, maintenance = state.code_runs.settled
             assert maintenance.outcome is CodeRunOutcome.SUCCEEDED
             assert state.maintained_history is not None
-            assert state.maintained_history.entries == (
-                "The invoice is still under review.",
-            )
+            assert state.maintained_history.edit is not None
+            (entry,) = state.maintained_history.edit.history
+            assert entry.text == "The invoice is still under review."
             assert state.maintained_history.through_message_id == route_anchor
             for terminal in (settlement, judgment):
                 (entropy,) = tuple(

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Annotated
 
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.identities import ChannelId, ContextId, MessageId, RunId
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if TYPE_CHECKING:
     from perdura.kernel.context.state import ContextState
@@ -36,6 +36,30 @@ def is_idle_maintenance(invocation: RunInvocation) -> bool:
     )
 
 
+class MaintenanceEntry(BaseModel):
+    """One editable note, optionally tied to immutable source messages."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=1, max_length=24000)
+    sources: tuple[MessageId, ...] = Field(default=(), max_length=128)
+
+
+class MaintenanceEdit(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    standing_context: tuple[MaintenanceEntry, ...] = Field(max_length=128)
+    history: tuple[MaintenanceEntry, ...] = Field(max_length=128)
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> MaintenanceEdit:
+        ids = tuple(entry.id for entry in (*self.standing_context, *self.history))
+        if len(ids) != len(set(ids)):
+            raise ValueError("Maintenance entry IDs must be unique across both tiers")
+        return self
+
+
 class MaintainedContextHistory(BaseModel):
     """The Agent's derived notes and the conversation range they replace."""
 
@@ -44,4 +68,23 @@ class MaintainedContextHistory(BaseModel):
     revision: int = Field(ge=1)
     channel_id: ChannelId
     through_message_id: MessageId
-    entries: tuple[Annotated[str, Field(max_length=24000)], ...] = Field(max_length=128)
+    entries: tuple[Annotated[str, Field(max_length=24000)], ...] = Field(
+        default=(), max_length=128
+    )
+    edit: MaintenanceEdit | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _single_representation(self) -> MaintainedContextHistory:
+        if self.entries and self.edit is not None:
+            raise ValueError("Maintenance must have one editable representation")
+        return self
+
+    def accepts_output(self, output: MaintainedContextHistory) -> bool:
+        if (
+            self.model_copy(update={"entries": output.entries, "edit": output.edit})
+            != output
+        ):
+            return False
+        return (self.edit is None) == (output.edit is None)

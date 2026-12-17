@@ -1130,7 +1130,10 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
                 (
                     execute_python_turn(
                         "Curate the approved invoice status.",
-                        f"history = args['history']\nhistory[:] = [{summary!r}]\nreturn history",
+                        "first = args['history'][0]\n"
+                        "args['standing_context'][:] = [dict(first, text='Retain the approval outcome.')]\n"
+                        f"args['history'][:] = [dict(args['history'][-1], text={summary!r})]\n"
+                        "return args",
                     ),
                     "I saved the payment date.",
                 )
@@ -1165,7 +1168,12 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
             maintained = settled.maintained_history
             assert maintained is not None
             assert maintained.through_message_id == boundary.message_id
-            assert maintained.entries == (summary,)
+            assert maintained.edit is not None
+            (standing,) = maintained.edit.standing_context
+            (history,) = maintained.edit.history
+            assert standing.text == "Retain the approval outcome."
+            assert history.text == summary
+            assert history.sources == (boundary.message_id,)
             assert settled.communication.posted_message(boundary.message_id) == boundary
             assert not settled.steps
 
@@ -1189,6 +1197,7 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
             prefix, mailbox, _ = first.partition('{"goal"')
             assert mailbox
             assert summary in prefix
+            assert "Retain the approval outcome." in prefix
             assert second.startswith(prefix + mailbox)
             recovered = host_server_state(host.app).services.runtime
             assert isinstance(recovered, ContextHostRuntime)

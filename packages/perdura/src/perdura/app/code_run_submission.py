@@ -238,11 +238,12 @@ async def submit_model_code(
     if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
         raise ValueError(parsed.error or "Code submission requires executable Python")
 
-    arguments = (
-        {}
-        if maintenance_input is None
-        else {"history": list(maintenance_input.entries)}
-    )
+    arguments = {}
+    if maintenance_input is not None:
+        if maintenance_input.edit is None:
+            arguments = {"history": list(maintenance_input.entries)}
+        else:
+            arguments = maintenance_input.edit.model_dump(mode="json")
     command_id = _inference_submission_id(context_id, inference_id)
     code_run_id = CodeRunId(str(command_id))
     message_id = derive_message_id(command_id, 0)
