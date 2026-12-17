@@ -532,6 +532,54 @@ async def test_native_code_restores_the_committed_context_namespace(
 
 
 @pytest.mark.anyio
+async def test_code_exception_preserves_the_resident_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Prepare two values before reporting a failed calculation.",
+                "import os\nprocess_id = os.getpid()\nvalues = [40, 2]\n"
+                "raise ValueError('The original calculation failed')",
+            ),
+            "The first calculation failed.",
+            execute_python_turn(
+                "Retry using the values already in the live interpreter.",
+                "assert os.getpid() == process_id\nreturn sum(values)",
+            ),
+            "The saved values total 42.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Run the first calculation")
+            server = host_server_state(host.app)
+            failed = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the failed CodeRun to settle",
+            )
+            assert failed.code_runs.settled[0].outcome is CodeRunOutcome.FAILED
+            assert failed.namespace_head is None
+
+            await converse(host, context, "Retry using the saved values")
+            settled = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                what="the retry to settle in the resident process",
+            )
+            retry = settled.code_runs.settled[-1]
+            assert retry.outcome is CodeRunOutcome.SUCCEEDED
+            assert retry.value_excerpt == "42"
+            assert retry.namespace_commit is not None
+
+
+@pytest.mark.anyio
 async def test_host_runs_code_submissions_in_the_native_context_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -1740,7 +1740,7 @@ class ContextRunLoop:
                             if head is None or head.generation != snapshot.generation:
                                 await residency.aclose()
                                 execute = None
-                        elif settlement.outcome is CodeRunOutcome.FAILED:
+                        elif settlement.outcome is CodeRunOutcome.INTERRUPTED:
                             await residency.aclose()
                             execute = None
         finally:

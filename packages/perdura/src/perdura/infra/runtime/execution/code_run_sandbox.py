@@ -32,6 +32,7 @@ from perdura.kernel.execution.python_value import (
     PythonValueRepository,
     PythonValueSlot,
 )
+from perdura.kernel.execution.sandbox_errors import is_dead_residency_error
 from perdura.kernel.run.maintenance_round import MaintenanceEdit
 from perdura.primitive.identities import ContextId, OccurredAt
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
@@ -99,7 +100,11 @@ class ResidentCodeRunExecutor:
                 )
             return CodeRunSettlement(
                 claim=claim,
-                outcome=CodeRunOutcome.FAILED,
+                outcome=(
+                    CodeRunOutcome.INTERRUPTED
+                    if is_dead_residency_error(result.step_error)
+                    else CodeRunOutcome.FAILED
+                ),
                 detail=result.step_error.agent_sentence,
             )
         if isinstance(result, SandboxWaitOutcome):
