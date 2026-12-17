@@ -25,6 +25,7 @@ from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.run_owned_operations import (
     RunOwnedOperationPort,
+    WebTransferHandlePort,
     require_run_owned_operations,
 )
 from perdura.abi.execution.sandbox import ISandboxCtx
@@ -35,6 +36,7 @@ from perdura.abi.execution.search_admission import (
     SearchAdmission,
 )
 from perdura.abi.execution.syscall import (
+    OperationOrigin,
     OperationOutcome,
     OperationRecord,
     SyscallError,
@@ -1544,8 +1546,7 @@ class PreparedDownloadStart(BaseModel):
     timeout_seconds: float
     max_bytes: int | None
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
+    origin: OperationOrigin
     operation_id: OperationId
 
 
@@ -1632,8 +1633,7 @@ class WebDownloadDriver(ResourceDriver):
             timeout_seconds=timeout_seconds,
             max_bytes=maximum,
             context_id=ctx.context_id,
-            run_id=ctx.run_id,
-            step_id=ctx.step_id,
+            origin=ctx.operation_origin,
             operation_id=ctx.operation_id,
         )
         destination = await DownloadDestination.prepare(
@@ -1741,10 +1741,9 @@ class WebDownloadDriver(ResourceDriver):
     ) -> JsonValue:
         if (
             command.context_id,
-            command.run_id,
-            command.step_id,
+            command.origin,
             command.operation_id,
-        ) != (ctx.context_id, ctx.run_id, ctx.step_id, ctx.operation_id):
+        ) != (ctx.context_id, ctx.operation_origin, ctx.operation_id):
             raise PermissionError("Prepared download belongs to another source")
         network = _require_network_egress(ctx, operation="web.download")
         if not isinstance(network, NetworkPermissionBindingPort):
@@ -1898,8 +1897,8 @@ class WebDownloadDriver(ResourceDriver):
         self,
         future: asyncio.Future[_WebDownloadResult],
         *,
-        run_id: RunId,
-        operations: RunOwnedOperationPort,
+        run_id: RunId | None,
+        operations: WebTransferHandlePort,
         operation_id: OperationId,
         identity: WebDownloadIdentity,
         context_id: ContextId,
@@ -1925,7 +1924,7 @@ class WebDownloadDriver(ResourceDriver):
         self,
         future: asyncio.Future[_WebDownloadResult],
         *,
-        operations: RunOwnedOperationPort,
+        operations: WebTransferHandlePort,
         operation_id: OperationId,
         identity: WebDownloadIdentity,
     ) -> None:
@@ -1947,7 +1946,7 @@ class WebDownloadDriver(ResourceDriver):
     async def _complete_download_operation(
         future: asyncio.Future[_WebDownloadResult],
         *,
-        operations: RunOwnedOperationPort,
+        operations: WebTransferHandlePort,
         operation_id: OperationId,
         identity: WebDownloadIdentity,
     ) -> None:

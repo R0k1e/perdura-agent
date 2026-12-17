@@ -1091,9 +1091,7 @@ class IMSetupDriver:
             and lifecycle_bound is not asyncio.current_task()
         ):
             lifecycle_bound.cancel()
-        self._completions.forget_work(
-            session.work_key, context_id=session.context_id, run_id=session.run_id
-        )
+        self._completions.forget_work(session.work_key, context_id=session.context_id)
 
     @staticmethod
     def _forget_round(session: _Session, round_: _Round) -> None:
