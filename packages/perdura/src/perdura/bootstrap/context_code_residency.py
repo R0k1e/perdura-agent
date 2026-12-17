@@ -1364,7 +1364,8 @@ class ContextCodeRuntimeFactory:
             native_tools = tuple(
                 tool
                 for tool in tools
-                if (tool.module, tool.name) in {("work", "create"), ("web", "download")}
+                if (tool.module, tool.name)
+                in {("work", "create"), ("web", "download"), ("web", "download_file")}
             )
             modules = registry.build_module_specs_for(link_map_for_tools(native_tools))
             for directory in (artifacts, media, runtime_root / "package-cache"):

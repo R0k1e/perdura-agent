@@ -898,6 +898,63 @@ class WebDownloadTool(Tool):
         return handle
 
 
+@builtin_tool(module="web")
+class WebDownloadFileTool(Tool):
+    """Wait for the recorded download result in a managed Code program."""
+
+    contract = tool_contract(
+        name="download_file",
+        execution=CallableExecutionSpec(
+            kind=CallableExecutionKind.KERNEL_CALL,
+            kernel_ops=frozenset({"web.download", "operation.result.read"}),
+        ),
+        description=(
+            "In managed Code, download a URL and return the absolute file path. "
+            "Use web.download when the program needs a cancellable Handle. "
+            "Secret references follow web.download rules."
+        ),
+        signature=(
+            "await web.download_file(url: str, *, filename: str | None = None, "
+            f"timeout: float = {DEFAULT_WEB_DOWNLOAD_TIMEOUT_S:g}, max_bytes: int | None = None, "
+            "headers: dict[str, str] | None = None) -> str"
+        ),
+        tier=ToolTier.SIGNED,
+        call_kind=ToolCallKind.SYSCALL,
+        return_kind=ToolReturnKind.VALUE,
+        gist=ToolGist.VALUE,
+        result_authority=MessageAuthority.RUNTIME,
+        secret_inputs=WebDownloadTool.contract.secret_inputs,
+    )
+
+    def setup(self, ctx: ISandboxCtx) -> None:
+        self._ctx = ctx
+        self._download = WebDownloadTool()
+        self._download.setup(ctx)
+
+    async def __call__(
+        self,
+        url: str,
+        *,
+        filename: str | None = None,
+        timeout: float = DEFAULT_WEB_DOWNLOAD_TIMEOUT_S,
+        max_bytes: int | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> str:
+        if self._ctx.execution_mode != "code":
+            raise ValueError("web.download_file requires managed Code")
+        transfer = await self._download(
+            url,
+            filename=filename,
+            timeout=timeout,
+            max_bytes=max_bytes,
+            headers=headers,
+        )
+        path = await transfer
+        if not isinstance(path, str):
+            raise TypeError("A completed Web download must return a file path")
+        return path
+
+
 # ── WebClients / make_web_ops — per-kernel web client state and op factory ──────
 
 

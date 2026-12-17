@@ -565,8 +565,7 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                 execute_python_turn(
                     "Download a file and report its size.",
                     "from pathlib import Path\n"
-                    f"download = await web.download({url!r}, filename='sample.bin', timeout=45)\n"
-                    "path = await download\n"
+                    f"path = await web.download_file({url!r}, filename='sample.bin', timeout=45)\n"
                     "return Path(path).stat().st_size",
                 ),
                 "The download is still running.",
@@ -661,9 +660,9 @@ async def test_native_download_resolves_an_opaque_credential(
                     "from pathlib import Path\n"
                     "from perdura.abi.plugin.security import OpaqueSecretRef\n"
                     "reference = str(OpaqueSecretRef(name='download_token'))\n"
-                    f"download = await web.download({origin.url('/fixture')!r}, "
+                    f"path = await web.download_file({origin.url('/fixture')!r}, "
                     "headers={'Authorization': reference})\n"
-                    "return Path(await download).stat().st_size",
+                    "return Path(path).stat().st_size",
                 ),
                 "The protected file was downloaded.",
             ),
@@ -1569,7 +1568,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                     idempotency_key=IdempotencyKey("native-second-invoice-workspace"),
                 )
             ).unwrap()
-            second_owner = second.context_id
+            second_owner = ContextId(second.context_id)
             await wait_for_context_state(
                 server,
                 context_id=str(second_owner),
