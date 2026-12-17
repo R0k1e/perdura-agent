@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -18,6 +19,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +32,9 @@ else:
 
 class PreparationMissing(ValueError):
     """The explicit preparation action has not supplied current inputs."""
+
+
+_RUNTIME_IDENTITY_FILE = "perdura-prepared-runtime"
 
 
 # Type-boundary rationale: this stdlib bootstrap runs before application
@@ -50,6 +56,71 @@ def _git(root: Path, *arguments: str) -> str:
 def preparation_root(root: Path) -> Path:
     common = Path(_git(root, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     return common / "perdura" / "preparation"
+
+
+@contextmanager
+def prepared_runtime_cache_lease(
+    root: Path, *, exclusive: bool = False
+) -> Iterator[Path]:
+    """Cover consumer use or refuse maintenance while consumers are active."""
+    preparation = preparation_root(root)
+    preparation.mkdir(parents=True, exist_ok=True)
+    with (preparation / "task-environments.lock").open("a+b") as stream:
+        try:
+            fcntl.flock(
+                stream.fileno(),
+                fcntl.LOCK_EX | fcntl.LOCK_NB if exclusive else fcntl.LOCK_SH,
+            )
+        except BlockingIOError as error:
+            raise PreparationMissing(
+                "The preparation runtime cache is in use"
+            ) from error
+        yield preparation / "task-environments"
+
+
+def record_prepared_runtime(root: Path, cache_root: Path, entry: Path) -> None:
+    """Record the cache identity this worktree actually prepared."""
+    destination = _prepared_runtime_marker(root)
+    key, _environment = entry.relative_to(cache_root).parts
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=destination.parent, delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(f"{key}\n")
+        temporary.replace(destination)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _prepared_runtime_marker(root: Path) -> Path:
+    git_directory = _git(root, "rev-parse", "--absolute-git-dir")
+    return Path(git_directory) / _RUNTIME_IDENTITY_FILE
+
+
+def protected_prepared_runtimes(root: Path, cache_root: Path) -> frozenset[str]:
+    """Require proof of the runtime used by every extant Git worktree."""
+    worktrees = (
+        Path(field.removeprefix("worktree "))
+        for field in _git(root, "worktree", "list", "--porcelain", "-z").split("\0")
+        if field.startswith("worktree ")
+    )
+    protected: set[str] = set()
+    for worktree in worktrees:
+        if not worktree.exists():
+            continue
+        try:
+            key = _prepared_runtime_marker(worktree).read_text(encoding="utf-8").strip()
+            if Path(key).name != key or not key or not (cache_root / key).is_dir():
+                raise ValueError("the recorded cache entry is unavailable")
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            raise PreparationMissing(
+                f"Cannot prove the prepared runtime for {worktree}: {error}"
+            ) from error
+        protected.add(key)
+    return frozenset(protected)
 
 
 def dependency_identity(root: Path) -> str:
