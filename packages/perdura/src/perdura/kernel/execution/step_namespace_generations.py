@@ -61,6 +61,7 @@ from perdura.kernel.execution.namespace_transport import (
 from perdura.kernel.execution.observation_deltas import step_namespace_change_counts
 from perdura.kernel.execution.sandbox_errors import is_dead_residency_error
 from perdura.kernel.run.commands import RunContinue
+from perdura.kernel.run.generation_recovery import read_latest_namespace_generation
 from perdura.primitive.identities import ContextId, MessageId, RunId, StepId
 
 
@@ -175,16 +176,9 @@ class PublishedStepNamespaceGenerations:
             if self._recovery_generations
             else None
         )
-        generation = None
-        for entry in self._recovery_generations:
-            generation = await to_thread.run_sync(
-                self._generation_store.read,
-                self._context_id,
-                entry.run_id,
-                (entry.generation,),
-            )
-            if generation is not None:
-                break
+        generation = await read_latest_namespace_generation(
+            self._generation_store, self._context_id, self._recovery_generations
+        )
         if generation is not None:
             self._continued = (
                 generation.reference,

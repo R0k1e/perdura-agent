@@ -4,14 +4,32 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from anyio import to_thread
 from perdura.kernel.execution.namespace_generation import (
+    NamespaceGenerationRead,
     NamespaceGenerationRef,
+    NamespaceGenerationStore,
     NamespaceLineageEntry,
 )
-from perdura.primitive.identities import RunId
+from perdura.primitive.identities import ContextId, RunId
 
 if TYPE_CHECKING:
     from perdura.kernel.context.state import ContextState
+
+
+async def read_latest_namespace_generation(
+    store: NamespaceGenerationStore,
+    context_id: ContextId,
+    lineage: tuple[NamespaceLineageEntry, ...],
+) -> NamespaceGenerationRead | None:
+    """Read a committed generation, falling back through its Context lineage."""
+    for entry in lineage:
+        generation = await to_thread.run_sync(
+            store.read, context_id, entry.run_id, (entry.generation,)
+        )
+        if generation is not None:
+            return generation
+    return None
 
 
 def namespace_lineage(
