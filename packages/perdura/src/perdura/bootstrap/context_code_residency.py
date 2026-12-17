@@ -55,6 +55,7 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.result_reference import PublicationFile
 from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
     require_context_control_access,
@@ -101,7 +102,11 @@ from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxPr
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
-from perdura.kernel.context.code_run_definitions import code_run_settlement_command_id
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.code_run_definitions import (
+    code_run_settlement_command_id,
+    inference_reply_input,
+)
 from perdura.kernel.context.code_run_state import (
     WORKSPACE_HANDOFF_SYSCALL,
     CodeRunClaim,
@@ -110,6 +115,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     WorkspaceHandoffArguments,
 )
+from perdura.kernel.context.conversation_projection import pending_code_reply
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.observation import active_agent_subscriptions
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
@@ -219,6 +225,28 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=str(message_id)))
+        if request.name == AWAIT_MESSAGE_REPLY:
+            try:
+                arguments = request.arguments
+                anchor = (
+                    arguments.get("message_id") if isinstance(arguments, dict) else None
+                )
+                if not isinstance(origin, CodeRunOperationOrigin) or not isinstance(
+                    anchor, str
+                ):
+                    raise PermissionError(
+                        "Reply waiting requires a CodeRun and its exact input"
+                    )
+                result = await self._await_input_reply(
+                    MessageId(anchor), origin, operation_id
+                )
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=result))
         if request.name == ContextHostOperation.HISTORY:
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
@@ -310,6 +338,65 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=intent.host_result())
             )
+
+    async def _await_input_reply(
+        self,
+        anchor: MessageId,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        runtime = self.runtime
+        subscription = runtime.contexts.subscribe(self.context_id)
+        try:
+            while True:
+                async with runtime.coordinator.hold():
+                    await runtime.configurations.require_context_access_held(
+                        self.context_id
+                    )
+                    state = await runtime.contexts.current(self.context_id)
+                    queue = state.code_runs
+                    claim = queue.active
+                    recorded = state.current_operations.get(operation_id)
+                    request = inference_reply_input(state, anchor)
+                    if (
+                        claim is None
+                        or claim.claim_id != origin.claim_message_id
+                        or claim.goal_revision != queue.goal_revision.value
+                        or state.record.paused
+                        or not queue.pending
+                        or queue.pending[0].conversation_reply_to != anchor
+                        or recorded is None
+                        or recorded.origin != origin
+                        or recorded.phase is not OperationPhase.EXECUTING
+                        or request is None
+                    ):
+                        raise PermissionError(
+                            "Reply waiting requires the active CodeRun's input"
+                        )
+                    first_wait = next(
+                        operation
+                        for operation in state.current_operations.operations
+                        if operation.origin == origin
+                        and operation.request == recorded.request
+                        and operation.phase
+                        in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
+                    )
+                    if first_wait.operation_id != operation_id:
+                        raise PermissionError(
+                            "A CodeRun can await one reply to its input at a time"
+                        )
+                    reply = pending_code_reply(state, request)
+                    if reply is not None and isinstance(
+                        reply.content, TextMessageContent
+                    ):
+                        return {
+                            "message_id": reply.message_id,
+                            "text": reply.content.text,
+                        }
+                await subscription.receive()
+        finally:
+            with CancelScope(shield=True):
+                await subscription.aclose()
 
     async def _read_agent_history(
         self,

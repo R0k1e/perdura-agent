@@ -26,7 +26,11 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOutcome
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    OperationPhase,
+)
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -43,6 +47,7 @@ from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.result_reference import PublicationFile
+from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_reads import context_execution_history
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
@@ -55,7 +60,10 @@ from perdura.infra.persistence.message_log.current_state_record import (
 from perdura.infra.runtime.context_execution import ContextRunLoop, ExecuteCodeRun
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.kernel.communication.context_opening import parent_context_channel_id
+from perdura.kernel.communication.context_opening import (
+    operator_channel_id,
+    parent_context_channel_id,
+)
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
@@ -534,6 +542,90 @@ async def test_native_code_restores_the_committed_context_namespace(
             )
             assert older.next_before is None
             assert older.items == [history[0]]
+
+
+@pytest.mark.anyio
+async def test_matching_followup_resumes_the_same_code_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Use the filename supplied as a direct reply.",
+                "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
+                "name = await CommunicationMessageHandle(message_id=args['input_message_id'])\n"
+                "return len(name['text'])",
+            ),
+            "I can answer while waiting for the filename.",
+            "The filename was received.",
+            "I am ready for another request.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            anchor = await post_directed_message(host, context, "Wait for a filename")
+            server = host_server_state(host.app)
+            waiting = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: snapshot.code_runs.active is not None
+                and any(
+                    item.request.name == AWAIT_MESSAGE_REPLY
+                    and item.phase is OperationPhase.EXECUTING
+                    for item in snapshot.operations.operations
+                ),
+                what="the original CodeRun to await its anchored reply",
+            )
+            other = await post_directed_message(host, context, "Can you respond now?")
+            still_waiting = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    msg.reply_to == other for msg in snapshot.communication.messages
+                ),
+                what="the independent response to a message outside the awaited thread",
+            )
+            assert still_waiting.code_runs.active == waiting.code_runs.active
+            channel = operator_channel_id(ContextId(context))
+            posted = await host.http.post(
+                f"/api/v1/contexts/{context}/channels/{channel}/messages",
+                json={"message": "invoice.pdf", "reply_to_message_id": anchor},
+                headers={"Idempotency-Key": "workspace-input-filename"},
+            )
+            assert posted.status_code == 200, posted.text
+            settled = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the direct reply to resume the waiting CodeRun",
+            )
+            (run,) = settled.code_runs.settled
+            assert run.claim == waiting.code_runs.active
+            assert run.outcome is CodeRunOutcome.SUCCEEDED
+            assert run.value_excerpt == "11"
+            assert run.namespace_commit is not None
+            followup = next(
+                msg.message_id
+                for msg in settled.communication.messages
+                if msg.reply_to == anchor
+                and msg.sender_endpoint_id
+                == settled.communication.posted_message(anchor).sender_endpoint_id
+            )
+            barrier = await post_directed_message(host, context, "Are you ready?")
+            completed = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    msg.reply_to == barrier for msg in snapshot.communication.messages
+                ),
+                what="ordinary conversation after the CodeRun reply",
+            )
+            assert not any(
+                msg.reply_to == followup for msg in completed.communication.messages
+            )
 
 
 @pytest.mark.anyio

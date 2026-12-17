@@ -93,7 +93,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="e74bafea58275046f647430ed26b3f6cf61761a8b7c63562243530d5e267ff6a"
     ),
     ActorStatePartition.CONTEXT_CONVERSATION_INPUT: PersistedStructure(
-        digest="580d06fe0b4e47851fbe43354b2877873075e7576722202241d318e2c72fcad5"
+        digest="b5ce5febf6ed6de1e4092bc317cc9963e121cccd550f70ae6600ac87b2cbf577"
     ),
     ActorStatePartition.CONTEXT_DEFINITION_PIN: PersistedStructure(
         digest="f780acb6a865451f1e1f16d50cd9ffc6e7abfb5f3a477e270e25b59bef35dd09"

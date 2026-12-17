@@ -332,6 +332,9 @@ def native_inference_prompt(
             "events.action.code(program, arguments={...}). The program receives "
             "args['input'] and args['event']. Use await me.context.history(limit=20) for "
             "read-only execution history in this Context. Pass next_before as before to read older entries, or pass step_seq for an exact legacy Step."
+            " When args contains input_message_id, a CodeRun can await a direct follow-up. Import CommunicationMessageHandle "
+            "from perdura.abi.tool.communication_message. Await "
+            "CommunicationMessageHandle(message_id=args['input_message_id']) to read the reply text."
             + (
                 " For Maintenance, edit args['standing_context'] and args['history'], then return args."
                 " Each list entry has id, text, sources and an optional channel_id. Move, edit, add or delete entries."
