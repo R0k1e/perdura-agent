@@ -3,7 +3,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from secrets import token_hex
 from typing import Annotated, Never
@@ -119,8 +118,8 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceCodeRunOwner,
     NamespaceGenerationCommit,
 )
+from perdura.kernel.execution.namespace_publication import NamespacePublication
 from perdura.kernel.execution.namespace_transport import (
-    build_namespace_generation_manifest,
     decode_generation,
     encode_namespace_restore,
 )
@@ -776,13 +775,12 @@ class ContextCodeRuntimeFactory:
                 state, runtime.bootstrap.runtime.residency.namespace_generation_keep
             )
             store = FilesystemNamespaceGenerationStore(root)
+            publication = NamespacePublication(store, owner)
             if lineage:
-                recovered = await read_latest_namespace_generation(
-                    store, owner, lineage
-                )
-                if recovered is None:
+                stored = await read_latest_namespace_generation(store, owner, lineage)
+                if stored is None:
                     raise RuntimeError("No committed Context namespace could be read")
-                _, stored = recovered
+                publication.continue_from(stored)
                 generation = decode_generation(stored.payload)
                 recovery = await plan_handle_recovery(
                     generation.handle_bindings,
@@ -819,22 +817,12 @@ class ContextCodeRuntimeFactory:
                     }
                 ):
                     return settlement
-                snapshot = await process.dump_current_task_namespace()
-                if snapshot is None:
-                    raise RuntimeError("CodeRun namespace dump was unavailable")
                 command_id = code_run_settlement_command_id(claim.claim_id)
-                manifest = build_namespace_generation_manifest(
-                    snapshot,
+                reference, _ = await publication.publish(
+                    process.dump_current_task_namespace,
+                    owner=NamespaceCodeRunOwner(claim_id=claim.claim_id),
                     command_id=command_id,
                     terminal_message_id=derive_message_id(command_id, 0),
-                )
-                reference = await to_thread.run_sync(
-                    partial(
-                        store.write_generation,
-                        owner,
-                        NamespaceCodeRunOwner(claim_id=claim.claim_id),
-                        manifest,
-                    )
                 )
                 return settlement.model_copy(
                     update={

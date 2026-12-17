@@ -41,7 +41,11 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceValueGraphUnavailableReason,
     UnavailableNamespaceValueGraph,
 )
-from perdura.kernel.execution.namespace_transport import decode_generation
+from perdura.kernel.execution.namespace_publication import NamespacePublication
+from perdura.kernel.execution.namespace_transport import (
+    decode_generation,
+    encode_generation,
+)
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -566,6 +570,66 @@ def test_a_held_buffer_is_the_file_of_the_generation_it_continues(
     first_payload = _payload(store, (first,))
     assert first_payload is not None
     assert first_payload.value_graph_buffers == (kept, replaced)
+
+
+@pytest.mark.anyio
+async def test_publication_reuses_legacy_buffers_and_recaptures_if_the_base_disappears(
+    tmp_path: Path,
+) -> None:
+    store = FilesystemNamespaceGenerationStore(tmp_path)
+    data = b"buffer" * 1000
+    first = store.write_generation(
+        _CONTEXT_ID,
+        _RUN_ID,
+        _manifest_with_buffers("legacy", b"skeleton", (data,)),
+    )
+    first_path = namespace_generation_dir(tmp_path, _CONTEXT_ID, "legacy")
+    original = store.read(_CONTEXT_ID, _RUN_ID, (first,))
+    assert original is not None
+    publication = NamespacePublication(store, _CONTEXT_ID)
+    publication.continue_from(original)
+    buffer = _held(data)
+    captures: list[frozenset[NamespacePayloadChecksum]] = []
+
+    async def dump(*, held_buffers: frozenset[NamespacePayloadChecksum]) -> bytes:
+        captures.append(held_buffers)
+        return encode_generation(
+            NamespaceGenerationPayload(
+                availability=NamespaceGenerationAvailability.AVAILABLE,
+                value_graph=b"skeleton",
+                value_graph_buffers=(
+                    buffer if buffer.sha256 in held_buffers else data,
+                ),
+                observation=_observation(),
+            )
+        )
+
+    second, _ = await publication.publish(
+        dump,
+        owner=NamespaceCodeRunOwner(claim_id=MessageId("code-claim")),
+        terminal_message_id=MessageId("code-terminal"),
+        command_id=CommandId("code-command"),
+    )
+    assert captures == [frozenset({buffer.sha256})]
+    second_path = namespace_generation_dir(
+        tmp_path, _CONTEXT_ID, second.step_terminal_message_id
+    )
+    assert os.path.samefile(
+        first_path / "buffers" / "0.bin", second_path / "buffers" / "0.bin"
+    )
+
+    shutil.rmtree(second_path)
+    next_owner = NamespaceCodeRunOwner(claim_id=MessageId("next-claim"))
+    third, _ = await publication.publish(
+        dump,
+        owner=next_owner,
+        terminal_message_id=MessageId("next-terminal"),
+        command_id=CommandId("next-command"),
+    )
+    assert captures[1:] == [frozenset({buffer.sha256}), frozenset()]
+    restored = store.read(_CONTEXT_ID, next_owner, (third,))
+    assert restored is not None
+    assert decode_generation(restored.payload).value_graph_buffers == (data,)
 
 
 def test_a_held_buffer_the_continued_generation_lacks_publishes_nothing(

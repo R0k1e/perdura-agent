@@ -21,14 +21,14 @@ async def read_latest_namespace_generation(
     store: NamespaceGenerationStore,
     context_id: ContextId,
     lineage: tuple[NamespaceLineageEntry, ...],
-) -> tuple[NamespaceLineageEntry, NamespaceGenerationRead] | None:
+) -> NamespaceGenerationRead | None:
     """Read a committed generation, falling back through its Context lineage."""
     for entry in lineage:
         generation = await to_thread.run_sync(
             store.read, context_id, entry.owner, (entry.generation,)
         )
         if generation is not None:
-            return entry, generation
+            return generation
     return None
 
 
