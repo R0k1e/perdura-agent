@@ -1110,7 +1110,16 @@ async def test_maintenance_freezes_each_workspace_channel_independently(
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(
-        tmp_path, monkeypatch, ("Workspace opened.", "Invoice status noted.")
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Open the Workspace for invoice updates.",
+                "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
+                'action=events.action.msg(text="tick"))\nreturn True',
+            ),
+            "Invoice status noted.",
+        ),
     ):
         async with open_lane_host(tmp_path) as host:
             personal = ContextId(await personal_context_id(host))
