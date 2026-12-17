@@ -67,23 +67,22 @@ class PostWorkspaceHandoff(BaseModel):
 
 def code_sent_handoff(
     state: ContextState, claim_id: MessageId, anchor: MessageId
-) -> WorkspaceHandoffArguments | None:
+) -> ContextId | None:
     """Find the exact successful outgoing handoff of this CodeRun."""
     for sent in state.operations.of_code_run(claim_id):
         if sent.result is None:
             continue
         value = sent.result.value
         if sent.request.name == WORKSPACE_HANDOFF_SYSCALL and value == anchor:
-            return WorkspaceHandoffArguments.model_validate(sent.request.arguments)
+            return WorkspaceHandoffArguments.model_validate(
+                sent.request.arguments
+            ).workspace_context_id
         if (
             sent.request.name == ContextHostOperation.SEND
             and isinstance(value, dict)
             and value.get("message_id") == anchor
         ):
-            request = ContextSendRequest.model_validate(sent.request.arguments)
-            return WorkspaceHandoffArguments(
-                workspace_context_id=request.context_id, instruction=request.message
-            )
+            return ContextSendRequest.model_validate(sent.request.arguments).context_id
     return None
 
 

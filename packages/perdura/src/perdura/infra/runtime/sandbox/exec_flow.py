@@ -94,7 +94,6 @@ from perdura.infra.runtime.sandbox.unawaited_calls import (
     unawaited_calls_sentence,
 )
 from perdura.kernel.context.code_run_state import (
-    WORKSPACE_HANDOFF_SYSCALL,
     CodeDecisionRequest,
     NeedsDecision,
 )
@@ -1674,20 +1673,6 @@ def _install_step_instrumentation(
         if submission_kind is SandboxSubmissionKind.CODE_RESOURCE:
             ns.update_kernel("NeedsDecision", NeedsDecision)
 
-            async def handoff(workspace_context_id: str, instruction: str) -> str:
-                result = await _sys_call(
-                    ctx,
-                    str(WORKSPACE_HANDOFF_SYSCALL),
-                    {
-                        "workspace_context_id": workspace_context_id,
-                        "instruction": instruction,
-                    },
-                )
-                if not isinstance(result, str) or not result:
-                    raise ValueError("Workspace handoff did not return a message ID")
-                return result
-
-            ns.update_kernel("handoff", handoff)
             ns.update_kernel(
                 "me",
                 types.SimpleNamespace(context=AgentHandle(context_id=ctx.context_id)),

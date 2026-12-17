@@ -35,6 +35,10 @@ from helpers.sandbox_process_launch import (
 )
 from helpers.sandbox_run_admission import NoTaskNetworkEffects
 from loguru import logger
+from perdura.abi.execution.context_operations import (
+    ContextHostOperation,
+    ContextSendRequest,
+)
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.process_boundary import (
     ProcessBoundaryGuarantee,
@@ -117,13 +121,11 @@ from perdura.kernel.communication.message_commands import (
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.code_run_state import (
-    WORKSPACE_HANDOFF_SYSCALL,
     CodeRunClaim,
     CodeRunId,
     CodeRunOutcome,
     CodeRunSubmission,
     ContextInferenceOrigin,
-    WorkspaceHandoffArguments,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.maintenance_history import prepare_maintenance_history
@@ -1334,15 +1336,15 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
         ) -> RecordedSyscallSuccess:
             del step_id, deadline, step_index
             assert isinstance(origin, CodeRunOperationOrigin)
-            if request.name == WORKSPACE_HANDOFF_SYSCALL:
-                message_id = await opened.conversation.handoff_from_code_operation(
+            if request.name == ContextHostOperation.SEND:
+                message_id = await opened.conversation.send_from_code_operation(
                     owner,
                     origin,
                     operation_id,
-                    WorkspaceHandoffArguments.model_validate(request.arguments),
+                    ContextSendRequest.model_validate(request.arguments),
                 )
                 return RecordedSyscallSuccess(
-                    result=SyscallResult(value=str(message_id))
+                    result=SyscallResult(value={"message_id": str(message_id)})
                 )
             assert str(request.name) == "entropy.bytes"
             origins.append(origin)
@@ -1487,7 +1489,9 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                                     call_id="call-judgment",
                                     arguments={
                                         "code": (
-                                            f"receipt = await handoff({str(workspace)!r}, 'Check the invoice')\n"
+                                            "from perdura.abi.tool.agent_handle import AgentHandle\n"
+                                            f"target = AgentHandle(context_id={str(workspace)!r})\n"
+                                            "receipt = await target.send('Check the invoice')\n"
                                             "assert receipt\n"
                                             "raise NeedsDecision('Pick an invoice')"
                                         )
@@ -1706,7 +1710,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             (handoff_record,) = tuple(
                 record
                 for record in state.operations.operations
-                if record.request.name == WORKSPACE_HANDOFF_SYSCALL
+                if record.request.name == ContextHostOperation.SEND
             )
             assert handoff_record.origin == CodeRunOperationOrigin(
                 claim_message_id=judgment.claim.claim_id
@@ -1715,8 +1719,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert judgment.claim.code_run_id == route.receipt.code_run_id
             target = await recovered.contexts.current(workspace)
             assert handoff_record.result is not None
+            send_result = handoff_record.result.value
+            assert isinstance(send_result, dict) and isinstance(
+                send_result.get("message_id"), str
+            )
             posted_handoff = target.communication.posted_message(
-                MessageId(str(handoff_record.result.value))
+                MessageId(str(send_result["message_id"]))
             )
             assert posted_handoff.sender_endpoint_id == context_endpoint_id(owner)
             assert posted_handoff.content == TextMessageContent(

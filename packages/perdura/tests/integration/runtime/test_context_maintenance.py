@@ -970,9 +970,13 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
 def _invoice_handoff_program(workspace_id: str, *, twice: bool = False) -> str:
     if fullmatch(r"[0-9a-f]{64}", workspace_id) is None:
         raise ValueError("Expected a hex Workspace Context ID")
-    invoice = f"await handoff({workspace_id!r}, 'Check invoice 42')\n"
+    invoice = (
+        "from perdura.abi.tool.agent_handle import AgentHandle\n"
+        f"workspace = AgentHandle(context_id={workspace_id!r})\n"
+        "await workspace.send('Check invoice 42')\n"
+    )
     if twice:
-        invoice += f"await handoff({workspace_id!r}, 'Check its payment receipt')\n"
+        invoice += "await workspace.send('Check its payment receipt')\n"
     return invoice + "return"
 
 

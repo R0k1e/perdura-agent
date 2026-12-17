@@ -6,6 +6,10 @@ from hashlib import sha256
 from typing import Protocol
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.execution.context_operations import (
+    ContextHostOperation,
+    ContextSendRequest,
+)
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
@@ -57,7 +61,6 @@ from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
-    WorkspaceHandoffArguments,
 )
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
@@ -504,12 +507,12 @@ class ContextConversationDispatcher:
                     context_id, command, deadline=self._deadline()
                 )
 
-    async def handoff_from_code_operation(
+    async def send_from_code_operation(
         self,
         context_id: ContextId,
         origin: OperationOrigin,
         operation_id: OperationId,
-        handoff: WorkspaceHandoffArguments,
+        request: ContextSendRequest,
         attach: Callable[
             [CommandId, OccurredAt], Awaitable[tuple[ResourceAttachment, ...]]
         ]
@@ -525,6 +528,8 @@ class ContextConversationDispatcher:
             or operation is None
             or operation.origin != origin
             or operation.phase is not OperationPhase.EXECUTING
+            or operation.request.name != ContextHostOperation.SEND
+            or ContextSendRequest.model_validate(operation.request.arguments) != request
         ):
             raise ContextAccessDenied(
                 "Workspace handoff requires its current CodeRun operation"
@@ -532,8 +537,8 @@ class ContextConversationDispatcher:
         return await self.handoff_from_code(
             claim=claim,
             operation_id=operation_id,
-            workspace_context_id=handoff.workspace_context_id,
-            instruction=handoff.instruction,
+            workspace_context_id=request.context_id,
+            instruction=request.message,
             attach=attach,
         )
 

@@ -115,12 +115,10 @@ from perdura.kernel.context.code_run_definitions import (
     inference_reply_input,
 )
 from perdura.kernel.context.code_run_state import (
-    WORKSPACE_HANDOFF_SYSCALL,
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunSubmission,
-    WorkspaceHandoffArguments,
 )
 from perdura.kernel.context.conversation_projection import pending_code_reply
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
@@ -253,19 +251,6 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
-        if request.name == WORKSPACE_HANDOFF_SYSCALL:
-            try:
-                handoff = WorkspaceHandoffArguments.model_validate(request.arguments)
-                message_id = await self.conversations.handoff_from_code_operation(
-                    self.context_id, origin, operation_id, handoff
-                )
-            except (PermissionError, ValueError) as refusal:
-                return RecordedSyscallFailure(
-                    error=normalize_vfs_error(
-                        refusal, type(self).__name__, operation_id=operation_id
-                    )
-                )
-            return RecordedSyscallSuccess(result=SyscallResult(value=str(message_id)))
         if request.name == "web.download":
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
@@ -491,13 +476,11 @@ class ContextCodeEffects:
                 )
             return tuple(attachments)
 
-        message_id = await self.conversations.handoff_from_code_operation(
+        message_id = await self.conversations.send_from_code_operation(
             self.context_id,
             origin,
             operation_id,
-            WorkspaceHandoffArguments(
-                workspace_context_id=send.context_id, instruction=send.message
-            ),
+            send,
             attach=attach if send.files else None,
         )
         return {
@@ -688,12 +671,14 @@ class ContextCodeEffects:
                 # The mailbox ID alone conveys no cross-Context authority. Resolve it
                 # against the exact successful send issued by this live CodeRun.
                 retained = await runtime.contexts.snapshot(self.context_id)
-                handoff = code_sent_handoff(retained, origin.claim_message_id, anchor)
+                workspace_id = code_sent_handoff(
+                    retained, origin.claim_message_id, anchor
+                )
             else:
-                handoff = None
-        if handoff is not None:
+                workspace_id = None
+        if workspace_id is not None:
             return await self._await_workspace_acceptance(
-                anchor, handoff.workspace_context_id, origin, operation_id
+                anchor, workspace_id, origin, operation_id
             )
         subscription = runtime.contexts.subscribe(self.context_id)
         try:

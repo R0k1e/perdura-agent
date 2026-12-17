@@ -6,6 +6,7 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.message import (
     ExternalProtocolData,
     Message,
@@ -409,14 +410,21 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             and data.settlement.value_excerpt is None
             and state.record.layer is AgentRole.PERSONAL
         ):
-            latest = state.operations.recent_of_code_run(
-                data.settlement.claim.claim_id, limit=1
+            latest = next(
+                (
+                    operation
+                    for operation in reversed(
+                        state.operations.of_code_run(data.settlement.claim.claim_id)
+                    )
+                    if operation.request.name != TOOL_OUTCOME_SYSCALL
+                ),
+                None,
             )
             if (
-                latest
-                and latest[0].request.name
+                latest is not None
+                and latest.request.name
                 in {WORKSPACE_HANDOFF_SYSCALL, ContextHostOperation.SEND}
-                and latest[0].outcome is OperationOutcome.SUCCEEDED
+                and latest.outcome is OperationOutcome.SUCCEEDED
             ):
                 # The target Workspace will reply on the durable handoff.
                 # Its dispatch receipt is not an answer to the user.
