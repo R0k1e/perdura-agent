@@ -1090,10 +1090,13 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     (
                         execute_python_turn(
                             "Delegate invoice verification and await the resulting WorkItem.",
-                            "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
+                            "from pathlib import Path\n"
+                            "from perdura.abi.tool.agent_handle import AgentHandle\n"
                             "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
-                            f"message_id = await handoff({workspace!r}, 'Check invoice 42')\n"
-                            "receipt = await CommunicationMessageHandle(message_id=message_id)\n"
+                            f"workspace = AgentHandle(context_id={workspace!r})\n"
+                            "Path('invoice-note.txt').write_text('Verify the amount and date.')\n"
+                            "sent = await workspace.send('Check invoice 42', files=['invoice-note.txt'])\n"
+                            "receipt = await sent\n"
                             "child = WorkItemHandle(**receipt['work_item'])\n"
                             "result = await child\n"
                             "return result['phase']",
@@ -1128,6 +1131,15 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 )
                 (child_item,) = workspace_waiting.work.items
                 assert child_item.goal == "Verify invoice 42"
+                forwarded = next(
+                    msg
+                    for msg in workspace_waiting.communication.messages
+                    if isinstance(msg.content, TextMessageContent)
+                    and msg.content.text == "Check invoice 42"
+                )
+                assert tuple(file.name for file in forwarded.attachments) == (
+                    "invoice-note.txt",
+                )
                 inference.load(
                     (
                         "The delegated work has finished.",

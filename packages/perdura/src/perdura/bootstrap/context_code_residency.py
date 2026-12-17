@@ -13,6 +13,7 @@ from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context_operations import (
     ContextHistoryRequest,
     ContextHostOperation,
+    ContextSendRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.entropy import EntropyRequest
@@ -54,7 +55,7 @@ from perdura.abi.plugin.permission import (
     RuntimeResourcePermissionObject,
 )
 from perdura.abi.plugin.secret_boundary import bound_secret_arguments
-from perdura.abi.resource_attachment import SubmittedResource
+from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
 from perdura.abi.result_reference import PublicationFile
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
@@ -107,6 +108,7 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
 from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
+from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
@@ -136,6 +138,7 @@ from perdura.kernel.context.work.projection import (
     project_work_item_handle_data,
     project_work_terminal_fact,
 )
+from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.context.workspace_handoff import code_sent_handoff
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
 from perdura.kernel.execution.namespace_generation import (
@@ -239,6 +242,17 @@ class ContextCodeEffects:
         step_index: int | None = None,
     ) -> RecordedSyscallOutcome:
         del step_id, step_index
+        if request.name == ContextHostOperation.SEND:
+            try:
+                send = ContextSendRequest.model_validate(request.arguments)
+                value = await self._send_workspace(send, origin, operation_id)
+            except (OSError, ValueError, LookupError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
         if request.name == WORKSPACE_HANDOFF_SYSCALL:
             try:
                 handoff = WorkspaceHandoffArguments.model_validate(request.arguments)
@@ -416,6 +430,82 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=intent.host_result())
             )
+
+    async def _send_workspace(
+        self,
+        send: ContextSendRequest,
+        origin: OperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        runtime = self.runtime
+
+        async def attach(
+            command_id: CommandId, occurred_at: OccurredAt
+        ) -> tuple[ResourceAttachment, ...]:
+            runtime.coordinator.require_held()
+            state = await runtime.contexts.current(self.context_id)
+            policy = await runtime.configurations.runtime_file_policy(state)
+            prepared = {}
+            source = runtime.authorities.resources(self.context_id)
+            for path in dict.fromkeys(send.files):
+                if path.startswith("result:"):
+                    version = await runtime.contexts.get_message(
+                        self.context_id, MessageId(path.removeprefix("result:"))
+                    )
+                    if version is None or not isinstance(
+                        published := version[2].data, PublishedResult
+                    ):
+                        raise ValueError(f"Delivered file version is absent: {path}")
+                    if published.ref.context_id != self.context_id:
+                        raise PermissionError(
+                            "Result attachment belongs to another Context"
+                        )
+                    resource = published.file.resource
+                    state.resources.require(resource.resource_id)
+                    record = source.resolve_record(resource.resource_id)
+                    prepared[path] = (
+                        resource.name,
+                        record.media_type,
+                        source.read(resource.resource_id),
+                    )
+                else:
+                    file = await to_thread.run_sync(
+                        self.publications.read, path, policy
+                    )
+                    prepared.setdefault(
+                        file.canonical_path, (file.name, file.media_type, file.content)
+                    )
+            target = runtime.authorities.resources(send.context_id)
+            attachments = []
+            for key, (name, media_type, content) in prepared.items():
+                resource_id = await target.register(
+                    idempotency_key=IdempotencyKey(
+                        derive_intent_digest("context.send.file", str(command_id), key)
+                    ),
+                    data=content,
+                    media_type=media_type,
+                    occurred_at=occurred_at,
+                )
+                attachments.append(
+                    ResourceAttachment(resource_id=resource_id, name=name)
+                )
+            return tuple(attachments)
+
+        message_id = await self.conversations.handoff_from_code_operation(
+            self.context_id,
+            origin,
+            operation_id,
+            WorkspaceHandoffArguments(
+                workspace_context_id=send.context_id, instruction=send.message
+            ),
+            attach=attach if send.files else None,
+        )
+        return {
+            "message_id": str(message_id),
+            "channel_id": str(
+                parent_context_channel_id(send.context_id, self.context_id)
+            ),
+        }
 
     async def _start_download(
         self,

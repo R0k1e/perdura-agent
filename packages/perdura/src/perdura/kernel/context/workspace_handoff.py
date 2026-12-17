@@ -1,11 +1,16 @@
 """An anchored request posted into an owned Workspace's parent channel."""
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.context_operations import (
+    ContextHostOperation,
+    ContextSendRequest,
+)
 from perdura.abi.notice.message import Message, MessageMeta, RuntimeMessageSource
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.message_commands import (
@@ -52,6 +57,9 @@ class PostWorkspaceHandoff(BaseModel):
 
     handoff: WorkspaceHandoff
     instruction: str = Field(min_length=1)
+    attachments: tuple[ResourceAttachment, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     occurred_at: OccurredAt
     source: RuntimeMessageSource
     message_id: MessageId
@@ -61,16 +69,22 @@ def code_sent_handoff(
     state: ContextState, claim_id: MessageId, anchor: MessageId
 ) -> WorkspaceHandoffArguments | None:
     """Find the exact successful outgoing handoff of this CodeRun."""
-    return next(
-        (
-            WorkspaceHandoffArguments.model_validate(sent.request.arguments)
-            for sent in state.operations.of_code_run(claim_id)
-            if sent.request.name == WORKSPACE_HANDOFF_SYSCALL
-            and sent.result is not None
-            and sent.result.value == anchor
-        ),
-        None,
-    )
+    for sent in state.operations.of_code_run(claim_id):
+        if sent.result is None:
+            continue
+        value = sent.result.value
+        if sent.request.name == WORKSPACE_HANDOFF_SYSCALL and value == anchor:
+            return WorkspaceHandoffArguments.model_validate(sent.request.arguments)
+        if (
+            sent.request.name == ContextHostOperation.SEND
+            and isinstance(value, dict)
+            and value.get("message_id") == anchor
+        ):
+            request = ContextSendRequest.model_validate(sent.request.arguments)
+            return WorkspaceHandoffArguments(
+                workspace_context_id=request.context_id, instruction=request.message
+            )
+    return None
 
 
 def _authorizes(data: BaseModel, state: BaseModel) -> bool:
@@ -115,7 +129,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             content=TextMessageContent(
                 kind=MessageContentKind.TEXT, text=data.instruction
             ),
-            attachments=(),
+            attachments=data.attachments,
             message_id=handoff.workspace_message_id,
             occurred_at=data.occurred_at,
             caused_by=data.message_id,

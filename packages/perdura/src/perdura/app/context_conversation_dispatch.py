@@ -1,14 +1,18 @@
 """Admit directed canonical input through the same Context command writer."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from hashlib import sha256
 from typing import Protocol
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationOrigin
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOrigin,
+    OperationPhase,
+)
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -17,6 +21,12 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.plugin.permission import (
+    ChannelPermissionObject,
+    PermissionDeniedError,
+    PermissionLevel,
+    PermissionRequirement,
+)
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextAccessDenied
@@ -500,6 +510,10 @@ class ContextConversationDispatcher:
         origin: OperationOrigin,
         operation_id: OperationId,
         handoff: WorkspaceHandoffArguments,
+        attach: Callable[
+            [CommandId, OccurredAt], Awaitable[tuple[ResourceAttachment, ...]]
+        ]
+        | None = None,
     ) -> MessageId:
         state = await self._contexts.current(context_id)
         claim = state.code_runs.active
@@ -510,6 +524,7 @@ class ContextConversationDispatcher:
             or claim.claim_id != origin.claim_message_id
             or operation is None
             or operation.origin != origin
+            or operation.phase is not OperationPhase.EXECUTING
         ):
             raise ContextAccessDenied(
                 "Workspace handoff requires its current CodeRun operation"
@@ -519,6 +534,7 @@ class ContextConversationDispatcher:
             operation_id=operation_id,
             workspace_context_id=handoff.workspace_context_id,
             instruction=handoff.instruction,
+            attach=attach,
         )
 
     async def handoff_from_code(
@@ -528,6 +544,10 @@ class ContextConversationDispatcher:
         operation_id: OperationId,
         workspace_context_id: ContextId,
         instruction: str,
+        attach: Callable[
+            [CommandId, OccurredAt], Awaitable[tuple[ResourceAttachment, ...]]
+        ]
+        | None = None,
     ) -> MessageId:
         """Route using the current code claim's own conversation anchor."""
         async with self._coordinator.hold():
@@ -549,7 +569,12 @@ class ContextConversationDispatcher:
                     "Workspace handoff requires an anchored inference"
                 )
             return await self._post_handoff_held(
-                personal, operation_id, workspace_context_id, anchor, instruction
+                personal,
+                operation_id,
+                workspace_context_id,
+                anchor,
+                instruction,
+                attach,
             )
 
     async def _post_handoff_held(
@@ -559,6 +584,10 @@ class ContextConversationDispatcher:
         workspace_context_id: ContextId,
         dashboard_request_id: MessageId,
         instruction: str,
+        attach: Callable[
+            [CommandId, OccurredAt], Awaitable[tuple[ResourceAttachment, ...]]
+        ]
+        | None,
     ) -> MessageId:
         personal_context_id = personal.record.context_id
         await self._configurations.require_context_access_held(workspace_context_id)
@@ -572,6 +601,37 @@ class ContextConversationDispatcher:
             raise ContextAccessDenied(
                 "Workspace handoff requires a Personal Dashboard request"
             )
+        workspace = await self._contexts.current(workspace_context_id)
+        channel_id = parent_context_channel_id(
+            workspace_context_id, personal_context_id
+        )
+        if (
+            workspace.record.parent_context_id != personal_context_id
+            or workspace.record.layer is not AgentRole.WORKSPACE
+            or not workspace.communication.is_member(
+                channel_id, context_endpoint_id(personal_context_id)
+            )
+        ):
+            raise ContextAccessDenied(
+                "Workspace handoff requires the Personal Context's own channel"
+            )
+        policy = await self._configurations.runtime_file_policy(personal)
+        channel = PermissionRequirement(
+            object=ChannelPermissionObject(
+                instance_id=policy.instance_id,
+                context_id=workspace_context_id,
+                channel_id=channel_id,
+            ),
+            level=PermissionLevel.READ_WRITE,
+        )
+        target_policy = await self._configurations.runtime_file_policy(workspace)
+        for selected_policy in (policy, target_policy):
+            decision = selected_policy.resolve((channel,), ownership=(channel,))
+            if not decision.permits_effect:
+                raise PermissionDeniedError(
+                    tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                    refusal=decision.refusal,
+                )
         command_id = CommandId(
             derive_intent_digest(
                 "workspace.handoff",
@@ -596,6 +656,9 @@ class ContextConversationDispatcher:
                         workspace_message_id=workspace_message_id,
                     ),
                     instruction=instruction,
+                    attachments=()
+                    if attach is None
+                    else await attach(command_id, request.occurred_at),
                     occurred_at=request.occurred_at,
                     source=RuntimeMessageSource(
                         kind=MessageSourceKind.RUNTIME,

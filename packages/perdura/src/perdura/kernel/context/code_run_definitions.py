@@ -3,6 +3,7 @@
 from typing import Annotated
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.message import (
@@ -413,7 +414,8 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             )
             if (
                 latest
-                and latest[0].request.name == WORKSPACE_HANDOFF_SYSCALL
+                and latest[0].request.name
+                in {WORKSPACE_HANDOFF_SYSCALL, ContextHostOperation.SEND}
                 and latest[0].outcome is OperationOutcome.SUCCEEDED
             ):
                 # The target Workspace will reply on the durable handoff.
