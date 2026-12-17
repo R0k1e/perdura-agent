@@ -59,12 +59,22 @@ def preparation_root(root: Path) -> Path:
 
 
 @contextmanager
-def prepared_runtime_cache_lease(root: Path) -> Iterator[Path]:
-    """Keep repository runtime cache entries available through consumer use."""
+def prepared_runtime_cache_lease(
+    root: Path, *, exclusive: bool = False
+) -> Iterator[Path]:
+    """Cover consumer use or refuse maintenance while consumers are active."""
     preparation = preparation_root(root)
     preparation.mkdir(parents=True, exist_ok=True)
     with (preparation / "task-environments.lock").open("a+b") as stream:
-        fcntl.flock(stream.fileno(), fcntl.LOCK_SH)
+        try:
+            fcntl.flock(
+                stream.fileno(),
+                fcntl.LOCK_EX | fcntl.LOCK_NB if exclusive else fcntl.LOCK_SH,
+            )
+        except BlockingIOError as error:
+            raise PreparationMissing(
+                "The preparation runtime cache is in use"
+            ) from error
         yield preparation / "task-environments"
 
 
@@ -88,6 +98,29 @@ def record_prepared_runtime(root: Path, cache_root: Path, entry: Path) -> None:
 def _prepared_runtime_marker(root: Path) -> Path:
     git_directory = _git(root, "rev-parse", "--absolute-git-dir")
     return Path(git_directory) / _RUNTIME_IDENTITY_FILE
+
+
+def protected_prepared_runtimes(root: Path, cache_root: Path) -> frozenset[str]:
+    """Require proof of the runtime used by every extant Git worktree."""
+    worktrees = (
+        Path(field.removeprefix("worktree "))
+        for field in _git(root, "worktree", "list", "--porcelain", "-z").split("\0")
+        if field.startswith("worktree ")
+    )
+    protected: set[str] = set()
+    for worktree in worktrees:
+        if not worktree.exists():
+            continue
+        try:
+            key = _prepared_runtime_marker(worktree).read_text(encoding="utf-8").strip()
+            if Path(key).name != key or not key or not (cache_root / key).is_dir():
+                raise ValueError("the recorded cache entry is unavailable")
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            raise PreparationMissing(
+                f"Cannot prove the prepared runtime for {worktree}: {error}"
+            ) from error
+        protected.add(key)
+    return frozenset(protected)
 
 
 def dependency_identity(root: Path) -> str:

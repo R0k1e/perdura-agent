@@ -62,6 +62,14 @@ consumer that has accepted a published runtime also holds its per-entry
 reader lease. Per-entry build locks keep their inode across eviction so an
 already-open waiter and a later builder continue to synchronize.
 
+Repository maintenance can reclaim prepared runtimes with
+`mise exec -- uv run --no-sync python tools/perdura_development/scripts/prepare_worktree.py --worktree . --prune-runtime-cache`.
+This command leaves each worktree's recorded runtime and the eight most
+recent unreferenced entries available. It refuses while a preparation or
+gate uses the cache, or while an existing worktree has no proven identity.
+Run it from a toolchain that uses these leases, after any earlier validation
+processes that predate the leases have exited.
+
 [`tools/perdura_development/config/test-gates.toml`](../../tools/perdura_development/config/test-gates.toml)
 owns test sections, contract families, changed impacts, the shared worker
 budget and final shards. The member

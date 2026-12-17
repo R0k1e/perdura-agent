@@ -11,8 +11,11 @@ import anyio
 import pytest
 from helpers.subprocess_environment import subprocess_environment
 
+from tools.perdura_development.scripts.validation import prepared_environment
 from tools.perdura_development.scripts.validation.prepared_environment import (
+    PreparationMissing,
     copy_prepared_tree,
+    prepared_runtime_cache_lease,
 )
 
 pytestmark = pytest.mark.contract_family("cli.public")
@@ -62,3 +65,55 @@ async def test_old_prepared_bytes_are_new_to_their_consumer(tmp_path: Path) -> N
     assert module.read_text() == "VALUE = 42\n"
     assert outside.stat().st_mtime_ns == outside_before.st_mtime_ns
     assert (consumer / "outside.py").is_symlink()
+
+
+@pytest.mark.anyio
+async def test_runtime_cache_lease_covers_preflight_and_worker_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        prepared_environment, "preparation_root", lambda _root: tmp_path
+    )
+    lock = tmp_path / "task-environments.lock"
+    preflight = anyio.Event()
+    finish = anyio.Event()
+
+    async def worker() -> None:
+        async with await anyio.open_process(
+            (
+                sys.executable,
+                "-I",
+                "-S",
+                "-c",
+                "import fcntl, sys; "
+                "lock = open(sys.argv[1], 'ab'); "
+                "fcntl.flock(lock, fcntl.LOCK_SH); "
+                "print('ready', flush=True); sys.stdin.buffer.read()",
+                str(lock),
+            ),
+            env=subprocess_environment(),
+        ) as process:
+            assert process.stdout is not None
+            assert b"ready" in await process.stdout.receive()
+            preflight.set()
+            await finish.wait()
+            assert process.stdin is not None
+            await process.stdin.aclose()
+            assert await process.wait() == 0
+
+    async with anyio.create_task_group() as workers:
+        with prepared_runtime_cache_lease(tmp_path):
+            # The gate already protects the proven entry before its first worker.
+            with pytest.raises(PreparationMissing, match="cache is in use"):
+                with prepared_runtime_cache_lease(tmp_path, exclusive=True):
+                    pytest.fail(
+                        "Maintenance entered while the gate was holding a lease"
+                    )
+            workers.start_soon(worker)
+            await preflight.wait()
+        with pytest.raises(PreparationMissing, match="cache is in use"):
+            with prepared_runtime_cache_lease(tmp_path, exclusive=True):
+                pytest.fail("Maintenance entered while a worker was holding a lease")
+        finish.set()
+    with prepared_runtime_cache_lease(tmp_path, exclusive=True) as cache_root:
+        assert cache_root == tmp_path / "task-environments"

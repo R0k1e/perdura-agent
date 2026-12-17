@@ -36,6 +36,9 @@ from perdura.infra.runtime.execution.task_environment import (
     publish_shared_task_environment,
     require_shared_task_environment,
 )
+from perdura.infra.runtime.execution.task_environment_cache import (
+    SharedTaskEnvironmentCache,
+)
 from validation.dashboard_release_input import DashboardReleaseInput, NpmInstall
 from validation.git_command import GitCommandError, git_output
 from validation.local_launch_contract import LaunchEffect, local_launch_effect
@@ -47,6 +50,7 @@ from validation.prepared_environment import (
     mark_dependencies,
     preparation_root,
     prepared_runtime_cache_lease,
+    protected_prepared_runtimes,
     publish_dependencies,
     record_prepared_runtime,
     report_rebuild,
@@ -55,6 +59,22 @@ from validation.prepared_environment import (
 from validation.prepared_hooks import prepare_hooks
 
 _OPERATION = "worktree-prepare"
+_RECENT_RUNTIME_ALLOWANCE = 8
+
+
+def prune_runtime_cache(worktree: Path) -> dict[str, object]:
+    """Reclaim unused prepared runtimes from the repository-owned cache."""
+    with prepared_runtime_cache_lease(worktree, exclusive=True) as cache_root:
+        protected = protected_prepared_runtimes(worktree, cache_root)
+        evicted = SharedTaskEnvironmentCache(cache_root).evict_unprotected(
+            protected, keep_recent=_RECENT_RUNTIME_ALLOWANCE
+        )
+    return {
+        "cache": str(cache_root),
+        "protected": sorted(protected),
+        "recent_allowance": _RECENT_RUNTIME_ALLOWANCE,
+        "evicted": evicted,
+    }
 
 
 class PreparationRefused(Exception):
@@ -554,13 +574,23 @@ def main(
     worktree: Annotated[Path, typer.Option()],
     check: Annotated[bool, typer.Option("--check")] = False,
     rebuild_stale: Annotated[bool, typer.Option("--rebuild-stale")] = False,
+    prune_runtime_cache_only: Annotated[
+        bool, typer.Option("--prune-runtime-cache")
+    ] = False,
 ) -> None:
     """Prepare only invalidated workspace-owned dependencies and derivatives."""
+    operation = (
+        "worktree-prune-runtime-cache" if prune_runtime_cache_only else _OPERATION
+    )
     try:
+        if prune_runtime_cache_only and (check or rebuild_stale):
+            raise ValueError("--prune-runtime-cache is a separate maintenance action")
         if rebuild_stale and not check:
             raise ValueError("--rebuild-stale qualifies --check")
         fields = (
-            rebuild_stale_worktree(worktree)
+            prune_runtime_cache(worktree)
+            if prune_runtime_cache_only
+            else rebuild_stale_worktree(worktree)
             if rebuild_stale
             else check_worktree(worktree)
             if check
@@ -573,7 +603,7 @@ def main(
             expected="run mise exec -- just prepare",
         )
         result = OperationResult.build(
-            _OPERATION,
+            operation,
             OperationStatus.INFRASTRUCTURE_ERROR,
             cause=refusal.cause,
             context=refusal.context,
@@ -583,7 +613,7 @@ def main(
         raise typer.Exit(code=result.exit_code) from error
     except PreparationRefused as refusal:
         result = OperationResult.build(
-            _OPERATION,
+            operation,
             OperationStatus.INFRASTRUCTURE_ERROR,
             cause=refusal.cause,
             context=refusal.context,
@@ -592,7 +622,7 @@ def main(
         print(result.line())
         print(result.diagnostic(), file=sys.stderr)
         raise typer.Exit(code=result.exit_code) from refusal
-    print(OperationResult.build(_OPERATION, OperationStatus.PASSED, fields).line())
+    print(OperationResult.build(operation, OperationStatus.PASSED, fields).line())
 
 
 if __name__ == "__main__":

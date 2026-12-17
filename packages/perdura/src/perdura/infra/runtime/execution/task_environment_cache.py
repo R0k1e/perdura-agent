@@ -246,17 +246,29 @@ class SharedTaskEnvironmentCache:
         """
 
         bound = self._bound
-        if bound is None or not self._root.is_dir():
+        if bound is None:
+            return ()
+        return self.evict_unprotected(
+            frozenset({shared_task_environment_cache_key(current)}),
+            keep_recent=bound.keep - 1,
+        )
+
+    def evict_unprotected(
+        self, protected: frozenset[str], *, keep_recent: int
+    ) -> tuple[str, ...]:
+        """Evict unused entries beyond the caller's protected set and allowance."""
+        if keep_recent < 0 or not all(_is_entry_key(key) for key in protected):
+            raise ValueError("Invalid runtime cache retention inputs")
+        if not self._root.is_dir():
             return ()
         for leftover in self._root.glob(f"{_EVICTED_PREFIX}*"):
             remove_tree(leftover)
-        current_key = shared_task_environment_cache_key(current)
         others = sorted(
             (
                 child
                 for child in self._root.iterdir()
                 if _is_entry_key(child.name)
-                and child.name != current_key
+                and child.name not in protected
                 and child.is_dir()
                 and not child.is_symlink()
             ),
@@ -264,7 +276,7 @@ class SharedTaskEnvironmentCache:
             reverse=True,
         )
         evicted: list[str] = []
-        for entry_root in others[bound.keep - 1 :]:
+        for entry_root in others[keep_recent:]:
             if self._evict_entry(entry_root):
                 evicted.append(entry_root.name)
         return tuple(evicted)
