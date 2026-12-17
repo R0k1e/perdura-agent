@@ -3272,7 +3272,10 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
             assert anchor is not None
             workspace, instruction = routes[anchor]
             routed[anchor] = await opened.conversation.handoff_from_code(
-                claim=claim, workspace_context_id=workspace, instruction=instruction
+                claim=claim,
+                operation_id=OperationId(f"handoff-{anchor}"),
+                workspace_context_id=workspace,
+                instruction=instruction,
             )
             return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
 
@@ -3311,6 +3314,7 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
         with pytest.raises(ContextAccessDenied, match="current CodeRun claim"):
             await opened.conversation.handoff_from_code(
                 claim=settled_route.claim,
+                operation_id=OperationId("expired-handoff"),
                 workspace_context_id=second,
                 instruction="Use the expired claim",
             )
