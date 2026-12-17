@@ -8,13 +8,16 @@ from perdura.abi.execution.syscall import (
     OperationOrigin,
     OperationRecord,
     OperationState,
+    RecordedSyscallSuccess,
     StepOperationOrigin,
     SyscallName,
+    recorded_failure_outcome,
 )
 from perdura.abi.execution.web_transfer_admission import (
     WebTransferAdmission,
     WebTransferKind,
 )
+from perdura.abi.json import JsonValue
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.primitive.identities import ContextId, OperationId, RunId
 from pydantic import Field, model_validator
@@ -127,3 +130,15 @@ def validate_native_source(
                 raise ValueError(
                     "Web transfer admission differs from its native Context or execution"
                 )
+
+
+def project_operation_result(record: OperationRecord) -> JsonValue:
+    if record.outcome is None:
+        return None
+    if record.result is not None:
+        return RecordedSyscallSuccess(result=record.result).model_dump(mode="json")
+    if record.error is None:
+        raise RuntimeError("Settled operation has no terminal payload")
+    return recorded_failure_outcome(record.outcome, record.error).model_dump(
+        mode="json"
+    )

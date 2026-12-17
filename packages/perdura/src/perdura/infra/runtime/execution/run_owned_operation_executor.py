@@ -311,7 +311,10 @@ from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_command,
     handle_public_identity,
 )
-from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.operation.records import (
+    NativeOperationRecord,
+    project_operation_result,
+)
 from perdura.kernel.run.commands import RunReturn
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, StepExitRecorded
 from perdura.kernel.syscall.commands import (
@@ -2886,7 +2889,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 result, source_context_id=child_id
             )
         return await self._project_returned_operation_result(
-            _operation_result(record), source_context_id=prepared.owner_context_id
+            project_operation_result(record),
+            source_context_id=prepared.owner_context_id,
         )
 
     async def _current_child_goal_result_held(
@@ -4132,18 +4136,6 @@ def _settle_seconds(arguments: JsonObject) -> float | None:
     if not isfinite(value):
         raise ValueError("Operation settle_seconds must be finite")
     return max(0.0, float(value))
-
-
-def _operation_result(record: OperationRecord) -> JsonValue:
-    if record.outcome is None:
-        return None
-    if record.result is not None:
-        return RecordedSyscallSuccess(result=record.result).model_dump(mode="json")
-    if record.error is None:
-        raise RuntimeError("Settled operation has no terminal payload")
-    return recorded_failure_outcome(record.outcome, record.error).model_dump(
-        mode="json"
-    )
 
 
 @dataclass(frozen=True)

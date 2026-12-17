@@ -545,6 +545,47 @@ async def test_native_code_restores_the_committed_context_namespace(
 
 
 @pytest.mark.anyio
+async def test_code_run_cannot_await_an_unowned_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Check whether I can read this download.",
+                "from perdura.abi.execution.current_context import get_sandbox_ctx\n"
+                "try:\n"
+                "    await get_sandbox_ctx().sys_call('operation.result.read', "
+                "{'operation_id': 'unknown-download', 'settle_seconds': None})\n"
+                "except Exception:\n"
+                "    return 1\n"
+                "return 0",
+            ),
+            "The download is unavailable.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Read an unknown download")
+            settled = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the CodeRun to receive a refusal for the unknown download",
+            )
+            assert settled.code_runs.settled[0].value_excerpt == "1"
+            operation = next(
+                item
+                for item in settled.operations.operations
+                if item.request.name == "operation.result.read"
+            )
+            assert operation.error is not None
+            assert operation.error.developer is not None
+
+
+@pytest.mark.anyio
 async def test_matching_followup_resumes_the_same_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

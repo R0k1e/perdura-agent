@@ -7,7 +7,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import Annotated, Never
 
-from anyio import CancelScope, to_thread
+from anyio import CancelScope, move_on_after, to_thread
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context_operations import (
@@ -30,9 +30,10 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
     SyscallResult,
 )
+from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.json import JsonObject
+from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.events import (
     REGISTER_EVENT_SUBSCRIPTION,
     CodeActionSpec,
@@ -144,6 +145,10 @@ from perdura.kernel.execution.namespace_transport import (
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
+from perdura.kernel.operation.records import (
+    NativeOperationRecord,
+    project_operation_result,
+)
 from perdura.kernel.run.generation_recovery import (
     namespace_lineage,
     read_latest_namespace_generation,
@@ -194,6 +199,12 @@ class NativeCodeRegistration(BaseModel):
     name: SubscriptionName = None
 
 
+class CodeHandleRead(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    operation_id: OperationId = Field(min_length=1)
+    settle_seconds: float | None = Field(default=0, ge=0, allow_inf_nan=False)
+
+
 @dataclass(frozen=True)
 class ContextCodeEffects:
     runtime: ContextPythonRuntimeFactory
@@ -225,6 +236,19 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=str(message_id)))
+        if request.name == "operation.result.read":
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A Handle read requires its current CodeRun")
+                read = CodeHandleRead.model_validate(request.arguments)
+                value = await self._read_handle_result(read, origin, operation_id)
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
         if request.name == AWAIT_MESSAGE_REPLY:
             try:
                 arguments = request.arguments
@@ -338,6 +362,90 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=intent.host_result())
             )
+
+    async def _read_handle_result(
+        self,
+        read: CodeHandleRead,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonValue:
+        runtime = self.runtime
+
+        async def observe() -> NativeOperationRecord:
+            async with runtime.coordinator.hold():
+                state = await runtime.contexts.current(self.context_id)
+                queue = state.code_runs
+                claim = queue.active
+                caller = state.current_operations.get(operation_id)
+                if (
+                    state.record.lifecycle is not ContextLifecycle.OPEN
+                    or state.record.paused
+                    or claim is None
+                    or claim.claim_id != origin.claim_message_id
+                    or claim.goal_revision != queue.goal_revision.value
+                    or caller is None
+                    or caller.origin != origin
+                    or caller.phase is not OperationPhase.EXECUTING
+                ):
+                    raise PermissionError("Handle reading requires the active CodeRun")
+                target = state.current_operations.get(read.operation_id)
+                if target is None:
+                    target = (
+                        await runtime.contexts.snapshot(self.context_id)
+                    ).operations.get(read.operation_id)
+                if (
+                    not isinstance(target, NativeOperationRecord)
+                    or target.context_id != self.context_id
+                    or target.request.name != "web.download"
+                    or not isinstance(
+                        admission := target.host_admission, WebTransferAdmission
+                    )
+                    or admission.code_run_claim_id is None
+                    or admission.goal_epoch != state.record.permission_goal_epoch
+                ):
+                    raise PermissionError(
+                        "Download Handle belongs to another execution authority"
+                    )
+
+                policy = await runtime.configurations.runtime_file_policy(state)
+                requirements = (
+                    PermissionRequirement(
+                        object=ContextPermissionObject(
+                            instance_id=policy.instance_id, context_id=self.context_id
+                        ),
+                        level=PermissionLevel.READ,
+                    ),
+                    PermissionRequirement(
+                        object=RuntimeResourcePermissionObject(
+                            instance_id=policy.instance_id,
+                            context_id=self.context_id,
+                            resource_kind="operation",
+                            resource_identity=str(read.operation_id),
+                        ),
+                        level=PermissionLevel.READ,
+                    ),
+                )
+                decision = policy.resolve(requirements, ownership=requirements)
+                if not decision.permits_effect:
+                    raise PermissionDeniedError(
+                        tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                        refusal=decision.refusal,
+                    )
+                return target
+
+        subscription = runtime.contexts.subscribe(self.context_id)
+        try:
+            target = await observe()
+            if target.outcome is not None or read.settle_seconds == 0:
+                return project_operation_result(target)
+            with move_on_after(read.settle_seconds):
+                while target.outcome is None:
+                    await subscription.receive()
+                    target = await observe()
+            return project_operation_result(await observe())
+        finally:
+            with CancelScope(shield=True):
+                await subscription.aclose()
 
     async def _await_input_reply(
         self,
