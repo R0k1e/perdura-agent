@@ -305,6 +305,21 @@ original request through finite Step lineage. Special Steps remain recorded
 provider turns with their own lane. Maintenance can publish a namespace
 generation when it executes Python.
 
+## Editable history in managed CodeRuns
+
+The idle Maintenance lane freezes the previous maintained revision and the
+canonical conversation boundary of each channel. It delivers the complete
+standing context and one editable history page as ordered lists with stable
+entry IDs. Sources are immutable conversation message IDs. New text advances
+a channel boundary only when that text enters the current page.
+
+The terminal fact carries the edited page and its frozen replace range.
+Applying it replaces that slice in the retained history, preserves entries
+outside it, and advances the cursor for the next Maintenance round. The
+Runtime checks entry IDs across both tiers and rejects a result based on an
+obsolete revision. Ordinary inference uses a bounded per-channel prefix from
+the committed edit, followed by the live tail of the conversation.
+
 ## Correction and failure evidence
 
 At each NORMAL Step's exit admission the Step's terminal records a

@@ -59,6 +59,7 @@ from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.maintenance_round import (
+    MAINTENANCE_HISTORY_LIMIT,
     MaintainedContextHistory,
     is_idle_maintenance,
 )
@@ -308,8 +309,14 @@ def native_inference_prompt(
                     if edit is None
                     else [
                         entry.model_dump(mode="json")
-                        for entry in edit.history
-                        if entry.channel_id is None or entry.channel_id == channel
+                        for entry in (
+                            tuple(
+                                entry
+                                for entry in edit.history
+                                if entry.channel_id is None
+                                or entry.channel_id == channel
+                            )[-MAINTENANCE_HISTORY_LIMIT:]
+                        )
                     ],
                     ensure_ascii=False,
                 ),
@@ -340,7 +347,7 @@ def native_inference_prompt(
             + (
                 " For Maintenance, edit args['standing_context'] and args['history'], then return args."
                 " Each list entry has id, text, sources and an optional channel_id. Move, edit, add or delete entries."
-                " If the history list is full, merge or delete entries to admit older unreviewed messages in a later revision."
+                " History is one editable page. Retained entries outside this page stay unchanged and become editable in later revisions."
                 " Use a unique string ID for a new entry. Sources must be original message IDs from the entry's frozen channel."
                 if maintenance_input is not None
                 else ""

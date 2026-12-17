@@ -33,7 +33,10 @@ from perdura.kernel.execution.python_value import (
     PythonValueSlot,
 )
 from perdura.kernel.execution.sandbox_errors import is_dead_residency_error
-from perdura.kernel.run.maintenance_round import MaintenanceEdit
+from perdura.kernel.run.maintenance_round import (
+    MAINTENANCE_HISTORY_LIMIT,
+    MaintenanceEdit,
+)
 from perdura.primitive.identities import ContextId, OccurredAt
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 from pydantic import ValidationError
@@ -128,6 +131,12 @@ class ResidentCodeRunExecutor:
                         claim=claim,
                         outcome=CodeRunOutcome.FAILED,
                         detail="Maintenance must return standing_context and history entry lists.",
+                    )
+                if len(edit.history) > MAINTENANCE_HISTORY_LIMIT:
+                    return CodeRunSettlement(
+                        claim=claim,
+                        outcome=CodeRunOutcome.FAILED,
+                        detail="Maintenance output exceeds the editable history page.",
                     )
                 return CodeRunSettlement(
                     claim=claim,

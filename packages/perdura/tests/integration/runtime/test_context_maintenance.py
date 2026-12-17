@@ -1712,7 +1712,9 @@ async def test_maintenance_freezes_each_workspace_channel_independently(
             with pytest.raises(ContextCommandRefused, match="frozen channel range"):
                 apply_maintained_history(current, invalid)
             accepted = apply_maintained_history(current, prepared)
-            assert accepted.maintained_history == prepared
+            assert accepted.maintained_history is not None
+            assert accepted.maintained_history.edit == prepared.edit
+            assert accepted.maintained_history.boundaries() == prepared.boundaries()
             next_edit = prepare_maintenance_history(accepted)
             assert next_edit is not None and next_edit.edit is not None
             assert next_edit.through(parent_channel) == late
@@ -1734,21 +1736,55 @@ async def test_maintenance_freezes_each_workspace_channel_independently(
             )
             filled = apply_maintained_history(current, full)
             page = prepare_maintenance_history(filled)
-            assert page is not None and page.edit is not None
-            assert page.edit.history == full_history
-            assert page.through(parent_channel) == parent_source
-            compacted = page.model_copy(
-                update={
-                    "edit": page.edit.model_copy(update={"history": full_history[:-1]})
-                }
+            assert page is not None and page.edit is not None and page.page is not None
+            assert page.through(parent_channel) == late
+            assert page.edit.history[-1].sources == (late,)
+            left, right = page.page.start, page.page.stop
+            unseen = full_history[right:]
+            assert unseen
+            changed = page.edit.history[0].model_copy(
+                update={"text": "Reviewed in the first page"}
             )
-            reopened = prepare_maintenance_history(
-                apply_maintained_history(filled, compacted)
+            edit = page.edit.model_copy(
+                update={"history": (changed, *page.edit.history[1:])}
             )
+            collected = apply_maintained_history(
+                filled, page.model_copy(update={"edit": edit})
+            )
+            assert collected.maintained_history is not None
+            assert collected.maintained_history.edit is not None
+            assert collected.maintained_history.edit.history == (
+                *full_history[:left],
+                *edit.history,
+                *unseen,
+            )
+            conflicting_id = changed.model_copy(update={"id": unseen[-1].id})
+            duplicate = edit.model_copy(
+                update={"history": (conflicting_id, *edit.history[1:])}
+            )
+            with pytest.raises(
+                ContextCommandRefused, match="unique outside the edited page"
+            ):
+                apply_maintained_history(
+                    filled, page.model_copy(update={"edit": duplicate})
+                )
+            with pytest.raises(
+                ContextCommandRefused, match="outdated history revision"
+            ):
+                apply_maintained_history(collected, page)
+            reopened = prepare_maintenance_history(collected)
             assert reopened is not None and reopened.edit is not None
-            assert reopened.through(parent_channel) == late
-            assert reopened.edit.history[:-1] == full_history[:-1]
-            assert reopened.edit.history[-1].sources == (late,)
+            assert reopened.edit.history == unseen
+            erased = reopened.edit.model_copy(update={"history": ()})
+            compacted = apply_maintained_history(
+                collected, reopened.model_copy(update={"edit": erased})
+            )
+            assert compacted.maintained_history is not None
+            assert compacted.maintained_history.edit is not None
+            assert compacted.maintained_history.edit.history == (
+                *full_history[:left],
+                *edit.history,
+            )
 
 
 @pytest.mark.anyio

@@ -20,6 +20,7 @@ from perdura.kernel.run.maintenance_round import (
     MaintenanceChannelBoundary,
     MaintenanceEdit,
     MaintenanceEntry,
+    MaintenanceHistoryPage,
     is_idle_maintenance,
 )
 from perdura.primitive.identities import (
@@ -30,7 +31,7 @@ from perdura.primitive.identities import (
     RunId,
     SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 COMMIT_MAINTAINED_HISTORY = CommandName("context.maintenance.commit_history")
 MAINTAINED_HISTORY_COMMITTED = parse_message_name(
@@ -48,11 +49,7 @@ class CommitMaintainedHistory(BaseModel):
     source: RuntimeMessageSource
 
 
-def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory | None:
-    previous = state.maintained_history
-    owner = context_endpoint_id(state.record.context_id)
-    if not state.communication.messages:
-        return None
+def _retained_edit(previous: MaintainedContextHistory | None) -> MaintenanceEdit:
     if previous is None:
         older = MaintenanceEdit(standing_context=(), history=())
     elif previous.edit is not None:
@@ -79,6 +76,15 @@ def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory
                 if entry
             ),
         )
+    return older
+
+
+def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory | None:
+    previous = state.maintained_history
+    owner = context_endpoint_id(state.record.context_id)
+    if not state.communication.messages:
+        return None
+    older = _retained_edit(previous)
     positions = {
         message.message_id: index
         for index, message in enumerate(state.communication.messages)
@@ -93,9 +99,24 @@ def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory
     previous_positions = {
         channel: positions[message_id] for channel, message_id in boundaries.items()
     }
+    has_unreviewed_text = any(
+        isinstance(message.content, TextMessageContent)
+        and index > previous_positions.get(message.channel_id, -1)
+        for index, message in enumerate(state.communication.messages)
+    )
+    start = 0 if previous is None else previous.next_history_start
+    if start >= len(older.history):
+        start = 0
+    retained_capacity = (
+        MAINTENANCE_HISTORY_LIMIT // 2
+        if has_unreviewed_text
+        else MAINTENANCE_HISTORY_LIMIT
+    )
+    stop = min(len(older.history), start + retained_capacity)
+    page = older.history[start:stop]
     used = {entry.id for entry in (*older.standing_context, *older.history)}
     new: list[MaintenanceEntry] = []
-    capacity = MAINTENANCE_HISTORY_LIMIT - len(older.history)
+    capacity = MAINTENANCE_HISTORY_LIMIT - len(page)
     for index, message in enumerate(state.communication.messages):
         channel = message.channel_id
         if index <= previous_positions.get(channel, -1):
@@ -132,8 +153,9 @@ def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory
         ),
         edit=MaintenanceEdit(
             standing_context=older.standing_context,
-            history=(*older.history, *new),
+            history=(*page, *new),
         ),
+        page=MaintenanceHistoryPage(start=start, stop=stop),
     )
 
 
@@ -181,6 +203,38 @@ def apply_maintained_history(
                 raise ContextCommandRefused(
                     "Maintenance entry references an unfrozen channel"
                 )
+    if history.page is not None:
+        page = history.page
+        edit = history.edit
+        previous_history = _retained_edit(previous).history
+        if (
+            edit is None
+            or len(edit.history) > MAINTENANCE_HISTORY_LIMIT
+            or page.stop > len(previous_history)
+        ):
+            raise ContextCommandRefused(
+                "Maintenance page exceeds its retained revision"
+            )
+        try:
+            merged = MaintenanceEdit(
+                standing_context=edit.standing_context,
+                history=(
+                    *previous_history[: page.start],
+                    *edit.history,
+                    *previous_history[page.stop :],
+                ),
+            )
+        except ValidationError as error:
+            raise ContextCommandRefused(
+                "Maintenance entry IDs must remain unique outside the edited page"
+            ) from error
+        history = history.model_copy(
+            update={
+                "edit": merged,
+                "page": None,
+                "next_history_start": page.start + len(edit.history),
+            }
+        )
     return state.model_copy(update={"maintained_history": history})
 
 

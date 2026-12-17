@@ -56,7 +56,7 @@ class MaintenanceEdit(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     standing_context: tuple[MaintenanceEntry, ...] = Field(max_length=128)
-    history: tuple[MaintenanceEntry, ...] = Field(max_length=MAINTENANCE_HISTORY_LIMIT)
+    history: tuple[MaintenanceEntry, ...]
 
     @model_validator(mode="after")
     def _unique_ids(self) -> MaintenanceEdit:
@@ -71,6 +71,21 @@ class MaintenanceChannelBoundary(BaseModel):
 
     channel_id: ChannelId
     through_message_id: MessageId
+
+
+class MaintenanceHistoryPage(BaseModel):
+    """The exact slice of retained history that this revision may replace."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    start: int = Field(ge=0)
+    stop: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _ordered(self) -> MaintenanceHistoryPage:
+        if self.stop < self.start or self.stop - self.start > MAINTENANCE_HISTORY_LIMIT:
+            raise ValueError("Maintenance page must describe a bounded ordered slice")
+        return self
 
 
 class MaintainedContextHistory(BaseModel):
@@ -92,6 +107,13 @@ class MaintainedContextHistory(BaseModel):
         default=(), exclude_if=lambda value: not value
     )
 
+    page: MaintenanceHistoryPage | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    next_history_start: int = Field(
+        default=0, ge=0, exclude_if=lambda value: value == 0
+    )
+
     def boundaries(self) -> tuple[MaintenanceChannelBoundary, ...]:
         return self.channel_boundaries or (
             MaintenanceChannelBoundary(
@@ -111,6 +133,10 @@ class MaintainedContextHistory(BaseModel):
 
     @model_validator(mode="after")
     def _single_representation(self) -> MaintainedContextHistory:
+        if self.page is not None and (
+            self.edit is None or len(self.edit.history) > MAINTENANCE_HISTORY_LIMIT
+        ):
+            raise ValueError("Maintenance output must fit its editable page")
         if self.entries and self.edit is not None:
             raise ValueError("Maintenance must have one editable representation")
         channels = tuple(item.channel_id for item in self.channel_boundaries)
