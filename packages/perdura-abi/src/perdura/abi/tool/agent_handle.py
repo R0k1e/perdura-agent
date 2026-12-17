@@ -287,8 +287,8 @@ class AgentHandle(ResultCapability, BaseHandle):
             context_control_method_contract(
                 "history",
                 ContextHostOperation.HISTORY,
-                "async def history(*, limit: int = 20, step_seq: int | None = None, before: str | None = None) -> dict[str, object]",
-                "Read this Agent's recorded execution. Pass next_before as before for older rows, or select an exact Step by number.",
+                "async def history(*, limit: int = 20, step_seq: int | None = None, before: str | None = None, work_item_id: str | None = None) -> dict[str, object]",
+                "Read this Agent's recorded execution. Pass next_before as before for older rows, or select an exact Step by number. Filter by work_item_id for execution recorded against one WorkItem.",
             ),
             context_control_method_contract(
                 "deliveries",
@@ -409,10 +409,13 @@ class AgentHandle(ResultCapability, BaseHandle):
             limit: int = 20,
             step_seq: int | None = None,
             before: str | None = None,
+            work_item_id: str | None = None,
         ) -> JsonObject:
             arguments: JsonObject = {"limit": limit, "step_seq": step_seq}
             if before is not None:
                 arguments["before"] = before
+            if work_item_id is not None:
+                arguments["work_item_id"] = work_item_id
             result = _JSON_OBJECT.validate_python(
                 await _context_call(
                     self._handle,

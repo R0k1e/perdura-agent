@@ -893,6 +893,7 @@ class ContextCodeEffects:
                 limit=request.limit,
                 step_seq=request.step_seq,
                 before=request.before,
+                work_item_id=request.work_item_id,
             )
             return page.response(request.context_id)
 

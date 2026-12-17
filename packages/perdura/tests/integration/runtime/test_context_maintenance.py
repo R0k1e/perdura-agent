@@ -2624,6 +2624,15 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 "return item.phase",
             ),
             "Invoice 42 has been checked.",
+            execute_python_turn(
+                "Read the work item's original execution.",
+                "page = await me.context.history(work_item_id=item.work_item_id)\n"
+                "assert len(page['items']) == 1\n"
+                "assert 'Review invoice' in page['items'][0]['code']\n"
+                "assert not (await me.context.history(work_item_id='unrelated'))['items']\n"
+                "return page['items'][0]['status']",
+            ),
+            "I found the recorded check.",
         ),
     ):
         async with open_lane_host(tmp_path) as host:
@@ -2649,6 +2658,22 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 for op in settled.operations.operations
             )
             assert not settled.steps
+            history_anchor = await post_directed_message(
+                host, context, "Find the original check for invoice 42"
+            )
+            read = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    message.reply_to == history_anchor
+                    and getattr(message.content, "text", None)
+                    == "I found the recorded check."
+                    for message in snapshot.communication.messages
+                ),
+                what="the WorkItem-specific history query to finish",
+            )
+            assert read.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
+            assert read.code_runs.settled[-1].value_excerpt == "'succeeded'"
 
 
 @pytest.mark.anyio

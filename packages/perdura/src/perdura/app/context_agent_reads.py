@@ -25,6 +25,7 @@ from perdura.kernel.context.code_run_definitions import (
 )
 from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
 from perdura.kernel.execution.admitted_history import (
     HistoryOutsideWindow,
     admitted_step_floor,
@@ -37,7 +38,13 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.projections import StepProjection
-from perdura.primitive.identities import CommandId, ContextId, LogPosition, MessageId
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    LogPosition,
+    MessageId,
+    WorkItemId,
+)
 from pydantic import TypeAdapter
 
 _JSON = TypeAdapter(JsonObject)
@@ -183,9 +190,12 @@ class ContextAgentReads:
         step_seq: int | None,
         arguments: JsonObject,
         before: MessageId | None = None,
+        work_item_id: WorkItemId | None = None,
     ) -> JsonObject:
         if before is not None and step_seq is not None:
             raise ValueError("History cursor and Step index cannot be combined")
+        if work_item_id is not None and step_seq is not None:
+            raise ValueError("WorkItem history and Step index cannot be combined")
         if limit < 1 or (step_seq is not None and step_seq < 0):
             raise ValueError(
                 "Run history requires a positive limit and nonnegative Step index"
@@ -196,6 +206,12 @@ class ContextAgentReads:
             )
             state = await self._access.target(caller, context_id, FileAccess.READ_ONLY)
             steps = state.steps
+            if work_item_id is not None:
+                steps = tuple(
+                    step
+                    for step in steps
+                    if _step_matches_work_item(state, step, work_item_id)
+                )
             reading = history_reading_step(
                 caller_state,
                 caller,
@@ -234,10 +250,18 @@ class ContextAgentReads:
             if (
                 step_seq is None
                 and reading is None
-                and (state.code_runs.settled or before is not None)
+                and (
+                    state.code_runs.settled
+                    or before is not None
+                    or work_item_id is not None
+                )
             ):
                 page = await context_execution_history(
-                    self._messages, state, limit=limit, before=before
+                    self._messages,
+                    state,
+                    limit=limit,
+                    before=before,
+                    work_item_id=work_item_id,
                 )
                 return page.response(context_id)
             if before is not None:
@@ -260,6 +284,15 @@ def _history_step(steps: tuple[StepProjection, ...], step_seq: int) -> StepProje
         if int(step.seq) == step_seq:
             return step
     raise LookupError("Run has no Step at the selected index")
+
+
+def _step_matches_work_item(
+    state: ContextState, step: StepProjection, work_item_id: WorkItemId
+) -> bool:
+    item = state.work.get(work_item_id)
+    return item is not None and (
+        work_item_id in step.work_item_ids or step.step_id in item.activity_step_ids
+    )
 
 
 def _step_history_item(step: StepProjection) -> JsonObject:
@@ -300,11 +333,14 @@ async def context_execution_history(
     limit: int,
     step_seq: int | None = None,
     before: MessageId | None = None,
+    work_item_id: WorkItemId | None = None,
 ) -> ContextHistoryPage:
     """Project exact execution facts after the caller has been authorized."""
     if step_seq is not None:
-        if before is not None:
-            raise ValueError("History cursor and Step index cannot be combined")
+        if before is not None or work_item_id is not None:
+            raise ValueError(
+                "History cursor or WorkItem cannot be combined with Step index"
+            )
         return ContextHistoryPage(
             items=[_step_history_item(_history_step(state.steps, step_seq))]
         )
@@ -319,6 +355,10 @@ async def context_execution_history(
 
     rows: list[tuple[LogPosition, MessageId, JsonObject]] = []
     for step in reversed(state.steps):
+        if work_item_id is not None and not _step_matches_work_item(
+            state, step, work_item_id
+        ):
+            continue
         terminal_id = step.terminal_message_id or step.started_message_id
         located = await messages.get_message(context_id, terminal_id)
         if located is None:
@@ -332,6 +372,15 @@ async def context_execution_history(
     code_count = 0
     for outcome in reversed(state.code_runs.settled):
         claim = outcome.claim
+        if work_item_id is not None and not any(
+            operation.request.name in {CREATE_WORK, START_WORK, COMPLETE_WORK}
+            and operation.result is not None
+            and isinstance(operation.result.value, dict)
+            and operation.result.value.get("work_item_id") == work_item_id
+            and operation.result.value.get("context_id") == context_id
+            for operation in state.operations.of_code_run(claim.claim_id)
+        ):
+            continue
         terminal_id = derive_message_id(
             code_run_settlement_command_id(claim.claim_id), 0
         )
