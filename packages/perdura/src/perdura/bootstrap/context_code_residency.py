@@ -32,8 +32,8 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.execution.work_claim import validate_claim
-from perdura.abi.execution.workdir import FileAccess
-from perdura.abi.json import JsonObject, JsonValue
+from perdura.abi.execution.workdir import PRIVATE_DOWNLOADS_ROOT_RELATIVE, FileAccess
+from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
 from perdura.abi.plugin.events import (
     REGISTER_EVENT_SUBSCRIPTION,
     CodeActionSpec,
@@ -78,6 +78,7 @@ from perdura.infra.persistence.instance.store_layout import (
 )
 from perdura.infra.runtime.context_execution import ExecuteCodeRun
 from perdura.infra.runtime.context_submission_files import ManagedPublicationFileSource
+from perdura.infra.runtime.execution.code_run_download import CodeRunDownload
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.process_environment_preparation import (
     capture_startup_task_dotenv,
@@ -99,10 +100,12 @@ from perdura.infra.runtime.python_value_repository import (
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
+from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxProcess
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
+from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
@@ -153,6 +156,8 @@ from perdura.kernel.run.generation_recovery import (
     namespace_lineage,
     read_latest_namespace_generation,
 )
+from perdura.plugins.builtin.web.driver import PreparedDownloadStart, WebDownloadDriver
+from perdura.plugins.tool.download_files import DownloadDestination
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -211,6 +216,8 @@ class ContextCodeEffects:
     context_id: ContextId
     publications: ManagedPublicationFileSource
     conversations: ContextConversationDispatcher
+    downloads: WebDownloadDriver
+    network: TaskEgressAuthority
 
     async def execute(
         self,
@@ -236,6 +243,18 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=str(message_id)))
+        if request.name == "web.download":
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A download requires its current CodeRun")
+                value = await self._start_download(request, origin, operation_id)
+            except (OSError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
         if request.name == "operation.result.read":
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
@@ -362,6 +381,66 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=intent.host_result())
             )
+
+    async def _start_download(
+        self,
+        request: SyscallRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonValue:
+        runtime = self.runtime
+        projection = self.publications.projection
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            configuration = await runtime.configurations.configuration_for_held(state)
+            policy = await runtime.configurations.runtime_file_policy(state)
+            registry = runtime.configurations.runtime_for(configuration).registry
+            visible = registry.build_context_tool_docs_snapshot(
+                configuration
+            ).tool_specs
+            if not any(
+                tool.module == "web" and tool.name == "download" for tool in visible
+            ):
+                raise PermissionError(
+                    "Web download is outside the current tool availability"
+                )
+        start = PreparedDownloadStart.from_request(
+            validate_json_object_projection(
+                request.arguments, location="CodeRun download"
+            ),
+            context_id=self.context_id,
+            origin=origin,
+            operation_id=operation_id,
+        )
+        owner = CodeRunDownload(
+            self.context_id,
+            operation_id,
+            origin,
+            projection,
+            self.publications.process,
+            runtime.contexts,
+            runtime.configurations,
+            runtime.coordinator,
+            runtime.authorities.commands,
+            lambda: runtime.catalog.state,
+            runtime.clock,
+            runtime.deadline,
+        )
+        destination = await DownloadDestination.prepare(
+            str(projection.shared_root / PRIVATE_DOWNLOADS_ROOT_RELATIVE), owner
+        )
+        try:
+            return await self.downloads.start_download(
+                start,
+                destination,
+                files=owner,
+                operations=owner,
+                network=self.network,
+                instance_id=policy.instance_id,
+                run_id=None,
+            )
+        finally:
+            destination.close()
 
     async def _read_handle_result(
         self,
@@ -1004,12 +1083,12 @@ class ContextCodeRuntimeFactory:
             selected = runtime.configurations.runtime_for(configuration)
             registry = selected.registry
             tools = registry.build_context_tool_docs_snapshot(configuration).tool_specs
-            work_creation = tuple(
+            native_tools = tuple(
                 tool
                 for tool in tools
-                if tool.module == "work" and tool.name == "create"
+                if (tool.module, tool.name) in {("work", "create"), ("web", "download")}
             )
-            modules = registry.build_module_specs_for(link_map_for_tools(work_creation))
+            modules = registry.build_module_specs_for(link_map_for_tools(native_tools))
             for directory in (artifacts, media, runtime_root / "package-cache"):
                 make_directories(directory)
 
@@ -1057,6 +1136,20 @@ class ContextCodeRuntimeFactory:
         )
         values = FilesystemPythonValueRepository(context_store_root(root, owner))
         process.bind_python_value_repository(values)
+        downloads = WebDownloadDriver()
+        network = TaskEgressAuthority(
+            instance_id=file_policy.instance_id,
+            task_environment=build_task_process_environment(
+                host_environment=runtime.host_environment,
+                host_execution=runtime.security.host_execution,
+                task_dotenv=dotenv,
+                workdir=filesystem.workdir,
+                runtime={},
+                isolation_released=boundary.isolation_released,
+            ),
+            isolation_released=boundary.isolation_released,
+            upstream_proxy=runtime.upstream_proxy,
+        )
         process.set_syscall_handler(
             RecordedSandboxSyscallDispatcher(
                 goal_grants=runtime.goal_grants,
@@ -1068,6 +1161,8 @@ class ContextCodeRuntimeFactory:
                     owner,
                     ManagedPublicationFileSource(process, filesystem),
                     self.conversations,
+                    downloads,
+                    network,
                 ),
                 argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
                     repository=values, transfer_reader=process, clock=runtime.clock
@@ -1150,4 +1245,7 @@ class ContextCodeRuntimeFactory:
             yield execute_and_checkpoint
         finally:
             with CancelScope(shield=True):
-                await process.aclose()
+                try:
+                    await downloads.shutdown()
+                finally:
+                    await process.aclose()

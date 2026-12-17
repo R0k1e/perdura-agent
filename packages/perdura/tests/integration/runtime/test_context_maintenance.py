@@ -17,12 +17,14 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.instance_settings import set_instance_settings
+from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.streaming_origin import StreamingOrigin
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
@@ -542,6 +544,71 @@ async def test_native_code_restores_the_committed_context_namespace(
             )
             assert older.next_before is None
             assert older.items == [history[0]]
+
+
+@pytest.mark.anyio
+async def test_native_download_waits_for_the_body_without_blocking_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    with StreamingOrigin() as origin:
+        url = origin.url("/gated?count=2&size=65536")
+        async with scripted_inference(
+            tmp_path,
+            monkeypatch,
+            (
+                execute_python_turn(
+                    "Download a file and report its size.",
+                    "from pathlib import Path\n"
+                    f"download = await web.download({url!r}, filename='sample.bin', timeout=45)\n"
+                    "path = await download\n"
+                    "return Path(path).stat().st_size",
+                ),
+                "The download is still running.",
+                "The download has finished.",
+            ),
+        ):
+            run_permissions_preview(tmp_path)
+            async with open_lane_host(tmp_path) as host:
+                context = await personal_context_id(host)
+                await post_directed_message(host, context, "Download the sample")
+                server = host_server_state(host.app)
+                waiting = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: any(
+                        record.request.name == "operation.result.read"
+                        and record.phase is OperationPhase.EXECUTING
+                        for record in state.operations.operations
+                    )
+                    or bool(state.code_runs.settled),
+                    what="the managed Python download to wait for its file",
+                )
+                assert waiting.code_runs.active is not None, waiting.code_runs.settled
+                assert await anyio.to_thread.run_sync(
+                    origin.first_block_written.wait, 10
+                )
+                other = await post_directed_message(host, context, "Can you reply now?")
+                concurrent = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: any(
+                        message.reply_to == other
+                        for message in state.communication.messages
+                    ),
+                    what="the Agent to reply while the download origin holds the body",
+                )
+                assert concurrent.code_runs.active == waiting.code_runs.active
+                origin.release.set()
+                settled = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda state: bool(state.code_runs.settled),
+                    what="the managed Python download to return its file",
+                )
+                (completed,) = settled.code_runs.settled
+                assert completed.outcome is CodeRunOutcome.SUCCEEDED
+                assert completed.value_excerpt == "131072"
 
 
 @pytest.mark.anyio
