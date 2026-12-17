@@ -1,6 +1,7 @@
 """Native Context residency opens durable owners without coupling sibling faults."""
 
 from pathlib import Path
+from threading import Event
 
 import anyio
 import pytest
@@ -20,6 +21,7 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
 )
 from perdura.app.dashboard_projection_families import families_for_message_names
+from perdura.infra.runtime import context_supervisor
 from perdura.infra.runtime.context_supervisor import (
     ContextActorArtifacts,
     ContextSupervisor,
@@ -120,6 +122,7 @@ class Artifacts:
 @pytest.mark.anyio
 async def test_native_owner_provisioning_and_restart_use_the_same_opened_fact(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     owner = ContextId("opaque/../personal")
     directory = admit_context_intent(
@@ -219,8 +222,33 @@ async def test_native_owner_provisioning_and_restart_use_the_same_opened_fact(
             owner, opening.receipt.last_position, limit=100
         ) == (await first.get_message(owner, configuration.configuration_message_id),)
         await subscription.aclose()
+    entered = anyio.Event()
+    release = Event()
+    assemble = context_supervisor.assemble_current_context_state
+
+    def held_assembly(materialization):
+        anyio.from_thread.run_sync(entered.set)
+        if not release.wait(timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS):
+            raise TimeoutError("Current state assembly was not released")
+        return assemble(materialization)
+
+    monkeypatch.setattr(
+        context_supervisor, "assemble_current_context_state", held_assembly
+    )
     async with supervisor().running() as restarted:
-        assert await restarted.ensure_context(directory.entries[0]) == opened
+
+        async def open_owner() -> None:
+            assert await restarted.ensure_context(directory.entries[0]) == opened
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(open_owner)
+            try:
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    await entered.wait()
+                with pytest.raises(ContextRuntimeUnavailableError):
+                    restarted.resident_state(owner)
+            finally:
+                release.set()
         recovered = await restarted.snapshot(owner)
         assert recovered == committed
         assert recovered.record.declarations.plugin_configurations == (configuration,)
