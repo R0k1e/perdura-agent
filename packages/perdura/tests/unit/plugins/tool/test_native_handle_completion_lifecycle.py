@@ -1,4 +1,4 @@
-"""Completion work is isolated by exact Context/Run ownership."""
+"""Completion work is isolated by Context and Operation identity."""
 
 import asyncio
 
@@ -56,10 +56,16 @@ async def test_context_release_stops_its_work_and_suppresses_late_completion():
         closed.append("two")
 
     completions.register_context_work(
-        OperationId("same"), context_id=context_id, run_id=RunId("one"), close=close_one
+        OperationId("first"),
+        context_id=context_id,
+        run_id=RunId("one"),
+        close=close_one,
     )
     completions.register_context_work(
-        OperationId("same"), context_id=context_id, run_id=RunId("two"), close=close_two
+        OperationId("second"),
+        context_id=context_id,
+        run_id=RunId("two"),
+        close=close_two,
     )
     assert closed == []
     await completions.release_context(context_id)

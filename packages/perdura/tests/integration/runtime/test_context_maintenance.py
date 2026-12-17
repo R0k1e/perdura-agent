@@ -1197,6 +1197,69 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 )
                 assert done.code_runs.settled[-1].claim == waiting.code_runs.active
                 assert done.code_runs.settled[-1].value_excerpt == "'completed'"
+                for context_id in (workspace, personal):
+                    await wait_for_context_state(
+                        server,
+                        context_id=context_id,
+                        predicate=lambda state: state.code_runs.active is None
+                        and bool(state.runs)
+                        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
+                        and any(
+                            getattr(message.content, "text", None)
+                            in (
+                                "The delegated work has finished.",
+                                "Invoice verification is complete.",
+                            )
+                            for message in state.communication.messages
+                        ),
+                        what="the delegation's result reply to be committed",
+                    )
+                runtime = server.services.runtime
+                assert isinstance(runtime, ContextHostRuntime)
+                inference.load(("Invoice 42 was verified.",))
+                await converse(host, personal, "Record the verdict for invoice 42.")
+                await wait_for_context_state(
+                    server,
+                    context_id=personal,
+                    predicate=lambda state: bool(state.runs)
+                    and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                    what="the verdict conversation to finish before Maintenance",
+                )
+                inference.load(
+                    (
+                        execute_python_turn(
+                            "Retain the completed invoice verification.",
+                            "entry = args['history'][-1]\n"
+                            "args['history'][:] = [dict(entry, text='Invoice 42 verified.')]\n"
+                            "return args",
+                        ),
+                    )
+                )
+                context = ContextId(personal)
+                due_at = await runtime.conversations.reconcile_idle_maintenance(
+                    context, OccurredAt(time()), lambda *_: True
+                )
+                assert due_at is not None
+                await runtime.conversations.reconcile_idle_maintenance(
+                    context, due_at, lambda *_: True
+                )
+                maintained = await wait_for_context_state(
+                    server,
+                    context_id=personal,
+                    predicate=lambda state: state.maintained_history is not None,
+                    what="Maintenance to curate the delegation's conversation",
+                )
+                assert maintained.maintained_history is not None
+                edit = maintained.maintained_history.edit
+                assert edit is not None
+                assert any(
+                    entry.text == "Invoice 42 verified." for entry in edit.history
+                )
+                assert any(
+                    outcome.claim == waiting.code_runs.active
+                    and outcome.value_excerpt == "'completed'"
+                    for outcome in maintained.code_runs.settled
+                )
 
 
 @pytest.mark.anyio
