@@ -230,42 +230,35 @@ def handle_completion_command(
     completion: HandleCompletion,
     *,
     context_id: ContextId,
-    owner_run_id: RunId,
+    owner_run_id: RunId | None,
     command_id: CommandId,
     occurred_at: OccurredAt,
 ) -> Command:
-    """Build the terminal Command one exact Context/Run owner commits."""
-
+    """Commit a Handle terminal; only a Run owner needs a readiness message."""
     if isinstance(completion, HandleCompletionWithError):
-        return terminal_syscall_command(
-            operation_id=completion.operation_id,
-            status=completion.status,
-            terminal_payload=completion.error,
-            ready=HandleReady(
-                operation_id=completion.operation_id,
-                context_id=context_id,
-                owner_run_id=owner_run_id,
-                identity=completion.identity,
-                operation=completion.operation,
-                status=completion.status,
-                error_summary=completion.error.agent_sentence,
-            ),
-            command_id=command_id,
-            occurred_at=occurred_at,
-        )
-    return terminal_syscall_command(
-        operation_id=completion.operation_id,
-        status=completion.status,
-        terminal_payload=completion.result,
-        ready=HandleReady(
+        payload = completion.error
+        error_summary = completion.error.agent_sentence
+    else:
+        payload = completion.result
+        error_summary = None
+    ready = (
+        None
+        if owner_run_id is None
+        else HandleReady(
             operation_id=completion.operation_id,
             context_id=context_id,
             owner_run_id=owner_run_id,
             identity=completion.identity,
             operation=completion.operation,
             status=completion.status,
-            error_summary=None,
-        ),
+            error_summary=error_summary,
+        )
+    )
+    return terminal_syscall_command(
+        operation_id=completion.operation_id,
+        status=completion.status,
+        terminal_payload=payload,
+        ready=ready,
         command_id=command_id,
         occurred_at=occurred_at,
     )

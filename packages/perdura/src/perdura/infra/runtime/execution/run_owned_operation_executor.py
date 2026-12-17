@@ -331,6 +331,7 @@ from perdura.kernel.syscall.commands import (
     RecordSyscallRequest,
     RecordSyscallTimedOut,
     handle_command_id,
+    handle_started_command,
     record_handle_request,
 )
 from perdura.primitive.idempotency import IdempotencyKey
@@ -3597,20 +3598,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         if not submission.defer_start:
             await self._record_handle_started_held(submission.operation_id)
 
-    def _handle_started_command(self, operation_id: OperationId) -> Command:
-        started_id = handle_command_id(operation_id, "execution-started")
-        return Command(
-            command_id=started_id,
-            name=RECORD_SYSCALL_EXECUTION_STARTED,
-            data=RecordSyscallExecutionStarted(
-                operation_id=operation_id,
-                message_id=derive_message_id(started_id, 0),
-                occurred_at=self.clock(),
-            ),
-        )
-
     async def _record_handle_started_held(self, operation_id: OperationId) -> None:
-        await self.submit(self._handle_started_command(operation_id))
+        await self.submit(handle_started_command(operation_id, self.clock()))
 
     async def record_handle_operation_started(self, operation_id: OperationId) -> None:
         """Commit EXECUTING for a deferred Handle operation as its worker sends."""
@@ -3634,7 +3623,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             # above is what authorizes the start, as for a Handle completion.
             await self.commands.submit_held(
                 self.context_id,
-                self._handle_started_command(operation_id),
+                handle_started_command(operation_id, self.clock()),
                 deadline=self.deadline_factory(),
             )
 
