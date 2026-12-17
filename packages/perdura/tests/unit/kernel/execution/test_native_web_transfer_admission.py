@@ -12,6 +12,7 @@ from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy, HostSecurity
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
+    OperationPhase,
     SyscallName,
     SyscallResult,
 )
@@ -34,12 +35,19 @@ from perdura.abi.tool.handle_ready import (
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunId
+from perdura.kernel.context.operation_state import syscall_origin_is_active
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
+    NativeOperationState,
     validate_native_source,
 )
-from perdura.kernel.syscall.commands import RECORD_SYSCALL_SUCCESS, RecordSyscallSuccess
+from perdura.kernel.syscall.commands import (
+    RECORD_SYSCALL_SUCCESS,
+    RecordSyscallRequest,
+    RecordSyscallSuccess,
+)
 from perdura.primitive.identities import CommandId, MessageId, OccurredAt, OperationId
 
 
@@ -140,6 +148,68 @@ async def test_download_admission_requires_the_exact_code_run_claim(
     validate(CodeRunOperationOrigin(claim_message_id=claim))
     with pytest.raises(ValueError, match="native Context or execution"):
         validate(CodeRunOperationOrigin(claim_message_id=MessageId("another-claim")))
+
+
+@pytest.mark.anyio
+async def test_native_download_registration_checks_the_recorded_source_phase(
+    tmp_path: Path,
+) -> None:
+    boundary, _, grant, handle_id, _ = await web_transfer_fixture(tmp_path)
+    state = boundary.state
+    context_id = state.record.context_id
+    claim_id = MessageId("code-download")
+    origin = CodeRunOperationOrigin(claim_message_id=claim_id)
+    legacy = grant.admission.model_dump(mode="json", exclude={"run_id", "step_id"})
+    admission = WebTransferAdmission.model_validate(
+        {**legacy, "code_run_claim_id": claim_id}
+    )
+    source = state.operations.require(admission.source_operation_id).model_copy(
+        update={"run_id": None, "origin": origin}
+    )
+    handle = state.operations.require(handle_id)
+    command = RecordSyscallRequest(
+        context_id=context_id,
+        run_id=None,
+        operation_id=handle_id,
+        origin=origin,
+        request=handle.request,
+        message_id=handle.request_message_id,
+        occurred_at=handle.requested_at,
+        deadline_at=handle.deadline_at,
+        host_admission=admission,
+        host_source_operation_id=source.operation_id,
+        host_handle_source_operation_id=source.operation_id,
+    )
+    queue = state.code_runs.model_copy(
+        update={
+            "active": CodeRunClaim(
+                code_run_id=CodeRunId("download"),
+                context_id=context_id,
+                claim_id=claim_id,
+            )
+        },
+    )
+
+    def with_source(record: NativeOperationRecord) -> bool:
+        candidate = state.model_copy(
+            update={
+                "code_runs": queue,
+                "operations": NativeOperationState(operations=(record,)),
+            }
+        )
+        return syscall_origin_is_active(command, candidate)
+
+    assert with_source(source)
+    assert not with_source(
+        source.model_copy(update={"phase": OperationPhase.REQUEST_COMMITTED})
+    )
+    assert not with_source(
+        source.model_copy(
+            update={
+                "origin": CodeRunOperationOrigin(claim_message_id=MessageId("other"))
+            }
+        )
+    )
 
 
 @pytest.mark.anyio
