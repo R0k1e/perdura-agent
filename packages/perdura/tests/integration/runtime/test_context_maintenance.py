@@ -44,6 +44,7 @@ from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import SubmittedResource
 from perdura.abi.result_reference import PublicationFile
 from perdura.app.context_admission import ContextAdmissionCoordinator
+from perdura.app.context_agent_reads import context_execution_history
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.infra.persistence.context.layout import context_store_path
@@ -496,6 +497,20 @@ async def test_native_code_restores_the_committed_context_namespace(
             assert (
                 second.namespace_commit.predecessor.code_run_claim_id == first_claim_id
             )
+            runtime = host_server_state(host.app).services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            history = await context_execution_history(
+                runtime.contexts, observed, steps=observed.steps, limit=3
+            )
+            assert len(history) == 3
+            assert history[0]["step_id"] == observed.steps[0].step_id
+            assert history[1]["code_run_id"] != history[2]["code_run_id"]
+            assert (
+                history[1]["code"]
+                == "invoice_values.append(8)\nreturn sum(invoice_values)"
+            )
+            assert history[2]["result"] == "50"
+            assert "step" not in history[2]
 
 
 @pytest.mark.anyio

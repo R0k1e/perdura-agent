@@ -18,6 +18,11 @@ from perdura.app.context_execution_port import (
     ContextExecutionMessages,
 )
 from perdura.app.context_search import ContextHistorySearch
+from perdura.kernel.context.code_run_definitions import (
+    CodeRunSubmitted,
+    code_run_settlement_command_id,
+)
+from perdura.kernel.context.code_run_state import CodeRunSettlement
 from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.admitted_history import (
@@ -30,7 +35,9 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.primitive.identities import ContextId
+from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.run.projections import StepProjection
+from perdura.primitive.identities import CommandId, ContextId, LogPosition
 from pydantic import TypeAdapter
 
 _JSON = TypeAdapter(JsonObject)
@@ -223,32 +230,85 @@ class ContextAgentReads:
                     )
                 )
                 selected = visible[-limit:]
-            return {
-                "context_id": context_id,
-                "n": len(selected),
-                "items": [
-                    {
-                        "step_id": step.step_id,
-                        "step": int(step.seq),
-                        "code": None
-                        if step.execution is None
-                        else step.execution.canonical_code,
-                        "output": None
-                        if step.execution is None
-                        else step.execution.text_output.display,
-                        "result": None
-                        if step.terminal is None or step.terminal.output is None
-                        else step.terminal.output.value_excerpt,
-                        "error": None
-                        if step.terminal is None or step.terminal.error is None
-                        else step.terminal.error.agent_sentence,
-                        "status": None
-                        if step.terminal is None
-                        else step.terminal.kind.value,
-                    }
-                    for step in selected
-                ],
-            }
+            if step_seq is None and reading is None and state.code_runs.settled:
+                items = await context_execution_history(
+                    self._messages, state, steps=selected, limit=limit
+                )
+            else:
+                items = [_step_history_item(step) for step in selected]
+            return {"context_id": context_id, "n": len(items), "items": items}
+
+
+def _step_history_item(step: StepProjection) -> JsonObject:
+    execution = step.execution
+    terminal = step.terminal
+    return {
+        "step_id": step.step_id,
+        "step": int(step.seq),
+        "code": None if execution is None else execution.canonical_code,
+        "output": None if execution is None else execution.text_output.display,
+        "result": None
+        if terminal is None or terminal.output is None
+        else terminal.output.value_excerpt,
+        "error": None
+        if terminal is None or terminal.error is None
+        else terminal.error.agent_sentence,
+        "status": None if terminal is None else terminal.kind.value,
+    }
+
+
+async def context_execution_history(
+    messages: ContextExecutionMessages,
+    state: ContextState,
+    *,
+    steps: tuple[StepProjection, ...],
+    limit: int,
+) -> list[JsonObject]:
+    """Project exact execution facts after the caller has been authorized."""
+    context_id = state.record.context_id
+    rows: list[tuple[LogPosition, JsonObject]] = []
+    for step in steps:
+        located = await messages.get_message(
+            context_id, step.terminal_message_id or step.started_message_id
+        )
+        if located is None:
+            raise LookupError("Execution history is missing a recorded Step")
+        rows.append((located[0], _step_history_item(step)))
+
+    for outcome in state.code_runs.settled[-limit:]:
+        claim = outcome.claim
+        submission_id = derive_message_id(CommandId(str(claim.code_run_id)), 0)
+        terminal_id = derive_message_id(
+            code_run_settlement_command_id(claim.claim_id), 0
+        )
+        submitted = await messages.get_message(context_id, submission_id)
+        settled = await messages.get_message(context_id, terminal_id)
+        source = None if submitted is None else submitted[2].data
+        if (
+            not isinstance(source, CodeRunSubmitted)
+            or source.context_id != context_id
+            or source.code_run_id != claim.code_run_id
+            or settled is None
+            or not isinstance(settled[2].data, CodeRunSettlement)
+            or settled[2].data != outcome
+        ):
+            raise LookupError("Execution history is missing its exact CodeRun facts")
+        rows.append(
+            (
+                settled[0],
+                {
+                    "code_run_id": claim.code_run_id,
+                    "source_message_id": submission_id,
+                    "terminal_message_id": terminal_id,
+                    "code": source.canonical_code,
+                    "result": outcome.value_excerpt,
+                    "error": outcome.detail or None,
+                    "status": outcome.outcome.value,
+                },
+            )
+        )
+    rows.sort(key=lambda row: row[0])
+    return [item for _, item in rows[-limit:]]
 
 
 class _SearchReads:
