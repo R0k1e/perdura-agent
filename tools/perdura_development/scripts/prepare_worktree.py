@@ -37,6 +37,7 @@ from perdura.infra.runtime.execution.task_environment import (
     require_shared_task_environment,
 )
 from perdura.infra.runtime.execution.task_environment_cache import (
+    SealedRuntimeBound,
     SharedTaskEnvironmentCache,
 )
 from validation.dashboard_release_input import DashboardReleaseInput, NpmInstall
@@ -60,20 +61,30 @@ from validation.prepared_hooks import prepare_hooks
 
 _OPERATION = "worktree-prepare"
 _RECENT_RUNTIME_ALLOWANCE = 8
+_RUNTIME_BUILD_INPUT_BUDGET_BYTES = 2 * 1024**3
 
 
 def prune_runtime_cache(worktree: Path) -> dict[str, object]:
     """Reclaim unused prepared runtimes from the repository-owned cache."""
     with prepared_runtime_cache_lease(worktree, exclusive=True) as cache_root:
         protected = protected_prepared_runtimes(worktree, cache_root)
-        evicted = SharedTaskEnvironmentCache(cache_root).evict_unprotected(
+        cache = SharedTaskEnvironmentCache(
+            cache_root,
+            bound=SealedRuntimeBound(
+                keep=_RECENT_RUNTIME_ALLOWANCE,
+                uv_cache_max_bytes=_RUNTIME_BUILD_INPUT_BUDGET_BYTES,
+            ),
+        )
+        evicted = cache.evict_unprotected(
             protected, keep_recent=_RECENT_RUNTIME_ALLOWANCE
         )
+        reclaimed_build_input_bytes = cache.reclaim_build_inputs()
     return {
         "cache": str(cache_root),
         "protected": sorted(protected),
         "recent_allowance": _RECENT_RUNTIME_ALLOWANCE,
         "evicted": evicted,
+        "reclaimed_build_input_bytes": reclaimed_build_input_bytes,
     }
 
 
