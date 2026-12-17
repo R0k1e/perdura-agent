@@ -5,14 +5,14 @@ Owns the lifecycle of one active ``WorkWait`` end to end -- registering it
 WorkItem already held), settling it against an arriving ``Message`` or
 terminal ``OperationState``, and firing its deadline when the Schedule
 reaches it first -- plus the private helpers only that lifecycle needs
-(``_retract_held_wait``, ``_deadline_due_at``, ``_pending_deadline``). This is a distinct seam from
+(``_retract_held_wait``, ``_deadline_due_at``, ``pending_work_deadline``). This is a distinct seam from
 the rest of ``decisions.py``'s WorkItem-phase decisions (create/start/revise/
 complete/cancel/ref/dependency): those decide what a WorkItem's own FSM
 allows next, while this module decides what one already-registered wait's
 own state allows next, cutting across a Schedule authority
 (``kernel/job/scheduling``) that the phase decisions never touch directly.
 
-``_pending_deadline`` is the one symbol this module's own callers still need,
+``pending_work_deadline`` is the one symbol this module's own callers still need,
 so they import it back -- the same private-cross-module pattern
 ``kernel/job/permissions/definitions.py`` uses for ``command_decision``'s
 ``_authorize``/``_decide``. It answers one question ("does this WorkItem hold
@@ -140,7 +140,7 @@ def _retract_held_wait(
             "work.wait_decisions._retract_held_wait: the WorkItem holds no "
             f"wait to retract; work_item_id={item.work_item_id!r}"
         )
-    schedule = _pending_deadline(item, schedules)
+    schedule = pending_work_deadline(item, schedules)
     schedule_cancelled = None
     if schedule is not None:
         schedule_cancelled = decide_cancel_schedule(
@@ -372,7 +372,7 @@ def decide_resolve_wait(
                 f"registration_position={command.registration_position!r} "
                 f"resolution_position={entry.resolution_position!r}"
             )
-    schedule = _pending_deadline(item, schedules)
+    schedule = pending_work_deadline(item, schedules)
     schedule_cancelled = None
     if schedule is not None:
         schedule_cancelled = decide_cancel_schedule(
@@ -439,7 +439,7 @@ def decide_resolve_operation_wait(
             "decide_resolve_operation_wait: an awaited Operation is not terminal; "
             f"operation_ids={expected!r}"
         )
-    schedule = _pending_deadline(item, schedules)
+    schedule = pending_work_deadline(item, schedules)
     schedule_cancelled = None
     if schedule is not None:
         schedule_cancelled = decide_cancel_schedule(
@@ -552,7 +552,7 @@ def decide_fire_deadline(
     )
 
 
-def _pending_deadline(
+def pending_work_deadline(
     item: WorkItemRecord,
     schedules: ScheduleState,
 ) -> ScheduleRecord | None:

@@ -1061,7 +1061,9 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                     ),
                 )
             )
-            await post_directed_message(host, personal, "Check the invoice and payment")
+            first_request = await post_directed_message(
+                host, personal, "Check the invoice and payment"
+            )
             settled = await wait_for_context_state(
                 server,
                 context_id=personal,
@@ -1080,6 +1082,97 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                 in {"Check invoice 42", "Check its payment receipt"}
             )
             assert invoice.message_id != payment.message_id
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Send the follow-up to the same Workspace.",
+                        _invoice_handoff_program(workspace),
+                    ),
+                )
+            )
+            second_request = await post_directed_message(
+                host, personal, "Independently check the invoice"
+            )
+            await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                what="the second Personal request to complete its delegation",
+            )
+            (independent,) = tuple(
+                message
+                for message in runtime.resident_state(recipient).communication.messages
+                if getattr(message.content, "text", None) == "Check invoice 42"
+                and message.message_id != invoice.message_id
+            )
+            requests = (
+                (first_request, invoice.message_id, WorkItemId("first-invoice")),
+                (
+                    second_request,
+                    independent.message_id,
+                    WorkItemId("independent-invoice"),
+                ),
+            )
+            for _, delivery, work_id in requests:
+                submitted = (
+                    (
+                        CREATE_WORK,
+                        CreateWorkItem(
+                            work_item_id=work_id,
+                            context_id=recipient,
+                            goal=str(work_id),
+                            origin=WorkItemOrigin.RUNTIME,
+                            initial_refs=(delivery,),
+                            message_id=MessageId(f"{work_id}-created"),
+                            occurred_at=OccurredAt(time()),
+                        ),
+                    ),
+                    (
+                        START_WORK,
+                        StartWorkItem(
+                            work_item_id=work_id,
+                            message_id=MessageId(f"{work_id}-started"),
+                            occurred_at=OccurredAt(time()),
+                        ),
+                    ),
+                )
+                for name, data in submitted:
+                    await runtime.commands.submit(
+                        recipient,
+                        Command(
+                            command_id=CommandId(str(data.message_id)),
+                            name=name,
+                            data=data,
+                        ),
+                        deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                    )
+            projected = await host.http.get(
+                "/ui-api/v1/personal/delegations",
+                params=[
+                    ("request_message_id", str(request)) for request, _, _ in requests
+                ],
+            )
+            assert projected.status_code == 200, projected.text
+            assert {
+                (
+                    row["request_message_id"],
+                    row["workspace_id"],
+                    row["work_item_id"],
+                    row["phase"],
+                )
+                for row in projected.json()
+            } == {
+                (str(request), workspace, str(work_id), "active")
+                for request, _, work_id in requests
+            }
+            assert not any(
+                message.reply_to in {first_request, second_request}
+                for message in runtime.resident_state(
+                    ContextId(personal)
+                ).communication.messages
+            )
 
 
 @pytest.mark.anyio
@@ -1610,10 +1703,37 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 ).communication.messages
             )
 
+            requests = [
+                ("request_message_id", str(item))
+                for item in (anchor, second_anchor, later_anchor)
+            ]
+            response = await host.http.get(
+                "/ui-api/v1/personal/delegations", params=requests
+            )
+            assert response.status_code == 200, response.text
+            delegations = response.json()
+            assert {
+                (
+                    row["request_message_id"],
+                    row["workspace_id"],
+                    row["work_item_id"],
+                    row["phase"],
+                )
+                for row in delegations
+            } == {
+                (str(anchor), workspace, str(work), "completed"),
+                (str(anchor), workspace, str(work_from_code.work_item_id), "completed"),
+            }
+
         paused_deliveries.clear()
         delayed_reply_owner = None
         async with open_lane_host(tmp_path) as host:
             server = host_server_state(host.app)
+            refreshed = await host.http.get(
+                "/ui-api/v1/personal/delegations", params=requests
+            )
+            assert refreshed.status_code == 200, refreshed.text
+            assert refreshed.json() == delegations
             result = await wait_for_context_state(
                 server,
                 context_id=personal,
@@ -1680,6 +1800,62 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 == invoice
             )
             assert inference.request_count == 2
+
+            cancelled_id = WorkItemId("cancelled-invoice-review")
+            sibling_id = WorkItemId("active-invoice-review")
+            for item_id in (cancelled_id, sibling_id):
+                for name, data in (
+                    (
+                        CREATE_WORK,
+                        CreateWorkItem(
+                            work_item_id=item_id,
+                            context_id=owner,
+                            goal=f"Review {item_id}",
+                            initial_refs=(handoff.message_id,),
+                            origin=WorkItemOrigin.RUNTIME,
+                            message_id=MessageId(f"{item_id}-created"),
+                            occurred_at=OccurredAt(time()),
+                        ),
+                    ),
+                    (
+                        START_WORK,
+                        StartWorkItem(
+                            work_item_id=item_id,
+                            message_id=MessageId(f"{item_id}-started"),
+                            occurred_at=OccurredAt(time()),
+                        ),
+                    ),
+                ):
+                    await runtime.commands.submit(
+                        owner,
+                        Command(
+                            command_id=CommandId(str(data.message_id)),
+                            name=name,
+                            data=data,
+                        ),
+                        deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                    )
+            cancel_url = (
+                f"/ui-api/v1/personal/delegations/{workspace}/{cancelled_id}:cancel"
+            )
+            wrong = await host.http.post(
+                cancel_url,
+                params={"request_message_id": str(later_anchor)},
+                headers={"Idempotency-Key": "wrong-invoice-request"},
+            )
+            assert wrong.status_code == 404, wrong.text
+            for _ in range(2):
+                cancelled = await host.http.post(
+                    cancel_url,
+                    params={"request_message_id": str(anchor)},
+                    headers={"Idempotency-Key": "cancel-invoice-review"},
+                )
+                assert cancelled.status_code == 204, cancelled.text
+            snapshot = await runtime.current(owner)
+            assert snapshot.work.require(cancelled_id).phase.value == "cancelled"
+            assert snapshot.work.require(sibling_id).phase.value == "active"
 
 
 @pytest.mark.anyio

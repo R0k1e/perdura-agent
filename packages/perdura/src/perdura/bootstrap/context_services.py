@@ -475,6 +475,7 @@ def workspace_folder_policy(instance_dir: Path) -> WorkspaceFolderPolicy:
 
 def compose_context_execution_services(
     *,
+    conversations: ContextConversationDispatcher,
     context_configurations: ContextRuntimeQueries,
     observer_quarantine: ObserverQuarantine,
     runtime: InstanceLifecycle,
@@ -526,6 +527,7 @@ def compose_context_execution_services(
             context_reads,
             clock=lambda: OccurredAt(time()),
             result_queries=context_results,
+            work_handoffs=conversations.workspace_work_handoffs,
             activity_queries=ContextActivityQueries(
                 LocalContextActivityReads(
                     contexts=contexts,
@@ -546,6 +548,7 @@ def compose_context_execution_services(
         ),
         runtime=context_access,
         provisioning=provisioner,
+        conversations=conversations,
         folders=workspace_folder_policy(config.instance_dir),
         reopen_reclaimed=ReclaimedWorkspaceMessages(context_access),
     )

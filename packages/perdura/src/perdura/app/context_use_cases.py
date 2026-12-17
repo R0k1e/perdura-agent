@@ -30,6 +30,7 @@ from perdura.app.application_boundary import (
     boundary_result_passthrough,
 )
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
+from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
@@ -70,7 +71,10 @@ from perdura.contracts.dashboard.runs import (
     DashboardRunDetailView,
     DashboardRunListView,
 )
-from perdura.contracts.dashboard.work_items import DashboardContextWorkItemDetailView
+from perdura.contracts.dashboard.work_items import (
+    DashboardContextWorkItemDetailView,
+    DashboardPersonalDelegationView,
+)
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
 from perdura.kernel.context.goal_status import context_goal_status
@@ -157,6 +161,18 @@ class ContextApplicationService(Protocol):
         context_id: ContextId,
         request: DashboardMarkSeenRequest,
     ) -> Result[DashboardSeenView, BoundaryError]: ...
+
+    async def personal_delegations(
+        self, call: BoundaryCallContext, request_ids: frozenset[MessageId]
+    ) -> Result[tuple[DashboardPersonalDelegationView, ...], BoundaryError]: ...
+
+    async def cancel_personal_delegation(
+        self,
+        call: MutationCallContext,
+        context_id: ContextId,
+        request_id: MessageId,
+        work_id: WorkItemId,
+    ) -> Result[None, BoundaryError]: ...
 
     async def work_item(
         self,
@@ -281,11 +297,13 @@ class ContextUseCases:
         provisioning: ContextProvisioningService,
         folders: WorkspaceFolderPolicy,
         reopen_reclaimed: OperatorWorkspaceSenders | None = None,
+        conversations: ContextConversationDispatcher | None = None,
     ) -> None:
         self._queries = queries
         self._runtime = runtime
         self._provisioning = provisioning
         self._folders = folders
+        self._conversations = conversations
         self._rename = RenameUseCases(runtime, reopen_reclaimed=reopen_reclaimed)
 
     async def scheduling(
@@ -521,6 +539,34 @@ class ContextUseCases:
             call,
             lambda native: self._queries.work_item(native, context_id, work_item_id),
         )
+
+    async def personal_delegations(
+        self, call: BoundaryCallContext, request_ids: frozenset[MessageId]
+    ) -> Result[tuple[DashboardPersonalDelegationView, ...], BoundaryError]:
+        return await _read(
+            call, lambda native: self._queries.personal_delegations(native, request_ids)
+        )
+
+    async def cancel_personal_delegation(
+        self,
+        call: MutationCallContext,
+        context_id: ContextId,
+        request_id: MessageId,
+        work_id: WorkItemId,
+    ) -> Result[None, BoundaryError]:
+        async def write() -> None:
+            authorize_operator_call(call.call)
+            if self._conversations is None:
+                raise LookupError("Personal delegation is absent")
+            await self._conversations.cancel_workspace_delegation(
+                context_id,
+                request_id,
+                work_id,
+                idempotency_key=call.idempotency_key,
+                occurred_at=self._runtime.command_time(),
+            )
+
+        return await boundary_result(write)
 
     async def attention(
         self, call: BoundaryCallContext

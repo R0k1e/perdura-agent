@@ -3,17 +3,35 @@
 from __future__ import annotations
 
 from perdura.abi.json import JsonObject
-from perdura.contracts.dashboard.contexts import DashboardContextWorkItemView
+from perdura.contracts.dashboard.contexts import (
+    DashboardContextWorkItemView,
+    DashboardContextWorkPhase,
+)
 from perdura.contracts.dashboard.steps import (
     DashboardToolCallView,
     DashboardWorkTransitionKind,
 )
-from perdura.primitive.identities import ChannelId, ContextId, MessageId, RunId, StepId
+from perdura.primitive.identities import (
+    ChannelId,
+    ContextId,
+    MessageId,
+    RunId,
+    StepId,
+    WorkItemId,
+)
 from pydantic import BaseModel, ConfigDict
 
 
 class _WorkView(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class DashboardPersonalDelegationView(_WorkView):
+    request_message_id: MessageId
+    workspace_id: ContextId
+    work_item_id: WorkItemId
+    goal: str
+    phase: DashboardContextWorkPhase
 
 
 class DashboardWorkItemRefView(_WorkView):

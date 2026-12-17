@@ -1473,6 +1473,7 @@ async def _open_context_services(
         observer_quarantine = ObserverQuarantine()
         provisioner, context_service, context_plugins, execution_authorities = (
             compose_context_execution_services(
+                conversations=library.conversations,
                 observer_quarantine=observer_quarantine,
                 context_configurations=context_configurations,
                 runtime=runtime,

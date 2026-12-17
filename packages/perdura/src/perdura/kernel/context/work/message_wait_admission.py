@@ -39,7 +39,7 @@ from perdura.kernel.context.work.wait import (
     match_is_identity_addressed,
     wait_message_is_eligible,
 )
-from perdura.kernel.context.work.wait_decisions import _pending_deadline
+from perdura.kernel.context.work.wait_decisions import pending_work_deadline
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -213,7 +213,7 @@ def plan_message_wait_admission(
                     fact_message_id=derive_message_id(resolution_command_id, 0),
                     deadline_cancel_message_id=(
                         derive_message_id(resolution_command_id, 1)
-                        if _pending_deadline(item, schedules) is not None
+                        if pending_work_deadline(item, schedules) is not None
                         else None
                     ),
                 )
@@ -253,7 +253,7 @@ def plan_message_wait_admission(
                 fact_message_id=derive_message_id(resolution_command_id, 0),
                 deadline_cancel_message_id=(
                     derive_message_id(resolution_command_id, 1)
-                    if _pending_deadline(item, schedules) is not None
+                    if pending_work_deadline(item, schedules) is not None
                     else None
                 ),
             )

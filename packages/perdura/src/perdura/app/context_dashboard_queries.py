@@ -139,6 +139,7 @@ from perdura.contracts.dashboard.runs import (
 )
 from perdura.contracts.dashboard.work_items import (
     DashboardContextWorkItemDetailView,
+    DashboardPersonalDelegationView,
     DashboardWorkItemRefView,
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
@@ -176,6 +177,7 @@ from perdura.kernel.context.wake_decision import event_firings_held
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.context.work.wait import MessageWorkWait
 from perdura.kernel.context.workspace import workspace_of
+from perdura.kernel.context.workspace_handoff import WorkspaceHandoff
 from perdura.kernel.delivery.attention import unread_failed_sends
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.execution.models import ErrorCategory
@@ -598,6 +600,11 @@ class ContextDashboardQueries:
         *,
         clock: Callable[[], OccurredAt],
         result_queries: ContextResultQueries,
+        work_handoffs: Callable[
+            [ContextId, ContextId, frozenset[MessageId]],
+            Awaitable[tuple[tuple[WorkspaceHandoff, WorkItemRecord], ...]],
+        ]
+        | None = None,
         activity_queries: ContextActivityQueries | None = None,
         receipt_work: Callable[
             [BoundaryCallContext, ContextState], Awaitable[ReceiptWorkHistory | None]
@@ -626,6 +633,7 @@ class ContextDashboardQueries:
         self._port = port
         self._clock = clock
         self._results = result_queries
+        self._work_handoffs = work_handoffs
         self._receipt_activity = activity_queries
         self._receipt_work = receipt_work
         self._receipt_buckets = receipt_buckets
@@ -822,6 +830,41 @@ class ContextDashboardQueries:
         )
         self._home_records[owner] = state, work
         return work
+
+    async def personal_delegations(
+        self, call: BoundaryCallContext, request_ids: frozenset[MessageId]
+    ) -> tuple[DashboardPersonalDelegationView, ...]:
+        if self._work_handoffs is None:
+            return ()
+        directory = await self._port.directory(call)
+        personal_id = directory.personal_context_id
+        if personal_id is None:
+            return ()
+        rows = []
+        for entry in directory.entries:
+            if (
+                entry.phase is not ContextProvisioningPhase.READY
+                or entry.intent.layer is not AgentRole.WORKSPACE
+                or entry.intent.parent_context_id != personal_id
+            ):
+                continue
+            try:
+                work = await self._work_handoffs(
+                    entry.intent.context_id, personal_id, request_ids
+                )
+            except ContextRuntimeUnavailableError:
+                continue
+            rows.extend(
+                DashboardPersonalDelegationView(
+                    request_message_id=handoff.dashboard_request_id,
+                    workspace_id=handoff.workspace_context_id,
+                    work_item_id=item.work_item_id,
+                    goal=item.goal,
+                    phase=DashboardContextWorkPhase(item.phase.value),
+                )
+                for handoff, item in work
+            )
+        return tuple(rows)
 
     async def _home_activity(
         self,

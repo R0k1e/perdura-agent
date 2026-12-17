@@ -77,7 +77,7 @@ from perdura.kernel.context.work.wait import (
     operation_handle_wait,
     subscription_handle_wait,
 )
-from perdura.kernel.context.work.wait_decisions import _pending_deadline
+from perdura.kernel.context.work.wait_decisions import pending_work_deadline
 from perdura.kernel.context.work.wait_render import render_work_wait
 from perdura.kernel.context.work_ref_locations import work_ref_locations
 from perdura.kernel.messaging.command import Command
@@ -435,7 +435,7 @@ class RunWorkOperations:
         command_id = derive_work_wait_withdrawal_command_id(active_wait.registration_id)
         deadline_cancel_message_id = (
             derive_message_id(command_id, 1)
-            if _pending_deadline(item, state.schedules) is not None
+            if pending_work_deadline(item, state.schedules) is not None
             else None
         )
         return Command(

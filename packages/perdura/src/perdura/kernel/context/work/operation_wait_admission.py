@@ -35,7 +35,7 @@ from perdura.kernel.context.work.wait import (
     operation_wait_satisfaction,
 )
 from perdura.kernel.context.work.wait_commands import decide_settle_operation_wait
-from perdura.kernel.context.work.wait_decisions import _pending_deadline
+from perdura.kernel.context.work.wait_decisions import pending_work_deadline
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.syscall.messages import (
     SYSCALL_CANCELLED,
@@ -138,7 +138,7 @@ def plan_operation_wait_resolutions(
                 fact_message_id=derive_message_id(resolution_command_id, 0),
                 deadline_cancel_message_id=(
                     derive_message_id(resolution_command_id, 1)
-                    if _pending_deadline(item, schedules) is not None
+                    if pending_work_deadline(item, schedules) is not None
                     else None
                 ),
             )
