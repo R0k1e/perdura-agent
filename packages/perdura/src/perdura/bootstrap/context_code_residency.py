@@ -136,6 +136,7 @@ from perdura.kernel.context.work.projection import (
     project_work_item_handle_data,
     project_work_terminal_fact,
 )
+from perdura.kernel.context.workspace_handoff import code_sent_handoff
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
 from perdura.kernel.execution.namespace_generation import (
     NamespaceCodeRunOwner,
@@ -590,6 +591,20 @@ class ContextCodeEffects:
         operation_id: OperationId,
     ) -> JsonObject:
         runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            incoming = inference_reply_input(state, anchor)
+            if incoming is None:
+                # The mailbox ID alone conveys no cross-Context authority. Resolve it
+                # against the exact successful send issued by this live CodeRun.
+                retained = await runtime.contexts.snapshot(self.context_id)
+                handoff = code_sent_handoff(retained, origin.claim_message_id, anchor)
+            else:
+                handoff = None
+        if handoff is not None:
+            return await self._await_workspace_acceptance(
+                anchor, handoff.workspace_context_id, origin, operation_id
+            )
         subscription = runtime.contexts.subscribe(self.context_id)
         try:
             while True:
@@ -638,6 +653,81 @@ class ContextCodeEffects:
                             "text": reply.content.text,
                         }
                 await subscription.receive()
+        finally:
+            with CancelScope(shield=True):
+                await subscription.aclose()
+
+    async def _await_workspace_acceptance(
+        self,
+        anchor: MessageId,
+        workspace_id: ContextId,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        runtime = self.runtime
+        subscription = runtime.contexts.subscribe_changes()
+        try:
+            while True:
+                async with runtime.coordinator.hold():
+                    source = await runtime.contexts.current(self.context_id)
+                    claim = source.code_runs.active
+                    operation = source.current_operations.get(operation_id)
+                    if (
+                        source.record.paused
+                        or claim is None
+                        or claim.claim_id != origin.claim_message_id
+                        or claim.goal_revision != source.code_runs.goal_revision.value
+                        or operation is None
+                        or operation.origin != origin
+                        or operation.phase is not OperationPhase.EXECUTING
+                    ):
+                        raise PermissionError("Acceptance requires the sending CodeRun")
+                    await runtime.configurations.require_context_access_held(
+                        self.context_id
+                    )
+                    await runtime.configurations.require_context_access_held(
+                        workspace_id
+                    )
+                    workspace = await runtime.contexts.current(workspace_id)
+                    policy = await runtime.configurations.runtime_file_policy(workspace)
+                    read = PermissionRequirement(
+                        object=ContextPermissionObject(
+                            instance_id=policy.instance_id, context_id=workspace_id
+                        ),
+                        level=PermissionLevel.READ,
+                    )
+                    decision = policy.resolve((read,), ownership=(read,))
+                    if not decision.permits_effect:
+                        raise PermissionDeniedError(
+                            tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                            refusal=decision.refusal,
+                        )
+                    for item in workspace.work.items:
+                        if not any(ref.message_id == anchor for ref in item.refs):
+                            continue
+                        handoff = await self.conversations.work_handoff_held(
+                            workspace, item.work_item_id, self.context_id
+                        )
+                        if (
+                            handoff is not None
+                            and handoff.workspace_message_id == anchor
+                        ):
+                            return {
+                                "message_id": str(anchor),
+                                "work_item": {
+                                    "context_id": str(workspace_id),
+                                    "work_item_id": str(item.work_item_id),
+                                    "goal": item.goal,
+                                    "phase": item.phase.value,
+                                },
+                            }
+                while True:
+                    changes = await subscription.receive()
+                    if (
+                        changes.unscoped
+                        or {self.context_id, workspace_id} & changes.contexts
+                    ):
+                        break
         finally:
             with CancelScope(shield=True):
                 await subscription.aclose()

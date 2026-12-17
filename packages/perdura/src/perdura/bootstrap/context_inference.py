@@ -346,7 +346,10 @@ def native_inference_prompt(
                 else ""
             )
             + (
-                " Delegate to an existing workspace with await handoff(context_id, instruction)."
+                " Delegate to an existing Workspace with await handoff(context_id, instruction)."
+                " If tracking is needed, construct CommunicationMessageHandle(message_id=the_returned_id) "
+                "and await it. When the Workspace creates a WorkItem for that request, the receipt contains "
+                "work_item. Use WorkItemHandle(**receipt['work_item']) and await it for completion."
                 " Use a context_id from the workspace list. The workspace replies on the original conversation."
                 if state.record.layer is AgentRole.PERSONAL
                 and maintenance_input is None

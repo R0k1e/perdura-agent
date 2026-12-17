@@ -1113,6 +1113,11 @@ class OperationState(BaseModel, Generic[Record]):
             )
         return operation
 
+    def of_code_run(self, claim_id: MessageId) -> tuple[OperationRecord, ...]:
+        """Recorded operations from this exact CodeRun claim."""
+        index = _index_of(self)
+        return index.records(index.of_claim.get(claim_id, ()))
+
     def recent_of_code_run(
         self, claim_id: MessageId, *, limit: int
     ) -> tuple[OperationRecord, ...]:

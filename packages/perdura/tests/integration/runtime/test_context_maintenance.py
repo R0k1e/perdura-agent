@@ -1089,8 +1089,14 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 inference.load(
                     (
                         execute_python_turn(
-                            "Delegate invoice verification.",
-                            _invoice_handoff_program(workspace),
+                            "Delegate invoice verification and await the resulting WorkItem.",
+                            "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
+                            "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
+                            f"message_id = await handoff({workspace!r}, 'Check invoice 42')\n"
+                            "receipt = await CommunicationMessageHandle(message_id=message_id)\n"
+                            "child = WorkItemHandle(**receipt['work_item'])\n"
+                            "result = await child\n"
+                            "return result['phase']",
                         ),
                         execute_python_turn(
                             "Start the delegated WorkItem while fetching its evidence.",
@@ -1121,21 +1127,12 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     workspace_waiting.code_runs.settled
                 )
                 (child_item,) = workspace_waiting.work.items
+                assert child_item.goal == "Verify invoice 42"
                 inference.load(
                     (
-                        execute_python_turn(
-                            "Watch the active Workspace WorkItem.",
-                            "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
-                            f"child = WorkItemHandle(context_id={workspace!r}, work_item_id={str(child_item.work_item_id)!r})\n"
-                            "result = await child\n"
-                            "return result['phase']",
-                        ),
                         "The delegated work has finished.",
                         "Invoice verification is complete.",
                     )
-                )
-                await post_directed_message(
-                    host, personal, "Wait for the Workspace to finish"
                 )
                 waiting = await wait_for_context_state(
                     server,
@@ -1145,7 +1142,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                         and op.phase is OperationPhase.EXECUTING
                         for op in state.operations.operations
                     )
-                    or len(state.code_runs.settled) > 1,
+                    or bool(state.code_runs.settled),
                     what="Personal to wait on the active Workspace WorkItem",
                 )
                 assert waiting.code_runs.active is not None, waiting.code_runs.settled
@@ -1153,7 +1150,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 done = await wait_for_context_state(
                     server,
                     context_id=personal,
-                    predicate=lambda state: len(state.code_runs.settled) > 1,
+                    predicate=lambda state: bool(state.code_runs.settled),
                     what="the same Personal CodeRun to receive the Workspace terminal",
                 )
                 assert done.code_runs.settled[-1].claim == waiting.code_runs.active

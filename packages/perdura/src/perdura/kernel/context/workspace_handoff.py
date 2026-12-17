@@ -14,6 +14,10 @@ from perdura.kernel.communication.message_commands import (
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.communication.policy import validate_registered_context_resources
+from perdura.kernel.context.code_run_state import (
+    WORKSPACE_HANDOFF_SYSCALL,
+    WorkspaceHandoffArguments,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
@@ -51,6 +55,22 @@ class PostWorkspaceHandoff(BaseModel):
     occurred_at: OccurredAt
     source: RuntimeMessageSource
     message_id: MessageId
+
+
+def code_sent_handoff(
+    state: ContextState, claim_id: MessageId, anchor: MessageId
+) -> WorkspaceHandoffArguments | None:
+    """Find the exact successful outgoing handoff of this CodeRun."""
+    return next(
+        (
+            WorkspaceHandoffArguments.model_validate(sent.request.arguments)
+            for sent in state.operations.of_code_run(claim_id)
+            if sent.request.name == WORKSPACE_HANDOFF_SYSCALL
+            and sent.result is not None
+            and sent.result.value == anchor
+        ),
+        None,
+    )
 
 
 def _authorizes(data: BaseModel, state: BaseModel) -> bool:

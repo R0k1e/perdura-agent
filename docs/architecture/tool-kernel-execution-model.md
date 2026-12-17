@@ -405,6 +405,8 @@ A CodeRun can await a WorkItem in a Context it is authorized to read. The
 recorded Workspace handoff and the WorkItem's citation authorize the sending
 Personal Context to observe that delegated item. This authority is scoped to
 the cited item. Other cross-Context WorkItem reads require a control grant.
+Awaiting the outgoing handoff's communication Handle in the sending CodeRun
+resolves the WorkItem cited by that request, with its identity and current phase.
 The waiting CodeRun reads the Workspace's committed completion or cancellation
 and rechecks its own and the target's authority when either Context advances.
 

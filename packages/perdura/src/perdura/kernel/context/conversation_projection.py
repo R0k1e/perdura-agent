@@ -37,6 +37,7 @@ from perdura.kernel.context.messages import (
     RunAdmitted,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.workspace_handoff import code_sent_handoff
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -172,6 +173,16 @@ def _consume_code_reply(state: ContextState, fact: SyscallSucceeded) -> ContextS
     reply_id = value.get("message_id") if isinstance(value, dict) else None
     if not isinstance(anchor, str) or not isinstance(reply_id, str):
         raise ValueError("Recorded CodeRun reply requires a request and a reply")
+    if (
+        anchor == reply_id
+        and isinstance(value, dict)
+        and isinstance(value.get("work_item"), dict)
+        and code_sent_handoff(
+            state, operation.origin.claim_message_id, MessageId(anchor)
+        )
+        is not None
+    ):
+        return state
     request = state.communication.posted_message(MessageId(anchor))
     reply = pending_code_reply(state, request)
     if reply is None or reply.message_id != reply_id:
