@@ -48,7 +48,7 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.plugin.resource import MediaType
-from perdura.abi.resource_attachment import SubmittedResource
+from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
 from perdura.abi.result_reference import PublicationFile
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -1475,6 +1475,34 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 media_type=MediaType("text/plain"),
                 occurred_at=at,
             )
+            reply_id = MessageId("invoice-workspace-reply-with-file")
+            await runtime.commands.submit(
+                owner,
+                Command(
+                    command_id=CommandId(str(reply_id)),
+                    name=POST_MESSAGE,
+                    data=PostCommunicationMessage(
+                        channel_id=parent_context_channel_id(
+                            owner, ContextId(personal)
+                        ),
+                        sender_endpoint_id=context_endpoint_id(owner),
+                        content=TextMessageContent(
+                            kind=MessageContentKind.TEXT,
+                            text="Attached invoice evidence",
+                        ),
+                        attachments=(
+                            ResourceAttachment(
+                                resource_id=resource, name="evidence.txt"
+                            ),
+                        ),
+                        reply_to=handoff.message_id,
+                        message_id=reply_id,
+                        occurred_at=at,
+                        origin=None,
+                    ),
+                ),
+                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            )
             for name, data in (
                 (
                     CREATE_WORK,
@@ -1597,6 +1625,12 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                     message.reply_to == second_anchor
                     and getattr(message.content, "text", None) == second_report
                     for message in snapshot.communication.messages
+                )
+                and any(
+                    message.reply_to == anchor
+                    and getattr(message.content, "text", None)
+                    == "Attached invoice evidence"
+                    for message in snapshot.communication.messages
                 ),
                 what="the background result on the original Personal request",
             )
@@ -1625,12 +1659,24 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             for title, expected_anchor in (
                 ("Invoice verification report", anchor),
                 (second_report, second_anchor),
+                ("Attached invoice evidence", anchor),
             ):
                 assert [
                     message.reply_to
                     for message in projected.communication.messages
                     if getattr(message.content, "text", None) == title
                 ] == [expected_anchor]
+            evidence_reply = next(
+                message
+                for message in projected.communication.messages
+                if getattr(message.content, "text", None) == "Attached invoice evidence"
+            )
+            (evidence,) = evidence_reply.attachments
+            assert evidence.name == "evidence.txt"
+            assert (
+                runtime.resources(ContextId(personal)).read(evidence.resource_id)
+                == invoice
+            )
             assert inference.request_count == 2
 
 

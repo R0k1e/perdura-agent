@@ -693,7 +693,6 @@ class ContextConversationDispatcher:
             or posted.sender_endpoint_id != context_endpoint_id(workspace_id)
             or posted.reply_to is None
             or not isinstance(posted.content, TextMessageContent)
-            or posted.attachments
         ):
             return False
         handoff = await self._workspace_handoff(
@@ -721,7 +720,9 @@ class ContextConversationDispatcher:
                     channel_id=operator_channel_id(parent_id),
                     sender_endpoint_id=context_endpoint_id(parent_id),
                     content=posted.content,
-                    attachments=(),
+                    attachments=await self._copy_message_attachments(
+                        posted, workspace_id, parent_id, command_id, posted.occurred_at
+                    ),
                     message_id=personal_message_id,
                     occurred_at=posted.occurred_at,
                     reply_to=handoff.dashboard_request_id,
@@ -731,6 +732,35 @@ class ContextConversationDispatcher:
             deadline=self._deadline(),
         )
         return True
+
+    async def _copy_message_attachments(
+        self,
+        posted: PostedCommunicationMessage,
+        source_id: ContextId,
+        target_id: ContextId,
+        command_id: CommandId,
+        occurred_at: OccurredAt,
+    ) -> tuple[ResourceAttachment, ...]:
+        attachments = []
+        for attachment in posted.attachments:
+            source = self._resources(source_id)
+            record = source.resolve_record(attachment.resource_id)
+            resource_id = await self._resources(target_id).register(
+                idempotency_key=IdempotencyKey(
+                    derive_intent_digest(
+                        "context.received.file",
+                        str(command_id),
+                        str(attachment.resource_id),
+                    )
+                ),
+                data=source.read(attachment.resource_id),
+                media_type=record.media_type,
+                occurred_at=occurred_at,
+            )
+            attachments.append(
+                ResourceAttachment(resource_id=resource_id, name=attachment.name)
+            )
+        return tuple(attachments)
 
     async def _workspace_handoff(
         self, workspace_id: ContextId, parent_id: ContextId, anchor: MessageId
@@ -970,27 +1000,13 @@ class ContextConversationDispatcher:
                     str(receiver_id),
                 )
                 command_id = CommandId(identity)
-                attachments = []
-                for attachment in posted.attachments:
-                    service = self._resources(source_context_id)
-                    record = service.resolve_record(attachment.resource_id)
-                    resource_id = await self._resources(receiver_id).register(
-                        idempotency_key=IdempotencyKey(
-                            derive_intent_digest(
-                                "context.received.file",
-                                identity,
-                                str(attachment.resource_id),
-                            )
-                        ),
-                        data=service.read(attachment.resource_id),
-                        media_type=record.media_type,
-                        occurred_at=source_message.meta.at,
-                    )
-                    attachments.append(
-                        ResourceAttachment(
-                            resource_id=resource_id, name=attachment.name
-                        )
-                    )
+                attachments = await self._copy_message_attachments(
+                    posted,
+                    source_context_id,
+                    receiver_id,
+                    command_id,
+                    source_message.meta.at,
+                )
                 await self._commands.submit_held(
                     receiver_id,
                     Command(
@@ -1010,7 +1026,7 @@ class ContextConversationDispatcher:
                                 channel=channel.definition,
                                 endpoints=endpoints,
                                 members=member_ids,
-                                attachments=tuple(attachments),
+                                attachments=attachments,
                             ),
                             message_id=derive_message_id(command_id, 0),
                             occurred_at=source_message.meta.at,
