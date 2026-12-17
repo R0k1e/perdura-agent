@@ -141,6 +141,13 @@ Ambient cancellation propagates to the surrounding lifetime; cancellation
 raised by an owner's own startup or cleanup must not cancel unrelated owners.
 Cleanup is shielded and bounded.
 
+Current Context assembly for startup and stored-state reads shares the
+supervisor's bounded state assembly budget with full-history recovery.
+Assembly runs off the Host loop, and the supervisor publishes the owner only
+after it validates the assembled state against the Instance directory. The
+explicit version-switch check still opens and verifies every ready Context's
+full history.
+
 An `InstanceActor` fault makes the Instance control plane unavailable for the
 process lifetime. It does not erase Context state. The actor reports the fault
 to its owner once, where it decides it, and the Host stops to be started
