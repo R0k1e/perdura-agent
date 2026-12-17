@@ -306,7 +306,7 @@
 }
 .result-dialog-path .btn { font-family: var(--font-mono); }
 .result-dialog-actions [aria-haspopup="listbox"] { min-height: 30px; padding-block: 0; }
-.personal-submission-detail .markdown-block > :is(p, ul, ol, blockquote, h1, h2, h3, h4) { max-width: var(--reading-measure); }
+.personal-submission-detail .markdown-block { max-width: var(--reading-measure); }
 .personal-submission-detail .product-section-body > .btn { justify-self: start; }
 .personal-submission-reader-fields { border-top: 1px solid var(--line); }
 .personal-submission-reader-fields > div { display: grid; grid-template-columns: minmax(96px, 200px) minmax(0, 1fr); gap: var(--spacing-loose); padding-block: var(--spacing-normal); border-bottom: 1px solid var(--line-soft); }

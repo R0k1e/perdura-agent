@@ -4,12 +4,12 @@
 //   node ./scripts/build-desktop-release.mjs --tag vX.Y.Z
 //
 // stdout is one JSON line naming the asset and its SHA-256; progress and child
-// output go to stderr. Nothing is signed, notarized, or uploaded.
+// output go to stderr. The default build seals the app with an ad-hoc signature.
 
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -144,7 +144,12 @@ async function withMountedDesktopDmg(dmgPath, inspect) {
   }
 }
 
-export async function verifyInstalledDesktopDmg(dmgPath, version, expectedLicenses, modelAcceptance) {
+export async function verifyInstalledDesktopDmg(
+  dmgPath, version, expectedLicenses, modelAcceptance, { publicDistribution = false } = {},
+) {
+  if (publicDistribution) {
+    await run("xcrun", ["stapler", "validate", dmgPath]);
+  }
   const installRoot = await mkdtemp(join(tmpdir(), "perdura-desktop-install-"));
   const applications = join(installRoot, "Applications");
   const appName = "Perdura.app";
@@ -153,22 +158,79 @@ export async function verifyInstalledDesktopDmg(dmgPath, version, expectedLicens
     await mkdir(applications);
     const licenses = await withMountedDesktopDmg(dmgPath, async (mountpoint) => {
       const mountedApp = join(mountpoint, appName);
+      await verifyDesktopSignature(mountedApp);
       const material = expectedLicenses === undefined
         ? null
         : await verifyAppLicenseMaterial(mountedApp, expectedLicenses);
       await run("ditto", [mountedApp, installedApp], { timeout: 120_000 });
       return material;
     });
+    await verifyDesktopSignature(installedApp);
+    if (publicDistribution) {
+      // An Actions artifact download does not carry a browser quarantine
+      // attribute. Assess the copy under the same quarantine policy.
+      const downloadedAt = Math.floor(Date.now() / 1000).toString(16);
+      await run("xattr", [
+        "-w", "com.apple.quarantine", `0081;${downloadedAt};Perdura Install Smoke;`,
+        installedApp,
+      ]);
+      await run("spctl", ["--assess", "--type", "execute", "--verbose=2", installedApp]);
+    }
     await verifyRuntimeLinks(installedApp);
     const info = join(installedApp, "Contents/Info.plist");
     const installedVersion = capture("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", info]).trim();
     if (installedVersion !== version) {
       throw new Error(`installed App version ${installedVersion} does not match ${version}`);
     }
-    return { licenses, smoke: await smokeBundledRuntime(installedApp, version, modelAcceptance) };
+    const smoke = await smokeBundledRuntime(installedApp, version, modelAcceptance);
+    await verifyDesktopSignature(installedApp);
+    return { licenses, smoke };
   } finally {
     await rm(installRoot, { recursive: true, force: true });
   }
+}
+
+async function verifyDesktopSignature(appPath) {
+  await run("codesign", ["--verify", "--deep", "--strict", appPath]);
+}
+
+export async function sealDesktopApp(appPath, identity) {
+  if (identity === undefined) {
+    await run("codesign", ["--force", "--sign", "-", appPath]);
+  } else {
+    const options = ["--force", "--options", "runtime", "--timestamp", "--sign", identity];
+    const runtime = join(appPath, "Contents/Resources/runtime");
+    for (const entry of await readdir(runtime, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const path = join(entry.parentPath, entry.name);
+      if (!/\.(?:so|dylib)$/u.test(entry.name) && ((await stat(path)).mode & 0o111) === 0) {
+        continue;
+      }
+      if (!capture("file", ["-b", path]).startsWith("Mach-O")) continue;
+      await run("codesign", [...options, path]);
+    }
+    await run("codesign", [...options, appPath]);
+  }
+  await verifyDesktopSignature(appPath);
+}
+
+function publicSigningConfiguration(env) {
+  const identity = env.PERDURA_MACOS_SIGNING_IDENTITY;
+  const profile = env.PERDURA_MACOS_NOTARY_PROFILE;
+  if (!identity && !profile) return undefined;
+  if (!identity?.startsWith("Developer ID Application: ") || !profile) {
+    throw new Error("Public macOS distribution requires a Developer ID Application identity and a notarytool keychain profile");
+  }
+  return { identity, profile, keychain: env.PERDURA_MACOS_NOTARY_KEYCHAIN };
+}
+
+async function notarizeDesktopDmg(dmgPath, { identity, profile, keychain }) {
+  await run("codesign", ["--force", "--timestamp", "--sign", identity, dmgPath]);
+  await run("xcrun", [
+    "notarytool", "submit", dmgPath, "--keychain-profile", profile, "--wait",
+    ...(keychain ? ["--keychain", keychain] : []),
+  ]);
+  await run("xcrun", ["stapler", "staple", dmgPath]);
 }
 
 async function verifyRuntimeLinks(appPath) {
@@ -310,13 +372,20 @@ async function buildRuntimeBundle(commit, version) {
       interpreter,
       "--break-system-packages",
       "--no-deps",
-      "--compile-bytecode",
       "--requirements",
       requirements,
       ...wheelFiles,
     ]);
     const pruned = await pruneRuntimeTree(runtimeTarget);
     log(`pruned ${pruned.length} test and build-only entries from the bundled Runtime`);
+    // A Task venv shares this standard library. Some Python launches use -I
+    // and ignore PYTHONDONTWRITEBYTECODE, so ship the stdlib caches sealed
+    // while leaving third-party distribution caches out of the bundle.
+    const stdlib = await stdlibRoot(runtimeTarget);
+    await run(interpreter, [
+      "-B", "-S", "-m", "compileall", "-q", "--invalidation-mode", "checked-hash",
+      "-s", stdlib, "-x", "(^|/)site-packages(/|$)", stdlib,
+    ]);
 
     const uvPath = capture("sh", ["-c", "command -v uv"]);
     await cp(uvPath, join(runtimeTarget, "bin/uv"));
@@ -433,40 +502,28 @@ export function assertBundledInterpreter(appPath, version) {
   capture(
     launch.program,
     ["-c", `import ${BUNDLED_RUNTIME_IMPORTS.join(", ")}`],
-    { env: { PATH: launch.path } },
+    { env: { PATH: launch.path, PYTHONDONTWRITEBYTECODE: "1" } },
   );
   const installed = capture(launch.program, [
     "-c",
     "import importlib.metadata as m; print(m.version('perdura'))",
-  ], { env: { PATH: launch.path } });
+  ], { env: { PATH: launch.path, PYTHONDONTWRITEBYTECODE: "1" } });
   if (installed !== version) {
     throw new Error(`bundled perdura is ${installed}, the app is ${version}`);
   }
 }
 
 export async function writeDesktopDmg(appPath, dmgPath) {
-  const stage = await mkdtemp(join(tmpdir(), "perdura-desktop-dmg-"));
+  await mkdir(dirname(dmgPath), { recursive: true });
+  const draft = `${dmgPath}.udzo.dmg`;
+  await rm(draft, { force: true });
   try {
-    await cp(appPath, join(stage, "Perdura.app"), { recursive: true, verbatimSymlinks: true });
-    await symlink("/Applications", join(stage, "Applications"));
-    await mkdir(dirname(dmgPath), { recursive: true });
-    const udzo = `${dmgPath}.udzo.dmg`;
-    await rm(udzo, { force: true });
-    await rm(dmgPath, { force: true });
-    await run("hdiutil", [
-      "create",
-      "-srcfolder",
-      stage,
-      "-volname",
-      "Perdura",
-      "-format",
-      "UDZO",
-      "-o",
-      udzo,
+    await run("uv", [
+      "run", "--locked", "--script", join(scriptDir, "dmg_layout.py"), appPath, draft,
     ]);
-    await rename(udzo, dmgPath);
+    await rename(draft, dmgPath);
   } finally {
-    await rm(stage, { recursive: true, force: true });
+    await rm(draft, { force: true });
   }
 }
 
@@ -512,7 +569,9 @@ export async function smokeBundledRuntime(appPath, version, modelAcceptance) {
 
   const smokeRoot = await mkdtemp(join(tmpdir(), "perdura-desktop-smoke-"));
   const instanceRoot = join(smokeRoot, "instance");
-  const smokeEnvironment = { PATH: launch.path, HOME: smokeRoot, TMPDIR: smokeRoot };
+  const smokeEnvironment = {
+    PATH: launch.path, HOME: smokeRoot, TMPDIR: smokeRoot, PYTHONDONTWRITEBYTECODE: "1",
+  };
   const command = ["-m", "perdura", "--instance", instanceRoot];
   const commandOptions = { cwd: smokeRoot, env: smokeEnvironment, timeout: SMOKE_READY_TIMEOUT_MS };
   const modelId = "release-smoke";
@@ -660,6 +719,7 @@ function sha256(path) {
 async function main() {
   const tag = parseTag(process.argv.slice(2));
   requireCleanTree();
+  const signing = publicSigningConfiguration(process.env);
   const releaseTool = ["run", "--no-sync", "python", "apps/dashboard-desktop/scripts/desktop_release.py"];
   const version = capture("uv", [...releaseTool, "verify-version", "--tag", tag]);
   const commit = capture("git", ["rev-parse", "HEAD"]);
@@ -696,18 +756,23 @@ async function main() {
   await overlayBundledRuntime(appPath);
   const notices = await writeThirdPartyNotices(appPath, version);
   log(`wrote ${notices.path}: ${notices.npm} npm packages, ${notices.crates} crates`);
+  await sealDesktopApp(appPath, signing?.identity);
   const released = [];
   for (const [platform, relative] of Object.entries(assets)) {
     const asset = resolve(tauriRoot, relative);
     await writeDesktopDmg(appPath, asset);
     await recompressDmg(asset);
-    const { licenses, smoke } = await verifyInstalledDesktopDmg(asset, version, notices.expected);
+    if (signing !== undefined) await notarizeDesktopDmg(asset, signing);
+    const { licenses, smoke } = await verifyInstalledDesktopDmg(
+      asset, version, notices.expected, undefined, { publicDistribution: signing !== undefined },
+    );
     released.push({
       licenses,
       smoke,
       platform,
       asset,
       format: DMG_FORMAT,
+      distribution: signing === undefined ? "local" : "notarized",
       bytes: (await stat(asset)).size,
       sha256: await sha256(asset),
     });

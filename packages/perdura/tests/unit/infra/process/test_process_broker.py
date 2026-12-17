@@ -6,6 +6,7 @@ import os
 import signal
 import socket
 import sys
+from unittest.mock import Mock
 
 import anyio
 import pytest
@@ -34,6 +35,21 @@ from perdura.infra.runtime.sandbox.bootstrap_view import (
     receive_bootstrap_view,
 )
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "darwin"), reason="native view export"
+)
+def test_bootstrap_view_reports_eof_even_when_spawn_identity_was_not_captured() -> None:
+    process = Mock(spec=ManagedProcess)
+    process.kind = ManagedProcessKind.AGENT_BOOTSTRAP
+    process.identity = None
+    receiver, sender = bootstrap_view_channel()
+    with receiver:
+        sender.close()
+        with pytest.raises(ConnectionResetError):
+            receive_bootstrap_view(receiver, process=process)
+
 
 # Survives SIGTERM, so the only way a caller releases it is the escalation to
 # SIGKILL that `ManagedProcess.terminate` performs after its grace expires.

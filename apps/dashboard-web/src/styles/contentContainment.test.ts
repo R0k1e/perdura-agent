@@ -686,3 +686,28 @@ describe("permission subject containment", () => {
     expect(layout.subjectClientWidth).toBeLessThanOrEqual(layout.bubbleClientWidth);
   });
 });
+
+describe("Markdown reading measure", () => {
+  const renderPage = useStyledPage();
+
+  it.each(["file-preview-document", "personal-submission-detail"])(
+    "aligns prose, tables, and code inside %s",
+    async (surface) => {
+      const markdown = renderToStaticMarkup(createElement(MarkdownBlock, {
+        text: "A paragraph.\n\n| A | B |\n| --- | --- |\n| Left | Right |\n\n```text\n" + LONG_MODULE_PATH + "\n```",
+      }));
+      for (const width of [1440, 390]) {
+        const page = await renderPage({ markup: `<main class="${surface}">${markdown}</main>`, viewport: { width, height: 900 } });
+        const bounds = await page.locator(".markdown-block > :is(p, .markdown-table, .code-block, pre)").evaluateAll(
+          (blocks) => blocks.map((block) => {
+            const { left, right } = block.getBoundingClientRect();
+            return { left, right };
+          }),
+        );
+        expect(bounds).toHaveLength(3);
+        expect(bounds).toEqual(Array.from({ length: 3 }, () => bounds[0]));
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      }
+    },
+  );
+});
