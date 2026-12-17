@@ -90,7 +90,9 @@ class RuntimeSubscriptionNotCancellable(PermissionError):
 class EventSubscriptionRegistered(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     subscription: EventSubscription
-    code_goal_revision: int | None = Field(default=None, ge=0)
+    code_goal_revision: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     timer_armed: bool = False
     timer_due_at: OccurredAt | None = None
 
@@ -179,7 +181,9 @@ class EventSubscriptionRecord(BaseModel):
 
     subscription: EventSubscription
     registered_message_id: MessageId
-    code_goal_revision: int | None = Field(default=None, ge=0)
+    code_goal_revision: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     cancelled: bool = False
     fire_count: int = Field(default=0, ge=0)
     # Timer occurrences that passed while the Host was stopped or the machine
