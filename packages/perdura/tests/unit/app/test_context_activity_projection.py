@@ -193,7 +193,7 @@ class ExactFacts:
         source = self.sources.get(event_id)
         return None if source is None else (source.kind, source)
 
-    def operation_tool_name(self, operation_id: OperationId) -> str | None:
+    async def operation_tool_name(self, operation_id: OperationId) -> str | None:
         return None
 
     async def work_item_ids(

@@ -48,6 +48,10 @@ hourly = await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=24),
     action=events.action.msg(text="Check the reading list."),
 )
+await events.subscribe(
+    source=events.source.timer.every(3600.0, max_fires=2),
+    action=events.action.spawn(["true"]),
+)
 await item.wait(hourly)
 await suspend()""",
 )
@@ -139,6 +143,9 @@ async def test_a_restart_lists_a_workspace_suspended_after_a_provider_outage(
                 assert isinstance(opened, CurrentContextState)
             workspaces = await _read(host, "/ui-api/v1/workspaces")
             home = await _read(host, "/ui-api/v1/workspaces?include_home=true")
+            for context_id in (personal_id, suspended, other):
+                current = await runtime.current(ContextId(context_id))
+                assert isinstance(current, CurrentContextState), context_id
             attention = await _read(host, "/ui-api/v1/attention")
             applications = await _read(host, "/ui-api/v1/applications")
 
@@ -170,7 +177,6 @@ async def test_a_restart_lists_a_workspace_suspended_after_a_provider_outage(
             ]
             assert operation_waits
             assert all(subject["tool_names"] for subject in operation_waits)
-
             runs_after = await _read(host, f"/ui-api/v1/contexts/{suspended}/runs")
             assert runs_after["items"] == runs_before["items"]
             assert runs_after["items"][-1]["phase"] == RunPhase.WAITING.value

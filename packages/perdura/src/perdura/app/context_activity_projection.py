@@ -197,7 +197,7 @@ class ActivityFactReads(Protocol):
         self, event_id: SubscriptionId
     ) -> tuple[EventSourceKind, TimerEventSource | FileEventSource | None] | None: ...
 
-    def operation_tool_name(self, operation_id: OperationId) -> str | None: ...
+    async def operation_tool_name(self, operation_id: OperationId) -> str | None: ...
 
     def resource_media_type(self, resource_id: ResourceId) -> str | None: ...
 
@@ -897,9 +897,10 @@ async def _wait_view(
                 registered_at=registered_at,
             )
         case OperationWorkWait():
-            names = (
-                facts.operation_tool_name(identity) for identity in wait.operation_ids
-            )
+            names = [
+                await facts.operation_tool_name(identity)
+                for identity in wait.operation_ids
+            ]
             subjects = (
                 DashboardWorkActivityWaitOperation(
                     tool_names=tuple(

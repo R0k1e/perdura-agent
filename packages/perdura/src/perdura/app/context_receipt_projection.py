@@ -8,8 +8,9 @@ from itertools import pairwise
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_owned_operations import EventOperation
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import CodeOperationOrigin
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.events import SpawnActionSpec
+from perdura.abi.plugin.events import SpawnActionSpec, subscription_registration_key
 from perdura.abi.tool.availability import AgentRole
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityAssociationAvailability,
@@ -38,11 +39,13 @@ from perdura.kernel.context.work.models import (
     WorkWaitWithdrawn,
 )
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
-from perdura.kernel.run.projections import StepProjection
+from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
+from perdura.kernel.run.projections import StepProjection, StepProjectionFacts
 from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
+    OperationId,
     StepId,
     SubscriptionId,
     WorkItemId,
@@ -59,12 +62,13 @@ RECEIPT_VISIBLE_WORK_EVIDENCE = (
 )
 
 
-def opening_receipt_item(
+async def opening_receipt_item(
     state: ContextState,
     *,
     opening_words: tuple[DashboardOriginatingRequestView, ...],
     opened_at: OccurredAt | None,
     goal_revised: bool,
+    read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None = None,
 ) -> WorkItemId | None:
     """A single opening item can carry the workspace's complete record."""
     person_opened = state.record.layer is AgentRole.WORKSPACE and (
@@ -73,7 +77,7 @@ def opening_receipt_item(
     if len(state.work.items) != 1 or not person_opened or goal_revised:
         return None
     (item,) = state.work.items
-    if not _is_opening_work(state, item, opened_at):
+    if not await _is_opening_work(state, item, opened_at, read_step):
         return None
     users = {
         binding.endpoint_id
@@ -90,8 +94,11 @@ def opening_receipt_item(
     return item.work_item_id
 
 
-def _is_opening_work(
-    state: ContextState, item: WorkItemRecord, opened_at: OccurredAt | None
+async def _is_opening_work(
+    state: ContextState,
+    item: WorkItemRecord,
+    opened_at: OccurredAt | None,
+    read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None,
 ) -> bool:
     if (
         opened_at is None
@@ -122,6 +129,14 @@ def _is_opening_work(
         return False
     later = state.runs[1:]
     if not later:
+        return True
+    if read_step is not None:
+        for candidate in later:
+            for step_id in candidate.step_ids:
+                if item.work_item_id in (await read_step(step_id)).work_item_ids:
+                    break
+            else:
+                return False
         return True
     # Later runs enter the episode through the item's recorded Step scope.
     admitted_runs = {
@@ -210,6 +225,44 @@ def receipt_spawn_subscriptions(
                 record.subscription.action, SpawnActionSpec
             ):
                 subscriptions.add(record.subscription.subscription_id)
+    return frozenset(subscriptions)
+
+
+async def read_receipt_spawn_subscriptions(
+    state: ContextState,
+    item_id: WorkItemId,
+    read_operation: Callable[[OperationId], Awaitable[NativeOperationRecord | None]],
+    read_step: Callable[[StepId], Awaitable[StepProjectionFacts]],
+) -> frozenset[SubscriptionId]:
+    """Resolve retained Spawn registrations and their Work scope by identity."""
+    subscriptions: set[SubscriptionId] = set()
+    for event in state.events.subscriptions:
+        identity = event.subscription.subscription_id
+        if not isinstance(event.subscription.action, SpawnActionSpec):
+            continue
+        key = subscription_registration_key(identity)
+        if key is None:
+            continue
+        operation = await read_operation(OperationId(key))
+        if (
+            operation is None
+            or operation.request.name != EventOperation.REGISTER
+            or operation.result is None
+            or not isinstance(operation.result.value, dict)
+            or operation.result.value.get("subscription_id") != identity
+        ):
+            continue
+        operations = (operation,)
+        if isinstance(operation.origin, CodeOperationOrigin):
+            parent = await read_operation(operation.origin.code_operation_id)
+            if parent is None:
+                raise LookupError("Spawn registration Code operation is missing")
+            operations = (parent, operation)
+        step_id = NativeOperationState(operations=operations).origin_step_id(operation)
+        if step_id is not None and (await read_step(step_id)).work_item_ids == (
+            item_id,
+        ):
+            subscriptions.add(identity)
     return frozenset(subscriptions)
 
 

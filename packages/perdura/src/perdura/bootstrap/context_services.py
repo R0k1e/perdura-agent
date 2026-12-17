@@ -533,6 +533,8 @@ def compose_context_execution_services(
                     reads=context_reads,
                 )
             ),
+            read_operation=context_reads.read_operation,
+            read_step=context_reads.read_replay_step,
             receipt_work=context_reads.read_receipt_work,
             receipt_buckets=context_reads.read_receipt_buckets,
             receipt_positions=context_reads.receipt_message_positions,

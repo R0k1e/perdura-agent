@@ -38,12 +38,14 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.message_log import CommandCommitReceipt, MessageLogError
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     MessageId,
+    OperationId,
     ResourceId,
     RunId,
     StepId,
@@ -129,6 +131,21 @@ class LocalOperatorContextReads:
         self.authorize_operator_call(call)
         await self._opening_settled(context_id)
         return await self._contexts.read_replay_step(context_id, step_id)
+
+    async def read_operation(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        operation_id: OperationId,
+    ) -> NativeOperationRecord | None:
+        self.authorize_operator_call(call)
+        await self._opening_settled(context_id)
+        try:
+            return await self._contexts.read_goal_creator_operation(
+                context_id, operation_id
+            )
+        except LookupError:
+            return None
 
     async def read_receipt_work(
         self, call: BoundaryCallContext, state: ContextState
