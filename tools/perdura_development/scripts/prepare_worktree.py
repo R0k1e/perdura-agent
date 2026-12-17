@@ -46,7 +46,9 @@ from validation.prepared_environment import (
     dependency_identity,
     mark_dependencies,
     preparation_root,
+    prepared_runtime_cache_lease,
     publish_dependencies,
+    record_prepared_runtime,
     report_rebuild,
     require_rebuildable,
 )
@@ -481,11 +483,14 @@ def prepare_worktree(worktree: Path, *, install: bool = True) -> dict[str, objec
         destination=plugin_root / "builtin_declarations",
         packages=canonical_builtin_plugin_packages(source_root=plugin_root / "builtin"),
     )
-    cache_root = preparation_root(target) / "task-environments"
-    anyio.run(
-        publish_shared_task_environment if install else require_shared_task_environment,
-        cache_root,
-    )
+    with prepared_runtime_cache_lease(target) as cache_root:
+        entry = anyio.run(
+            publish_shared_task_environment
+            if install
+            else require_shared_task_environment,
+            cache_root,
+        )
+        record_prepared_runtime(target, cache_root, entry)
     if install:
         publish_dependencies(target)
         mark_dependencies(target)
