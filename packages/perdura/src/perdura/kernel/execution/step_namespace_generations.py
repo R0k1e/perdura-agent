@@ -45,19 +45,19 @@ from perdura.kernel.execution.models import (
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
     HeldNamespaceBuffer,
-    NamespaceGenerationAvailability,
     NamespaceGenerationBaseUnavailable,
     NamespaceGenerationFailure,
     NamespaceGenerationFailureObserver,
     NamespaceGenerationManifest,
-    NamespaceGenerationPayload,
     NamespaceGenerationRef,
     NamespaceGenerationStore,
     NamespaceLineageEntry,
     NamespacePayloadChecksum,
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
-from perdura.kernel.execution.namespace_transport import decode_generation
+from perdura.kernel.execution.namespace_transport import (
+    build_namespace_generation_manifest,
+)
 from perdura.kernel.execution.observation_deltas import step_namespace_change_counts
 from perdura.kernel.execution.sandbox_errors import is_dead_residency_error
 from perdura.kernel.run.commands import RunContinue
@@ -229,16 +229,26 @@ class PublishedStepNamespaceGenerations:
         if report.execution is None or _residency_is_dead(report):
             return report
         base, held_buffers = self._continued or (None, frozenset())
-        manifest = _build_generation_manifest(
-            directive, await runtime.dump_namespace(held_buffers=held_buffers)
+        manifest = build_namespace_generation_manifest(
+            await runtime.dump_namespace(held_buffers=held_buffers),
+            terminal_message_id=derive_step_terminal_message_id(
+                directive.step_started_message_id
+            ),
+            command_id=derive_step_exit_command_id(directive.step_started_message_id),
         )
         try:
             generation_ref = await self._write(manifest, base)
         except NamespaceGenerationBaseUnavailable:
             # The generation it continues no longer holds a buffer it names:
             # dump again and write every buffer.
-            manifest = _build_generation_manifest(
-                directive, await runtime.dump_namespace(held_buffers=frozenset())
+            manifest = build_namespace_generation_manifest(
+                await runtime.dump_namespace(held_buffers=frozenset()),
+                terminal_message_id=derive_step_terminal_message_id(
+                    directive.step_started_message_id
+                ),
+                command_id=derive_step_exit_command_id(
+                    directive.step_started_message_id
+                ),
             )
             try:
                 generation_ref = await self._write(manifest, None)
@@ -365,49 +375,6 @@ class WithdrawnStepNamespaceGenerations:
     ) -> StepExecutionReport:
         del runtime, directive
         return report
-
-
-def _load_generation_payload(encoded_payload: bytes) -> NamespaceGenerationPayload:
-    return decode_generation(encoded_payload)
-
-
-def _build_generation_manifest(
-    directive: ExecuteCommittedStep,
-    encoded_payload: bytes,
-) -> NamespaceGenerationManifest:
-    generation = _load_generation_payload(encoded_payload)
-    if generation.availability is NamespaceGenerationAvailability.AVAILABLE:
-        if generation.value_graph is None:
-            raise ValueError(
-                "step_namespace_generations._build_generation_manifest: available "
-                "payload has no value graph"
-            )
-        value_graph = AvailableNamespaceValueGraph(
-            payload_size=len(generation.value_graph),
-            checksum=NamespacePayloadChecksum(
-                sha256(generation.value_graph).hexdigest()
-            ),
-            payload=generation.value_graph,
-            buffers=generation.value_graph_buffers,
-        )
-    else:
-        if generation.unavailable is None:
-            raise ValueError(
-                "step_namespace_generations._build_generation_manifest: unavailable "
-                "payload has no reason"
-            )
-        value_graph = generation.unavailable
-    return NamespaceGenerationManifest(
-        step_terminal_message_id=derive_step_terminal_message_id(
-            directive.step_started_message_id
-        ),
-        committed_command_id=derive_step_exit_command_id(
-            directive.step_started_message_id
-        ),
-        value_graph=value_graph,
-        handle_bindings=generation.handle_bindings,
-        observation=generation.observation,
-    )
 
 
 def _buffer_digests(
