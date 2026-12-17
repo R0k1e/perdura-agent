@@ -73,7 +73,7 @@ export function MessageProvenanceFooter({
           >
             <HourglassMedium size={13} weight="bold" />
           </Inline>
-        ) : (
+        ) : delivery.stepId === null ? null : (
           <Button
             className="chat-bubble-nav"
             disabled={onJumpToReceivingStep === undefined || delivery.stepId === null}

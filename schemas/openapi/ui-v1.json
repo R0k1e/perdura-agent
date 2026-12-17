@@ -2577,6 +2577,18 @@
             "title": "Context Id",
             "type": "string"
           },
+          "inference_operation_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inference Operation Id"
+          },
           "phase": {
             "$ref": "#/components/schemas/RunInboxDeliveryPhase"
           },
@@ -4698,6 +4710,34 @@
         "title": "DashboardChannelSeen",
         "type": "object"
       },
+      "DashboardCodeExecutionView": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "queued": {
+            "minimum": 0.0,
+            "title": "Queued",
+            "type": "integer"
+          },
+          "waits": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DashboardCodeWait"
+            },
+            "title": "Waits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "active",
+          "queued"
+        ],
+        "title": "DashboardCodeExecutionView",
+        "type": "object"
+      },
       "DashboardCodeHistoryEntryView": {
         "additionalProperties": false,
         "description": "One recorded Code History entry, projected exactly as\n`CodeHistoryState` recorded it: the Step it evicted, whether\nthat Step completed or failed, its own intent line when one was recorded,\nand -- for a failed Step -- where it stopped, how far it ran, and why when\nthe build that appended the entry recorded a reason. A Code History entry\nis frozen when it is appended, so nothing here is recomputed from live\nStep state.",
@@ -4773,6 +4813,16 @@
         ],
         "title": "DashboardCodeHistoryEntryView",
         "type": "object"
+      },
+      "DashboardCodeWait": {
+        "enum": [
+          "reply",
+          "work_item",
+          "download",
+          "operation"
+        ],
+        "title": "DashboardCodeWait",
+        "type": "string"
       },
       "DashboardConnectedDeviceView": {
         "additionalProperties": false,
@@ -5233,6 +5283,16 @@
           },
           "availability": {
             "$ref": "#/components/schemas/DashboardContextAvailability"
+          },
+          "code_execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardCodeExecutionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "context_id": {
             "minLength": 1,
@@ -6336,6 +6396,16 @@
               }
             ],
             "title": "Attention Run Id"
+          },
+          "code_execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DashboardCodeExecutionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "context_id": {
             "minLength": 1,

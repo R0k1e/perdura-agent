@@ -495,13 +495,28 @@ def channel_message_view(
                     None,
                 )
             ) or step_id
+        run = state.run(delivery.run_id)
+        invocation = run.invocation
+        incoming = invocation.communication_origin
+        input_id = (
+            invocation.wake_message_id if incoming is None else incoming.message_id
+        )
+        inference_operation_id = (
+            invocation.operation_id
+            if delivery.phase is RunInboxDeliveryPhase.CONSUMED
+            and run.phase is RunPhase.SUCCEEDED
+            and not run.step_ids
+            and input_id == delivery.message_id
+            else None
+        )
         deliveries.append(
             ChannelRunInboxDeliveryView(
                 context_id=state.record.context_id,
                 run_id=delivery.run_id,
                 phase=delivery.phase,
                 step_id=step_id,
-                run_failed=run_finally_failed(state.run(delivery.run_id)),
+                inference_operation_id=inference_operation_id,
+                run_failed=run_finally_failed(run),
             )
         )
     attachments = []

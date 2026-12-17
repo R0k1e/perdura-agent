@@ -1,5 +1,5 @@
 import { Inline } from "@/primitives/StyleUtilities";
-import type { DashboardContextDirectoryItemViewOutput, DashboardContextProgressViewOutput, DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardCodeExecutionViewOutput, DashboardContextDirectoryItemViewOutput, DashboardContextProgressViewOutput, DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
 import { StatusDot, type StatusTone } from "@/primitives/StatusDot";
 import { t } from "@/infra/i18n/t";
 import { useRunningDuration } from "@/primitives/RunningDuration";
@@ -41,6 +41,7 @@ type AgentStatusFacts = Readonly<{
   paused: boolean;
   /** The failed attempts of the model request the live Step waits to retry. */
   providerAttempts: number | null;
+  codeExecution: DashboardCodeExecutionViewOutput | null;
 }>;
 
 /**
@@ -50,12 +51,12 @@ type AgentStatusFacts = Readonly<{
  */
 export function presentedAgentStatus(progress: DashboardContextProgressViewOutput | undefined, lifecycle?: string | null): PresentedAgentStatus | null {
   if (progress === undefined) return null;
-  return presentFacts({ lifecycle, pendingDecisions: progress.pending_requests.length, runs: runsNewestFirst(progress.runs), needsAttention: progress.attention_run_id != null, observedAt: progress.observed_at, waitsOnlyForReply: progress.waits_only_for_reply, waitStatus: () => waitStatus(progress), firingsHeldUntil: progress.firings_held_until ?? null, paused: progress.paused === true, providerAttempts: progress.provider_retry?.attempts ?? null });
+  return presentFacts({ lifecycle, pendingDecisions: progress.pending_requests.length, runs: runsNewestFirst(progress.runs), needsAttention: progress.attention_run_id != null, observedAt: progress.observed_at, waitsOnlyForReply: progress.waits_only_for_reply, waitStatus: () => waitStatus(progress), firingsHeldUntil: progress.firings_held_until ?? null, paused: progress.paused === true, providerAttempts: progress.provider_retry?.attempts ?? null, codeExecution: progress.code_execution ?? null });
 }
 
 /** The same statement for a listed workspace: its directory item carries the one wait fact the statement reads. */
 export function presentedDirectoryStatus(item: DashboardContextDirectoryItemViewOutput): PresentedAgentStatus {
-  return presentFacts({ lifecycle: item.lifecycle, pendingDecisions: item.pending_request_count ?? 0, runs: item.latest_run == null ? [] : [item.latest_run], needsAttention: (item.failed_run_count ?? 0) > 0, observedAt: 0, waitsOnlyForReply: item.waits_only_for_reply, waitStatus: () => ({ state: "waiting", label: t("personal.agentLine.waiting") }), firingsHeldUntil: item.firings_held_until ?? null, paused: item.paused === true, providerAttempts: item.provider_retry?.attempts ?? null });
+  return presentFacts({ lifecycle: item.lifecycle, pendingDecisions: item.pending_request_count ?? 0, runs: item.latest_run == null ? [] : [item.latest_run], needsAttention: (item.failed_run_count ?? 0) > 0, observedAt: 0, waitsOnlyForReply: item.waits_only_for_reply, waitStatus: () => ({ state: "waiting", label: t("personal.agentLine.waiting") }), firingsHeldUntil: item.firings_held_until ?? null, paused: item.paused === true, providerAttempts: item.provider_retry?.attempts ?? null, codeExecution: item.code_execution ?? null });
 }
 
 /** The tone of the dot beside a presented status, wherever a Work is listed. */
@@ -63,11 +64,33 @@ export function presentedStatusTone(state: PresentedAgentStatus["state"]): Statu
   return { working: "active", needs_you: "attention", failed: "danger", waiting: "wait", idle: "neutral", paused: "wait", archived: "neutral" }[state] as StatusTone;
 }
 
-function presentFacts({ lifecycle, pendingDecisions, runs, needsAttention, observedAt, waitsOnlyForReply, waitStatus: describeWait, firingsHeldUntil, paused, providerAttempts }: AgentStatusFacts): PresentedAgentStatus {
+function codeActivity(code: DashboardCodeExecutionViewOutput): string {
+  if (!code.active) return t("personal.agentLine.codeQueued");
+  if (code.waits.length === 0) return t("personal.agentLine.codeRunning");
+  const labels = code.waits.map(wait => ({
+    reply: t("personal.agentLine.codeWaitReply"),
+    work_item: t("personal.agentLine.codeWaitWorkItem"),
+    download: t("personal.agentLine.codeWaitDownload"),
+    operation: t("personal.agentLine.codeWaitOperation"),
+  })[wait]);
+  return labels.join(" · ");
+}
+
+function presentFacts({ lifecycle, pendingDecisions, runs, needsAttention, observedAt, waitsOnlyForReply, waitStatus: describeWait, firingsHeldUntil, paused, providerAttempts, codeExecution }: AgentStatusFacts): PresentedAgentStatus {
   if (lifecycle === "closed") return { state: "archived", label: t("personal.archivedStatus") };
   const status = agentStatus({ available: true, pendingDecisions, runs, needsAttention });
   // A paused Agent does nothing until it is resumed, whatever its last Run recorded; only a question for the person comes first.
   if (paused && status !== "decision") return { state: "paused", label: t("personal.agentLine.paused") };
+  if (codeExecution !== null && status !== "decision") {
+    const activity = codeActivity(codeExecution);
+    if (status === "processing") {
+      const foreground = providerAttempts === null ? t("personal.agentLine.working")
+        : t("personal.agentLine.providerRetry", { count: providerAttempts });
+      return { state: "working", startedAt: null, observedAt, label: `${foreground} · ${activity}` };
+    }
+    if (codeExecution.active && codeExecution.waits.length > 0) return { state: "waiting", label: activity };
+    return { state: "working", startedAt: null, observedAt, label: activity };
+  }
   switch (status) {
     case "processing": {
       if (providerAttempts !== null) return { state: "waiting", label: t("personal.agentLine.providerRetry", { count: providerAttempts }) };

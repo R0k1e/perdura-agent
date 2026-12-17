@@ -576,7 +576,9 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
             run_permissions_preview(tmp_path)
             async with open_lane_host(tmp_path) as host:
                 context = await personal_context_id(host)
-                await post_directed_message(host, context, "Download the sample")
+                anchor = await post_directed_message(
+                    host, context, "Download the sample"
+                )
                 server = host_server_state(host.app)
                 waiting = await wait_for_context_state(
                     server,
@@ -590,6 +592,30 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                     what="the managed Python download to wait for its file",
                 )
                 assert waiting.code_runs.active is not None, waiting.code_runs.settled
+                progress = await host.http.get(
+                    f"/ui-api/v1/contexts/{context}/progress"
+                )
+                assert progress.status_code == 200, progress.text
+                assert progress.json()["code_execution"] == {
+                    "active": True,
+                    "queued": 0,
+                    "waits": ["download"],
+                }
+                channel = operator_channel_id(ContextId(context))
+                history = await host.http.get(
+                    f"/ui-api/v1/contexts/{context}/channels/{channel}/messages",
+                    params={"limit": 50},
+                )
+                assert history.status_code == 200, history.text
+                original = next(
+                    msg
+                    for msg in history.json()["messages"]
+                    if msg["message_id"] == anchor
+                )
+                (delivery,) = original["run_inbox_deliveries"]
+                assert delivery["phase"] == "consumed"
+                assert delivery["inference_operation_id"] is not None
+                assert delivery["step_id"] is None
                 assert await anyio.to_thread.run_sync(
                     origin.first_block_written.wait, 10
                 )
