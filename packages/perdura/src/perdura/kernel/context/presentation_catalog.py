@@ -32,7 +32,12 @@ from perdura.kernel.context.change_transform import (
     ContextChangedPresentation,
     context_change_guide_contribution,
 )
-from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunSettlement
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeDecisionRequest,
+    CodeRunOutcome,
+    CodeRunSettlement,
+)
 from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
 from perdura.kernel.context.events.source_failure import (
     SOURCE_FAILURE_MESSAGE_NAMES,
@@ -125,6 +130,7 @@ from perdura.kernel.syscall.messages import (
     SYSCALL_SUCCEEDED,
     SYSCALL_TIMED_OUT,
 )
+from pydantic import BaseModel, ConfigDict
 
 
 def _admits_code_outcome(message: Message, context: MessageVisibilityContext) -> bool:
@@ -138,6 +144,15 @@ def _admits_code_outcome(message: Message, context: MessageVisibilityContext) ->
     )
 
 
+class CodeOutcomeProjection(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    outcome: CodeRunOutcome
+    detail: str
+    decision: CodeDecisionRequest | None
+    value_excerpt: str | None
+
+
 def _project_code_outcome(
     message: Message, context: AgentViewContext
 ) -> AgentVisibleMessageProjection:
@@ -146,8 +161,11 @@ def _project_code_outcome(
         raise ValueError("Expected a CodeRun settlement")
     return AgentVisibleMessageProjection(
         data=normalize_agent_visible_data(
-            message.data.model_dump(
-                include={"outcome", "decision", "detail", "value_excerpt"}
+            CodeOutcomeProjection(
+                outcome=message.data.outcome,
+                detail=message.data.detail,
+                decision=message.data.decision,
+                value_excerpt=message.data.value_excerpt,
             )
         ),
     )

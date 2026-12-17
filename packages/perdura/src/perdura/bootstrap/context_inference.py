@@ -45,6 +45,10 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.maintenance_history import prepare_maintenance_history
+from perdura.kernel.context.metadata_commands import (
+    CONTEXT_METADATA_CHANGED,
+    ContextMetadataChanged,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
@@ -230,6 +234,18 @@ def native_inference_prompt(
         if original is None or not isinstance(original.content, TextMessageContent):
             raise ValueError("Native inference requires its owned text input")
         current = {"user_message": original.content.text}
+    elif (
+        state.inbox.frame(origin.input_message_id).meta.name == CONTEXT_METADATA_CHANGED
+    ):
+        revised = ContextMetadataChanged.model_validate(
+            state.inbox.frame(origin.input_message_id).payload
+        )
+        current = {
+            "goal_revision": {
+                "previous_goal": revised.previous_goal,
+                "goal": revised.goal,
+            }
+        }
     else:
         frame = state.inbox.frame(origin.input_message_id)
         if frame.meta.name != CODE_RUN_SETTLED:
@@ -420,6 +436,11 @@ class ContextCodeInferenceExecutor:
             reply_to = None
         elif run.invocation.communication_origin is not None:
             reply_to = origin.input_message_id
+        elif (
+            state.inbox.frame(origin.input_message_id).meta.name
+            == CONTEXT_METADATA_CHANGED
+        ):
+            reply_to = None
         else:
             settlement = CodeRunSettlement.model_validate(
                 state.inbox.frame(origin.input_message_id).payload

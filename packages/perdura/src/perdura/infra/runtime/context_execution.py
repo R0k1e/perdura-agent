@@ -81,6 +81,7 @@ from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.maintenance_history import prepare_maintenance_history
+from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.python_value_retention import (
     code_run_result_refs,
     retained_python_value_refs,
@@ -919,7 +920,8 @@ class ContextRunLoop:
                 )
                 or (
                     state.inbox.has_frame(input_id)
-                    and state.inbox.frame(input_id).meta.name == CODE_RUN_SETTLED
+                    and state.inbox.frame(input_id).meta.name
+                    in {CODE_RUN_SETTLED, CONTEXT_METADATA_CHANGED}
                 )
             ):
                 return None

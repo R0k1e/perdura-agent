@@ -2180,6 +2180,92 @@ async def test_policy_change_replaces_idle_code_residency(
 
 
 @pytest.mark.anyio
+async def test_native_conversation_stays_native_after_goal_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Remember the prior interpreter and invoice value.",
+                "import os\nprior_pid = os.getpid()\ninvoice_value = 42\nreturn invoice_value",
+            ),
+            "The amount is 42.",
+            "I will check the revised goal.",
+            execute_python_turn(
+                "Check the replacement interpreter can read committed values.",
+                "import os\nassert os.getpid() != prior_pid\nreturn invoice_value",
+            ),
+            "The amount is still 42.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Record the invoice amount")
+            server = host_server_state(host.app)
+            before = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: snapshot.namespace_head is not None
+                and any(
+                    getattr(message.content, "text", None) == "The amount is 42."
+                    for message in snapshot.communication.messages
+                ),
+                what="the original CodeRun namespace to commit",
+            )
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            owner = ContextId(context)
+            await runtime.commands.submit(
+                owner,
+                Command(
+                    command_id=CommandId("change-idle-invoice-goal"),
+                    name=CHANGE_CONTEXT_METADATA,
+                    data=ChangeContextMetadata(
+                        context_id=owner,
+                        expected_revision=before.record.revision,
+                        goal="Check the posted invoice amount",
+                        message_id=MessageId("idle-invoice-goal"),
+                        occurred_at=OccurredAt(time()),
+                        source=RuntimeMessageSource(
+                            kind=MessageSourceKind.RUNTIME,
+                            content_authority=MessageAuthority.RUNTIME,
+                            component_id=RuntimeComponentId("test"),
+                        ),
+                    ),
+                ),
+                deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            )
+            revised = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: any(
+                    run.invocation.wake_message_id == MessageId("idle-invoice-goal")
+                    and run.phase in SETTLED_RUN_PHASES
+                    for run in snapshot.runs
+                )
+                or bool(snapshot.steps),
+                what="the goal revision to settle without a legacy Step",
+            )
+            assert not revised.steps
+            await post_directed_message(host, context, "Check the posted amount")
+            after = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2
+                or bool(snapshot.steps),
+                what="code under the changed policy to settle",
+            )
+            assert not after.steps
+            assert len(after.code_runs.settled) == 2
+            latest = after.code_runs.settled[-1]
+            assert latest.outcome is CodeRunOutcome.SUCCEEDED
+            assert latest.value_excerpt == "42"
+
+
+@pytest.mark.anyio
 async def test_goal_change_cancels_an_active_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
