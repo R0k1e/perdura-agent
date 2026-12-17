@@ -327,6 +327,8 @@ from perdura.kernel.syscall.commands import (
     RecordSyscallOutcomeUnknown,
     RecordSyscallRequest,
     RecordSyscallTimedOut,
+    handle_command_id,
+    record_handle_request,
 )
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -3560,62 +3562,39 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         invoking = self._source(state)
         existing = state.operations.get(submission.operation_id)
         requested_at = self.clock() if existing is None else existing.requested_at
-        request = SyscallRequest(
-            name=SyscallName(submission.operation),
-            result_authority=invoking.request.result_authority,
-            tool_name=invoking.request.tool_name,
-            invocation_key=invoking.request.invocation_key,
-            arguments={"identity": submission.identity.model_dump(mode="json")},
-        )
-        deadline_at = (
-            None
-            if submission.timeout_seconds is None
-            else OccurredAt(requested_at + submission.timeout_seconds)
+        request = record_handle_request(
+            invoking, submission, admission=admission, requested_at=requested_at
         )
         if existing is not None:
             if (
-                (existing.context_id, existing.run_id) != (self.context_id, self.run_id)
-                or existing.origin != self.operation_origin
-                or existing.request != request
-                or existing.deadline_at != deadline_at
-                or not isinstance(existing, NativeOperationRecord)
-                or existing.host_admission != admission
-                or existing.host_handle_source_operation_id != self.operation_id
-                or existing.host_source_operation_id
-                != (None if admission is None else self.operation_id)
+                not isinstance(existing, NativeOperationRecord)
+                or existing.context_id != request.context_id
+                or existing.run_id != request.run_id
+                or existing.origin != request.origin
+                or existing.request != request.request
+                or existing.deadline_at != request.deadline_at
+                or existing.host_admission != request.host_admission
+                or existing.host_handle_source_operation_id
+                != request.host_handle_source_operation_id
+                or existing.host_source_operation_id != request.host_source_operation_id
             ):
                 raise ContextAccessDenied(
                     "Handle submission changed its recorded request"
                 )
             if existing.phase is not OperationPhase.REQUEST_COMMITTED:
                 return
-        command_id = _handle_command_id(submission.operation_id, "request")
         await self.submit(
             Command(
-                command_id=command_id,
+                command_id=handle_command_id(submission.operation_id, "request"),
                 name=RECORD_SYSCALL_REQUEST,
-                data=RecordSyscallRequest(
-                    context_id=self.context_id,
-                    run_id=self.run_id,
-                    operation_id=submission.operation_id,
-                    origin=self.operation_origin,
-                    request=request,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=requested_at,
-                    deadline_at=deadline_at,
-                    host_admission=admission,
-                    host_handle_source_operation_id=self.operation_id,
-                    host_source_operation_id=(
-                        None if admission is None else self.operation_id
-                    ),
-                ),
+                data=request,
             )
         )
         if not submission.defer_start:
             await self._record_handle_started_held(submission.operation_id)
 
     def _handle_started_command(self, operation_id: OperationId) -> Command:
-        started_id = _handle_command_id(operation_id, "execution-started")
+        started_id = handle_command_id(operation_id, "execution-started")
         return Command(
             command_id=started_id,
             name=RECORD_SYSCALL_EXECUTION_STARTED,
@@ -3981,7 +3960,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     completion,
                     context_id=self.context_id,
                     owner_run_id=self.run_id,
-                    command_id=_handle_command_id(
+                    command_id=handle_command_id(
                         completion.operation_id, completion.status.value
                     ),
                     occurred_at=record.terminal_at
@@ -4017,7 +3996,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     completion,
                     context_id=self.context_id,
                     owner_run_id=owner_run_id,
-                    command_id=_handle_command_id(
+                    command_id=handle_command_id(
                         completion.operation_id, completion.status.value
                     ),
                     occurred_at=self.clock(),
@@ -4100,10 +4079,6 @@ def _acquired_execution_registrar(
     if isinstance(registrar, PluginKernelOpRuntimeOwner):
         return registrar.acquired_registrar
     return registrar
-
-
-def _handle_command_id(operation_id: OperationId, transition: str) -> CommandId:
-    return CommandId(f"handle:{operation_id}:{transition}")
 
 
 def _im_setup_lifecycle_command_id(

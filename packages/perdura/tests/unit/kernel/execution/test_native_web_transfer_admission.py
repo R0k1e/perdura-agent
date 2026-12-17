@@ -36,7 +36,10 @@ from perdura.abi.tool.handle_ready import (
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.code_run_state import CodeRunClaim, CodeRunId
-from perdura.kernel.context.operation_state import syscall_origin_is_active
+from perdura.kernel.context.operation_state import (
+    reduce_context_operations,
+    syscall_origin_is_active,
+)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
@@ -45,8 +48,9 @@ from perdura.kernel.operation.records import (
 )
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_SUCCESS,
-    RecordSyscallRequest,
     RecordSyscallSuccess,
+    decide_record_request,
+    record_handle_request,
 )
 from perdura.primitive.identities import CommandId, MessageId, OccurredAt, OperationId
 
@@ -167,18 +171,19 @@ async def test_native_download_registration_checks_the_recorded_source_phase(
         update={"run_id": None, "origin": origin}
     )
     handle = state.operations.require(handle_id)
-    command = RecordSyscallRequest(
-        context_id=context_id,
-        run_id=None,
-        operation_id=handle_id,
-        origin=origin,
-        request=handle.request,
-        message_id=handle.request_message_id,
-        occurred_at=handle.requested_at,
-        deadline_at=handle.deadline_at,
-        host_admission=admission,
-        host_source_operation_id=source.operation_id,
-        host_handle_source_operation_id=source.operation_id,
+    command = record_handle_request(
+        source,
+        HandleOperationSubmission(
+            operation_id=handle_id,
+            identity=WebDownloadIdentity(
+                download_id="download", url="https://download.test/file"
+            ),
+            operation="web.download",
+            timeout_seconds=30,
+            host_admission=admission,
+        ),
+        admission=admission,
+        requested_at=handle.requested_at,
     )
     queue = state.code_runs.model_copy(
         update={
@@ -190,25 +195,38 @@ async def test_native_download_registration_checks_the_recorded_source_phase(
         },
     )
 
-    def with_source(record: NativeOperationRecord) -> bool:
-        candidate = state.model_copy(
+    def with_source(record: NativeOperationRecord):
+        return state.model_copy(
             update={
                 "code_runs": queue,
                 "operations": NativeOperationState(operations=(record,)),
             }
         )
-        return syscall_origin_is_active(command, candidate)
 
-    assert with_source(source)
-    assert not with_source(
-        source.model_copy(update={"phase": OperationPhase.REQUEST_COMMITTED})
+    candidate = with_source(source)
+    allowed = syscall_origin_is_active(command, candidate)
+    assert allowed
+    (fact,) = decide_record_request(command, origin_is_active=allowed)
+    committed = reduce_context_operations(candidate, fact)
+    assert isinstance(committed, type(state))
+    assert committed.operations.require(handle_id).origin == origin
+    assert not syscall_origin_is_active(
+        command,
+        with_source(
+            source.model_copy(update={"phase": OperationPhase.REQUEST_COMMITTED})
+        ),
     )
-    assert not with_source(
-        source.model_copy(
-            update={
-                "origin": CodeRunOperationOrigin(claim_message_id=MessageId("other"))
-            }
-        )
+    assert not syscall_origin_is_active(
+        command,
+        with_source(
+            source.model_copy(
+                update={
+                    "origin": CodeRunOperationOrigin(
+                        claim_message_id=MessageId("other")
+                    )
+                }
+            )
+        ),
     )
 
 
