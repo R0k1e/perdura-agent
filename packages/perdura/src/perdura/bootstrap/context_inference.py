@@ -319,6 +319,7 @@ def native_inference_prompt(
             + (
                 " For Maintenance, edit args['standing_context'] and args['history'], then return args."
                 " Each list entry has id, text, sources and an optional channel_id. Move, edit, add or delete entries."
+                " If the history list is full, merge or delete entries to admit older unreviewed messages in a later revision."
                 " Use a unique string ID for a new entry. Sources must be original message IDs from the entry's frozen channel."
                 if maintenance_input is not None
                 else ""

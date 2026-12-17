@@ -36,6 +36,9 @@ def is_idle_maintenance(invocation: RunInvocation) -> bool:
     )
 
 
+MAINTENANCE_HISTORY_LIMIT = 128
+
+
 class MaintenanceEntry(BaseModel):
     """One editable note, optionally tied to immutable source messages."""
 
@@ -53,7 +56,7 @@ class MaintenanceEdit(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     standing_context: tuple[MaintenanceEntry, ...] = Field(max_length=128)
-    history: tuple[MaintenanceEntry, ...] = Field(max_length=128)
+    history: tuple[MaintenanceEntry, ...] = Field(max_length=MAINTENANCE_HISTORY_LIMIT)
 
     @model_validator(mode="after")
     def _unique_ids(self) -> MaintenanceEdit:
@@ -79,7 +82,7 @@ class MaintainedContextHistory(BaseModel):
     channel_id: ChannelId
     through_message_id: MessageId
     entries: tuple[Annotated[str, Field(max_length=24000)], ...] = Field(
-        default=(), max_length=128
+        default=(), max_length=MAINTENANCE_HISTORY_LIMIT
     )
     edit: MaintenanceEdit | None = Field(
         default=None, exclude_if=lambda value: value is None

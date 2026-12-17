@@ -15,6 +15,7 @@ from perdura.kernel.messaging.command import (
     default_fingerprint_projector,
 )
 from perdura.kernel.run.maintenance_round import (
+    MAINTENANCE_HISTORY_LIMIT,
     MaintainedContextHistory,
     MaintenanceChannelBoundary,
     MaintenanceEdit,
@@ -52,35 +53,6 @@ def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory
     owner = context_endpoint_id(state.record.context_id)
     if not state.communication.messages:
         return None
-    latest = state.communication.messages[-1]
-    entries: list[MaintenanceEntry] = []
-    boundaries: dict[ChannelId, MessageId] = {}
-    covered: set[ChannelId] = set()
-    prior = (
-        {}
-        if previous is None
-        else {
-            item.channel_id: item.through_message_id for item in previous.boundaries()
-        }
-    )
-    for message in reversed(state.communication.messages):
-        channel = message.channel_id
-        boundaries.setdefault(channel, message.message_id)
-        if channel in covered:
-            continue
-        if prior.get(channel) == message.message_id:
-            covered.add(channel)
-            continue
-        if len(entries) < 128 and isinstance(message.content, TextMessageContent):
-            role = "Assistant" if message.sender_endpoint_id == owner else "User"
-            entries.append(
-                MaintenanceEntry(
-                    id=str(message.message_id),
-                    text=f"{role}: {message.content.text}"[:24000],
-                    sources=(message.message_id,),
-                    channel_id=channel,
-                )
-            )
     if previous is None:
         older = MaintenanceEdit(standing_context=(), history=())
     elif previous.edit is not None:
@@ -107,16 +79,49 @@ def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory
                 if entry
             ),
         )
+    positions = {
+        message.message_id: index
+        for index, message in enumerate(state.communication.messages)
+    }
+    boundaries = (
+        {}
+        if previous is None
+        else {
+            item.channel_id: item.through_message_id for item in previous.boundaries()
+        }
+    )
+    previous_positions = {
+        channel: positions[message_id] for channel, message_id in boundaries.items()
+    }
     used = {entry.id for entry in (*older.standing_context, *older.history)}
     new: list[MaintenanceEntry] = []
-    for entry in reversed(entries):
-        entry_id = entry.id
-        suffix = 0
-        while entry_id in used:
-            suffix += 1
-            entry_id = f"{entry.id}-{suffix}"
-        used.add(entry_id)
-        new.append(entry.model_copy(update={"id": entry_id}))
+    capacity = MAINTENANCE_HISTORY_LIMIT - len(older.history)
+    for index, message in enumerate(state.communication.messages):
+        channel = message.channel_id
+        if index <= previous_positions.get(channel, -1):
+            continue
+        if isinstance(message.content, TextMessageContent):
+            if len(new) == capacity:
+                break
+            entry_id = str(message.message_id)
+            suffix = 0
+            while entry_id in used:
+                suffix += 1
+                entry_id = f"{message.message_id}-{suffix}"
+            used.add(entry_id)
+            role = "Assistant" if message.sender_endpoint_id == owner else "User"
+            new.append(
+                MaintenanceEntry(
+                    id=entry_id,
+                    text=f"{role}: {message.content.text}"[:24000],
+                    sources=(message.message_id,),
+                    channel_id=channel,
+                )
+            )
+        boundaries[channel] = message.message_id
+    latest = state.communication.messages[
+        max(positions[message_id] for message_id in boundaries.values())
+    ]
     return MaintainedContextHistory(
         revision=1 if previous is None else previous.revision + 1,
         channel_id=latest.channel_id,
@@ -127,7 +132,7 @@ def prepare_maintenance_history(state: ContextState) -> MaintainedContextHistory
         ),
         edit=MaintenanceEdit(
             standing_context=older.standing_context,
-            history=(*older.history, *new)[-128:],
+            history=(*older.history, *new),
         ),
     )
 

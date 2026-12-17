@@ -92,7 +92,11 @@ from perdura.kernel.context.work.records import WorkCancellationReason
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.maintenance_round import MaintainedContextHistory
+from perdura.kernel.run.maintenance_round import (
+    MAINTENANCE_HISTORY_LIMIT,
+    MaintainedContextHistory,
+    MaintenanceEntry,
+)
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.special_requests import RunMaintenanceRequested
 from perdura.primitive.identities import (
@@ -1255,6 +1259,38 @@ async def test_maintenance_freezes_each_workspace_channel_independently(
             assert next_edit is not None and next_edit.edit is not None
             assert next_edit.through(parent_channel) == late
             assert next_edit.edit.history[-1].sources == (late,)
+
+            full_history = (
+                *prepared.edit.history,
+                *(
+                    MaintenanceEntry(id=f"retained-{index}", text="Keep this evidence")
+                    for index in range(
+                        MAINTENANCE_HISTORY_LIMIT - len(prepared.edit.history)
+                    )
+                ),
+            )
+            full = prepared.model_copy(
+                update={
+                    "edit": prepared.edit.model_copy(update={"history": full_history})
+                }
+            )
+            filled = apply_maintained_history(current, full)
+            page = prepare_maintenance_history(filled)
+            assert page is not None and page.edit is not None
+            assert page.edit.history == full_history
+            assert page.through(parent_channel) == parent_source
+            compacted = page.model_copy(
+                update={
+                    "edit": page.edit.model_copy(update={"history": full_history[:-1]})
+                }
+            )
+            reopened = prepare_maintenance_history(
+                apply_maintained_history(filled, compacted)
+            )
+            assert reopened is not None and reopened.edit is not None
+            assert reopened.through(parent_channel) == late
+            assert reopened.edit.history[:-1] == full_history[:-1]
+            assert reopened.edit.history[-1].sources == (late,)
 
 
 @pytest.mark.anyio
