@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "offloop-context-startup-assembly"
+
+[change.source]
+kind = "human_direction"
+summary = "Remove synchronous Context state assembly from the Host loop after identifying it in the startup watchdog stacks."
+
+[change.contract]
+version = 1
+approved_base = "82d3e91250b67e60d7a8d3b4d2c0e8d67b5444e1" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Current Context assembly during owner startup and store inspection leaves the Host loop responsive."
+acceptance = ["A paused current-state assembly leaves another Host-loop operation able to run while the owner stays unpublished.", "Restart reconstructs the same state and the explicit upgrade check continues to validate complete Context histories."]
+
+[change.contract.autonomy]
+allowed = ["Reuse existing bounded runtime assembly, verify owner publication and run isolated startup checks."]
+requires_confirmation = []
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized identifying and fixing the remaining startup latency and delivering the verified runtime changes."
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use the existing state assembly budget for both current-state reads and complete recovery and verify cold owner startup with a controlled worker handoff."
