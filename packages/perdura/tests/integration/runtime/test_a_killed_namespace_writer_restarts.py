@@ -32,7 +32,9 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.execution.namespace_generation import (
+    NamespaceCodeRunOwner,
     NamespaceGenerationManifest,
+    NamespaceGenerationOwner,
     NamespaceGenerationRef,
 )
 from perdura.kernel.messaging.command import Command
@@ -187,12 +189,17 @@ def _namespace_host_at_cut(root: Path, connection: Connection, cut: str) -> None
                 def write_generation(
                     self: FilesystemNamespaceGenerationStore,
                     context: ContextId,
-                    run_id: RunId,
+                    owner: NamespaceGenerationOwner,
                     manifest: NamespaceGenerationManifest,
                     *,
                     base: NamespaceGenerationRef | None = None,
                 ) -> NamespaceGenerationRef:
                     nonlocal active
+                    if isinstance(owner, NamespaceCodeRunOwner):
+                        return original_generation(
+                            self, context, owner, manifest, base=base
+                        )
+                    run_id = owner
                     selected = context == context_id and run_id != seed_run_id
                     if selected:
                         active = _NamespaceCut(

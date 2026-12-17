@@ -49,6 +49,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationAvailability,
     NamespaceGenerationFailure,
     NamespaceGenerationManifest,
+    NamespaceGenerationOwner,
     NamespaceGenerationPayload,
     NamespaceGenerationRead,
     NamespaceGenerationRef,
@@ -137,9 +138,9 @@ class _Runtime(LiveStepExecution):
 
 @dataclass
 class _CheckpointStore:
-    writes: list[tuple[ContextId, RunId, NamespaceGenerationManifest]] = field(
-        default_factory=list
-    )
+    writes: list[
+        tuple[ContextId, NamespaceGenerationOwner, NamespaceGenerationManifest]
+    ] = field(default_factory=list)
     restored: NamespaceGenerationRead | None = None
     deleted: list[tuple[ContextId, RunId, tuple[NamespaceGenerationRef, ...]]] = field(
         default_factory=list
@@ -148,13 +149,13 @@ class _CheckpointStore:
     def write_generation(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         *,
         base: NamespaceGenerationRef | None = None,
     ) -> NamespaceGenerationRef:
         del base
-        self.writes.append((context_id, run_id, manifest))
+        self.writes.append((context_id, owner, manifest))
         return NamespaceGenerationRef(
             step_terminal_message_id=manifest.step_terminal_message_id,
             manifest_sha256=NamespaceManifestChecksum("1" * 64),
@@ -163,10 +164,10 @@ class _CheckpointStore:
     def read(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         candidates: tuple[NamespaceGenerationRef, ...],
     ) -> NamespaceGenerationRead | None:
-        del context_id, run_id, candidates
+        del context_id, owner, candidates
         return self.restored
 
     def delete(
@@ -263,12 +264,12 @@ class _RejectingGenerationStore(_CheckpointStore):
     def write_generation(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         *,
         base: NamespaceGenerationRef | None = None,
     ) -> NamespaceGenerationRef:
-        del context_id, run_id, manifest, base
+        del context_id, owner, manifest, base
         raise RuntimeError("generation store unavailable")
 
 

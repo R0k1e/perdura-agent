@@ -24,6 +24,7 @@ from perdura.kernel.execution.namespace_generation import (
     NAMESPACE_GENERATION_FORMAT_REVISION,
     AvailableNamespaceValueGraph,
     HeldNamespaceBuffer,
+    NamespaceCodeRunOwner,
     NamespaceGenerationAvailability,
     NamespaceGenerationBaseUnavailable,
     NamespaceGenerationCorrupt,
@@ -93,6 +94,29 @@ def _payload(
     return NamespaceGenerationPayload.model_validate(
         decode_generation(restored.payload)
     )
+
+
+def test_code_generation_checks_claim_ownership_without_aliasing_legacy_runs(
+    tmp_path: Path,
+) -> None:
+    store = FilesystemNamespaceGenerationStore(tmp_path)
+    owner = NamespaceCodeRunOwner(claim_id=MessageId(_RUN_ID))
+    same_text_as_run = store.write_generation(
+        _CONTEXT_ID, owner, _manifest("code-terminal", b"code-state")
+    )
+    legacy = store.write_generation(
+        _CONTEXT_ID, _RUN_ID, _manifest("step-terminal", b"step-state")
+    )
+
+    legacy_manifest = json.loads(
+        namespace_generation_path(tmp_path, _CONTEXT_ID, "step-terminal").read_bytes()
+    )
+    assert legacy_manifest["run_id"] == _RUN_ID
+    assert "code_run_claim_id" not in legacy_manifest
+    assert store.read(_CONTEXT_ID, owner, (same_text_as_run,)) is not None
+    assert store.read(_CONTEXT_ID, _RUN_ID, (same_text_as_run,)) is None
+    assert store.read(_CONTEXT_ID, owner, (legacy,)) is None
+    assert store.read(_CONTEXT_ID, _RUN_ID, (legacy,)) is not None
 
 
 def test_generation_keeps_the_existing_nonfinite_handle_identity_domain(

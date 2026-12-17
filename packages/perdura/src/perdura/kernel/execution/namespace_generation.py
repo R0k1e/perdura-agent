@@ -435,6 +435,17 @@ class NamespaceLineageEntry(BaseModel):
     generation: NamespaceGenerationRef
 
 
+class NamespaceCodeRunOwner(BaseModel):
+    """The committed claim whose CodeRun produced a namespace generation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    claim_id: MessageId
+
+
+type NamespaceGenerationOwner = RunId | NamespaceCodeRunOwner
+
+
 class NamespaceLaneDescriptor(BaseModel):
     """One optional immutable lane declared by a generation manifest."""
 
@@ -467,7 +478,10 @@ class NamespaceGenerationDiskManifest(BaseModel):
     format_id: str
     format_revision: int
     context_id: ContextId
-    run_id: RunId
+    run_id: RunId | None = Field(default=None, exclude_if=lambda value: value is None)
+    code_run_claim_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     step_terminal_message_id: MessageId
     committed_command_id: CommandId
     handles_filename: _NonEmptyText
@@ -475,6 +489,20 @@ class NamespaceGenerationDiskManifest(BaseModel):
     value_graph: NamespaceLaneDescriptor | None = None
     value_graph_buffers: tuple[NamespaceBufferDescriptor, ...] = ()
     value_graph_unavailable: UnavailableNamespaceValueGraph | None = None
+
+    @property
+    def owner(self) -> NamespaceGenerationOwner:
+        if self.run_id is not None:
+            return self.run_id
+        if self.code_run_claim_id is not None:
+            return NamespaceCodeRunOwner(claim_id=self.code_run_claim_id)
+        raise ValueError("Namespace generation has no owner")
+
+    @model_validator(mode="after")
+    def _require_one_owner(self) -> Self:
+        if (self.run_id is None) == (self.code_run_claim_id is None):
+            raise ValueError("Namespace generation requires exactly one owner")
+        return self
 
     @model_validator(mode="after")
     def _require_one_value_graph_representation(self) -> Self:
@@ -598,7 +626,7 @@ class NamespaceGenerationStore(Protocol):
     def write_generation(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         *,
         base: NamespaceGenerationRef | None = None,
@@ -609,7 +637,7 @@ class NamespaceGenerationStore(Protocol):
     def read(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         candidates: tuple[NamespaceGenerationRef, ...],
     ) -> NamespaceGenerationRead | None:
         """Return the newest usable referenced generation without directory scans."""
