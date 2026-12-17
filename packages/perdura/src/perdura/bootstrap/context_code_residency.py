@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from secrets import token_hex
-from typing import Annotated, Never
+from typing import TYPE_CHECKING, Annotated, Never
 
 from anyio import CancelScope, move_on_after, to_thread
 from perdura.abi.context import ContextLifecycle
@@ -160,8 +160,6 @@ from perdura.kernel.run.generation_recovery import (
     namespace_lineage,
     read_latest_namespace_generation,
 )
-from perdura.plugins.builtin.web.driver import PreparedDownloadStart, WebDownloadDriver
-from perdura.plugins.tool.download_files import DownloadDestination
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -175,6 +173,9 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+if TYPE_CHECKING:
+    from perdura.plugins.builtin.web.driver import WebDownloadDriver
 
 _WORK_ITEM_MUTATIONS = frozenset({CREATE_WORK, START_WORK, COMPLETE_WORK})
 
@@ -227,7 +228,7 @@ class ContextCodeEffects:
     context_id: ContextId
     publications: ManagedPublicationFileSource
     conversations: ContextConversationDispatcher
-    downloads: WebDownloadDriver
+    downloads: "WebDownloadDriver"
     network: TaskEgressAuthority
 
     async def execute(
@@ -497,6 +498,14 @@ class ContextCodeEffects:
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
     ) -> JsonValue:
+        # Host metadata reads do not activate executable Plugin modules.
+        from perdura.plugins.builtin.web.driver import (  # noqa: PLC0415
+            PreparedDownloadStart,
+        )
+        from perdura.plugins.tool.download_files import (  # noqa: PLC0415
+            DownloadDestination,
+        )
+
         runtime = self.runtime
         projection = self.publications.projection
         async with runtime.coordinator.hold():
@@ -1400,6 +1409,11 @@ class ContextCodeRuntimeFactory:
         )
         values = FilesystemPythonValueRepository(context_store_root(root, owner))
         process.bind_python_value_repository(values)
+        # The driver is first needed when opening an executable residency.
+        from perdura.plugins.builtin.web.driver import (  # noqa: PLC0415
+            WebDownloadDriver,
+        )
+
         downloads = WebDownloadDriver()
         network = TaskEgressAuthority(
             instance_id=file_policy.instance_id,
