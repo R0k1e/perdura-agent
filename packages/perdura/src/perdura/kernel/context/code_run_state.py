@@ -9,6 +9,7 @@ from typing import NewType
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.execution.syscall import SyscallName
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
@@ -108,6 +109,9 @@ class CodeRunSettlement(BaseModel):
     conversation_reply_to: MessageId | None = None
     value_excerpt: str | None = None
     maintenance_output: MaintainedContextHistory | None = None
+    namespace_commit: NamespaceGenerationCommit | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _validate_decision(self) -> CodeRunSettlement:
@@ -115,6 +119,11 @@ class CodeRunSettlement(BaseModel):
             self.decision is not None
         ):
             raise ValueError("A CodeRun judgment outcome requires its decision request")
+        if self.namespace_commit is not None and self.outcome not in {
+            CodeRunOutcome.SUCCEEDED,
+            CodeRunOutcome.NEEDS_DECISION,
+        }:
+            raise ValueError("Only completed CodeRuns can commit a namespace")
         return self
 
 

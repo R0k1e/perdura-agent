@@ -57,7 +57,7 @@ from perdura.kernel.execution.handle_authorities import (
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
 )
-from perdura.primitive.identities import ContextId, OccurredAt, RunId
+from perdura.primitive.identities import ContextId, OccurredAt
 
 
 @dataclass(frozen=True)
@@ -86,14 +86,13 @@ class UnavailableContextReadsUnknown:
 def recorded_handle_authorities(
     access: ContextActorAccess,
     context_id: ContextId,
-    run_id: RunId,
     *,
     user_timezone: str | None,
 ) -> dict[str, DurableControlAuthority]:
     """The kernel's Handle authorities as one recorded Step asks them."""
 
     authorities = context_state_durable_control_authorities(
-        access, context_id, run_id, user_timezone=user_timezone, messages=access
+        access, context_id, user_timezone=user_timezone, messages=access
     )
     return {
         **authorities,
@@ -273,7 +272,6 @@ class RecordedLiveStepExecutionFactory:
             handle_authorities=recorded_handle_authorities(
                 self._access,
                 context_id,
-                run_id,
                 user_timezone=activation.settings.user_timezone,
             ),
             resource_authority_index=selected.resource_authority_index,

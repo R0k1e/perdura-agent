@@ -52,12 +52,16 @@ from perdura.kernel.context.maintenance_history import (
     apply_maintained_history,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.messaging.command import (
     ActorScope,
     CommandDefinition,
     default_fingerprint_projector,
 )
-from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.idempotency import (
+    derive_downstream_command_id,
+    derive_message_id,
+)
 from perdura.kernel.run.inbox_step_input import consume_message_deliveries
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.primitive.identities import (
@@ -74,6 +78,10 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 CLAIM_CODE_RUN = CommandName("code_run.claim")
 SETTLE_CODE_RUN = CommandName("code_run.settle")
 RECORD_INFERENCE_REPLY = CommandName("inference.record_reply")
+
+
+def code_run_settlement_command_id(claim_id: MessageId) -> CommandId:
+    return derive_downstream_command_id(claim_id, SETTLE_CODE_RUN)
 
 
 class RecordCodeRunTransition(BaseModel):
@@ -231,8 +239,29 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
 def _reduce(state: BaseModel, message: Message) -> BaseModel:
     if not isinstance(state, ContextState):
         raise ValueError("Code run reducer requires Context state")
-    state = state.model_copy(update={"code_runs": _transition(state, message.data)})
+    queue = _transition(state, message.data)
     data = message.data
+    if isinstance(data, CodeRunSettlement) and data.namespace_commit is not None:
+        committed = data.namespace_commit
+        if (
+            committed.generation.step_terminal_message_id != message.meta.id
+            or committed.predecessor != state.namespace_head
+            or data.claim.goal_revision != state.code_runs.goal_revision.value
+            or state.code_runs.pending[0].maintenance_input is not None
+        ):
+            raise ContextCommandRefused(
+                "CodeRun namespace must extend its current Context head at settlement"
+            )
+        return state.model_copy(
+            update={
+                "code_runs": queue,
+                "namespace_head": NamespaceLineageEntry(
+                    code_run_claim_id=data.claim.claim_id,
+                    generation=committed.generation,
+                ),
+            }
+        )
+    state = state.model_copy(update={"code_runs": queue})
     if not isinstance(data, (CodeRunSubmitted, InferenceReplyRecorded)):
         return state
     origin = data.inference_origin
@@ -394,6 +423,19 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         fact = data.settlement.model_copy(
             update={"conversation_reply_to": anchor, "maintenance_output": None}
         )
+        committed = fact.namespace_commit
+        if committed is not None and (
+            committed.predecessor != state.namespace_head
+            or data.settlement.claim.goal_revision
+            != state.code_runs.goal_revision.value
+            or state.record.lifecycle is not ContextLifecycle.OPEN
+        ):
+            fact = CodeRunSettlement(
+                claim=fact.claim,
+                outcome=CodeRunOutcome.CANCELLED,
+                conversation_reply_to=anchor,
+                detail="The Context changed before its CodeRun namespace could commit",
+            )
         if edit is not None:
             planned = None if head is None else head.maintenance_input
             if (

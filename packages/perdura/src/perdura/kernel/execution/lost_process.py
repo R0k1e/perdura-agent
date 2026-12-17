@@ -61,7 +61,11 @@ def restored_step_index(state: ContextState) -> int | None:
     """The conversation index of the Context's committed namespace head."""
 
     head = state.namespace_head
-    return None if head is None else int(state.step(head.step_id).seq)
+    return (
+        None
+        if head is None or head.step_id is None
+        else int(state.step(head.step_id).seq)
+    )
 
 
 def unsaved_interrupted_step(state: ContextState) -> bool:

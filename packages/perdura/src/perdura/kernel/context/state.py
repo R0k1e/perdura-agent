@@ -625,7 +625,9 @@ class ContextState(BaseModel):
             admitted.namespace_head is not previous.namespace_head
             and admitted.namespace_head is not None
         ):
-            _require_lineage_step(admitted.find_step, admitted.namespace_head)
+            _require_namespace_producer(
+                admitted.find_step, admitted.code_runs, admitted.namespace_head
+            )
         work_span = identity_span(previous.work.items, admitted.work.items)
         if work_span is not None:
             if work_span.previous_stop > work_span.resulting_stop:
@@ -837,7 +839,9 @@ class ContextState(BaseModel):
                 "Run Step references must cover each Context Step exactly once"
             )
         if self.namespace_head is not None:
-            _require_lineage_step(indexed_steps.get, self.namespace_head)
+            _require_namespace_producer(
+                indexed_steps.get, self.code_runs, self.namespace_head
+            )
         for item in self.conversation_inputs:
             self._require_conversation_input(item, known_runs)
         for delivery in self.inbox.deliveries:
@@ -1087,11 +1091,23 @@ class _ExecutionIndex:
     work_scope_bounds: Mapping[WorkItemId, tuple[int, int]]
 
 
-def _require_lineage_step(
+def _require_namespace_producer(
     find_step: Callable[[StepId], StepProjection | None],
+    code_runs: CodeRunState,
     entry: NamespaceLineageEntry,
 ) -> None:
-    step = find_step(entry.step_id)
+    if entry.code_run_claim_id is not None:
+        if any(
+            settlement.claim.claim_id == entry.code_run_claim_id
+            and settlement.namespace_commit is not None
+            and settlement.namespace_commit.generation == entry.generation
+            for settlement in reversed(code_runs.settled)
+        ):
+            return
+        raise ValueError(
+            "A namespace lineage entry must name its own generation-bearing CodeRun"
+        )
+    step = find_step(entry.step_id) if entry.step_id is not None else None
     if (
         step is None
         or step.run_id != entry.run_id

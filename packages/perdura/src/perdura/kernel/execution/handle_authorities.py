@@ -207,7 +207,6 @@ class WorkItemAuthority:
 
     reader: ContextStateReader
     context_id: ContextId
-    run_id: RunId
     user_timezone: str | None = None
 
     async def observe(

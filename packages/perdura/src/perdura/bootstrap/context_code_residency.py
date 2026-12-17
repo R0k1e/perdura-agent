@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from secrets import token_hex
 from typing import Annotated, Never
@@ -64,6 +65,7 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_shared_blob_owners_root,
 )
+from perdura.infra.runtime.context_execution import ExecuteCodeRun
 from perdura.infra.runtime.context_submission_files import ManagedPublicationFileSource
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.process_environment_preparation import (
@@ -90,7 +92,13 @@ from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxPr
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
-from perdura.kernel.context.code_run_state import CodeRunSubmission
+from perdura.kernel.context.code_run_definitions import code_run_settlement_command_id
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.observation import active_agent_subscriptions
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
@@ -107,7 +115,12 @@ from perdura.kernel.context.work.projection import (
     project_work_terminal_fact,
 )
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
+from perdura.kernel.execution.namespace_generation import (
+    NamespaceCodeRunOwner,
+    NamespaceGenerationCommit,
+)
 from perdura.kernel.execution.namespace_transport import (
+    build_namespace_generation_manifest,
     decode_generation,
     encode_namespace_restore,
 )
@@ -627,7 +640,7 @@ class ContextCodeRuntimeFactory:
     @asynccontextmanager
     async def __call__(
         self, first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
-    ) -> AsyncIterator[ResidentCodeRunExecutor]:
+    ) -> AsyncIterator[ExecuteCodeRun]:
         runtime = self.runtime
         owner = first_submission.context_id
         root = runtime.instance_root
@@ -762,13 +775,14 @@ class ContextCodeRuntimeFactory:
             lineage = namespace_lineage(
                 state, runtime.bootstrap.runtime.residency.namespace_generation_keep
             )
+            store = FilesystemNamespaceGenerationStore(root)
             if lineage:
                 recovered = await read_latest_namespace_generation(
-                    FilesystemNamespaceGenerationStore(root), owner, lineage
+                    store, owner, lineage
                 )
                 if recovered is None:
                     raise RuntimeError("No committed Context namespace could be read")
-                entry, stored = recovered
+                _, stored = recovered
                 generation = decode_generation(stored.payload)
                 recovery = await plan_handle_recovery(
                     generation.handle_bindings,
@@ -776,7 +790,6 @@ class ContextCodeRuntimeFactory:
                     authorities=recorded_handle_authorities(
                         runtime.contexts,
                         owner,
-                        entry.run_id,
                         user_timezone=configuration.settings.user_timezone,
                     ),
                     resource_authority_index=selected.resource_authority_index,
@@ -790,7 +803,48 @@ class ContextCodeRuntimeFactory:
                 await process.restore_current_task_namespace(
                     encode_namespace_restore(generation, handles=recovery.handles)
                 )
-            yield ResidentCodeRunExecutor(owner, process, values, runtime.clock)
+            execute = ResidentCodeRunExecutor(owner, process, values, runtime.clock)
+
+            async def execute_and_checkpoint(
+                submission: CodeRunSubmission, claim: CodeRunClaim
+            ) -> CodeRunSettlement:
+                current = await runtime.contexts.current(owner)
+                settlement = await execute(submission, claim)
+                if (
+                    submission.maintenance_input is not None
+                    or settlement.outcome
+                    not in {
+                        CodeRunOutcome.SUCCEEDED,
+                        CodeRunOutcome.NEEDS_DECISION,
+                    }
+                ):
+                    return settlement
+                snapshot = await process.dump_current_task_namespace()
+                if snapshot is None:
+                    raise RuntimeError("CodeRun namespace dump was unavailable")
+                command_id = code_run_settlement_command_id(claim.claim_id)
+                manifest = build_namespace_generation_manifest(
+                    snapshot,
+                    command_id=command_id,
+                    terminal_message_id=derive_message_id(command_id, 0),
+                )
+                reference = await to_thread.run_sync(
+                    partial(
+                        store.write_generation,
+                        owner,
+                        NamespaceCodeRunOwner(claim_id=claim.claim_id),
+                        manifest,
+                    )
+                )
+                return settlement.model_copy(
+                    update={
+                        "namespace_commit": NamespaceGenerationCommit(
+                            generation=reference, predecessor=current.namespace_head
+                        )
+                    }
+                )
+
+            yield execute_and_checkpoint
         finally:
             with CancelScope(shield=True):
                 await process.aclose()

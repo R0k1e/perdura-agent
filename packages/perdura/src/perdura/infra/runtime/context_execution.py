@@ -60,6 +60,7 @@ from perdura.kernel.context.code_run_definitions import (
     ClaimCodeRun,
     SettleCodeRun,
     SubmitCodeRun,
+    code_run_settlement_command_id,
     inference_reply_input,
 )
 from perdura.kernel.context.code_run_state import (
@@ -1249,14 +1250,21 @@ class ContextRunLoop:
         # Context supervised from current state does them once its history
         # is loaded for another reason.
         if self._dispatching is None and not isinstance(state, CurrentContextState):
-            keep = self._residency.namespace_generation_keep
-            if not state.has_active_step():
-                self._generations.retain_lineage(
-                    self.context_id, namespace_lineage(state, keep)
-                )
-                self._generations.remove_orphans(
-                    self.context_id, retained_generation_references(state, keep)
-                )
+            async with self._code_value_lock:
+                current = await self._contexts.current(self.context_id)
+                if (
+                    self._dispatching is None
+                    and not isinstance(current, CurrentContextState)
+                    and not current.has_active_step()
+                    and current.code_runs.active is None
+                ):
+                    keep = self._residency.namespace_generation_keep
+                    self._generations.retain_lineage(
+                        self.context_id, namespace_lineage(current, keep)
+                    )
+                    self._generations.remove_orphans(
+                        self.context_id, retained_generation_references(current, keep)
+                    )
             await self._prune_values(state)
         for run in state.runs:
             if run.phase not in SETTLED_RUN_PHASES:
@@ -1459,9 +1467,7 @@ class ContextRunLoop:
                     await self._submit_retry(decision.command)
 
     async def _settle_code_run(self, settlement: CodeRunSettlement) -> None:
-        command_id = derive_downstream_command_id(
-            settlement.claim.claim_id, SETTLE_CODE_RUN
-        )
+        command_id = code_run_settlement_command_id(settlement.claim.claim_id)
         message_id = derive_message_id(command_id, 0)
         await self._submit_retry(
             Command(
@@ -1727,6 +1733,16 @@ class ContextRunLoop:
                                 await self._contexts.current(self.context_id), claim
                             )
                         await self._settle_code_run(settlement)
+                        snapshot = settlement.namespace_commit
+                        if snapshot is not None:
+                            current = await self._contexts.current(self.context_id)
+                            head = current.namespace_head
+                            if head is None or head.generation != snapshot.generation:
+                                await residency.aclose()
+                                execute = None
+                        elif settlement.outcome is CodeRunOutcome.FAILED:
+                            await residency.aclose()
+                            execute = None
         finally:
             with anyio.CancelScope(shield=True):
                 await subscription.aclose()

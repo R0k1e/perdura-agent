@@ -66,14 +66,13 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceHandleBinding,
     RestoredHandleBinding,
 )
-from perdura.primitive.identities import ContextId, RunId
+from perdura.primitive.identities import ContextId
 from pydantic import BaseModel, ConfigDict
 
 
 def context_state_durable_control_authorities(
     reader: ContextStateReader,
     context_id: ContextId,
-    run_id: RunId,
     *,
     messages: ContextObservationMessages,
     user_timezone: str | None = None,
@@ -84,7 +83,6 @@ def context_state_durable_control_authorities(
         WORK_ITEM_HANDLE_TYPE: WorkItemAuthority(
             reader=reader,
             context_id=context_id,
-            run_id=run_id,
             user_timezone=user_timezone,
         ),
         CONTEXT_HANDLE_TYPE: ContextAuthority(reader=reader, messages=messages),

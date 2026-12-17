@@ -50,9 +50,8 @@ from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_partitions,
 )
-from perdura.infra.runtime.context_execution import ContextRunLoop
+from perdura.infra.runtime.context_execution import ContextRunLoop, ExecuteCodeRun
 from perdura.infra.runtime.context_host import ContextHostRuntime
-from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -440,8 +439,13 @@ async def test_native_code_restores_the_committed_context_namespace(
                 "Keep the invoice values in the Context namespace.",
                 'invoice_values = [40, 2]\nawait me.mailbox[me.step][0].reply("Saved")\nreturn',
             ),
+            execute_python_turn(
+                "Update the saved values.",
+                "invoice_values.append(8)\nreturn sum(invoice_values)",
+            ),
+            "The new total is 50.",
             execute_python_turn("Read the saved values.", "return sum(invoice_values)"),
-            "The saved total is 42.",
+            "The saved total is 50.",
         ),
     ):
         async with open_lane_host(tmp_path) as host:
@@ -465,7 +469,33 @@ async def test_native_code_restores_the_committed_context_namespace(
             )
             (code,) = observed.code_runs.settled
             assert code.outcome is CodeRunOutcome.SUCCEEDED
-            assert code.value_excerpt == "42"
+            assert code.value_excerpt == "50"
+            assert code.namespace_commit is not None
+            assert code.namespace_commit.predecessor is not None
+            first_claim_id = code.claim.claim_id
+            assert observed.namespace_head is not None
+            assert observed.namespace_head.code_run_claim_id == first_claim_id
+
+        async with open_lane_host(tmp_path) as host:
+            await post_directed_message(host, context, "Read the updated total")
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: len(snapshot.code_runs.settled) == 2,
+                what="native CodeRun to settle after a second Host restart",
+            )
+            second = next(
+                code
+                for code in observed.code_runs.settled
+                if code.claim.claim_id != first_claim_id
+            )
+            assert second.outcome is CodeRunOutcome.SUCCEEDED
+            assert second.value_excerpt == "50"
+            assert second.namespace_commit is not None
+            assert second.namespace_commit.predecessor is not None
+            assert (
+                second.namespace_commit.predecessor.code_run_claim_id == first_claim_id
+            )
 
 
 @pytest.mark.anyio
@@ -1174,7 +1204,7 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
         submission: CodeRunSubmission,
         *,
         file_policy: CurrentFilePolicy,
-    ) -> AsyncIterator[ResidentCodeRunExecutor]:
+    ) -> AsyncIterator[ExecuteCodeRun]:
         async with open_residency(self, submission, file_policy=file_policy) as execute:
             if not starting.is_set():
                 starting.set()
@@ -1313,7 +1343,7 @@ async def test_native_work_item_wait_releases_on_durable_completion(
         submission: CodeRunSubmission,
         *,
         file_policy: CurrentFilePolicy,
-    ) -> AsyncIterator[ResidentCodeRunExecutor]:
+    ) -> AsyncIterator[ExecuteCodeRun]:
         coordinators.append(self.runtime.coordinator)
         async with open_residency(self, submission, file_policy=file_policy) as execute:
             yield execute
