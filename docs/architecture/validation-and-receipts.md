@@ -67,6 +67,8 @@ Repository maintenance can reclaim prepared runtimes with
 This command leaves each worktree's recorded runtime and the eight most
 recent unreferenced entries available. It refuses while a preparation or
 gate uses the cache, or while an existing worktree has no proven identity.
+The same command retires download and wheel build inputs above 2 GiB
+when no environment builder uses them.
 Run it from a toolchain that uses these leases, after any earlier validation
 processes that predate the leases have exited.
 
