@@ -957,7 +957,12 @@ class CallableResultAuthorityResolver(Protocol):
 
 class CodeWorkspaceHandoff(Protocol):
     async def __call__(
-        self, *, claim: CodeRunClaim, workspace_context_id: ContextId, instruction: str
+        self,
+        *,
+        claim: CodeRunClaim,
+        operation_id: OperationId,
+        workspace_context_id: ContextId,
+        instruction: str,
     ) -> MessageId: ...
 
 
@@ -2351,6 +2356,7 @@ class RecordedSandboxSyscallDispatcher:
             handoff = WorkspaceHandoffArguments.model_validate(request.arguments)
             message_id = await self._workspace_handoff(
                 claim=claim,
+                operation_id=operation_id,
                 workspace_context_id=handoff.workspace_context_id,
                 instruction=handoff.instruction,
             )

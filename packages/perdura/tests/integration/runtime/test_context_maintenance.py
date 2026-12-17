@@ -476,10 +476,87 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
     LaunchEffect.DATA_ONLY,
     reason="Accepts one hex Context ID as data in a fixed sandbox handoff program.",
 )
-def _invoice_handoff_program(workspace_id: str) -> str:
+def _invoice_handoff_program(workspace_id: str, *, twice: bool = False) -> str:
     if fullmatch(r"[0-9a-f]{64}", workspace_id) is None:
         raise ValueError("Expected a hex Workspace Context ID")
-    return f"await handoff({workspace_id!r}, 'Check invoice 42')\nreturn"
+    invoice = f"await handoff({workspace_id!r}, 'Check invoice 42')\n"
+    if twice:
+        invoice += f"await handoff({workspace_id!r}, 'Check its payment receipt')\n"
+    return invoice + "return"
+
+
+@pytest.mark.anyio
+async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    recipient: ContextId | None = None
+    dispatch = ContextConversationDispatcher.dispatch_pending_context_conversation
+
+    async def hold_recipient(
+        dispatcher: ContextConversationDispatcher, context_id: ContextId
+    ) -> None:
+        if context_id != recipient:
+            await dispatch(dispatcher, context_id)
+
+    monkeypatch.setattr(
+        ContextConversationDispatcher,
+        "dispatch_pending_context_conversation",
+        hold_recipient,
+    )
+    async with scripted_inference(
+        tmp_path, monkeypatch, ("Describe invoice review.",)
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            personal = await personal_context_id(host)
+            created = (
+                await host.sdk.contexts.create(
+                    ContextCreateRequest(
+                        goal="Review invoices",
+                        spec=ContextCreateSpec(
+                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
+                        ),
+                    ),
+                    idempotency_key=IdempotencyKey("two-invoice-handoffs"),
+                )
+            ).unwrap()
+            server = host_server_state(host.app)
+            workspace = str(created.context_id)
+            await wait_for_context_state(
+                server,
+                context_id=workspace,
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                what="the Workspace to complete opening",
+            )
+            recipient = ContextId(workspace)
+            inference.load(
+                (
+                    execute_python_turn(
+                        "Send two independent instructions.",
+                        _invoice_handoff_program(workspace, twice=True),
+                    ),
+                )
+            )
+            await post_directed_message(host, personal, "Check the invoice and payment")
+            settled = await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the CodeRun to submit both deliveries",
+            )
+            (run,) = settled.code_runs.settled
+            assert run.outcome is CodeRunOutcome.SUCCEEDED
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            messages = runtime.resident_state(recipient).communication.messages
+            (invoice, payment) = tuple(
+                message
+                for message in messages
+                if getattr(message.content, "text", None)
+                in {"Check invoice 42", "Check its payment receipt"}
+            )
+            assert invoice.message_id != payment.message_id
 
 
 @pytest.mark.anyio

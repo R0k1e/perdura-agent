@@ -62,6 +62,9 @@ An anchored handoff from Personal records its Dashboard input and Workspace
 message in the Workspace's parent channel. A direct text reply on that thread
 is projected back onto the original Personal Dashboard message. The projection
 uses the Workspace reply identity so retry or restart preserves one reply.
+Each handoff uses its recorded Operation identity. Repeating that Operation
+keeps the receipt, while a Personal request can send separate instructions to
+the same Workspace.
 
 ## Context provisioning and recovery
 

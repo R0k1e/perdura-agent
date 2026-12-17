@@ -483,7 +483,12 @@ class ContextConversationDispatcher:
                 )
 
     async def handoff_from_code(
-        self, *, claim: CodeRunClaim, workspace_context_id: ContextId, instruction: str
+        self,
+        *,
+        claim: CodeRunClaim,
+        operation_id: OperationId,
+        workspace_context_id: ContextId,
+        instruction: str,
     ) -> MessageId:
         """Route using the current code claim's own conversation anchor."""
         async with self._coordinator.hold():
@@ -505,12 +510,13 @@ class ContextConversationDispatcher:
                     "Workspace handoff requires an anchored inference"
                 )
             return await self._post_handoff_held(
-                personal, workspace_context_id, anchor, instruction
+                personal, operation_id, workspace_context_id, anchor, instruction
             )
 
     async def _post_handoff_held(
         self,
         personal: ContextState,
+        operation_id: OperationId,
         workspace_context_id: ContextId,
         dashboard_request_id: MessageId,
         instruction: str,
@@ -533,6 +539,7 @@ class ContextConversationDispatcher:
                 str(personal_context_id),
                 str(workspace_context_id),
                 str(dashboard_request_id),
+                str(operation_id),
             )
         )
         handoff_id = derive_message_id(command_id, 0)
