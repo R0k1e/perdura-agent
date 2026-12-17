@@ -49,7 +49,10 @@ from perdura.kernel.execution.namespace_generation import (
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
 from perdura.kernel.execution.namespace_publication import NamespacePublication
 from perdura.kernel.execution.observation_deltas import step_namespace_change_counts
-from perdura.kernel.execution.sandbox_errors import is_dead_residency_error
+from perdura.kernel.execution.sandbox_errors import (
+    SandboxCrashError,
+    is_dead_residency_error,
+)
 from perdura.kernel.run.commands import RunContinue
 from perdura.kernel.run.generation_recovery import read_latest_namespace_generation
 from perdura.primitive.identities import ContextId, MessageId, RunId, StepId
@@ -217,6 +220,9 @@ class PublishedStepNamespaceGenerations:
                     directive.step_started_message_id
                 ),
             )
+        except SandboxCrashError:
+            # A lost residency must reach the runtime's restart/failure policy.
+            raise
         except Exception as error:
             return self._publication_failed(
                 directive, report, terminal_message_id, error
