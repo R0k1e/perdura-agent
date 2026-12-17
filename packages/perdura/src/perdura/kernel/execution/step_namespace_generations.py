@@ -176,9 +176,10 @@ class PublishedStepNamespaceGenerations:
             if self._recovery_generations
             else None
         )
-        generation = await read_latest_namespace_generation(
+        recovered = await read_latest_namespace_generation(
             self._generation_store, self._context_id, self._recovery_generations
         )
+        generation = recovered[1] if recovered is not None else None
         if generation is not None:
             self._continued = (
                 generation.reference,

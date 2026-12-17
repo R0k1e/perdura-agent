@@ -428,6 +428,47 @@ async def test_a_settled_goal_runs_no_idle_maintenance(
 
 
 @pytest.mark.anyio
+async def test_native_code_restores_the_committed_context_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            execute_python_turn(
+                "Keep the invoice values in the Context namespace.",
+                'invoice_values = [40, 2]\nawait me.mailbox[me.step][0].reply("Saved")\nreturn',
+            ),
+            execute_python_turn("Read the saved values.", "return sum(invoice_values)"),
+            "The saved total is 42.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Keep the invoice values")
+            await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: snapshot.namespace_head is not None,
+                what="the legacy Step to commit its namespace",
+            )
+
+        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+        async with open_lane_host(tmp_path) as host:
+            await post_directed_message(host, context, "Read the saved total")
+            observed = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="native CodeRun to settle after reading the restored namespace",
+            )
+            (code,) = observed.code_runs.settled
+            assert code.outcome is CodeRunOutcome.SUCCEEDED
+            assert code.value_excerpt == "42"
+
+
+@pytest.mark.anyio
 async def test_host_runs_code_submissions_in_the_native_context_sandbox(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

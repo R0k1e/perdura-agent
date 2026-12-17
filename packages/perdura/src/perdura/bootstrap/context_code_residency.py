@@ -38,6 +38,7 @@ from perdura.abi.plugin.events import (
     WorkItemEventSource,
     registered_subscription_id,
 )
+from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
     PermissionDeniedError,
@@ -71,6 +72,9 @@ from perdura.infra.runtime.execution.process_environment_preparation import (
 from perdura.infra.runtime.execution.python_value_syscall import (
     PythonValueSandboxSyscallArgumentNormalizer,
 )
+from perdura.infra.runtime.execution.recorded_runtime_factory import (
+    recorded_handle_authorities,
+)
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     RecordedSandboxSyscallDispatcher,
     normalize_vfs_error,
@@ -78,6 +82,9 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
 )
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
+)
+from perdura.infra.runtime.sandbox.namespace_generation_store import (
+    FilesystemNamespaceGenerationStore,
 )
 from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxProcess
 from perdura.infra.runtime.sandbox.process_boundary_resolver import (
@@ -99,9 +106,18 @@ from perdura.kernel.context.work.projection import (
     project_work_item_handle_data,
     project_work_terminal_fact,
 )
+from perdura.kernel.execution.handle_recovery import plan_handle_recovery
+from perdura.kernel.execution.namespace_transport import (
+    decode_generation,
+    encode_namespace_restore,
+)
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
+from perdura.kernel.run.generation_recovery import (
+    namespace_lineage,
+    read_latest_namespace_generation,
+)
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -660,7 +676,8 @@ class ContextCodeRuntimeFactory:
             dotenv = capture_startup_task_dotenv(
                 policy=policy, filesystem=filesystem, storage_profile=compiled.profile
             )
-            registry = runtime.configurations.runtime_for(configuration).registry
+            selected = runtime.configurations.runtime_for(configuration)
+            registry = selected.registry
             tools = registry.build_context_tool_docs_snapshot(configuration).tool_specs
             work_creation = tuple(
                 tool
@@ -740,6 +757,39 @@ class ContextCodeRuntimeFactory:
         )
         try:
             await process.start()
+            # Both execution modes restore from the Context's committed lineage.
+            state = await runtime.contexts.snapshot(owner)
+            lineage = namespace_lineage(
+                state, runtime.bootstrap.runtime.residency.namespace_generation_keep
+            )
+            if lineage:
+                recovered = await read_latest_namespace_generation(
+                    FilesystemNamespaceGenerationStore(root), owner, lineage
+                )
+                if recovered is None:
+                    raise RuntimeError("No committed Context namespace could be read")
+                entry, stored = recovered
+                generation = decode_generation(stored.payload)
+                recovery = await plan_handle_recovery(
+                    generation.handle_bindings,
+                    handle_classes=registry.handle_classes,
+                    authorities=recorded_handle_authorities(
+                        runtime.contexts,
+                        owner,
+                        entry.run_id,
+                        user_timezone=configuration.settings.user_timezone,
+                    ),
+                    resource_authority_index=selected.resource_authority_index,
+                    context_id=owner,
+                    chain=contribution_owner_chain(
+                        context_lineage=tuple(
+                            node.context_id for node in policy.lineage.nodes
+                        )
+                    ),
+                )
+                await process.restore_current_task_namespace(
+                    encode_namespace_restore(generation, handles=recovery.handles)
+                )
             yield ResidentCodeRunExecutor(owner, process, values, runtime.clock)
         finally:
             with CancelScope(shield=True):
