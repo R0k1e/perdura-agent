@@ -105,6 +105,7 @@ class OperationOutcome(StrEnum):
 class OperationOriginKind(StrEnum):
     STEP = "step"
     CODE = "code"
+    CODE_RUN = "code_run"
     EVENT = "event"
     APP_PORT = "app_port"
 
@@ -121,6 +122,13 @@ class CodeOperationOrigin(BaseModel):
 
     kind: Literal[OperationOriginKind.CODE] = OperationOriginKind.CODE
     code_operation_id: OperationId
+
+
+class CodeRunOperationOrigin(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[OperationOriginKind.CODE_RUN] = OperationOriginKind.CODE_RUN
+    claim_message_id: MessageId
 
 
 class EventOperationOrigin(BaseModel):
@@ -148,6 +156,7 @@ class AppPortOperationOrigin(BaseModel):
 OperationOrigin = Annotated[
     StepOperationOrigin
     | CodeOperationOrigin
+    | CodeRunOperationOrigin
     | EventOperationOrigin
     | AppPortOperationOrigin,
     Field(discriminator="kind"),
@@ -159,7 +168,10 @@ def validate_operation_run_owner(origin: OperationOrigin, run_id: RunId | None) 
     if isinstance(origin, StepOperationOrigin) and run_id is None:
         raise ValueError("Step operation requires its exact Run owner")
     if (
-        isinstance(origin, (EventOperationOrigin, AppPortOperationOrigin))
+        isinstance(
+            origin,
+            (EventOperationOrigin, AppPortOperationOrigin, CodeRunOperationOrigin),
+        )
         and run_id is not None
     ):
         raise ValueError("A Context-owned operation cannot claim a Run owner")
@@ -524,6 +536,7 @@ class SandboxSyscallRequest(BaseModel):
 
     operation_id: OperationId
     step_id: StepId
+    code_run_origin: CodeRunOperationOrigin | None = None
     deadline_at: OccurredAt
     name: SyscallName
     tool_name: str | None = None
@@ -678,6 +691,7 @@ class _OperationIndex:
     __slots__ = (
         "_by_id",
         "_invoked",
+        "_of_claim",
         "_of_context",
         "_of_run",
         "_operations",
@@ -694,6 +708,7 @@ class _OperationIndex:
         submitted: dict[StepId, tuple[int, ...]] | None = None,
         originated: dict[StepId, tuple[int, ...]] | None = None,
         of_run: dict[RunId, tuple[int, ...]] | None = None,
+        of_claim: dict[MessageId, tuple[int, ...]] | None = None,
         of_context: dict[ContextId, tuple[int, ...]] | None = None,
         invoked: dict[tuple[RunId, str], tuple[int, ...]] | None = None,
         referring: dict[str, tuple[int, ...]] | None = None,
@@ -703,6 +718,7 @@ class _OperationIndex:
         self._submitted = submitted
         self._originated = originated
         self._of_run = of_run
+        self._of_claim = of_claim
         self._of_context = of_context
         self._invoked = invoked
         self._referring = referring
@@ -741,6 +757,17 @@ class _OperationIndex:
                 step_id: tuple(positions) for step_id, positions in grouped.items()
             }
         return self._originated
+
+    @property
+    def of_claim(self) -> dict[MessageId, tuple[int, ...]]:
+        if self._of_claim is None:
+            grouped: dict[MessageId, list[int]] = {}
+            for position, operation in enumerate(self._operations):
+                origin = operation.origin
+                if isinstance(origin, CodeRunOperationOrigin):
+                    grouped.setdefault(origin.claim_message_id, []).append(position)
+            self._of_claim = {key: tuple(value) for key, value in grouped.items()}
+        return self._of_claim
 
     @property
     def of_context(self) -> dict[ContextId, tuple[int, ...]]:
@@ -810,6 +837,7 @@ class _OperationIndex:
         submitted: dict[StepId, list[int]] = {}
         originated: dict[StepId, list[int]] = {}
         of_run: dict[RunId, list[int]] = {}
+        of_claim: dict[MessageId, list[int]] = {}
         of_context: dict[ContextId, list[int]] = {}
         invoked: dict[tuple[RunId, str], list[int]] = {}
         referring: dict[str, list[int]] = {}
@@ -821,6 +849,8 @@ class _OperationIndex:
             origin = record.origin
             if isinstance(origin, StepOperationOrigin):
                 _arrive(submitted, origin.step_id, position)
+            if isinstance(origin, CodeRunOperationOrigin):
+                _arrive(of_claim, origin.claim_message_id, position)
             _arrive(of_run, record.run_id, position)
             _arrive(of_context, record.context_id, position)
             _arrive(invoked, _invocation_key(record), position)
@@ -828,6 +858,7 @@ class _OperationIndex:
         extended._submitted = _joined(self._submitted, submitted)
         extended._originated = _joined(self._originated, originated)
         extended._of_run = _joined(self._of_run, of_run)
+        extended._of_claim = _joined(self._of_claim, of_claim)
         extended._of_context = _joined(self._of_context, of_context)
         extended._invoked = _joined(self._invoked, invoked)
         extended._referring = _joined(self._referring, referring)
@@ -854,6 +885,7 @@ class _OperationIndex:
             submitted=self._submitted,
             originated=self._originated,
             of_run=self._of_run,
+            of_claim=self._of_claim,
             of_context=self._of_context,
             invoked=self._invoked if request_kept else None,
             referring=self._referring if request_kept else None,
@@ -869,7 +901,10 @@ class _OperationIndex:
         origin = operation.origin
         if isinstance(origin, StepOperationOrigin):
             return origin.step_id
-        if isinstance(origin, (EventOperationOrigin, AppPortOperationOrigin)):
+        if isinstance(
+            origin,
+            (EventOperationOrigin, AppPortOperationOrigin, CodeRunOperationOrigin),
+        ):
             return None
         if not isinstance(origin, CodeOperationOrigin):
             raise TypeError(
@@ -884,10 +919,17 @@ class _OperationIndex:
                 f"parent_operation_id={origin.code_operation_id!r}"
             )
         parent = self._operations[parent_position]
+        if isinstance(parent.origin, EventOperationOrigin):
+            if (parent.context_id, parent.run_id) != (
+                operation.context_id,
+                operation.run_id,
+            ):
+                raise ValueError("Event Code operation must retain its parent's owner")
+            return None
         if not isinstance(parent.origin, StepOperationOrigin):
             raise ValueError(
                 "OperationState index: a Code Operation parent must originate "
-                "from one Task Step; "
+                "from a Task Step or an Event; "
                 f"operation_id={operation.operation_id!r} "
                 f"parent_operation_id={parent.operation_id!r} "
                 f"parent_origin={parent.origin!r}"
@@ -1070,6 +1112,20 @@ class OperationState(BaseModel, Generic[Record]):
                 f"operation_id={operation_id!r}"
             )
         return operation
+
+    def of_code_run(self, claim_id: MessageId) -> tuple[OperationRecord, ...]:
+        """Recorded operations from this exact CodeRun claim."""
+        index = _index_of(self)
+        return index.records(index.of_claim.get(claim_id, ()))
+
+    def recent_of_code_run(
+        self, claim_id: MessageId, *, limit: int
+    ) -> tuple[OperationRecord, ...]:
+        """Return the latest recorded operations from this exact CodeRun claim."""
+        if limit <= 0:
+            raise ValueError("Recent operation limit must be positive")
+        index = _index_of(self)
+        return index.records(index.of_claim.get(claim_id, ())[-limit:])
 
     def submitted_by_step(self, step_id: StepId) -> tuple[OperationRecord, ...]:
         """Every operation this Step submitted itself, in recorded order."""
@@ -1260,6 +1316,7 @@ __all__ = [
     "AUTHORIZATION_WAIT_DEFERRED",
     "OPERATION_FAILURE_BY_OUTCOME",
     "CodeOperationOrigin",
+    "CodeRunOperationOrigin",
     "OperationCancelled",
     "OperationFailed",
     "OperationFailure",

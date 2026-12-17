@@ -15,6 +15,7 @@ from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
+    CodeRunOperationOrigin,
     EventOperationOrigin,
     OperationPhase,
     OperationRecord,
@@ -27,6 +28,11 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunSettlement,
+    CodeRunState,
+)
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
     RunCommunicationOrigin,
@@ -66,6 +72,7 @@ from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_storage import configuration_ref
 from perdura.kernel.run.inbox_models import RunInboxState
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import (
     MUTATING_RUN_PHASES,
     SETTLED_RUN_PHASES,
@@ -124,6 +131,8 @@ class ContextState(BaseModel):
     inbox: RunInboxState = RunInboxState()
     references: tuple[ReferenceRecord, ...] = ()
     definition_pins: tuple[ContextDefinitionPin, ...] = ()
+    code_runs: CodeRunState = CodeRunState()
+    maintained_history: MaintainedContextHistory | None = None
     events: EventState = EventState()
     work: WorkState = WorkState()
     results: ResultStore = ResultStore()
@@ -616,7 +625,9 @@ class ContextState(BaseModel):
             admitted.namespace_head is not previous.namespace_head
             and admitted.namespace_head is not None
         ):
-            _require_lineage_step(admitted.find_step, admitted.namespace_head)
+            _require_namespace_producer(
+                admitted.find_step, admitted.code_runs, admitted.namespace_head
+            )
         work_span = identity_span(previous.work.items, admitted.work.items)
         if work_span is not None:
             if work_span.previous_stop > work_span.resulting_stop:
@@ -828,7 +839,9 @@ class ContextState(BaseModel):
                 "Run Step references must cover each Context Step exactly once"
             )
         if self.namespace_head is not None:
-            _require_lineage_step(indexed_steps.get, self.namespace_head)
+            _require_namespace_producer(
+                indexed_steps.get, self.code_runs, self.namespace_head
+            )
         for item in self.conversation_inputs:
             self._require_conversation_input(item, known_runs)
         for delivery in self.inbox.deliveries:
@@ -900,6 +913,16 @@ class ContextState(BaseModel):
                 ) != str(self.record.context_id):
                     raise ValueError(
                         "Source input requires the source fact of its own Context"
+                    )
+            elif frame.meta.name == CODE_RUN_SETTLED:
+                settled = CodeRunSettlement.model_validate(frame.payload)
+                if (
+                    (settled.decision is None and settled.conversation_reply_to is None)
+                    or settled.claim.context_id != self.record.context_id
+                    or settled not in self.code_runs.settled
+                ):
+                    raise ValueError(
+                        "Code outcome input requires its owning settlement"
                     )
             elif frame.meta.name == parse_message_name("event.timer_missed"):
                 if not isinstance(frame.payload, dict) or frame.payload.get(
@@ -1068,11 +1091,23 @@ class _ExecutionIndex:
     work_scope_bounds: Mapping[WorkItemId, tuple[int, int]]
 
 
-def _require_lineage_step(
+def _require_namespace_producer(
     find_step: Callable[[StepId], StepProjection | None],
+    code_runs: CodeRunState,
     entry: NamespaceLineageEntry,
 ) -> None:
-    step = find_step(entry.step_id)
+    if entry.code_run_claim_id is not None:
+        if any(
+            settlement.claim.claim_id == entry.code_run_claim_id
+            and settlement.namespace_commit is not None
+            and settlement.namespace_commit.generation == entry.generation
+            for settlement in reversed(code_runs.settled)
+        ):
+            return
+        raise ValueError(
+            "A namespace lineage entry must name its own generation-bearing CodeRun"
+        )
+    step = find_step(entry.step_id) if entry.step_id is not None else None
     if (
         step is None
         or step.run_id != entry.run_id
@@ -1487,6 +1522,16 @@ def _require_operation_owner(
     if isinstance(operation.origin, AppPortOperationOrigin):
         if operation.origin.context_id != context_id:
             raise ValueError("App port operation belongs to another Context")
+    if isinstance(operation.origin, CodeRunOperationOrigin):
+        claim_message_id = operation.origin.claim_message_id
+        claims = tuple(settlement.claim for settlement in state.code_runs.settled)
+        if state.code_runs.active is not None:
+            claims = (*claims, state.code_runs.active)
+        if operation.run_id is not None or not any(
+            claim.claim_id == claim_message_id and claim.context_id == context_id
+            for claim in claims
+        ):
+            raise ValueError("CodeRun operation requires its exact Context claim")
     if isinstance(operation.origin, CodeOperationOrigin):
         parent = state.operations.get(operation.origin.code_operation_id)
         if (

@@ -81,6 +81,7 @@ from perdura.kernel.execution.code_history_state import (
     render_compacted_transcript,
 )
 from perdura.kernel.execution.instruction_parameters import fill_instruction_parameters
+from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
 from perdura.kernel.operation.handle_terminal_command import handle_public_identity
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.projections import StepProjection
@@ -185,10 +186,11 @@ def project_agent_definition(
     )
 
 
-def handle_name_bindings(state: ContextState) -> tuple[HandleNameBinding, ...]:
-    """Use the latest published namespace, including nested Handle paths."""
-
-    observation = next(
+def published_namespace_observation(
+    state: ContextState,
+) -> StepNamespaceObservation | None:
+    """Read the most recent namespace observation committed by execution."""
+    return next(
         (
             step.execution.namespace_observation
             for step in reversed(state.steps)
@@ -197,6 +199,12 @@ def handle_name_bindings(state: ContextState) -> tuple[HandleNameBinding, ...]:
         ),
         None,
     )
+
+
+def handle_name_bindings(state: ContextState) -> tuple[HandleNameBinding, ...]:
+    """Use the latest published namespace, including nested Handle paths."""
+
+    observation = published_namespace_observation(state)
     if observation is None:
         return ()
     return tuple(

@@ -1,7 +1,6 @@
 """Admitted Run operations over the canonical owning Context writer."""
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from hashlib import sha256
@@ -13,9 +12,8 @@ from urllib.parse import urlsplit
 import anyio
 from anyio import to_thread
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.admitted_egress import AdmittedEgress
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
-from perdura.abi.execution.context import FilesystemEntryPort, StepKernelCtx
+from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
     CONTEXT_CREATION_OPERATIONS,
     ContextCaller,
@@ -75,9 +73,6 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.execution.verified_route import (
     AdmissionLease,
     GrantedObject,
-    RouteObservation,
-    VerifiedRoute,
-    mint_verified_route,
 )
 from perdura.abi.execution.web_transfer_admission import (
     WebTransferAdmission,
@@ -86,7 +81,6 @@ from perdura.abi.execution.web_transfer_admission import (
     WebTransferOperationPort,
 )
 from perdura.abi.execution.work_operations import WorkRequest
-from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import (
     JsonObject,
     JsonValue,
@@ -126,12 +120,9 @@ from perdura.abi.plugin.ownership import (
 from perdura.abi.plugin.permission import (
     PUBLIC_PERMISSION_DISCLOSURE,
     ContextPermissionObject,
-    FilesystemObjectExtent,
-    FilesystemPermissionObject,
     FilesystemRefusalAliases,
     LivePermissionResolver,
     MessagingAccountPermissionObject,
-    NetworkEndpointPermissionObject,
     NetworkNamespace,
     PermissionDeniedError,
     PermissionDisclosure,
@@ -249,10 +240,13 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
     RunInteractionOperations,
 )
 from perdura.infra.runtime.execution.run_work_operations import RunWorkOperations
+from perdura.infra.runtime.execution.web_transfer_operation import (
+    WebTransferOperation,
+    web_transfer_requirements,
+)
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.inference.registry import selected_provider_model_metadata
 from perdura.infra.runtime.object_grant import (
-    grant_objects,
     grant_with_approval,
     unwrap_grant,
 )
@@ -276,8 +270,6 @@ from perdura.kernel.context.events.spawn import retained_spawn_identity
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.permissions import (
-    level_covers,
-    object_covers,
     resolve_context_permissions,
 )
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
@@ -311,7 +303,10 @@ from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_command,
     handle_public_identity,
 )
-from perdura.kernel.operation.records import NativeOperationRecord
+from perdura.kernel.operation.records import (
+    NativeOperationRecord,
+    project_operation_result,
+)
 from perdura.kernel.run.commands import RunReturn
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, StepExitRecorded
 from perdura.kernel.syscall.commands import (
@@ -327,6 +322,9 @@ from perdura.kernel.syscall.commands import (
     RecordSyscallOutcomeUnknown,
     RecordSyscallRequest,
     RecordSyscallTimedOut,
+    handle_command_id,
+    handle_started_command,
+    record_handle_request,
 )
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
@@ -2861,18 +2859,10 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         subscription = self.contexts.subscribe(prepared.owner_context_id)
         try:
             if prepared.settle_seconds is None:
-                await self._wait_for_operation(
-                    prepared.operation_id,
-                    subscription,
-                    context_id=prepared.owner_context_id,
-                )
+                await self._wait_for_operation(prepared, subscription)
             else:
                 with anyio.move_on_after(settle_seconds):
-                    await self._wait_for_operation(
-                        prepared.operation_id,
-                        subscription,
-                        context_id=prepared.owner_context_id,
-                    )
+                    await self._wait_for_operation(prepared, subscription)
         finally:
             with anyio.CancelScope(shield=True):
                 await subscription.aclose()
@@ -2892,7 +2882,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 result, source_context_id=child_id
             )
         return await self._project_returned_operation_result(
-            _operation_result(record), source_context_id=prepared.owner_context_id
+            project_operation_result(record),
+            source_context_id=prepared.owner_context_id,
         )
 
     async def _current_child_goal_result_held(
@@ -3097,21 +3088,14 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     async def _wait_for_operation(
         self,
-        operation_id: OperationId,
+        prepared: _PreparedOperationResult,
         subscription: ContextLogAdvanceSubscription,
-        *,
-        context_id: ContextId,
-    ) -> OperationRecord:
+    ) -> None:
         while True:
             async with self.coordinator.hold():
-                state = (
-                    await self.access.snapshot(self.caller)
-                    if context_id == self.context_id
-                    else await self.contexts.snapshot(context_id)
-                )
-                record = state.operations.require(operation_id)
+                record = await self._authorized_operation_result_held(prepared)
             if record.outcome is not None:
-                return record
+                return
             await subscription.receive()
 
     def _web_transfer_source_arguments(self, state: ContextState) -> JsonObject:
@@ -3150,26 +3134,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 else ()
             ),
             *owned_secret_requirements(
-                self._web_transfer_requirements(admission),
+                web_transfer_requirements(admission),
                 context_id=self.context_id,
-            ),
-        )
-
-    @staticmethod
-    def _web_transfer_requirements(
-        admission: WebTransferAdmission,
-    ) -> tuple[PermissionRequirement, ...]:
-        return (
-            admission.directory,
-            admission.endpoint,
-            *(
-                PermissionRequirement(
-                    object=secret_binding_object(
-                        admission.directory.object.instance_id, binding
-                    ),
-                    level=PermissionLevel.READ,
-                )
-                for binding in admission.bindings
             ),
         )
 
@@ -3242,7 +3208,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 refusal_aliases=refusal_aliases,
             )
             await self._require_permissions_held(
-                self._web_transfer_requirements(admission),
+                web_transfer_requirements(admission),
                 ownership=self._web_transfer_ownership(admission, state),
                 reason="Admit this exact native Web transfer effect",
                 refusal_aliases=admission.refusal_aliases,
@@ -3261,7 +3227,31 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def web_transfer_operation(
         self, operation_id: OperationId, grant: WebTransferGrant
     ) -> WebTransferOperationPort:
-        return _WebTransferOperation(self, operation_id, grant.admission, grant.egress)
+        return WebTransferOperation(
+            coordinator=self.coordinator,
+            grant=grant,
+            read_authority_held=partial(
+                self._web_transfer_handle_held, operation_id, grant.admission
+            ),
+            permission_revision=self.permission_revision,
+            write_revision=partial(self._web_transfer_write_revision, operation_id),
+        )
+
+    def _web_transfer_write_revision(self, operation_id: OperationId) -> object:
+        queries = self.services.configurations
+        if queries is None:
+            return object()
+        try:
+            state = self.contexts.resident_state(self.context_id)
+            record = state.operations.get(operation_id)
+            return (
+                queries.permission_revision(self.context_id),
+                state.run(self.run_id).permission_goal_epoch,
+                state.record.lifecycle,
+                None if record is None else record.phase,
+            )
+        except (ContextRuntimeUnavailableError, ValueError):
+            return object()
 
     def _require_web_transfer_source(
         self, state: ContextState, admission: WebTransferAdmission
@@ -3286,7 +3276,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
 
     async def _web_transfer_handle_held(
         self, operation_id: OperationId, admission: WebTransferAdmission
-    ) -> tuple[NativeOperationRecord, ContextLineage]:
+    ) -> tuple[ContextLineage, tuple[PermissionRequirement, ...]]:
         self.coordinator.require_held()
         state = await self.contexts.snapshot(self.context_id)
         self._require_web_transfer_source(state, admission)
@@ -3314,7 +3304,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             or state.record.lifecycle is not ContextLifecycle.OPEN
         ):
             raise PermissionUnavailableError(
-                self._web_transfer_requirements(admission),
+                web_transfer_requirements(admission),
                 reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
             )
         queries = self.services.configurations
@@ -3331,166 +3321,10 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 )
         except PermissionError:
             raise PermissionUnavailableError(
-                self._web_transfer_requirements(admission),
+                web_transfer_requirements(admission),
                 reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
             ) from None
-        return record, lineage
-
-    def _require_web_transfer_current(
-        self,
-        admission: WebTransferAdmission,
-        lineage: ContextLineage,
-        requirements: tuple[PermissionRequirement, ...],
-        egress: AdmittedEgress,
-        refusal_aliases: FilesystemRefusalAliases = (),
-    ) -> None:
-        covered = self._web_transfer_requirements(admission)
-        if egress.admits((admission.endpoint,), revision=self.permission_revision()):
-            # Granted once at admission and the permission revision has not
-            # moved, so its endpoint is not resolved again with each effect.
-            covered = tuple(item for item in covered if item != admission.endpoint)
-        original_endpoint = admission.endpoint.object
-        if not isinstance(original_endpoint, NetworkEndpointPermissionObject):
-            raise ValueError("Web transfer admission has no canonical endpoint")
-
-        def within_effect(requirement: PermissionRequirement) -> bool:
-            target = requirement.object
-            if isinstance(target, NetworkEndpointPermissionObject):
-                # HTTP redirects retain the acquired Task route and operation
-                # variant; current policy decides each concrete destination.
-                # A credentialed request follows a cross-origin redirect: the
-                # transfer's redirect guard strips every credential header from
-                # the first cross-origin hop onward, including a later return
-                # to the original origin, so only same-origin hops keep them.
-                return (
-                    target.instance_id == original_endpoint.instance_id
-                    and target.namespace is original_endpoint.namespace
-                    and requirement.level is admission.endpoint.level
-                )
-            return any(
-                object_covers(granted.object, target)
-                and level_covers(granted.level, requirement.level)
-                for granted in covered
-            )
-
-        if any(not within_effect(requirement) for requirement in requirements):
-            raise PermissionUnavailableError(
-                requirements, reason=PermissionUnavailableReason.SOURCE_NOT_LIVE
-            )
-        # Admission bounds the original effect; it never replaces the current
-        # positive rules or their task lifetime.
-        complete = tuple(dict.fromkeys((*covered, *requirements)))
-        aliases: dict[
-            PermissionRequirement, tuple[FilesystemPermissionObject, ...]
-        ] = {}
-        for requirement, targets in (*admission.refusal_aliases, *refusal_aliases):
-            aliases[requirement] = tuple(
-                dict.fromkeys((*aliases.get(requirement, ()), *targets))
-            )
-        decision = resolve_context_permissions(
-            lineage,
-            complete,
-            goal_epoch=lineage.nodes[-1].permission_goal_epoch,
-            ownership=self._web_transfer_ownership(admission, self.snapshot()),
-            refusal_aliases=tuple(aliases.items()),
-        )
-        if decision.denied:
-            raise PermissionDeniedError(
-                decision.denied,
-                writable_roots_only=decision.writable_roots_only,
-                refusal=decision.refusal,
-            )
-        if decision.missing:
-            raise PermissionUnavailableError(
-                decision.missing, reason=PermissionUnavailableReason.SOURCE_NOT_LIVE
-            )
-
-    async def _web_transfer_permissions(
-        self,
-        operation_id: OperationId,
-        admission: WebTransferAdmission,
-        egress: AdmittedEgress,
-        requirements: tuple[PermissionRequirement, ...],
-        refusal_aliases: FilesystemRefusalAliases,
-    ) -> GrantedObject:
-        async with self.coordinator.hold():
-            _, lineage = await self._web_transfer_handle_held(operation_id, admission)
-
-            async def resolve() -> None:
-                # The transfer is live (above). The endpoint it was granted is
-                # unchanged while the permission revision holds, so it is not
-                # resolved again; a redirect to another endpoint, or a revision
-                # that moved, is a new boundary and resolves in full.
-                if egress.admits(requirements, revision=self.permission_revision()):
-                    return
-                self._require_web_transfer_current(
-                    admission, lineage, requirements, egress, refusal_aliases
-                )
-
-            return unwrap_grant(
-                await grant_objects(
-                    resolve, requirements, revision=self.permission_revision()
-                )
-            )
-
-    @asynccontextmanager
-    async def _web_transfer_filesystem_targets(
-        self,
-        operation_id: OperationId,
-        admission: WebTransferAdmission,
-        egress: AdmittedEgress,
-        targets: tuple[FilesystemEntryPort, ...],
-        *,
-        required_access: FileAccess,
-        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
-    ) -> AsyncIterator[tuple[VerifiedRoute, ...]]:
-        if not targets:
-            raise ValueError("A Web filesystem effect requires an actual target")
-        async with self.coordinator.hold():
-            _, lineage = await self._web_transfer_handle_held(operation_id, admission)
-            requirements: list[PermissionRequirement] = []
-            refusal_aliases: list[
-                tuple[PermissionRequirement, tuple[FilesystemPermissionObject, ...]]
-            ] = []
-            observations: list[RouteObservation] = []
-            for target in targets:
-                observation = target.observe_route()
-                observations.append(observation)
-                requirement = PermissionRequirement(
-                    object=FilesystemPermissionObject(
-                        **target.identity.model_dump(), extent=extent
-                    ),
-                    level=PermissionLevel.READ_WRITE
-                    if required_access is FileAccess.READ_WRITE
-                    else PermissionLevel.READ,
-                )
-                aliases = tuple(
-                    FilesystemPermissionObject(**alias.model_dump())
-                    for alias in observation.alias_identities
-                )
-                requirements.append(requirement)
-                refusal_aliases.append((requirement, aliases))
-            self._require_web_transfer_current(
-                admission,
-                lineage,
-                tuple(requirements),
-                egress,
-                tuple(refusal_aliases),
-            )
-            revision = self.permission_revision()
-            lease = AdmissionLease()
-            routes = tuple(
-                mint_verified_route(target, observation, requirement, revision, lease)
-                for target, observation, requirement in zip(
-                    targets, observations, requirements, strict=True
-                )
-            )
-            # One hold covers every entry of the precise synchronous mutation.
-            # The caller never waits for network bytes inside this boundary.
-            try:
-                yield routes
-            finally:
-                lease.end()
+        return lineage, self._web_transfer_ownership(admission, state)
 
     def permission_revision(self) -> object:
         queries = self.services.configurations
@@ -3538,7 +3372,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             source = self._source(state)
             if source.phase is not OperationPhase.EXECUTING:
                 raise PermissionUnavailableError(
-                    self._web_transfer_requirements(admission),
+                    web_transfer_requirements(admission),
                     reason=PermissionUnavailableReason.SOURCE_NOT_LIVE,
                 )
             if (
@@ -3558,7 +3392,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                         "Web request method differs from its actual source"
                     )
             await self._require_permissions_held(
-                self._web_transfer_requirements(admission),
+                web_transfer_requirements(admission),
                 ownership=self._web_transfer_ownership(admission, state),
                 reason="Submit this exact native Web transfer effect",
                 refusal_aliases=admission.refusal_aliases,
@@ -3575,74 +3409,39 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         invoking = self._source(state)
         existing = state.operations.get(submission.operation_id)
         requested_at = self.clock() if existing is None else existing.requested_at
-        request = SyscallRequest(
-            name=SyscallName(submission.operation),
-            result_authority=invoking.request.result_authority,
-            tool_name=invoking.request.tool_name,
-            invocation_key=invoking.request.invocation_key,
-            arguments={"identity": submission.identity.model_dump(mode="json")},
-        )
-        deadline_at = (
-            None
-            if submission.timeout_seconds is None
-            else OccurredAt(requested_at + submission.timeout_seconds)
+        request = record_handle_request(
+            invoking, submission, admission=admission, requested_at=requested_at
         )
         if existing is not None:
             if (
-                (existing.context_id, existing.run_id) != (self.context_id, self.run_id)
-                or existing.origin != self.operation_origin
-                or existing.request != request
-                or existing.deadline_at != deadline_at
-                or not isinstance(existing, NativeOperationRecord)
-                or existing.host_admission != admission
-                or existing.host_handle_source_operation_id != self.operation_id
-                or existing.host_source_operation_id
-                != (None if admission is None else self.operation_id)
+                not isinstance(existing, NativeOperationRecord)
+                or existing.context_id != request.context_id
+                or existing.run_id != request.run_id
+                or existing.origin != request.origin
+                or existing.request != request.request
+                or existing.deadline_at != request.deadline_at
+                or existing.host_admission != request.host_admission
+                or existing.host_handle_source_operation_id
+                != request.host_handle_source_operation_id
+                or existing.host_source_operation_id != request.host_source_operation_id
             ):
                 raise ContextAccessDenied(
                     "Handle submission changed its recorded request"
                 )
             if existing.phase is not OperationPhase.REQUEST_COMMITTED:
                 return
-        command_id = _handle_command_id(submission.operation_id, "request")
         await self.submit(
             Command(
-                command_id=command_id,
+                command_id=handle_command_id(submission.operation_id, "request"),
                 name=RECORD_SYSCALL_REQUEST,
-                data=RecordSyscallRequest(
-                    context_id=self.context_id,
-                    run_id=self.run_id,
-                    operation_id=submission.operation_id,
-                    origin=self.operation_origin,
-                    request=request,
-                    message_id=derive_message_id(command_id, 0),
-                    occurred_at=requested_at,
-                    deadline_at=deadline_at,
-                    host_admission=admission,
-                    host_handle_source_operation_id=self.operation_id,
-                    host_source_operation_id=(
-                        None if admission is None else self.operation_id
-                    ),
-                ),
+                data=request,
             )
         )
         if not submission.defer_start:
             await self._record_handle_started_held(submission.operation_id)
 
-    def _handle_started_command(self, operation_id: OperationId) -> Command:
-        started_id = _handle_command_id(operation_id, "execution-started")
-        return Command(
-            command_id=started_id,
-            name=RECORD_SYSCALL_EXECUTION_STARTED,
-            data=RecordSyscallExecutionStarted(
-                operation_id=operation_id,
-                message_id=derive_message_id(started_id, 0),
-                occurred_at=self.clock(),
-            ),
-        )
-
     async def _record_handle_started_held(self, operation_id: OperationId) -> None:
-        await self.submit(self._handle_started_command(operation_id))
+        await self.submit(handle_started_command(operation_id, self.clock()))
 
     async def record_handle_operation_started(self, operation_id: OperationId) -> None:
         """Commit EXECUTING for a deferred Handle operation as its worker sends."""
@@ -3666,7 +3465,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             # above is what authorizes the start, as for a Handle completion.
             await self.commands.submit_held(
                 self.context_id,
-                self._handle_started_command(operation_id),
+                handle_started_command(operation_id, self.clock()),
                 deadline=self.deadline_factory(),
             )
 
@@ -3996,7 +3795,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     completion,
                     context_id=self.context_id,
                     owner_run_id=self.run_id,
-                    command_id=_handle_command_id(
+                    command_id=handle_command_id(
                         completion.operation_id, completion.status.value
                     ),
                     occurred_at=record.terminal_at
@@ -4032,7 +3831,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     completion,
                     context_id=self.context_id,
                     owner_run_id=owner_run_id,
-                    command_id=_handle_command_id(
+                    command_id=handle_command_id(
                         completion.operation_id, completion.status.value
                     ),
                     occurred_at=self.clock(),
@@ -4117,10 +3916,6 @@ def _acquired_execution_registrar(
     return registrar
 
 
-def _handle_command_id(operation_id: OperationId, transition: str) -> CommandId:
-    return CommandId(f"handle:{operation_id}:{transition}")
-
-
 def _im_setup_lifecycle_command_id(
     operation_id: OperationId, transition: str
 ) -> CommandId:
@@ -4172,91 +3967,3 @@ def _settle_seconds(arguments: JsonObject) -> float | None:
     if not isfinite(value):
         raise ValueError("Operation settle_seconds must be finite")
     return max(0.0, float(value))
-
-
-def _operation_result(record: OperationRecord) -> JsonValue:
-    if record.outcome is None:
-        return None
-    if record.result is not None:
-        return RecordedSyscallSuccess(result=record.result).model_dump(mode="json")
-    if record.error is None:
-        raise RuntimeError("Settled operation has no terminal payload")
-    return recorded_failure_outcome(record.outcome, record.error).model_dump(
-        mode="json"
-    )
-
-
-@dataclass(frozen=True)
-class _WebTransferOperation:
-    executor: RunOwnedOperationExecutor
-    operation_id: OperationId
-    admission: WebTransferAdmission
-    egress: AdmittedEgress
-
-    async def require_permissions(
-        self,
-        requirements: tuple[PermissionRequirement, ...],
-        *,
-        reason: str = "Continue the admitted download effect",
-        ownership: tuple[PermissionRequirement, ...] = (),
-        refusal_aliases: FilesystemRefusalAliases = (),
-    ) -> GrantedObject:
-        if any(requirement not in requirements for requirement in ownership):
-            raise ContextAccessDenied(
-                "Download ownership hints must name the requested effects"
-            )
-        # Caller ownership hints cannot grant anything: the native admitted
-        # scope is the only ownership proof used by the current resolver.
-        return await self.executor._web_transfer_permissions(
-            self.operation_id,
-            self.admission,
-            self.egress,
-            requirements,
-            refusal_aliases,
-        )
-
-    def admit_filesystem_routes(
-        self,
-        targets: tuple[FilesystemEntryPort, ...],
-        *,
-        required_access: FileAccess,
-        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
-    ) -> AbstractAsyncContextManager[tuple[VerifiedRoute, ...]]:
-        return self.executor._web_transfer_filesystem_targets(
-            self.operation_id,
-            self.admission,
-            self.egress,
-            targets,
-            required_access=required_access,
-            extent=extent,
-        )
-
-    @asynccontextmanager
-    async def admit_filesystem_route(
-        self,
-        target: FilesystemEntryPort,
-        *,
-        required_access: FileAccess,
-        extent: FilesystemObjectExtent = FilesystemObjectExtent.EXACT,
-    ) -> AsyncIterator[VerifiedRoute]:
-        async with self.admit_filesystem_routes(
-            (target,), required_access=required_access, extent=extent
-        ) as routes:
-            yield routes[0]
-
-    def write_revision(self) -> object:
-        executor = self.executor
-        queries = executor.services.configurations
-        if queries is None:
-            return object()
-        try:
-            state = executor.contexts.resident_state(executor.context_id)
-            record = state.operations.get(self.operation_id)
-            return (
-                queries.permission_revision(executor.context_id),
-                state.run(executor.run_id).permission_goal_epoch,
-                state.record.lifecycle,
-                None if record is None else record.phase,
-            )
-        except (ContextRuntimeUnavailableError, ValueError):
-            return object()

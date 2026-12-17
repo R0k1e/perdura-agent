@@ -9,9 +9,14 @@ from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.kernel.communication.reducer import CommunicationState
+from perdura.kernel.context.code_run_state import CodeGoalRevision, CodeRunState
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_CODE_GOAL_REVISION,
+    CONTEXT_CODE_RUN_ACTIVE,
+    CONTEXT_CODE_RUN_PENDING,
+    CONTEXT_CODE_RUN_SETTLED,
     CONTEXT_COMMUNICATION_CHANNEL,
     CONTEXT_COMMUNICATION_ENDPOINT,
     CONTEXT_COMMUNICATION_MEMBERSHIP,
@@ -26,6 +31,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_DELIVERY_CIRCUIT,
     CONTEXT_EVENT_SUBSCRIPTION,
     CONTEXT_HISTORY_BLOB,
+    CONTEXT_MAINTAINED_HISTORY,
     CONTEXT_METADATA,
     CONTEXT_NAMESPACE_HEAD,
     CONTEXT_OPERATION,
@@ -93,6 +99,7 @@ from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.resource.models import ResourceScope, ResourceState
 from perdura.kernel.run.configuration_storage import StoredRun, configuration_ref
 from perdura.kernel.run.inbox_models import RunInboxState
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import RunNameEntry, RunRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
@@ -308,6 +315,48 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_MAINTAINED_HISTORY.partition,
+                read_segments=lambda state: (
+                    CONTEXT_MAINTAINED_HISTORY.segment(
+                        ()
+                        if state.maintained_history is None
+                        else (state.maintained_history,)
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CODE_GOAL_REVISION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CODE_GOAL_REVISION.segment(
+                        (state.code_runs.goal_revision,)
+                        if state.code_runs.uses_stored_goal_revision
+                        else (),
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CODE_RUN_PENDING.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CODE_RUN_PENDING.segment(state.code_runs.pending),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CODE_RUN_ACTIVE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CODE_RUN_ACTIVE.segment(
+                        ()
+                        if state.code_runs.active is None
+                        else (state.code_runs.active,)
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CODE_RUN_SETTLED.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CODE_RUN_SETTLED.segment(state.code_runs.settled),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RESULT_STORE.partition,
                 read_segments=lambda state: (
                     CONTEXT_RESULT_STORE.segment((state.results,)),
@@ -425,19 +474,31 @@ def prepare_context_state_keys(state: ContextState) -> None:
     prepare_projected_partition_keys(CONTEXT_PARTITION_PROJECTIONS, state)
 
 
+_DEFERRED_NATIVE_PARTITIONS = frozenset(
+    {
+        CONTEXT_MAINTAINED_HISTORY.partition,
+        CONTEXT_CODE_GOAL_REVISION.partition,
+        CONTEXT_CODE_RUN_ACTIVE.partition,
+        CONTEXT_CODE_RUN_PENDING.partition,
+        CONTEXT_CODE_RUN_SETTLED.partition,
+    }
+)
+
+
 def plan_initial_context_state(state: ContextState) -> ActorStateInitialPlan:
     if state.log_position != 0:
         raise ValueError("Initial Context state must precede its first Message")
+    deltas = tuple(
+        initial_partition_delta(partition=projection.partition, values=values)
+        for projection in CONTEXT_PARTITION_PROJECTIONS
+        if (values := projection.read_values(state))
+        or projection.partition not in _DEFERRED_NATIVE_PARTITIONS
+    )
     return ActorStateInitialPlan(
         scope=MessageScope.CONTEXT,
         owner_id=ActorStateOwnerId(str(state.record.context_id)),
-        required_partitions=CONTEXT_STATE_PARTITIONS,
-        partition_deltas=tuple(
-            initial_partition_delta(
-                partition=projection.partition, values=projection.read_values(state)
-            )
-            for projection in CONTEXT_PARTITION_PROJECTIONS
-        ),
+        required_partitions=tuple(delta.partition for delta in deltas),
+        partition_deltas=deltas,
     )
 
 
@@ -527,6 +588,8 @@ class _CurrentFields(TypedDict):
     namespace_head: NamespaceLineageEntry | None
     conversation: ConversationLineage
     run_names: tuple[RunNameEntry, ...]
+    code_runs: CodeRunState
+    maintained_history: MaintainedContextHistory | None
     events: EventState
     inbox: RunInboxState
     results: ResultStore
@@ -581,6 +644,9 @@ def _current_fields(
     stored_runs = CONTEXT_RUN.payloads(materialization)
     if configurations.keys() != {run.configuration_ref.sha256 for run in stored_runs}:
         raise ValueError("Persisted Run configurations must match their Run references")
+    claims = CONTEXT_CODE_RUN_ACTIVE.payloads(materialization)
+    if len(claims) > 1:
+        raise ValueError("A Context has at most one active code run")
     return {
         "log_position": root.position,
         "record": ContextRecord(
@@ -594,6 +660,21 @@ def _current_fields(
         "namespace_head": _namespace_head(materialization),
         "conversation": _conversation(materialization),
         "run_names": CONTEXT_RUN_NAME.payloads(materialization),
+        "maintained_history": next(
+            iter(CONTEXT_MAINTAINED_HISTORY.payloads(materialization)), None
+        ),
+        "code_runs": CodeRunState(
+            goal_revision=(
+                CONTEXT_CODE_GOAL_REVISION.singleton(materialization)
+                if CONTEXT_CODE_GOAL_REVISION.partition in partitions
+                else CodeGoalRevision(value=materialization.context_goal_revision)
+            ),
+            uses_stored_goal_revision=CONTEXT_CODE_GOAL_REVISION.partition
+            in partitions,
+            pending=CONTEXT_CODE_RUN_PENDING.payloads(materialization),
+            active=claims[0] if claims else None,
+            settled=CONTEXT_CODE_RUN_SETTLED.payloads(materialization),
+        ),
         "events": EventState(
             subscriptions=CONTEXT_EVENT_SUBSCRIPTION.payloads(materialization)
         ),

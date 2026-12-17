@@ -1,10 +1,21 @@
 """The canonical Context Message presentation pipeline."""
 
+from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import (
     MESSAGE_POSTED,
+    AgentViewContext,
+    AgentVisibleMessageProjection,
     MessageGuideContribution,
     MessagePresentation,
     MessagePresentationRegistration,
+    normalize_agent_visible_data,
+)
+from perdura.abi.notice.message_visibility import (
+    ContextBroadcastAudience,
+    MessageVisibility,
+    MessageVisibilityCondition,
+    MessageVisibilityContext,
+    WakeAlways,
 )
 from perdura.abi.plugin.tool_result import (
     build_plugin_tool_result_permission_denial_guide_contribution,
@@ -20,6 +31,12 @@ from perdura.kernel.context.change import CONTEXT_CHANGED, CONTEXT_CHANGED_VISIB
 from perdura.kernel.context.change_transform import (
     ContextChangedPresentation,
     context_change_guide_contribution,
+)
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeDecisionRequest,
+    CodeRunOutcome,
+    CodeRunSettlement,
 )
 from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
 from perdura.kernel.context.events.source_failure import (
@@ -113,6 +130,45 @@ from perdura.kernel.syscall.messages import (
     SYSCALL_SUCCEEDED,
     SYSCALL_TIMED_OUT,
 )
+from pydantic import BaseModel, ConfigDict
+
+
+def _admits_code_outcome(message: Message, context: MessageVisibilityContext) -> bool:
+    return (
+        isinstance(message.data, CodeRunSettlement)
+        and message.data.claim.context_id == context.context_id
+        and (
+            message.data.decision is not None
+            or message.data.conversation_reply_to is not None
+        )
+    )
+
+
+class CodeOutcomeProjection(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    outcome: CodeRunOutcome
+    detail: str
+    decision: CodeDecisionRequest | None
+    value_excerpt: str | None
+
+
+def _project_code_outcome(
+    message: Message, context: AgentViewContext
+) -> AgentVisibleMessageProjection:
+    del context
+    if not isinstance(message.data, CodeRunSettlement):
+        raise ValueError("Expected a CodeRun settlement")
+    return AgentVisibleMessageProjection(
+        data=normalize_agent_visible_data(
+            CodeOutcomeProjection(
+                outcome=message.data.outcome,
+                detail=message.data.detail,
+                decision=message.data.decision,
+                value_excerpt=message.data.value_excerpt,
+            )
+        ),
+    )
 
 
 def install_context_message_presentations(
@@ -137,6 +193,19 @@ def install_context_message_presentations(
     _install_goal_revised_presentation(registry)
     _install_skill_change_presentation(registry)
     _install_event_fired_presentation(registry)
+    registry.register_presentation(
+        CODE_RUN_SETTLED,
+        MessagePresentation(projector=_project_code_outcome),
+        owner="core.code-run",
+        visibility=MessageVisibility(
+            audience=ContextBroadcastAudience(),
+            admit=MessageVisibilityCondition(
+                predicate=_admits_code_outcome,
+                rule="An anchored CodeRun outcome or judgment goes to its owning Context.",
+            ),
+            wake=WakeAlways(),
+        ),
+    )
     _install_source_failure_presentation(registry)
     _install_handle_ready_presentation(registry, guide_registry)
     _install_result_delivered_presentation(registry, guide_registry)

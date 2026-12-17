@@ -11,7 +11,9 @@ from anyio import current_time
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
+from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.permission import (
+    FilesystemObjectExtent,
     PermissionUnavailableError,
     PermissionUnavailableReason,
 )
@@ -24,16 +26,21 @@ from perdura.app.work_result_files import SubmissionFile
 from perdura.infra.runtime.context_workspace import CurrentRunFilesystem
 from perdura.infra.runtime.execution.host_execution_file_admission import (
     HostExecutionFileAdmission,
+    filesystem_refusal_error,
 )
+from perdura.infra.runtime.filesystem_grant import grant_filesystem_route
 from perdura.infra.runtime.sandbox.held_filesystem_view import (
     NativeFilesystemViews,
     NativeFilesystemViewUnavailable,
     require_published_storage,
 )
+from perdura.infra.runtime.sandbox.process import SandboxProcess
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.primitive.identities import (
     OccurredAt,
 )
+from returns.result import Success
 
 
 @dataclass(frozen=True)
@@ -173,6 +180,49 @@ class NativePublicationFileSource:
             raise PermissionUnavailableError(
                 (), reason=PermissionUnavailableReason.SOURCE_NOT_LIVE
             ) from error
+
+
+@dataclass(frozen=True)
+class ManagedPublicationFileSource:
+    process: SandboxProcess
+    projection: ContextFilesystemProjection
+
+    def read(self, path: str, policy: CurrentFilePolicy) -> PreparedPublicationFile:
+        """Freeze bytes through the live CodeRun process's held namespace."""
+        if policy.context_id != self.projection.context_id:
+            raise PermissionError("Publication file policy belongs to another Context")
+        view, storage = self.process.publication_view()
+        requested = self.projection.workdir / Path(path)
+        require_published_storage(storage, path, (str(requested),), is_write=False)
+        target = view.prepare_target(str(requested), FilesystemObjectExtent.EXACT)
+        try:
+            result = grant_filesystem_route(
+                policy,
+                target,
+                required_access=FileAccess.READ_ONLY,
+                extent=FilesystemObjectExtent.EXACT,
+                ownership=view.ownership,
+                revision=policy,
+            )
+            if not isinstance(result, Success):
+                raise filesystem_refusal_error(result.failure())
+            grant = result.unwrap()
+            try:
+                actual_path = target.actual_path(grant.route)
+                require_published_storage(storage, path, (actual_path,), is_write=False)
+                return PreparedPublicationFile(
+                    canonical_path=actual_path,
+                    name=Path(path).name,
+                    content=target.read_bytes(grant.route, limit=sys.maxsize),
+                    media_type=MediaType(
+                        guess_type(path)[0] or "application/octet-stream"
+                    ),
+                    location=_submitted_location(target.identity, self.projection),
+                )
+            finally:
+                grant.lease.end()
+        finally:
+            target.close()
 
 
 def _submitted_location(

@@ -15,7 +15,7 @@ from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.tool.async_result import read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin, read_async_result
 from perdura.abi.tool.definition import (
     Tool,
     ToolCallKind,
@@ -52,7 +52,7 @@ _CONNECT_CANCEL_OPERATION = "email.connect_cancel"
 
 
 @builtin_handle
-class EmailConnectHandle(CancellableMixin, BaseHandle):
+class EmailConnectHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one email connection being made in the background."""
 
     operation_id: OperationId = Field(frozen=True)

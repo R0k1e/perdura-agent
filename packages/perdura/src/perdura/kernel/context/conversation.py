@@ -9,7 +9,7 @@ from perdura.primitive.identities import (
     MessageId,
     RunId,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ContextConversationInput(BaseModel):
@@ -20,6 +20,7 @@ class ContextConversationInput(BaseModel):
     channel_id: ChannelId | None = None
     position: LogPosition
     assigned_run_id: RunId | None = None
+    code_reply_consumed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class RunCommunicationOrigin(BaseModel):

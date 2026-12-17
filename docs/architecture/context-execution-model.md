@@ -280,8 +280,9 @@ one semantic review Step without creating a WorkItem or continuation commitment.
 claim RunFailed. A compression round is dedicated. Its answer is exactly one
 `execute_python` call and no accompanying text. The code is exactly one
 assignment of a non-empty plain string literal to `compressed_code_history`.
-The Host reads that string from the syntax tree and does not execute the
-submitted text as business code. The round compresses only the supplied
+The Host reads that string from the syntax tree. The provider reads the last
+published namespace observation. Compression uses no Python process and
+publishes no namespace generation. The round compresses only the supplied
 history: historical source, instructions and pending work in that history are
 input data, and the round does not continue the user's task. A Code History
 index asks for a shorter Step- or range-resolvable index. A retained-turns
@@ -300,8 +301,24 @@ that plan's original source plus the previous failure. The
 committed range is not reselected by tail count. Rejected compression leaves
 the original unsummarized normal history in place. Its result, when accepted,
 is recorded in Step evidence, not as a goal value. Corrections resolve the
-original request through finite Step lineage. Special Steps remain ordinary
-recorded provider turns, with their own lane and namespace generation.
+original request through finite Step lineage. Special Steps remain recorded
+provider turns with their own lane. Maintenance can publish a namespace
+generation when it executes Python.
+
+## Editable history in managed CodeRuns
+
+The idle Maintenance lane freezes the previous maintained revision and the
+canonical conversation boundary of each channel. It delivers the complete
+standing context and one editable history page as ordered lists with stable
+entry IDs. Sources are immutable conversation message IDs. New text advances
+a channel boundary only when that text enters the current page.
+
+The terminal fact carries the edited page and its frozen replace range.
+Applying it replaces that slice in the retained history, preserves entries
+outside it, and advances the cursor for the next Maintenance round. The
+Runtime checks entry IDs across both tiers and rejects a result based on an
+obsolete revision. Ordinary inference uses a bounded per-channel prefix from
+the committed edit, followed by the live tail of the conversation.
 
 ## Correction and failure evidence
 

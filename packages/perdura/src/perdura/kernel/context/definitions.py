@@ -58,6 +58,10 @@ from perdura.kernel.context.aggregate_reduction import (
     select_context_work,
 )
 from perdura.kernel.context.change import context_changed_message_definition
+from perdura.kernel.context.code_run_definitions import (
+    code_run_command_definitions,
+    code_run_message_definitions,
+)
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
     AdmitRun,
@@ -96,6 +100,10 @@ from perdura.kernel.context.initial_skill import InitialRunSkill
 from perdura.kernel.context.lifecycle_commands import (
     lifecycle_command_definitions,
     lifecycle_message_definitions,
+)
+from perdura.kernel.context.maintenance_history import (
+    maintained_history_command,
+    maintained_history_message,
 )
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
@@ -162,6 +170,10 @@ from perdura.kernel.context.work.operation_wait_admission import (
 )
 from perdura.kernel.context.work.publication_commands import (
     publication_message_definitions,
+)
+from perdura.kernel.context.workspace_handoff import (
+    workspace_handoff_command,
+    workspace_handoff_message,
 )
 from perdura.kernel.delivery.definitions import (
     DeliveryCommandDependencies,
@@ -960,6 +972,9 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *work_message_definitions(reduce_context_work),
         *publication_message_definitions(),
         *event_message_definitions(reduce_context_event),
+        *code_run_message_definitions(),
+        workspace_handoff_message(),
+        maintained_history_message(),
         *schedule_message_definitions(reduce_context_schedule),
         context_changed_message_definition(reduce_context_observation),
         *plugin_message_definitions(),
@@ -1067,6 +1082,9 @@ def context_command_definitions(
             )
         ),
         *schedule_command_definitions(select_context_schedules),
+        *code_run_command_definitions(),
+        workspace_handoff_command(),
+        maintained_history_command(),
         *event_command_definitions(
             EventCommandDependencies(state_selector=select_context_events)
         ),

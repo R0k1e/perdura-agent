@@ -13,7 +13,7 @@ import textwrap
 import traceback
 import types
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import asynccontextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import (
@@ -41,11 +41,13 @@ from perdura.abi.execution.value_preview import (
     python_value_text,
 )
 from perdura.abi.json import validate_json_value
+from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.async_result import PendingHandleReference
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import failure_was_reported
 from perdura.abi.tool.unawaited_call import recording_unawaited_calls
 from perdura.infra.runtime.sandbox.bootstrap_builtins import ToolArgumentBindingError
+from perdura.infra.runtime.sandbox.code_task_scope import managed_code_tasks
 from perdura.infra.runtime.sandbox.deadline_stop import (
     AGENT_CODE_FILENAME,
     armed_deadline_stop,
@@ -65,6 +67,7 @@ from perdura.infra.runtime.sandbox.exec_output import (
 from perdura.infra.runtime.sandbox.exec_output import (
     validate_inline as _validate_inline,
 )
+from perdura.infra.runtime.sandbox.native_code_events import native_code_events
 from perdura.infra.runtime.sandbox.process_state import (
     SandboxProcessContext,
     resource_usage_snapshot,
@@ -89,6 +92,10 @@ from perdura.infra.runtime.sandbox.syscall_refusal import (
 from perdura.infra.runtime.sandbox.unawaited_calls import (
     UNAWAITED_CALL_SUMMARY,
     unawaited_calls_sentence,
+)
+from perdura.kernel.context.code_run_state import (
+    CodeDecisionRequest,
+    NeedsDecision,
 )
 from perdura.kernel.execution.namespace_generation import (
     KernelBindingPath,
@@ -124,6 +131,7 @@ class _SandboxNS(Protocol):
     """
 
     _current_step: int
+    _kernel_ns: dict[str, object]
     _var_step: dict[str, int]
     _memory_dirty: set[str]
     _module_changes: list[dict[str, Any]]
@@ -743,8 +751,8 @@ def _evaluate_compiled_agent(
     return evaluator(compiled, namespace)
 
 
-@contextmanager
-def _agent_exec_scope(ctx: SandboxProcessContext):
+@asynccontextmanager
+async def _agent_exec_scope(ctx: SandboxProcessContext):
     previous = ctx.in_agent_exec
     ctx.in_agent_exec = True
     try:
@@ -752,7 +760,12 @@ def _agent_exec_scope(ctx: SandboxProcessContext):
             armed_deadline_stop(ctx),
             recording_unawaited_calls(ctx.step_unawaited_calls),
         ):
-            yield
+            if ctx.patch.get("execution_mode") == "code":
+                task_scope = managed_code_tasks()
+                async with task_scope:
+                    yield
+            else:
+                yield
     finally:
         ctx.in_agent_exec = previous
 
@@ -787,7 +800,7 @@ async def _exec_block(
         )  # Type-boundary rationale: NodeTransformer.visit returns AST; concrete subclass always returns Module here
     ast.fix_missing_locations(transformed)
     compiled = compile(transformed, AGENT_CODE_FILENAME, "exec", flags=_COMPILE_FLAGS)
-    with _agent_exec_scope(ctx):
+    async with _agent_exec_scope(ctx):
         coro = _evaluate_compiled_agent(compiled, ns)
         if inspect.isawaitable(coro):
             await coro
@@ -1228,6 +1241,7 @@ def _emit_failure_result(
     failure_code: str | None = None,
     exception_type: str | None = None,
     deadline_stop: bool = False,
+    code_decision: CodeDecisionRequest | None = None,
 ) -> None:
     _write_msg(
         ctx,
@@ -1251,6 +1265,9 @@ def _emit_failure_result(
             # and whether a reported tool result row already states it (the
             # invocation marked this exact exception object), so no report need
             # repeat it.
+            "code_decision": None
+            if code_decision is None
+            else code_decision.model_dump(mode="json"),
             "failure_sentence": failure_sentence,
             "failure_stated": failure_sentence is not None and failure_stated,
             # Set only when the raise is a typed operation failure: the code of
@@ -1653,6 +1670,14 @@ def _install_step_instrumentation(
         waits_for_step_output=submission_kind is SandboxSubmissionKind.AGENT_STEP,
     )
     if isinstance(ns, _SandboxNS):
+        if submission_kind is SandboxSubmissionKind.CODE_RESOURCE:
+            ns.update_kernel("NeedsDecision", NeedsDecision)
+
+            ns.update_kernel(
+                "me",
+                types.SimpleNamespace(context=AgentHandle(context_id=ctx.context_id)),
+            )
+            ns.update_kernel("events", native_code_events(ctx))
         ns.update_kernel("_FinishSignal", _FinishSignal)
         ns.update_kernel(_AGENT_FINISH_FACTORY, finish_factory)
         ns.update_kernel(
@@ -2004,6 +2029,12 @@ async def _handle_uncaught_exception(
         failure_code=exc.error.code if isinstance(exc, OperationFailure) else None,
         exception_type=type(exc).__name__,
         deadline_stop=deadline_stop,
+        code_decision=(
+            exc.request
+            if isinstance(exc, NeedsDecision)
+            and step_ctx.submission_kind is SandboxSubmissionKind.CODE_RESOURCE
+            else None
+        ),
     )
 
 
@@ -2028,7 +2059,7 @@ async def _execute_with_compiled_exec(
                 "exec",
                 flags=_COMPILE_FLAGS,
             )
-            with _agent_exec_scope(ctx):
+            async with _agent_exec_scope(ctx):
                 coro = _evaluate_compiled_agent(compiled, ns)
                 if inspect.isawaitable(coro):
                     await coro
@@ -2296,6 +2327,9 @@ async def exec_step_flow(
     """
 
     ctx.exec_result_sent = False
+    original_events = (
+        ns._kernel_ns.get("events") if isinstance(ns, _SandboxNS) else None
+    )
     try:
         await _run_step_flow(msg, ns, ctx, tool_maps)
     except BaseException as exc:
@@ -2312,3 +2346,15 @@ async def exec_step_flow(
             emit_escaped_failure(
                 ctx, seq=raw_seq if type(raw_seq) is int else 0, error=exc
             )
+    finally:
+        if ctx.patch.get("execution_mode") == "code":
+            ctx.patch.pop("execution_mode")
+            if isinstance(ns, _SandboxNS):
+                ns.delete_kernel("args")
+                ns.delete_kernel("NeedsDecision")
+                ns.delete_kernel("handoff")
+                ns.delete_kernel("me")
+                if original_events is None:
+                    ns.delete_kernel("events")
+                else:
+                    ns.update_kernel("events", original_events)

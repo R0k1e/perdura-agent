@@ -28,6 +28,7 @@ from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
     HandleReady,
     McpCallIdentity,
+    WebDownloadIdentity,
 )
 from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_command,
@@ -91,6 +92,28 @@ def _error(*, expected: bool) -> SyscallError:
         agent_sentence=_DEVELOPER_TEXT,
         details={},
     )
+
+
+def test_code_run_handle_terminal_preserves_failure_without_opening_inference() -> None:
+    error = _error(expected=True)
+    command = handle_completion_command(
+        HandleCompletionWithError(
+            operation_id=OperationId("download-operation"),
+            identity=WebDownloadIdentity(
+                download_id="download", url="https://download.test/file"
+            ),
+            operation="web.download",
+            status=OperationOutcome.FAILED,
+            error=error,
+        ),
+        context_id=ContextId("context-1"),
+        owner_run_id=None,
+        command_id=CommandId("command-1"),
+        occurred_at=OccurredAt(1.0),
+    )
+    assert isinstance(command.data, RecordSyscallFailure)
+    assert command.data.error == error
+    assert command.data.visible_name is None
 
 
 def test_the_ready_notice_states_the_sentence_a_failure_stated() -> None:

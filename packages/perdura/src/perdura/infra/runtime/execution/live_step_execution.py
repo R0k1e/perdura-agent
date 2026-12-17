@@ -25,7 +25,11 @@ from perdura.abi.notice.agent_context import (
     AgentNamespaceUnrestoredReason,
 )
 from perdura.abi.plugin.ownership import contribution_owner_chain
-from perdura.abi.plugin.provider import ModelCompletion, ProviderErrorCode
+from perdura.abi.plugin.provider import (
+    ModelCompletion,
+    ModelReasoningContinuity,
+    ProviderErrorCode,
+)
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.plugin.resource_driver import HeldResource
 from perdura.app.recorded_step_decision import RecordedStepInputFailed
@@ -45,6 +49,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
 )
 from perdura.infra.telemetry.otel import get_tracer
 from perdura.kernel.context.permissions import GoalApprovalGrants, bind_allow_once_goal
+from perdura.kernel.execution.agent_projection import published_namespace_observation
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     render_agent_prompt,
@@ -52,7 +57,6 @@ from perdura.kernel.execution.agent_prompt import (
 from perdura.kernel.execution.agent_prompt_media import PromptContentSegment
 from perdura.kernel.execution.code_history_compression import (
     COMPRESSION_CODE_ERROR_LOCATION,
-    COMPRESSION_RESULT_ERROR_LOCATION,
     canonicalize_code_history_compression_code,
     code_history_compression_text,
 )
@@ -97,14 +101,15 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationAvailability,
     NamespaceHandleBinding,
     NamespacePayloadChecksum,
-    NamespaceRestorePayload,
-    dump_namespace,
 )
 from perdura.kernel.execution.namespace_state import (
     StepRuntimeMailboxHandleBinding,
     StepRuntimePreparation,
 )
-from perdura.kernel.execution.namespace_transport import decode_generation
+from perdura.kernel.execution.namespace_transport import (
+    decode_generation,
+    encode_namespace_restore,
+)
 from perdura.kernel.execution.opening_bound_mcp import with_bound_mcp_handles
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
@@ -417,16 +422,34 @@ class LiveAgentStepExecution:
         if self._closed:
             raise RuntimeError("LiveAgentStepExecution.run: runtime is closed")
         self._shown_namespace = None
-        startup = await self._start_sandbox(execution)
-        if startup is not None:
-            return startup
+        compression = execution.mode is StepMode.COMPRESSION
+        if not compression:
+            startup = await self._start_sandbox(execution)
+            if startup is not None:
+                return startup
         prepared = await self._prepare_execution(execution, execution_deadline)
         if isinstance(prepared, StepExecutionReport):
             return prepared
         prepared_execution, preparation = prepared
-        namespace = await self._prepare_namespace(prepared_execution, preparation)
-        if isinstance(namespace, StepExecutionReport):
-            return namespace
+        if compression:
+            # Compression reads the committed prefix without entering Python.
+            published = published_namespace_observation(
+                self._context_state.resident_state(self._context_id)
+            )
+            namespace = (
+                AgentDataPlaneNamespaceObservation(
+                    functions=(),
+                    handles=(),
+                    variables=(),
+                    variable_memory_total_bytes=0,
+                )
+                if published is None
+                else published.to_agent_observation()
+            )
+        else:
+            namespace = await self._prepare_namespace(prepared_execution, preparation)
+            if isinstance(namespace, StepExecutionReport):
+                return namespace
         decision = await self._resolve_decision(
             prepared_execution,
             namespace,
@@ -437,7 +460,7 @@ class LiveAgentStepExecution:
         if isinstance(parsed, StepExecutionReport):
             return parsed
         parsed_completion, canonical_code = parsed
-        if execution.mode is StepMode.COMPRESSION:
+        if compression:
             output = StepOutput(value=None)
             return StepExecutionReport(
                 exit=StepCompletedExit(kind=StepExitKind.COMPLETED, output=output),
@@ -459,11 +482,13 @@ class LiveAgentStepExecution:
                 ),
             )
         return await self._execute_step(
-            prepared_execution,
-            preparation,
-            decision,
-            parsed_completion,
-            canonical_code,
+            step_id=prepared_execution.step_id,
+            step_index=prepared_execution.step_index,
+            runtime_context=preparation.portable_context(),
+            canonical_code=canonical_code,
+            intent_summary=parsed_completion.summary,
+            reasoning_content=decision.reasoning_content,
+            reasoning_continuity=decision.reasoning_continuity,
         )
 
     async def _start_sandbox(
@@ -702,11 +727,14 @@ class LiveAgentStepExecution:
 
     async def _execute_step(
         self,
-        execution: CommittedStepExecution,
-        preparation: StepRuntimePreparation,
-        step_input: ModelCompletion,
-        parsed_completion: ParsedAgentCompletion,
+        *,
+        step_id: StepId,
+        step_index: StepSeq,
+        runtime_context: StepRuntimeContext,
         canonical_code: str,
+        intent_summary: str | None,
+        reasoning_content: str | None,
+        reasoning_continuity: ModelReasoningContinuity | None,
     ) -> StepExecutionReport:
         cancelled = cancelled_step_report(
             self._context_state.resident_state(self._context_id).run(self._run_id)
@@ -717,9 +745,9 @@ class LiveAgentStepExecution:
         logger.debug(
             "LiveAgentStepExecution stage=sandbox_execute operation=execute "
             "run_id={} step_id={} step_index={}",
-            execution.run.invocation.run_id,
-            execution.step_id,
-            execution.step_index,
+            self._run_id,
+            step_id,
+            step_index,
         )
         # Minted fresh here, from the compute phase's own budget, rather than
         # reusing the decision phase's (already possibly partially spent)
@@ -733,15 +761,15 @@ class LiveAgentStepExecution:
         )
         if self._continue_pre_effect is not None:
             await self._continue_pre_effect.continue_pre_effect_authorizations(
-                current_step_id=execution.step_id
+                current_step_id=step_id
             )
         try:
             with get_tracer().start_as_current_span("step.execute"):
                 report = await self._sandbox.execute(
-                    step_id=execution.step_id,
-                    step_index=execution.step_index,
+                    step_id=step_id,
+                    step_index=step_index,
                     canonical_code=canonical_code,
-                    runtime_context=preparation.portable_context(),
+                    runtime_context=runtime_context,
                     first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
                     syscall_handler=self._syscall_handler,
                     deadline=compute_deadline,
@@ -767,12 +795,12 @@ class LiveAgentStepExecution:
             logger.warning(
                 "LiveAgentStepExecution stage=sandbox_execute outcome=deadline_expired "
                 "run_id={} step_id={} step_index={} elapsed_ms={:.1f}",
-                execution.run.invocation.run_id,
-                execution.step_id,
-                execution.step_index,
+                self._run_id,
+                step_id,
+                step_index,
                 (time.perf_counter() - execution_started_at) * 1000,
             )
-            return await self._compute_deadline_failure(execution, deadline_kill)
+            return await self._compute_deadline_failure(step_id, deadline_kill)
         except SandboxComputeCeilingExceeded:
             raise
         except SandboxCrashError as crash:
@@ -782,34 +810,37 @@ class LiveAgentStepExecution:
             logger.warning(
                 "LiveAgentStepExecution stage=sandbox_execute outcome=sandbox_stopped "
                 "run_id={} step_id={} step_index={} elapsed_ms={:.1f}",
-                execution.run.invocation.run_id,
-                execution.step_id,
-                execution.step_index,
+                self._run_id,
+                step_id,
+                step_index,
                 (time.perf_counter() - execution_started_at) * 1000,
             )
-            await self._close_dead_sandbox(execution, stage="sandbox_execute")
+            await self._close_dead_sandbox(step_id, stage="sandbox_execute")
             return self._sandbox_death_report(
-                crash, await self._lost_process_facts(execution)
+                crash, await self._lost_process_facts(step_id)
             )
         logger.debug(
             "LiveAgentStepExecution stage=sandbox_execute outcome=ok "
             "run_id={} step_id={} step_index={} elapsed_ms={:.1f}",
-            execution.run.invocation.run_id,
-            execution.step_id,
-            execution.step_index,
+            self._run_id,
+            step_id,
+            step_index,
             (time.perf_counter() - execution_started_at) * 1000,
         )
-        return await self._finalize_execution_report(
-            execution, report, step_input, parsed_completion
+        return self._finalize_execution_report(
+            report,
+            intent_summary=intent_summary,
+            reasoning_content=reasoning_content,
+            reasoning_continuity=reasoning_continuity,
         )
 
     async def _compute_deadline_failure(
         self,
-        execution: CommittedStepExecution,
+        step_id: StepId,
         deadline_kill: SandboxExecDeadlineExceeded,
     ) -> StepExecutionReport:
-        await self._close_dead_sandbox(execution, stage="sandbox_execute")
-        lost = await self._lost_process_facts(execution)
+        await self._close_dead_sandbox(step_id, stage="sandbox_execute")
+        lost = await self._lost_process_facts(step_id)
         return StepExecutionReport(
             exit=StepFailedExit(
                 kind=StepExitKind.FAILED,
@@ -833,12 +864,13 @@ class LiveAgentStepExecution:
             execution=deadline_kill.execution,
         )
 
-    async def _finalize_execution_report(
+    def _finalize_execution_report(
         self,
-        execution: CommittedStepExecution,
         report: StepExecutionReport,
-        step_input: ModelCompletion,
-        parsed_completion: ParsedAgentCompletion,
+        *,
+        intent_summary: str | None,
+        reasoning_content: str | None,
+        reasoning_continuity: ModelReasoningContinuity | None,
     ) -> StepExecutionReport:
         if isinstance(report.exit, StepFailedExit) and is_exec_deadline_stop_error(
             report.exit.error
@@ -862,26 +894,21 @@ class LiveAgentStepExecution:
                     )
                 }
             )
-        # The sandbox adapter builds StepExecutionRecord without the parsed
-        # completion in hand; attach the intent line here, the one place that
-        # holds both the record and the parse it came from. reasoning_content
-        # comes from step_input (the raw ModelCompletion), not
-        # parsed_completion, which carries no such field.
+        # The sandbox report carries execution evidence. Add the recorded
+        # decision metadata after compute returns.
         if report.execution is not None:
             report = report.model_copy(
                 update={
                     "execution": report.execution.model_copy(
                         update={
-                            "intent_summary": parsed_completion.summary,
-                            "reasoning_content": step_input.reasoning_content,
-                            "reasoning_continuity": step_input.reasoning_continuity,
+                            "intent_summary": intent_summary,
+                            "reasoning_content": reasoning_content,
+                            "reasoning_continuity": reasoning_continuity,
                         }
                     )
                 }
             )
-        if execution.mode is not StepMode.COMPRESSION:
-            return report
-        return _normalize_compaction_report(report, output_value=report.returned_string)
+        return report
 
     def _handle_state_source(self) -> HandleStateSource:
         """The authorities that answer for this Job's Handles, in asking order.
@@ -1034,14 +1061,14 @@ class LiveAgentStepExecution:
             execution.step_index,
             crash,
         )
-        await self._close_dead_sandbox(execution, stage=stage)
+        await self._close_dead_sandbox(execution.step_id, stage=stage)
         return self._sandbox_death_report(
-            crash, await self._lost_process_facts(execution)
+            crash, await self._lost_process_facts(execution.step_id)
         )
 
     async def _close_dead_sandbox(
         self,
-        execution: CommittedStepExecution,
+        step_id: StepId,
         *,
         stage: str,
     ) -> None:
@@ -1052,8 +1079,8 @@ class LiveAgentStepExecution:
                 "LiveAgentStepExecution stage={} outcome=dead_sandbox_close_failed "
                 "run_id={} step_id={}",
                 stage,
-                execution.run.invocation.run_id,
-                execution.step_id,
+                self._run_id,
+                step_id,
             )
         self._started = False
 
@@ -1097,9 +1124,7 @@ class LiveAgentStepExecution:
                 closed.append(resource)
         return tuple(closed)
 
-    async def _lost_process_facts(
-        self, execution: CommittedStepExecution
-    ) -> LostProcessFacts:
+    async def _lost_process_facts(self, step_id: StepId) -> LostProcessFacts:
         """What the Host knows about a Step whose process is gone."""
 
         closed = await self._release_unreferenced()
@@ -1107,7 +1132,7 @@ class LiveAgentStepExecution:
         return LostProcessFacts(
             restored_step_index=restored_step_index(state),
             closed_resources=closed,
-            operations=lost_step_operations(state.operations, execution.step_id),
+            operations=lost_step_operations(state.operations, step_id),
         )
 
     @staticmethod
@@ -1263,27 +1288,9 @@ class LiveAgentStepExecution:
             or unsaved
             else None
         )
-        stored_buffers = tuple(
-            buffer
-            for buffer in generation.value_graph_buffers
-            if isinstance(buffer, bytes)
-        )
-        if len(stored_buffers) != len(generation.value_graph_buffers):
-            raise ValueError(
-                "LiveAgentStepExecution.restore_namespace: a read generation "
-                "carries every buffer's bytes"
-            )
         try:
             await self._sandbox.restore_namespace(
-                dump_namespace(
-                    NamespaceRestorePayload(
-                        value_graph=generation.value_graph,
-                        value_graph_buffers=stored_buffers,
-                        handles=plan.handles,
-                        previous_functions=generation.observation.functions,
-                        previous_variables=generation.observation.variables,
-                    )
-                )
+                encode_namespace_restore(generation, handles=plan.handles)
             )
         except Exception:
             self._namespace_recovery = AgentDataPlaneNamespaceRecovery(
@@ -1471,56 +1478,6 @@ def _parse_step_input(
     return parse_agent_completion(
         step_input,
         policy=policy,
-    )
-
-
-def _normalize_compaction_report(
-    report: StepExecutionReport,
-    *,
-    output_value: object,
-) -> StepExecutionReport:
-    """Convert the private return boundary into an ordinary continuing Step."""
-    if not isinstance(report.exit, StepCompletedExit):
-        return report
-    execution = report.execution
-    if (
-        not isinstance(output_value, str)
-        or output_value.strip() == ""
-        or execution is None
-        or execution.tool_calls
-    ):
-        return StepExecutionReport(
-            exit=StepFailedExit(
-                kind=StepExitKind.FAILED,
-                error=StepError(
-                    category=ErrorCategory.INPUT_VALIDATION,
-                    developer=DeveloperDiagnostic(
-                        summary=(
-                            "Compression must produce one non-empty string and "
-                            "no tool calls"
-                        )
-                    ),
-                    agent_sentence=step_sentence(StepSentence.COMPRESSION_RESULT),
-                    location=COMPRESSION_RESULT_ERROR_LOCATION,
-                ),
-            ),
-            transition=RunContinue(),
-            execution=execution,
-        )
-    compacted_output = StepOutput(value=None)
-    compacted_execution = execution.model_copy(
-        update={
-            "execution_result": compacted_output,
-            "code_history_compaction_result": output_value,
-        }
-    )
-    return StepExecutionReport(
-        exit=StepCompletedExit(
-            kind=StepExitKind.COMPLETED,
-            output=compacted_output,
-        ),
-        transition=RunContinue(),
-        execution=compacted_execution,
     )
 
 

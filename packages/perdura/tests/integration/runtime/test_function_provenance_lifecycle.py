@@ -249,7 +249,7 @@ async def _restore_into(
         step_runtime_preparation=_UnusedPreparationResolver(),
         context_state=reader,
         handle_authorities=context_state_durable_control_authorities(
-            reader, _CONTEXT_ID, _RUN_ID, messages=reader
+            reader, _CONTEXT_ID, messages=reader
         ),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         clock=lambda: OccurredAt(1.0),

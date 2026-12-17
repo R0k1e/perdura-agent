@@ -1,4 +1,4 @@
-"""Immutable lane-based filesystem adapter for terminal-Step generations."""
+"""Immutable lane-based filesystem adapter for committed namespace generations."""
 
 from __future__ import annotations
 
@@ -21,11 +21,13 @@ from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
     HeldNamespaceBuffer,
     NamespaceBufferDescriptor,
+    NamespaceCodeRunOwner,
     NamespaceGenerationAvailability,
     NamespaceGenerationBaseUnavailable,
     NamespaceGenerationCorrupt,
     NamespaceGenerationDiskManifest,
     NamespaceGenerationManifest,
+    NamespaceGenerationOwner,
     NamespaceGenerationPayload,
     NamespaceGenerationRead,
     NamespaceGenerationRef,
@@ -52,7 +54,7 @@ from perdura.primitive.durable_io import (
     sync_published_directory,
     write_new_file,
 )
-from perdura.primitive.identities import ContextId, MessageId, RunId
+from perdura.primitive.identities import ContextId, MessageId
 from perdura.primitive.json import canonical_json
 from pydantic import BaseModel, ValidationError
 
@@ -117,7 +119,7 @@ class FilesystemNamespaceGenerationStore:
     def write_generation(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         *,
         base: NamespaceGenerationRef | None = None,
@@ -147,7 +149,7 @@ class FilesystemNamespaceGenerationStore:
             reference = self._write_staging(
                 staging,
                 context_id=context_id,
-                run_id=run_id,
+                owner=owner,
                 manifest=manifest,
                 base=base,
             )
@@ -162,7 +164,7 @@ class FilesystemNamespaceGenerationStore:
                 raise
             raise NamespaceGenerationWriteError(
                 "FilesystemNamespaceGenerationStore.write_generation: immutable "
-                f"generation publish failed; run_id={run_id!r} "
+                f"generation publish failed; owner={owner!r} "
                 f"step_terminal_message_id={manifest.step_terminal_message_id!r} "
                 f"target={str(target)!r} reason={type(error).__name__}: {error}"
             ) from error
@@ -170,7 +172,7 @@ class FilesystemNamespaceGenerationStore:
     def read(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         candidates: tuple[NamespaceGenerationRef, ...],
     ) -> NamespaceGenerationRead | None:
         seen: set[MessageId] = set()
@@ -178,7 +180,7 @@ class FilesystemNamespaceGenerationStore:
             if candidate.step_terminal_message_id in seen:
                 raise ValueError(
                     "FilesystemNamespaceGenerationStore.read: duplicate candidate "
-                    f"reference; run_id={run_id!r} "
+                    f"reference; owner={owner!r} "
                     f"step_terminal_message_id={candidate.step_terminal_message_id!r}"
                 )
             seen.add(candidate.step_terminal_message_id)
@@ -196,7 +198,7 @@ class FilesystemNamespaceGenerationStore:
             ):
                 restored = self._read_candidate(
                     context_id=context_id,
-                    run_id=run_id,
+                    owner=owner,
                     directory=directory,
                     reference=candidate,
                 )
@@ -262,7 +264,7 @@ class FilesystemNamespaceGenerationStore:
         staging: Path,
         *,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         base: NamespaceGenerationRef | None,
     ) -> NamespaceGenerationRef:
@@ -316,7 +318,10 @@ class FilesystemNamespaceGenerationStore:
             format_id=NAMESPACE_GENERATION_FORMAT_ID,
             format_revision=NAMESPACE_GENERATION_FORMAT_REVISION,
             context_id=context_id,
-            run_id=run_id,
+            run_id=None if isinstance(owner, NamespaceCodeRunOwner) else owner,
+            code_run_claim_id=(
+                owner.claim_id if isinstance(owner, NamespaceCodeRunOwner) else None
+            ),
             step_terminal_message_id=manifest.step_terminal_message_id,
             committed_command_id=manifest.committed_command_id,
             handles_filename=_HANDLES_FILENAME,
@@ -391,7 +396,7 @@ class FilesystemNamespaceGenerationStore:
         self,
         *,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         directory: Path,
         reference: NamespaceGenerationRef,
     ) -> NamespaceGenerationRead | None:
@@ -408,7 +413,7 @@ class FilesystemNamespaceGenerationStore:
             disk_manifest.format_id != NAMESPACE_GENERATION_FORMAT_ID
             or disk_manifest.format_revision != NAMESPACE_GENERATION_FORMAT_REVISION
             or disk_manifest.context_id != context_id
-            or disk_manifest.run_id != run_id
+            or disk_manifest.owner != owner
             or disk_manifest.step_terminal_message_id
             != reference.step_terminal_message_id
         ):

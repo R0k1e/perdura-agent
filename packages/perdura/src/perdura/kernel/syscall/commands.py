@@ -16,8 +16,10 @@ from perdura.abi.execution.syscall import (
     EventOperationOrigin,
     OperationAuthorization,
     OperationOrigin,
+    OperationRecord,
     OperationState,
     SyscallError,
+    SyscallName,
     SyscallRequest,
     SyscallResult,
     require_run_id,
@@ -32,9 +34,11 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.tool.handle_ready import HandleReady
+from perdura.abi.tool.handle_ready import HandleOperationSubmission, HandleReady
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.context.resolution import ContextLineage
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.operation.records import validate_native_source
 from perdura.kernel.operation.result_storage import result_value_ref
@@ -54,6 +58,7 @@ from perdura.kernel.syscall.messages import (
     SyscallSucceeded,
 )
 from perdura.primitive.identities import (
+    CommandId,
     CommandName,
     ContextId,
     MessageId,
@@ -118,6 +123,59 @@ class RecordSyscallRequest(BaseModel):
             origin=self.origin,
         )
         return self
+
+
+def handle_command_id(operation_id: OperationId, transition: str) -> CommandId:
+    return CommandId(f"handle:{operation_id}:{transition}")
+
+
+def handle_started_command(
+    operation_id: OperationId, occurred_at: OccurredAt
+) -> Command:
+    command_id = handle_command_id(operation_id, "execution-started")
+    return Command(
+        command_id=command_id,
+        name=RECORD_SYSCALL_EXECUTION_STARTED,
+        data=RecordSyscallExecutionStarted(
+            operation_id=operation_id,
+            message_id=derive_message_id(command_id, 0),
+            occurred_at=occurred_at,
+        ),
+    )
+
+
+def record_handle_request(
+    source: OperationRecord,
+    submission: HandleOperationSubmission,
+    *,
+    admission: NativeOperationAdmission | None,
+    requested_at: OccurredAt,
+) -> RecordSyscallRequest:
+    """Build a durable Handle request with the exact recorded caller identity."""
+    command_id = handle_command_id(submission.operation_id, "request")
+    return RecordSyscallRequest(
+        context_id=source.context_id,
+        run_id=source.run_id,
+        operation_id=submission.operation_id,
+        origin=source.origin,
+        request=SyscallRequest(
+            name=SyscallName(submission.operation),
+            result_authority=source.request.result_authority,
+            tool_name=source.request.tool_name,
+            invocation_key=source.request.invocation_key,
+            arguments={"identity": submission.identity.model_dump(mode="json")},
+        ),
+        message_id=derive_message_id(command_id, 0),
+        occurred_at=requested_at,
+        deadline_at=(
+            None
+            if submission.timeout_seconds is None
+            else OccurredAt(requested_at + submission.timeout_seconds)
+        ),
+        host_admission=admission,
+        host_handle_source_operation_id=source.operation_id,
+        host_source_operation_id=None if admission is None else source.operation_id,
+    )
 
 
 class _VisibleSyscallTerminal(BaseModel):

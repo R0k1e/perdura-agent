@@ -62,9 +62,9 @@ Context arguments, return contracts, ordinary returned values and Event action
 inputs follow the same boundary through persistence and later invocations.
 The Host stores and forwards verified opaque graphs; the receiving subprocess
 materializes and validates them. Returned Handle identities and public result
-projections cross as validated structured data. Compression carries its
-subprocess-validated string separately, so the Host does not decode a Python
-return graph to inspect it. This boundary applies in every sandbox mode,
+projections cross as validated structured data. Compression parses its string
+from the model response without a subprocess or a Python return graph.
+This boundary applies in every sandbox mode,
 including a degraded or explicitly unisolated process.
 Host-authored Context creation preparation uses validated JSON text in the
 existing Python-value repository. Reopening that preparation parses its JSON
@@ -928,7 +928,9 @@ Waiting or pausing ends the execution while retaining its Step report and
 check receipts for the Context's continuation. A fresh execution's next Step
 reads that evidence through the existing mailbox and conversation lineage.
 
-There is no Agent-visible Code Resource. Long-running isolated programs use
+The experimental native Runtime exposes the model's `code` submission and
+can run registered timer code in a Context-owned Python process.
+Legacy Step execution starts long-running isolated programs through
 `shell.spawn(...)` (Python via `input=`). Such a process does not
 see the Task environment; a program that needs packages runs with `uv run` in
 a uv project or environment the Agent keeps in `me.workspace`. That Handle records

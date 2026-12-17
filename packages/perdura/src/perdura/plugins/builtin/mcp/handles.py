@@ -32,7 +32,7 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.mcp_tool_row import mcp_call_arguments
 from perdura.abi.plugin.runtime_settings import McpServerRegistration, McpUrlUserinfo
 from perdura.abi.plugin.security import OpaqueSecretRef, SensitiveText
-from perdura.abi.tool.async_result import read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin, read_async_result
 from perdura.abi.tool.availability import OWN_SPACE
 from perdura.abi.tool.definition import (
     Tool,
@@ -43,7 +43,6 @@ from perdura.abi.tool.definition import (
 from perdura.abi.tool.handle import (
     BaseHandle,
     HandleTool,
-    ResultCapability,
     SessionHandle,
 )
 from perdura.abi.tool.handle_ready import HandleIdentityKind
@@ -373,7 +372,7 @@ def _bind_mcp_call_arguments(
 
 
 @builtin_handle
-class MCPCallHandle(ResultCapability, BaseHandle):
+class MCPCallHandle(AsyncResultMixin, BaseHandle):
     """Handle for one submitted MCP tool call.
 
     The server session owns execution.  The call handle is the explicit result

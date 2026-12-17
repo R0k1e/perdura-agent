@@ -19,6 +19,7 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.code_run_state import CodeGoalRevision
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
@@ -132,6 +133,18 @@ def _apply(state: ContextState, fact: ContextMetadataChanged) -> ContextState:
         updates["goal"] = fact.goal
         # A revised goal ends the task authority belonging to its predecessor.
         state = end_task_rules(state)
+        code_runs = state.code_runs
+        state = state.model_copy(
+            update={
+                "code_runs": code_runs.model_copy(
+                    update={
+                        "goal_revision": CodeGoalRevision(
+                            value=code_runs.goal_revision.value + 1
+                        )
+                    }
+                )
+            }
+        )
         record = state.record.model_copy(update={"goal_outcome": None})
     return state.model_copy(
         update={

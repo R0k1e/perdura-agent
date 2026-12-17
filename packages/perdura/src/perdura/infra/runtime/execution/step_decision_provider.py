@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import anyio
@@ -31,12 +33,22 @@ from perdura.abi.plugin.provider import (
     derive_prompt_session_id,
 )
 from perdura.abi.plugin.upstream_error import UPSTREAM_ERROR_KEY, UpstreamErrorText
+from perdura.app.code_run_submission import (
+    CODE_TOOL_NAME,
+    CodeSubmissionReader,
+    CodeSubmissionReceipt,
+    CodeSubmissionWriter,
+    read_model_inference,
+    record_model_reply,
+    submit_model_code,
+)
 from perdura.app.recorded_step_decision import UncommittedStepInputProvider
 from perdura.infra.runtime.execution.output_limit_code import (
     salvage_output_limit_code,
 )
 from perdura.infra.runtime.inference.retry import _inference_deadline_error
 from perdura.kernel.agent.llm_registry import LLMRegistryPort
+from perdura.kernel.context.code_run_state import ContextInferenceOrigin
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     AgentProviderMessage,
@@ -62,7 +74,15 @@ from perdura.kernel.execution.step_sentences import (
     provider_failure_statement,
     step_sentence,
 )
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
+from perdura.primitive.identities import (
+    ContextId,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    RunId,
+    StepId,
+)
 from returns.result import Failure, Result, Success
 
 OUTPUT_LIMIT_RESPONSE_SHAPE = "output_limit"
@@ -78,19 +98,19 @@ _EXECUTE_PYTHON_TOOL_DESCRIPTION = (
 )
 
 
-def _execute_python_tool() -> dict[str, object]:
-    """Return the provider-neutral native Step tool schema."""
+def _python_tool(*, name: str, description: str) -> dict[str, object]:
+    """Return the provider-neutral Python tool schema."""
 
     return {
         "type": "function",
-        "name": EXECUTE_PYTHON_TOOL_NAME,
-        "description": _EXECUTE_PYTHON_TOOL_DESCRIPTION,
+        "name": name,
+        "description": description,
         "parameters": {
             "type": "object",
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "The complete executable Python body for this Step.",
+                    "description": "The complete executable Python body.",
                 }
             },
             "required": ["code"],
@@ -107,7 +127,12 @@ def step_tool_request_kwargs() -> dict[str, object]:
     """
 
     return {
-        "tools": [_execute_python_tool()],
+        "tools": [
+            _python_tool(
+                name=EXECUTE_PYTHON_TOOL_NAME,
+                description=_EXECUTE_PYTHON_TOOL_DESCRIPTION,
+            )
+        ],
         NATIVE_TOOL_CHOICE_POLICY_KEY: NativeToolChoicePolicy.REQUIRED_SINGLE,
     }
 
@@ -179,6 +204,119 @@ class StepLlmPort(Protocol):
     ) -> Result[ModelCompletion, ProviderError]: ...
 
 
+def _snapshot_request_kwargs(
+    snapshot: AgentPromptSnapshot,
+    *,
+    context_id: ContextId,
+    model_id: str,
+    tool_options: dict[str, object],
+) -> dict[str, object]:
+    request_kwargs = dict(tool_options)
+    if (prefix := agent_prompt_cache_prefix(snapshot)) is not None:
+        request_kwargs["prompt_cache_directive"] = prefix.directive
+    request_kwargs[PROMPT_SESSION_ID_KEY] = derive_prompt_session_id(
+        context_id=context_id, model_id=model_id
+    )
+    if (
+        settled_media := media_history(snapshot.retained_turns, model=model_id)
+    ) is not None:
+        request_kwargs[MEDIA_HISTORY_KEY] = settled_media
+    return request_kwargs
+
+
+@dataclass(frozen=True)
+class CodeInferenceCompletion:
+    completion: ModelCompletion
+    receipt: CodeSubmissionReceipt | None
+
+
+@dataclass(frozen=True)
+class RegistryCodeInference:
+    """One Context-bound inference that can reply or submit asynchronous code."""
+
+    registry: LLMRegistryPort
+    context_id: ContextId
+    chain: ContributionOwnerChain
+    writer: CodeSubmissionWriter
+    reader: CodeSubmissionReader
+    clock: Callable[[], OccurredAt]
+    retry: RetryConfig = field(default_factory=RetryConfig)
+
+    async def complete(
+        self,
+        *,
+        model_id: str,
+        snapshot: AgentPromptSnapshot,
+        inference_id: OperationId,
+        goal_revision: int,
+        deadline: LocalDeadline,
+        admission_deadline: LocalDeadline,
+        code_deadline: OccurredAt,
+        reply_to: MessageId | None = None,
+        inference_origin: ContextInferenceOrigin | None = None,
+        maintenance_input: MaintainedContextHistory | None = None,
+    ) -> Result[CodeInferenceCompletion, ProviderError]:
+        recorded = await read_model_inference(
+            self.reader, context_id=self.context_id, inference_id=inference_id
+        )
+        if recorded is not None:
+            return Success(
+                CodeInferenceCompletion(
+                    completion=recorded.completion, receipt=recorded.receipt
+                )
+            )
+        code_tool = _python_tool(
+            name=CODE_TOOL_NAME,
+            description="Queue the Python body and receive a durable submission receipt.",
+        )
+        request_kwargs = _snapshot_request_kwargs(
+            snapshot,
+            context_id=self.context_id,
+            model_id=model_id,
+            tool_options={"tools": [code_tool]},
+        )
+        service = self.registry.get(model_id, chain=self.chain)
+        result = await service.complete(
+            [_to_llm_message(message) for message in snapshot.provider_messages],
+            deadline=deadline,
+            stream_idle_timeout_seconds=self.retry.stream_idle_timeout_seconds,
+            model_name=model_id,
+            request_kwargs=request_kwargs,
+            context_id=self.context_id,
+        )
+        if isinstance(result, Failure):
+            return Failure(result.failure())
+        completion = result.unwrap()
+        receipt = None
+        if completion.tool_calls or completion.malformed_call is not None:
+            receipt = await submit_model_code(
+                self.writer,
+                context_id=self.context_id,
+                inference_id=inference_id,
+                goal_revision=goal_revision,
+                completion=completion,
+                inference_origin=inference_origin,
+                maintenance_input=maintenance_input,
+                reply_to=reply_to,
+                occurred_at=self.clock(),
+                code_deadline=code_deadline,
+                admission_deadline=admission_deadline,
+            )
+        else:
+            await record_model_reply(
+                self.writer,
+                context_id=self.context_id,
+                inference_id=inference_id,
+                goal_revision=goal_revision,
+                completion=completion,
+                inference_origin=inference_origin,
+                occurred_at=self.clock(),
+                admission_deadline=admission_deadline,
+                reply_to=reply_to,
+            )
+        return Success(CodeInferenceCompletion(completion=completion, receipt=receipt))
+
+
 class RegistryStepLlm:
     """Bind inference to one exact Run and its selected provider owner chain."""
 
@@ -218,17 +356,12 @@ class RegistryStepLlm:
         if (context_id, run_id) != (self._context_id, self._run_id):
             raise ValueError("Step inference belongs to another Context or Run")
         service = self._registry.get(model_id, chain=self._chain)
-        prompt_cache_prefix = agent_prompt_cache_prefix(snapshot)
-        request_kwargs = step_tool_request_kwargs()
-        if prompt_cache_prefix is not None:
-            request_kwargs["prompt_cache_directive"] = prompt_cache_prefix.directive
-        request_kwargs[PROMPT_SESSION_ID_KEY] = derive_prompt_session_id(
+        request_kwargs = _snapshot_request_kwargs(
+            snapshot,
             context_id=context_id,
             model_id=model_id,
+            tool_options=step_tool_request_kwargs(),
         )
-        settled_media = media_history(snapshot.retained_turns, model=model_id)
-        if settled_media is not None:
-            request_kwargs[MEDIA_HISTORY_KEY] = settled_media
         messages = [_to_llm_message(message) for message in snapshot.provider_messages]
         if appended_messages:
             messages.extend(_to_llm_message(message) for message in appended_messages)

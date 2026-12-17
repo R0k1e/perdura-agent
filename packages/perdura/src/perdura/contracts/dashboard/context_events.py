@@ -22,6 +22,8 @@ from perdura.abi.plugin.events import (
     TimerEventSource,
     TimerEventValue,
     WebhookEventValue,
+    WorkItemEventSource,
+    WorkItemEventValue,
 )
 from perdura.contracts.public.events.views import (
     EventLastRunView,
@@ -52,9 +54,10 @@ DashboardEventSourceSpecView = (
     Annotated[TimerEventSource, Field(discriminator="schedule")]
     | DashboardWebhookEventSourceView
     | FileEventSource
+    | WorkItemEventSource
 )
 DashboardEventSourceValueView = Annotated[
-    TimerEventValue | FileEventValue | WebhookEventValue,
+    TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
     Field(discriminator="kind"),
 ]
 

@@ -6,11 +6,13 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
+    CodeRunOperationOrigin,
     EventOperationOrigin,
     OperationPhase,
     OperationState,
     StepOperationOrigin,
 )
+from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.plugin.events import CodeActionSpec
 from perdura.kernel.context.app_shell import (
@@ -27,6 +29,7 @@ from perdura.kernel.context.events.spawn import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_prompt_record import definition_segment_digest
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import RecordSyscallRequest
 from perdura.kernel.syscall.messages import (
     SpawnTerminalNotice,
@@ -38,7 +41,7 @@ from perdura.kernel.syscall.messages import (
     requested_step_prompt,
 )
 from perdura.kernel.syscall.step_decision_command import RecordStepDecisionRequest
-from perdura.primitive.identities import PluginName, RunId
+from perdura.primitive.identities import ContextId, PluginName, RunId
 from pydantic import BaseModel
 
 
@@ -97,6 +100,16 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.operations.reduce"
     )
+    data = message.data
+    if isinstance(data, SyscallRequested) and isinstance(
+        data.origin, CodeRunOperationOrigin
+    ):
+        if not _code_run_transfer_source_is_live(
+            context, data.context_id, data.origin, data.host_admission
+        ):
+            raise ValueError(
+                "CodeRun download does not match its live source operation"
+            )
     operations = reduce_syscall_message(context.operations, message)
     events, schedules = context.events, context.schedules
     if isinstance(message.data, (SyscallSucceeded, SyscallSettledInError)):
@@ -144,6 +157,26 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     )
 
 
+def _code_run_transfer_source_is_live(
+    state: ContextState,
+    context_id: ContextId,
+    origin: CodeRunOperationOrigin,
+    admission: object,
+) -> bool:
+    if not isinstance(admission, WebTransferAdmission):
+        return True
+    source = state.operations.get(admission.source_operation_id)
+    return (
+        isinstance(source, NativeOperationRecord)
+        and source.context_id == context_id
+        and source.origin == origin
+        and source.phase is OperationPhase.EXECUTING
+        and source.request.name == "web.download"
+        and source.host_admission is None
+        and admission.goal_epoch == state.record.permission_goal_epoch
+    )
+
+
 def syscall_origin_is_active(
     command: RecordSyscallRequest | RecordStepDecisionRequest, state: BaseModel
 ) -> bool:
@@ -186,6 +219,19 @@ def syscall_origin_is_active(
                 origin,
                 command.operation_id,
                 command.request,
+            )
+        )
+    if isinstance(origin, CodeRunOperationOrigin):
+        claim = context.code_runs.active
+        return (
+            isinstance(command, RecordSyscallRequest)
+            and command.run_id is None
+            and claim is not None
+            and claim.context_id == command.context_id
+            and claim.claim_id == origin.claim_message_id
+            and claim.goal_revision == context.code_runs.goal_revision.value
+            and _code_run_transfer_source_is_live(
+                context, command.context_id, origin, command.host_admission
             )
         )
     if isinstance(origin, CodeOperationOrigin):

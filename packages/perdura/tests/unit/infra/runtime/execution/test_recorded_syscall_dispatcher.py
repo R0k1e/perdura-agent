@@ -27,6 +27,7 @@ from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.sandbox_policy import ApprovalPolicy
 from perdura.abi.execution.syscall import (
     AUTHORIZATION_WAIT_DEFERRED,
+    CodeRunOperationOrigin,
     OperationOrigin,
     OperationOutcome,
     OperationPhase,
@@ -99,6 +100,12 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
 )
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunState,
+)
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.state import ContextState
@@ -245,6 +252,9 @@ class _Effect:
     calls: list[SyscallRequest] = field(default_factory=list)
     error: RuntimeError | None = None
     outcome: RecordedSyscallOutcome | None = None
+    expected_origin: OperationOrigin = field(
+        default_factory=lambda: StepOperationOrigin(step_id=StepId("step-1"))
+    )
 
     async def execute(
         self,
@@ -258,7 +268,7 @@ class _Effect:
     ) -> RecordedSyscallOutcome:
         del deadline, step_index
         assert operation_id == OperationId("operation-2")
-        assert origin == StepOperationOrigin(step_id=StepId("step-1"))
+        assert origin == self.expected_origin
         assert step_id == StepId("step-1")
         self.calls.append(request)
         if self.error is not None:
@@ -392,10 +402,14 @@ async def test_pending_context_goal_replays_the_same_creation_receipt(
     ]
 
 
+_TEST_RUN_ID = RunId("task-1")
+
+
 def _dispatcher(
     access: _Access,
     effect: _Effect,
     *,
+    run_id: RunId | None = _TEST_RUN_ID,
     value_repository: PythonValueRepository | None = None,
     secret_parameters: Callable[[str], tuple[str, ...]] = lambda _: (),
     hook_registry: RuntimeHookRegistry | None = None,
@@ -403,7 +417,7 @@ def _dispatcher(
     return RecordedSandboxSyscallDispatcher(
         goal_grants=GoalApprovalGrants(),
         context_id=ContextId("job-1"),
-        run_id=RunId("task-1"),
+        run_id=run_id,
         access=access,
         executor=effect,
         argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
@@ -567,6 +581,44 @@ async def test_first_syscall_commits_request_effect_and_success_once() -> None:
         RECORD_SYSCALL_EXECUTION_STARTED,
         RECORD_SYSCALL_SUCCESS,
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("goal_changed", [False, True])
+async def test_code_run_effect_requires_the_current_claim_authority(
+    goal_changed: bool,
+) -> None:
+    access = _Access()
+    context_id = access.state.record.context_id
+    claim = CodeRunClaim(
+        code_run_id=CodeRunId("code"),
+        context_id=context_id,
+        claim_id=MessageId("step-1"),
+        goal_revision=1,
+    )
+    origin = CodeRunOperationOrigin(claim_message_id=claim.claim_id)
+    access.state = access.state.model_copy(
+        update={
+            "code_runs": CodeRunState(
+                active=claim,
+                goal_revision=CodeGoalRevision(value=2 if goal_changed else 1),
+            ),
+        }
+    )
+    effect = _Effect(expected_origin=origin)
+    request = _request().model_copy(update={"code_run_origin": origin})
+    first = await _dispatcher(access, effect, run_id=None)(request)
+    second = await _dispatcher(access, effect, run_id=None)(request)
+    assert first == second
+    record = access.state.operations.require(request.operation_id)
+    assert record.run_id is None
+    assert record.origin == origin
+    if goal_changed:
+        assert not effect.calls
+        assert record.phase is OperationPhase.REQUEST_COMMITTED
+    else:
+        assert len(effect.calls) == 1
+        assert record.outcome is OperationOutcome.SUCCEEDED
 
 
 @pytest.mark.anyio

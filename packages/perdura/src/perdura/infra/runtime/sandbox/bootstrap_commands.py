@@ -616,7 +616,6 @@ def _dispatch_prepare_code_runtime(
 ) -> None:
     seq_key = msg.get("_seq")
     try:
-        ctx.patch["execution_mode"] = "code"
         preparation_shm_uid = msg.get("preparation_shm_uid")
         if not isinstance(preparation_shm_uid, str) or not preparation_shm_uid:
             raise TypeError(
@@ -638,6 +637,7 @@ def _dispatch_prepare_code_runtime(
             )
         ctx.disable_grounded_write_authority()
         _require_namespace_dict(ns).prepare_code_runtime(preparation)
+        ctx.patch["execution_mode"] = "code"
         write_msg(
             ctx,
             {"type": "prepare_code_runtime_ok", "_seq": seq_key},

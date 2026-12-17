@@ -68,6 +68,16 @@ def test_a_first_event_input_is_retained_and_reserved_by_the_fresh_execution() -
         content_authority=MessageAuthority.RUNTIME,
         component_id=RuntimeComponentId("test"),
     )
+    registration = EventSubscriptionRegistered(
+        subscription=subscription, timer_armed=True
+    )
+    assert "code_goal_revision" not in registration.model_dump(mode="json")
+    assert (
+        registration.model_copy(update={"code_goal_revision": 0}).model_dump(
+            mode="json"
+        )["code_goal_revision"]
+        == 0
+    )
     registered = Message(
         meta=MessageMeta(
             id=MessageId("registered"),
@@ -75,7 +85,7 @@ def test_a_first_event_input_is_retained_and_reserved_by_the_fresh_execution() -
             at=OccurredAt(0),
             source=source,
         ),
-        data=EventSubscriptionRegistered(subscription=subscription, timer_armed=True),
+        data=registration,
     )
     ordinal = FireOrdinal(1)
     fire = Message(
@@ -98,6 +108,8 @@ def test_a_first_event_input_is_retained_and_reserved_by_the_fresh_execution() -
         ),
     )
     retained = project_context_batch(state, (registered, fire))
+    (retained_subscription,) = retained.events.subscriptions
+    assert "code_goal_revision" not in retained_subscription.model_dump(mode="json")
     assert retained.runs == ()
     assert retained.inbox.deliveries == ()
     (pending,) = retained.conversation_inputs

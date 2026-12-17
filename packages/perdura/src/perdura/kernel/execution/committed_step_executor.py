@@ -173,7 +173,8 @@ class CommittedStepExecutor:
                 f"run_id={self._run_id!r} expected={self._attempt!r} "
                 f"actual={directive.attempt!r}"
             )
-        if not self._restore_attempted:
+        carries_namespace = directive.mode is not StepMode.COMPRESSION
+        if carries_namespace and not self._restore_attempted:
             await self._generations.restore(self._runtime, step_id=directive.step_id)
             self._restore_attempted = True
         execution = CommittedStepExecution(
@@ -201,6 +202,8 @@ class CommittedStepExecutor:
                 execution_deadline=execution_deadline,
             )
         )
+        if not carries_namespace:
+            return report
         return await self._generations.publish(
             self._runtime,
             directive=directive,

@@ -389,6 +389,9 @@ different sibling scopes remain isolated.
   installs Runtime drivers and builds the VFS dispatcher.
 - [`perdura.infra.runtime.execution.run_owned_operation_executor`](../../packages/perdura/src/perdura/infra/runtime/execution/run_owned_operation_executor.py)
   executes admitted execution operations through the canonical Context writer.
+- [`perdura.infra.runtime.execution.web_transfer_operation`](../../packages/perdura/src/perdura/infra/runtime/execution/web_transfer_operation.py)
+  rechecks the current permission lineage for the registered transfer's network and write effects.
+  Run-owned and CodeRun-owned transfers use the same effect admission.
 - [`perdura.infra.runtime.plugin_ui`](../../packages/perdura/src/perdura/infra/runtime/plugin_ui.py)
   serves the exact app descriptor, assets and declared ports to the browser
   route under the owning Context and current execution.
@@ -398,6 +401,17 @@ different sibling scopes remain isolated.
 Dispatch consumes installed Plugin declarations, prepared frozen effect inputs,
 canonical object requirements, current Context permission lineage, ownership
 defaults and Resource scopes.
+A CodeRun can await a WorkItem in a Context it is authorized to read. The
+recorded Workspace handoff and the WorkItem's citation authorize the sending
+Personal Context to observe that delegated item. This authority is scoped to
+the cited item. Other cross-Context WorkItem reads require a control grant.
+For an anchored Personal request, `AgentHandle.send` posts through the owned
+Workspace's parent channel, publishing any attachments under that Workspace.
+Awaiting the outgoing message Handle in the sending CodeRun
+resolves the WorkItem cited by that request, with its identity and current phase.
+The waiting CodeRun reads the Workspace's committed completion or cancellation
+and rechecks its own and the target's authority when either Context advances.
+
 Agent-visible catalogs, Sandbox bindings, and Message presentations consume the
 same contracts without owning execution or minting permission.
 

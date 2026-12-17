@@ -16,6 +16,12 @@ from perdura.kernel.communication.reducer import (
     ChannelReadCursor,
     EndpointProjection,
 )
+from perdura.kernel.context.code_run_state import (
+    CodeGoalRevision,
+    CodeRunClaim,
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.current_state_records import (
@@ -56,6 +62,7 @@ from perdura.kernel.operation.result_storage import HistoryBlob
 from perdura.kernel.resource.models import ResourceExportHead, ResourceRecord
 from perdura.kernel.run.configuration_storage import StoredRun, configuration_ref
 from perdura.kernel.run.inbox_models import RunInboxDelivery, RunInboxFrame
+from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.kernel.run.models import RunNameEntry
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.step_storage import StoredStepProjection
@@ -68,6 +75,27 @@ def _policy_key(record: BaseModel) -> ActorStateRecordKey:
     )
 
 
+CONTEXT_MAINTAINED_HISTORY = singleton_partition_contract(
+    ActorStatePartition.CONTEXT_MAINTAINED_HISTORY, MaintainedContextHistory
+)
+CONTEXT_CODE_GOAL_REVISION = singleton_partition_contract(
+    ActorStatePartition.CONTEXT_CODE_GOAL_REVISION, CodeGoalRevision
+)
+CONTEXT_CODE_RUN_PENDING = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_CODE_RUN_PENDING,
+    CodeRunSubmission,
+    lambda item: actor_state_record_key(str(item.code_run_id)),
+)
+CONTEXT_CODE_RUN_ACTIVE = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_CODE_RUN_ACTIVE,
+    CodeRunClaim,
+    lambda item: actor_state_record_key(str(item.claim_id)),
+)
+CONTEXT_CODE_RUN_SETTLED = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_CODE_RUN_SETTLED,
+    CodeRunSettlement,
+    lambda item: actor_state_record_key(str(item.claim.code_run_id)),
+)
 CONTEXT_RESULT_STORE = singleton_partition_contract(
     ActorStatePartition.CONTEXT_RESULT_STORE, ResultStore
 )
@@ -306,6 +334,11 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_RUN_INBOX_DELIVERY,
             CONTEXT_WORK_ITEM,
             CONTEXT_RESULT_STORE,
+            CONTEXT_MAINTAINED_HISTORY,
+            CONTEXT_CODE_GOAL_REVISION,
+            CONTEXT_CODE_RUN_PENDING,
+            CONTEXT_CODE_RUN_ACTIVE,
+            CONTEXT_CODE_RUN_SETTLED,
             CONTEXT_SCHEDULE,
             CONTEXT_OPERATION,
             CONTEXT_CURRENT_OPERATION,

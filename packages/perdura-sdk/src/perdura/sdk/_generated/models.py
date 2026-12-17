@@ -80,6 +80,7 @@ class EventSourceKind(StrEnum):
     FILE = "file"
     TIMER = "timer"
     WEBHOOK = "webhook"
+    WORK_ITEM = "work_item"
 
 
 class TimerScheduleKind(StrEnum):
@@ -1889,6 +1890,47 @@ class WholeFileDiff(BaseModel):
     path: Annotated[str, Field(title="Path")]
 
 
+class WorkItemEventPhase(StrEnum):
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+
+class WorkItemEventSource(BaseModel):
+    """
+    Observe the next terminal transition of one local WorkItem.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Annotated[Literal[EventSourceKind.WORK_ITEM], Field(title="Kind")] = (
+        EventSourceKind.WORK_ITEM
+    )
+    work_item_id: Annotated[str, Field(min_length=1, title="Work Item Id")]
+
+
+class WorkItemEventValue(BaseModel):
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    attachments: Annotated[list[str], Field(title="Attachments")] = Field(
+        default_factory=list
+    )
+    kind: Annotated[Literal[EventSourceKind.WORK_ITEM], Field(title="Kind")] = (
+        EventSourceKind.WORK_ITEM
+    )
+    occurred_at: Annotated[float, Field(ge=0.0, title="Occurred At")]
+    phase: WorkItemEventPhase
+    terminal_message_id: Annotated[
+        str, Field(min_length=1, title="Terminal Message Id")
+    ]
+    work_item_id: Annotated[str, Field(min_length=1, title="Work Item Id")]
+
+
 class WriteContentCaptureStatus(StrEnum):
     """
     Why a captured write's before/after side does or does not carry text.
@@ -2812,7 +2854,8 @@ class ContextEvent(BaseModel):
         | TimerEverySource
         | TimerCronSource
         | WebhookEventSourceView
-        | FileEventSource,
+        | FileEventSource
+        | WorkItemEventSource,
         Field(title="Source"),
     ]
     source_runtime: EventSourceRuntimeStatus
@@ -2851,7 +2894,7 @@ class EventFiredView(BaseModel):
     )
     occurred_at: Annotated[float, Field(title="Occurred At")]
     occurrence: Annotated[
-        TimerEventValue | FileEventValue | WebhookEventValue,
+        TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
         Field(discriminator="kind", title="Occurrence"),
     ]
     outcome: OperationOutcome | None = None
@@ -2870,7 +2913,7 @@ class EventSourceRejectedView(BaseModel):
     )
     occurred_at: Annotated[float, Field(title="Occurred At")]
     occurrence: Annotated[
-        TimerEventValue | FileEventValue | WebhookEventValue,
+        TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
         Field(discriminator="kind", title="Occurrence"),
     ]
     rejection: Annotated[str, Field(title="Rejection")]

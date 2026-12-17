@@ -6,11 +6,11 @@ from typing import ClassVar
 
 from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.tool.async_result import read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin, read_async_result
 from perdura.abi.tool.availability import WORKERS_ONLY
 from perdura.abi.tool.definition import ToolCallOutcome, ToolReturnKind
 from perdura.abi.tool.gist import digest_outcome, gist_of, shape_digest
-from perdura.abi.tool.handle import BaseHandle, HandleTool, ResultCapability
+from perdura.abi.tool.handle import BaseHandle, HandleTool
 from perdura.abi.tool.handle_ready import BrowserWaitKind, HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.specification import (
@@ -43,7 +43,7 @@ class BrowserWaitResult(BaseModel):
 
 
 @builtin_handle
-class BrowserWaitHandle(ResultCapability, BaseHandle):
+class BrowserWaitHandle(AsyncResultMixin, BaseHandle):
     """A browser event, DOM-state, or JavaScript condition wait completed by the Host."""
 
     contract: ClassVar[HandleSpec] = HandleSpec(

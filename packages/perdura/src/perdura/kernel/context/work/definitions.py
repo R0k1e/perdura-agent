@@ -8,7 +8,10 @@ from typing import Protocol
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
+from perdura.abi.plugin.events import WorkItemEventPhase, WorkItemEventValue
 from perdura.kernel.context.change import CONTEXT_CHANGED
+from perdura.kernel.context.events.commands import work_item_event_fires
+from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.scheduling.messages import (
     SCHEDULE_CANCELLED,
     SCHEDULE_FIRED,
@@ -220,9 +223,38 @@ class _Decision:
             completed = decide_complete(
                 command, work, schedules, operations=operations, publication=publication
             )
-            return (*version_facts(versions), *completed)
+            fired = work_item_event_fires(
+                context.events,
+                WorkItemEventValue(
+                    work_item_id=command.work_item_id,
+                    terminal_message_id=command.message_id,
+                    phase=WorkItemEventPhase.COMPLETED,
+                    attachments=tuple(
+                        f"result:{ref.version_id}" for ref in publication.refs
+                    )
+                    if publication is not None
+                    else (),
+                    occurred_at=command.occurred_at,
+                ),
+                goal_revision=context.code_runs.goal_revision.value,
+            )
+            return (*version_facts(versions), *completed, *fired)
         if isinstance(command, CancelWorkItem):
-            return decide_cancel(command, work, schedules, operations=operations)
+            context = require_closed_frozen_model_instance(
+                state, model_type=ContextState, location="work.cancel.events"
+            )
+            cancelled = decide_cancel(command, work, schedules, operations=operations)
+            fired = work_item_event_fires(
+                context.events,
+                WorkItemEventValue(
+                    work_item_id=command.work_item_id,
+                    terminal_message_id=command.message_id,
+                    phase=WorkItemEventPhase.CANCELLED,
+                    occurred_at=command.occurred_at,
+                ),
+                goal_revision=context.code_runs.goal_revision.value,
+            )
+            return (*cancelled, *fired)
         if isinstance(command, RegisterWorkWait):
             return decide_register_work_wait(
                 command, work, schedules, operations=operations
@@ -285,12 +317,12 @@ def work_command_definitions(
         (
             COMPLETE_WORK,
             CompleteWorkItem,
-            (RESULT_VERSION_PUBLISHED, WORK_COMPLETED),
+            (RESULT_VERSION_PUBLISHED, WORK_COMPLETED, EVENT_FIRED),
         ),
         (
             CANCEL_WORK,
             CancelWorkItem,
-            (WORK_CANCELLED, SCHEDULE_CANCELLED, CONTEXT_CHANGED),
+            (WORK_CANCELLED, SCHEDULE_CANCELLED, CONTEXT_CHANGED, EVENT_FIRED),
         ),
         (
             REGISTER_WORK_WAIT,

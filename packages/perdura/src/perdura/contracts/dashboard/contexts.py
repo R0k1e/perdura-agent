@@ -119,6 +119,19 @@ class DashboardProviderRetryView(_ContextView):
     next_attempt_at: OccurredAt
 
 
+class DashboardCodeWait(StrEnum):
+    REPLY = "reply"
+    WORK_ITEM = "work_item"
+    DOWNLOAD = "download"
+    OPERATION = "operation"
+
+
+class DashboardCodeExecutionView(_ContextView):
+    active: bool
+    queued: int = Field(ge=0)
+    waits: tuple[DashboardCodeWait, ...] = ()
+
+
 class DashboardContextDirectoryItemView(_ContextView):
     context_id: ContextId
     parent_context_id: ContextId | None
@@ -167,6 +180,7 @@ class DashboardContextDirectoryItemView(_ContextView):
     # The model request its live Step waits to send again, the fact the
     # workspace's progress states, so a listed workspace reads as waiting.
     provider_retry: DashboardProviderRetryView | None = None
+    code_execution: DashboardCodeExecutionView | None = None
 
     @model_validator(mode="after")
     def valid_availability(self) -> DashboardContextDirectoryItemView:
@@ -399,6 +413,7 @@ class DashboardContextProgressView(_ContextView):
     # Context whose current state was not read.
     paused: bool | None = None
     provider_retry: DashboardProviderRetryView | None = None
+    code_execution: DashboardCodeExecutionView | None = None
 
     @model_validator(mode="after")
     def valid_owners(self) -> DashboardContextProgressView:

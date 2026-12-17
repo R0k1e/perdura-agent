@@ -21,6 +21,17 @@ it("states the Agent's state from its recorded Runs, requests and waits", () => 
   expect(presentedAgentStatus(undefined)).toBeNull();
 });
 
+it("states a CodeRun wait even while the Agent can process another message", () => {
+  const code_execution = { active: true, queued: 0, waits: ["download"] };
+  const label = t("personal.agentLine.codeWaitDownload");
+  expect(presentedAgentStatus(progress({ code_execution }))).toMatchObject({ state: "waiting", label });
+  expect(presentedDirectoryStatus(listed({ code_execution }))).toMatchObject({ state: "waiting", label });
+  expect(presentedAgentStatus(progress({ code_execution, runs: [run("queued")] }))).toMatchObject({
+    state: "working",
+    label: `${t("personal.agentLine.working")} · ${label}`,
+  });
+});
+
 it("names a wait only when it waits for something specific, and still states a wait that names nothing", () => {
   const reply = { kind: "message", matches: [{ reply_to: "question", cel_condition: null }], deadline_at: null };
   expect(presentedAgentStatus(progress({ runs: [run("waiting")], work_items: waiting(reply), waits_only_for_reply: true }))?.state).toBe("idle");

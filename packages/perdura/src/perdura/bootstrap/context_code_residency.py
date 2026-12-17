@@ -1,0 +1,1534 @@
+"""Open the independent Context Python residency with the Host's sandbox policy."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from importlib import import_module
+from pathlib import Path
+from secrets import token_hex
+from typing import TYPE_CHECKING, Annotated, Never
+
+from anyio import CancelScope, move_on_after, to_thread
+from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.canonical_code import parse_agent_code
+from perdura.abi.execution.context_operations import (
+    ContextHistoryRequest,
+    ContextHostOperation,
+    ContextSendRequest,
+)
+from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.entropy import EntropyRequest
+from perdura.abi.execution.expected_failure import expected_syscall_error
+from perdura.abi.execution.process_boundary import ProcessBoundaryKind
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOrigin,
+    OperationPhase,
+    RecordedSyscallFailure,
+    RecordedSyscallOutcome,
+    RecordedSyscallSuccess,
+    SyscallErrorCategory,
+    SyscallErrorCode,
+    SyscallRequest,
+    SyscallResult,
+)
+from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
+from perdura.abi.execution.work_claim import validate_claim
+from perdura.abi.execution.workdir import PRIVATE_DOWNLOADS_ROOT_RELATIVE, FileAccess
+from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
+from perdura.abi.plugin.events import (
+    REGISTER_EVENT_SUBSCRIPTION,
+    CodeActionSpec,
+    EventSubscription,
+    EventSubscriptionOrigin,
+    RegisterEventSubscription,
+    SubscriptionName,
+    TimerEverySource,
+    WorkItemEventSource,
+    registered_subscription_id,
+)
+from perdura.abi.plugin.ownership import contribution_owner_chain
+from perdura.abi.plugin.permission import (
+    ContextPermissionObject,
+    PermissionDeniedError,
+    PermissionLevel,
+    PermissionRequirement,
+    RuntimeResourcePermissionObject,
+)
+from perdura.abi.plugin.secret_boundary import bound_secret_arguments
+from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
+from perdura.abi.result_reference import PublicationFile
+from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
+from perdura.app.context_actor_access import (
+    ContextNotFoundError,
+    ContextRuntimeUnavailableError,
+    require_context_control_access,
+)
+from perdura.app.context_agent_reads import context_execution_history
+from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.app.plugin_host.hooks import RuntimeHookRegistry
+from perdura.app.plugin_host.tool_links import link_map_for_tools
+from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
+from perdura.infra.persistence.context.layout import (
+    context_environment_root,
+    context_media_inputs_root,
+    context_runtime_artifacts_root,
+    context_runtime_root,
+    context_store_root,
+)
+from perdura.infra.persistence.instance.store_layout import (
+    instance_shared_blob_owners_root,
+)
+from perdura.infra.runtime.context_execution import ExecuteCodeRun
+from perdura.infra.runtime.context_submission_files import ManagedPublicationFileSource
+from perdura.infra.runtime.execution.code_run_download import CodeRunDownload
+from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
+from perdura.infra.runtime.execution.process_environment_preparation import (
+    capture_startup_task_dotenv,
+)
+from perdura.infra.runtime.execution.python_value_syscall import (
+    PythonValueSandboxSyscallArgumentNormalizer,
+)
+from perdura.infra.runtime.execution.recorded_runtime_factory import (
+    recorded_handle_authorities,
+)
+from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
+    RecordedSandboxSyscallDispatcher,
+    normalize_vfs_error,
+    step_operation_origin,
+)
+from perdura.infra.runtime.python_value_repository import (
+    FilesystemPythonValueRepository,
+)
+from perdura.infra.runtime.sandbox.namespace_generation_store import (
+    FilesystemNamespaceGenerationStore,
+)
+from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
+from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxProcess
+from perdura.infra.runtime.sandbox.process_boundary_resolver import (
+    resolve_boundary_for_mode,
+)
+from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
+from perdura.kernel.communication.context_opening import parent_context_channel_id
+from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.code_run_definitions import (
+    code_run_settlement_command_id,
+    inference_reply_input,
+)
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+)
+from perdura.kernel.context.conversation_projection import pending_code_reply
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
+from perdura.kernel.context.observation import active_agent_subscriptions
+from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
+from perdura.kernel.context.work.models import (
+    CompleteWorkItem,
+    CreateWorkItem,
+    StartWorkItem,
+    WorkCancelled,
+    WorkCompleted,
+)
+from perdura.kernel.context.work.origin import WorkItemOrigin
+from perdura.kernel.context.work.projection import (
+    project_work_item_handle_data,
+    project_work_terminal_fact,
+)
+from perdura.kernel.context.work.publications import PublishedResult
+from perdura.kernel.context.workspace_handoff import code_sent_handoff
+from perdura.kernel.execution.handle_recovery import plan_handle_recovery
+from perdura.kernel.execution.namespace_generation import (
+    NamespaceCodeRunOwner,
+    NamespaceGenerationCommit,
+)
+from perdura.kernel.execution.namespace_publication import NamespacePublication
+from perdura.kernel.execution.namespace_transport import (
+    decode_generation,
+    encode_namespace_restore,
+)
+from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.messaging.command import Command
+from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
+from perdura.kernel.operation.records import (
+    NativeOperationRecord,
+    project_operation_result,
+)
+from perdura.kernel.run.generation_recovery import (
+    namespace_lineage,
+    read_latest_namespace_generation,
+)
+from perdura.primitive.durable_io import make_directories
+from perdura.primitive.idempotency import IdempotencyKey
+from perdura.primitive.identities import (
+    CommandId,
+    ContextId,
+    LogPosition,
+    MessageId,
+    OccurredAt,
+    OperationId,
+    StepId,
+    WorkItemId,
+)
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+if TYPE_CHECKING:
+    from perdura.plugins.builtin.web.driver import (
+        PreparedDownloadStart,
+        WebDownloadDriver,
+    )
+    from perdura.plugins.tool.download_files import DownloadDestination
+
+_WORK_ITEM_MUTATIONS = frozenset({CREATE_WORK, START_WORK, COMPLETE_WORK})
+
+
+class WorkCreationRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    goal: str = Field(min_length=1)
+    done_when: tuple[str, ...]
+    initial_refs: tuple[MessageId, ...] = ()
+
+
+class WorkCompletionRequest(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    work_item_id: WorkItemId = Field(min_length=1)
+
+
+class WorkSettlementRequest(WorkCompletionRequest):
+    files: tuple[str, ...] = ()
+    title: str | None = None
+
+
+class NativeCodeRegistration(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: Annotated[
+        TimerEverySource | WorkItemEventSource, Field(discriminator="kind")
+    ]
+    action: CodeActionSpec
+    name: SubscriptionName = None
+
+
+class CodeHandleRead(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    operation_id: OperationId = Field(min_length=1)
+    settle_seconds: float | None = Field(default=0, ge=0, allow_inf_nan=False)
+
+
+class CodeDownloadCancel(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    operation_id: OperationId = Field(min_length=1)
+    download_id: str = Field(min_length=1)
+
+
+@dataclass(frozen=True)
+class ContextCodeEffects:
+    runtime: ContextPythonRuntimeFactory
+    context_id: ContextId
+    publications: ManagedPublicationFileSource
+    conversations: ContextConversationDispatcher
+    downloads: "WebDownloadDriver"
+    network: TaskEgressAuthority
+
+    async def execute(
+        self,
+        request: SyscallRequest,
+        *,
+        operation_id: OperationId,
+        origin: OperationOrigin,
+        step_id: StepId,
+        deadline: LocalDeadline,
+        step_index: int | None = None,
+    ) -> RecordedSyscallOutcome:
+        del step_id, step_index
+        if request.name == ContextHostOperation.SEND:
+            try:
+                send = ContextSendRequest.model_validate(request.arguments)
+                value = await self._send_workspace(send, origin, operation_id)
+            except (OSError, ValueError, LookupError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name == "web.download":
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A download requires its current CodeRun")
+                value = await self._start_download(request, origin, operation_id)
+            except (OSError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name == "web.download_cancel":
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError(
+                        "Download cancellation requires its current CodeRun"
+                    )
+                cancel = CodeDownloadCancel.model_validate(request.arguments)
+                async with self.runtime.coordinator.hold():
+                    target = await self._download_access_held(
+                        cancel.operation_id,
+                        origin,
+                        operation_id,
+                        resource_kind="web_download",
+                        level=PermissionLevel.READ_WRITE,
+                    )
+                value = validate_json_object_projection(
+                    await self.downloads.cancel_download(target, cancel.download_id),
+                    location="CodeRun download cancellation",
+                )
+            except (OSError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name == "operation.result.read":
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A Handle read requires its current CodeRun")
+                read = CodeHandleRead.model_validate(request.arguments)
+                value = await self._read_handle_result(read, origin, operation_id)
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name == AWAIT_MESSAGE_REPLY:
+            try:
+                arguments = request.arguments
+                anchor = (
+                    arguments.get("message_id") if isinstance(arguments, dict) else None
+                )
+                if not isinstance(origin, CodeRunOperationOrigin) or not isinstance(
+                    anchor, str
+                ):
+                    raise PermissionError(
+                        "Reply waiting requires a CodeRun and its exact input"
+                    )
+                result = await self._await_input_reply(
+                    MessageId(anchor), origin, operation_id
+                )
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=result))
+        if request.name == ContextHostOperation.HISTORY:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("History requires a CodeRun claim")
+                history = ContextHistoryRequest.model_validate(request.arguments)
+                result = await self._read_agent_history(history, origin, operation_id)
+            except (LookupError, PermissionDeniedError, OSError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=result))
+        if request.name == "event.register_subscription":
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("Event registration requires a CodeRun claim")
+                registration = NativeCodeRegistration.model_validate(request.arguments)
+                value = await self._register_event_code(
+                    registration, origin, operation_id, deadline
+                )
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if str(request.name) in _WORK_ITEM_MUTATIONS:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("WorkItem writes require a CodeRun claim")
+                value = await self._mutate_work_item(
+                    request, origin, operation_id, deadline
+                )
+            except (PermissionDeniedError, OSError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name == "work.await_completion":
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("WorkItem waiting requires a CodeRun claim")
+                target = WorkCompletionRequest.model_validate(request.arguments)
+                value = await self._await_work_completion(target, origin, operation_id)
+            except (PermissionDeniedError, ValidationError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            except PermissionError as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("work_completion_refused"),
+                        summary=str(refusal),
+                        details={},
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name != "entropy.bytes":
+            raise PermissionError("This operation has no CodeRun authority")
+        intent = EntropyRequest.model_validate(request.arguments)
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            policy = await runtime.configurations.runtime_file_policy(state)
+            requirement = PermissionRequirement(
+                object=RuntimeResourcePermissionObject(
+                    instance_id=policy.instance_id,
+                    context_id=self.context_id,
+                    resource_kind="entropy",
+                    resource_identity=str(self.context_id),
+                ),
+                level=PermissionLevel.READ,
+            )
+            decision = policy.resolve((requirement,), ownership=(requirement,))
+            if decision.denied:
+                raise PermissionDeniedError(
+                    decision.denied,
+                    writable_roots_only=decision.writable_roots_only,
+                    refusal=decision.refusal,
+                )
+            return RecordedSyscallSuccess(
+                result=SyscallResult(value=intent.host_result())
+            )
+
+    async def _send_workspace(
+        self,
+        send: ContextSendRequest,
+        origin: OperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        runtime = self.runtime
+
+        async def attach(
+            command_id: CommandId, occurred_at: OccurredAt
+        ) -> tuple[ResourceAttachment, ...]:
+            runtime.coordinator.require_held()
+            state = await runtime.contexts.current(self.context_id)
+            policy = await runtime.configurations.runtime_file_policy(state)
+            prepared = {}
+            source = runtime.authorities.resources(self.context_id)
+            for path in dict.fromkeys(send.files):
+                if path.startswith("result:"):
+                    version = await runtime.contexts.get_message(
+                        self.context_id, MessageId(path.removeprefix("result:"))
+                    )
+                    if version is None or not isinstance(
+                        published := version[2].data, PublishedResult
+                    ):
+                        raise ValueError(f"Delivered file version is absent: {path}")
+                    if published.ref.context_id != self.context_id:
+                        raise PermissionError(
+                            "Result attachment belongs to another Context"
+                        )
+                    resource = published.file.resource
+                    state.resources.require(resource.resource_id)
+                    record = source.resolve_record(resource.resource_id)
+                    prepared[path] = (
+                        resource.name,
+                        record.media_type,
+                        source.read(resource.resource_id),
+                    )
+                else:
+                    file = await to_thread.run_sync(
+                        self.publications.read, path, policy
+                    )
+                    prepared.setdefault(
+                        file.canonical_path, (file.name, file.media_type, file.content)
+                    )
+            target = runtime.authorities.resources(send.context_id)
+            attachments = []
+            for key, (name, media_type, content) in prepared.items():
+                resource_id = await target.register(
+                    idempotency_key=IdempotencyKey(
+                        derive_intent_digest("context.send.file", str(command_id), key)
+                    ),
+                    data=content,
+                    media_type=media_type,
+                    occurred_at=occurred_at,
+                )
+                attachments.append(
+                    ResourceAttachment(resource_id=resource_id, name=name)
+                )
+            return tuple(attachments)
+
+        message_id = await self.conversations.send_from_code_operation(
+            self.context_id,
+            origin,
+            operation_id,
+            send,
+            attach=attach if send.files else None,
+        )
+        return {
+            "message_id": str(message_id),
+            "channel_id": str(
+                parent_context_channel_id(send.context_id, self.context_id)
+            ),
+        }
+
+    async def _start_download(
+        self,
+        request: SyscallRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonValue:
+        runtime = self.runtime
+        projection = self.publications.projection
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            configuration = await runtime.configurations.configuration_for_held(state)
+            policy = await runtime.configurations.runtime_file_policy(state)
+            registry = runtime.configurations.runtime_for(configuration).registry
+            visible = registry.build_context_tool_docs_snapshot(
+                configuration
+            ).tool_specs
+            if not any(
+                tool.module == "web" and tool.name == "download" for tool in visible
+            ):
+                raise PermissionError(
+                    "Web download is outside the current tool availability"
+                )
+        arguments = validate_json_object_projection(
+            request.arguments, location="CodeRun download"
+        )
+        # Resolve the executable classes only after admission to the Web tool.
+        start_type: type[PreparedDownloadStart] = import_module(
+            "perdura.plugins.builtin.web.driver"
+        ).PreparedDownloadStart
+        destination_type: type[DownloadDestination] = import_module(
+            "perdura.plugins.tool.download_files"
+        ).DownloadDestination
+        start = start_type.from_request(
+            arguments,
+            context_id=self.context_id,
+            origin=origin,
+            operation_id=operation_id,
+        )
+        owner = CodeRunDownload(
+            self.context_id,
+            operation_id,
+            origin,
+            projection,
+            self.publications.process,
+            runtime.contexts,
+            runtime.configurations,
+            runtime.coordinator,
+            runtime.authorities.commands,
+            lambda: runtime.catalog.state,
+            runtime.secret_backend,
+            runtime.clock,
+            runtime.deadline,
+        )
+        resolved = await owner.resolve_secret_inputs(
+            arguments, registry.resolve_tool_secret_inputs("web.download")
+        )
+        destination = await destination_type.prepare(
+            str(projection.shared_root / PRIVATE_DOWNLOADS_ROOT_RELATIVE), owner
+        )
+        try:
+            with bound_secret_arguments(resolved):
+                return await self.downloads.start_download(
+                    start,
+                    destination,
+                    files=owner,
+                    operations=owner,
+                    network=self.network,
+                    instance_id=policy.instance_id,
+                    run_id=None,
+                )
+        finally:
+            destination.close()
+
+    async def _download_access_held(
+        self,
+        target_id: OperationId,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        *,
+        resource_kind: str,
+        level: PermissionLevel,
+    ) -> NativeOperationRecord:
+        runtime = self.runtime
+        runtime.coordinator.require_held()
+        state = await runtime.contexts.current(self.context_id)
+        queue = state.code_runs
+        claim = queue.active
+        caller = state.current_operations.get(operation_id)
+        if (
+            state.record.lifecycle is not ContextLifecycle.OPEN
+            or state.record.paused
+            or claim is None
+            or claim.claim_id != origin.claim_message_id
+            or claim.goal_revision != queue.goal_revision.value
+            or caller is None
+            or caller.origin != origin
+            or caller.phase is not OperationPhase.EXECUTING
+        ):
+            raise PermissionError("Download access requires the active CodeRun")
+        target = state.current_operations.get(target_id)
+        if target is None:
+            target = (await runtime.contexts.snapshot(self.context_id)).operations.get(
+                target_id
+            )
+        if (
+            not isinstance(target, NativeOperationRecord)
+            or target.context_id != self.context_id
+            or target.request.name != "web.download"
+            or not isinstance(admission := target.host_admission, WebTransferAdmission)
+            or admission.code_run_claim_id is None
+            or admission.goal_epoch != state.record.permission_goal_epoch
+        ):
+            raise PermissionError(
+                "Download Handle belongs to another execution authority"
+            )
+
+        policy = await runtime.configurations.runtime_file_policy(state)
+        requirements = (
+            PermissionRequirement(
+                object=ContextPermissionObject(
+                    instance_id=policy.instance_id, context_id=self.context_id
+                ),
+                level=PermissionLevel.READ,
+            ),
+            PermissionRequirement(
+                object=RuntimeResourcePermissionObject(
+                    instance_id=policy.instance_id,
+                    context_id=self.context_id,
+                    resource_kind=resource_kind,
+                    resource_identity=str(target_id),
+                ),
+                level=level,
+            ),
+        )
+        decision = policy.resolve(requirements, ownership=requirements)
+        if not decision.permits_effect:
+            raise PermissionDeniedError(
+                tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                refusal=decision.refusal,
+            )
+        return target
+
+    async def _read_handle_result(
+        self,
+        read: CodeHandleRead,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonValue:
+        runtime = self.runtime
+
+        async def observe() -> NativeOperationRecord:
+            async with runtime.coordinator.hold():
+                return await self._download_access_held(
+                    read.operation_id,
+                    origin,
+                    operation_id,
+                    resource_kind="operation",
+                    level=PermissionLevel.READ,
+                )
+
+        subscription = runtime.contexts.subscribe(self.context_id)
+        try:
+            target = await observe()
+            if target.outcome is not None or read.settle_seconds == 0:
+                return project_operation_result(target)
+            with move_on_after(read.settle_seconds):
+                while target.outcome is None:
+                    await subscription.receive()
+                    target = await observe()
+            return project_operation_result(await observe())
+        finally:
+            with CancelScope(shield=True):
+                await subscription.aclose()
+
+    async def _await_input_reply(
+        self,
+        anchor: MessageId,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            incoming = inference_reply_input(state, anchor)
+            if incoming is None:
+                # The mailbox ID alone conveys no cross-Context authority. Resolve it
+                # against the exact successful send issued by this live CodeRun.
+                retained = await runtime.contexts.snapshot(self.context_id)
+                workspace_id = code_sent_handoff(
+                    retained, origin.claim_message_id, anchor
+                )
+            else:
+                workspace_id = None
+        if workspace_id is not None:
+            return await self._await_workspace_acceptance(
+                anchor, workspace_id, origin, operation_id
+            )
+        subscription = runtime.contexts.subscribe(self.context_id)
+        try:
+            while True:
+                async with runtime.coordinator.hold():
+                    await runtime.configurations.require_context_access_held(
+                        self.context_id
+                    )
+                    state = await runtime.contexts.current(self.context_id)
+                    queue = state.code_runs
+                    claim = queue.active
+                    recorded = state.current_operations.get(operation_id)
+                    request = inference_reply_input(state, anchor)
+                    if (
+                        claim is None
+                        or claim.claim_id != origin.claim_message_id
+                        or claim.goal_revision != queue.goal_revision.value
+                        or state.record.paused
+                        or not queue.pending
+                        or queue.pending[0].conversation_reply_to != anchor
+                        or recorded is None
+                        or recorded.origin != origin
+                        or recorded.phase is not OperationPhase.EXECUTING
+                        or request is None
+                    ):
+                        raise PermissionError(
+                            "Reply waiting requires the active CodeRun's input"
+                        )
+                    first_wait = next(
+                        operation
+                        for operation in state.current_operations.operations
+                        if operation.origin == origin
+                        and operation.request == recorded.request
+                        and operation.phase
+                        in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
+                    )
+                    if first_wait.operation_id != operation_id:
+                        raise PermissionError(
+                            "A CodeRun can await one reply to its input at a time"
+                        )
+                    reply = pending_code_reply(state, request)
+                    if reply is not None and isinstance(
+                        reply.content, TextMessageContent
+                    ):
+                        return {
+                            "message_id": reply.message_id,
+                            "text": reply.content.text,
+                        }
+                await subscription.receive()
+        finally:
+            with CancelScope(shield=True):
+                await subscription.aclose()
+
+    async def _await_workspace_acceptance(
+        self,
+        anchor: MessageId,
+        workspace_id: ContextId,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        runtime = self.runtime
+        subscription = runtime.contexts.subscribe_changes()
+        try:
+            while True:
+                async with runtime.coordinator.hold():
+                    source = await runtime.contexts.current(self.context_id)
+                    claim = source.code_runs.active
+                    operation = source.current_operations.get(operation_id)
+                    if (
+                        source.record.paused
+                        or claim is None
+                        or claim.claim_id != origin.claim_message_id
+                        or claim.goal_revision != source.code_runs.goal_revision.value
+                        or operation is None
+                        or operation.origin != origin
+                        or operation.phase is not OperationPhase.EXECUTING
+                    ):
+                        raise PermissionError("Acceptance requires the sending CodeRun")
+                    await runtime.configurations.require_context_access_held(
+                        self.context_id
+                    )
+                    await runtime.configurations.require_context_access_held(
+                        workspace_id
+                    )
+                    workspace = await runtime.contexts.current(workspace_id)
+                    policy = await runtime.configurations.runtime_file_policy(workspace)
+                    read = PermissionRequirement(
+                        object=ContextPermissionObject(
+                            instance_id=policy.instance_id, context_id=workspace_id
+                        ),
+                        level=PermissionLevel.READ,
+                    )
+                    decision = policy.resolve((read,), ownership=(read,))
+                    if not decision.permits_effect:
+                        raise PermissionDeniedError(
+                            tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                            refusal=decision.refusal,
+                        )
+                    for item in workspace.work.items:
+                        if not any(ref.message_id == anchor for ref in item.refs):
+                            continue
+                        handoff = await self.conversations.work_handoff_held(
+                            workspace, item.work_item_id, self.context_id
+                        )
+                        if (
+                            handoff is not None
+                            and handoff.workspace_message_id == anchor
+                        ):
+                            return {
+                                "message_id": str(anchor),
+                                "work_item": {
+                                    "context_id": str(workspace_id),
+                                    "work_item_id": str(item.work_item_id),
+                                    "goal": item.goal,
+                                    "phase": item.phase.value,
+                                },
+                            }
+                while True:
+                    changes = await subscription.receive()
+                    if (
+                        changes.unscoped
+                        or {self.context_id, workspace_id} & changes.contexts
+                    ):
+                        break
+        finally:
+            with CancelScope(shield=True):
+                await subscription.aclose()
+
+    async def _read_agent_history(
+        self,
+        request: ContextHistoryRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        runtime = self.runtime
+        if not runtime.bootstrap.runtime.ablation.past_is_retrievable:
+            raise PermissionError("Exact Agent history is outside the admitted window")
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.snapshot(self.context_id)
+            claim = state.code_runs.active
+            operation = state.current_operations.get(operation_id)
+            if (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                or state.record.paused
+                or claim is None
+                or claim.claim_id != origin.claim_message_id
+                or claim.goal_revision != state.code_runs.goal_revision.value
+                or operation is None
+                or operation.origin != origin
+                or operation.phase is not OperationPhase.EXECUTING
+            ):
+                raise PermissionError(
+                    "Agent history requires its live CodeRun operation"
+                )
+            await runtime.configurations.require_context_access_held(self.context_id)
+            target = (
+                state
+                if request.context_id == self.context_id
+                else await runtime.contexts.snapshot(request.context_id)
+            )
+            require_context_control_access(
+                await runtime.configurations.lineage_for_held(target),
+                self.context_id,
+                FileAccess.READ_ONLY,
+            )
+            configuration = await runtime.configurations.configuration_for_held(state)
+            registry = runtime.configurations.runtime_for(configuration).registry
+            availability = registry.resolve_syscall_availability(
+                ContextHostOperation.HISTORY.value
+            )
+            if availability is None or not availability.allows(
+                configuration.layer,
+                caller=self.context_id,
+                arguments=request.model_dump(mode="json", exclude_unset=True),
+            ):
+                raise PermissionError(
+                    "Agent history is unavailable to this caller and target"
+                )
+            policy = await runtime.configurations.runtime_file_policy(state)
+            requirement = PermissionRequirement(
+                object=ContextPermissionObject(
+                    instance_id=policy.instance_id, context_id=request.context_id
+                ),
+                level=PermissionLevel.READ,
+            )
+            owned = (
+                request.context_id == self.context_id
+                or target.record.parent_context_id == self.context_id
+            )
+            decision = policy.resolve(
+                (requirement,), ownership=(requirement,) if owned else ()
+            )
+            if decision.denied:
+                raise PermissionDeniedError(
+                    decision.denied,
+                    writable_roots_only=decision.writable_roots_only,
+                    refusal=decision.refusal,
+                )
+            page = await context_execution_history(
+                runtime.contexts,
+                target,
+                limit=request.limit,
+                step_seq=request.step_seq,
+                before=request.before,
+                work_item_id=request.work_item_id,
+            )
+            return page.response(request.context_id)
+
+    async def _register_event_code(
+        self,
+        registration: NativeCodeRegistration,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> str:
+        parsed = parse_agent_code(registration.action.program)
+        if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
+            raise ValueError(
+                parsed.error or "Event Code action requires executable Python"
+            )
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            active = state.code_runs.active
+            if (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                or state.record.paused
+                or active is None
+                or active.claim_id != origin.claim_message_id
+                or active.goal_revision != state.code_runs.goal_revision.value
+            ):
+                raise PermissionError(
+                    "Event registration requires a live CodeRun claim"
+                )
+            inference = state.code_runs.pending[0].inference_origin
+            if inference is None:
+                raise PermissionError(
+                    "Event registration requires an originating conversation"
+                )
+            policy = await runtime.configurations.runtime_file_policy(state)
+            write = PermissionRequirement(
+                object=ContextPermissionObject(
+                    instance_id=policy.instance_id, context_id=self.context_id
+                ),
+                level=PermissionLevel.READ_WRITE,
+            )
+            decision = policy.resolve((write,), ownership=(write,))
+            if decision.denied:
+                raise PermissionDeniedError(
+                    decision.denied,
+                    writable_roots_only=decision.writable_roots_only,
+                    refusal=decision.refusal,
+                )
+            if isinstance(registration.source, WorkItemEventSource):
+                item = state.work.get(registration.source.work_item_id)
+                if item is None or item.phase.is_terminal:
+                    raise ValueError(
+                        "The WorkItem event requires a live local WorkItem"
+                    )
+            subscription_id = registered_subscription_id(str(operation_id))
+            command_id = CommandId(
+                derive_intent_digest("native-code.register-timer", str(operation_id))
+            )
+            await runtime.contexts.submit(
+                self.context_id,
+                Command(
+                    command_id=command_id,
+                    name=REGISTER_EVENT_SUBSCRIPTION,
+                    data=RegisterEventSubscription(
+                        subscription=EventSubscription(
+                            subscription_id=subscription_id,
+                            owner_context_id=self.context_id,
+                            registered_by_run_id=inference.run_id,
+                            source=registration.source,
+                            filesystem_source=None,
+                            action=registration.action.model_copy(
+                                update={"program": parsed.canonical_code}
+                            ),
+                            origin=EventSubscriptionOrigin.AGENT,
+                            name=registration.name,
+                        ),
+                        event_message_id=derive_message_id(command_id, 0),
+                        schedule_message_id=(
+                            derive_message_id(command_id, 1)
+                            if isinstance(registration.source, TimerEverySource)
+                            else None
+                        ),
+                        code_goal_revision=active.goal_revision,
+                        occurred_at=runtime.clock(),
+                    ),
+                ),
+                deadline=deadline,
+            )
+            return str(subscription_id)
+
+    async def _mutate_work_item(
+        self,
+        request: SyscallRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> JsonObject:
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            queue = state.code_runs
+            claim = queue.active
+            if (
+                state.record.lifecycle is not ContextLifecycle.OPEN
+                or state.record.paused
+                or claim is None
+                or claim.claim_id != origin.claim_message_id
+                or claim.goal_revision != queue.goal_revision.value
+                or state.operations.require(operation_id).origin != origin
+            ):
+                raise PermissionError("WorkItem writes require a live CodeRun claim")
+            policy = await runtime.configurations.runtime_file_policy(state)
+            write = PermissionRequirement(
+                object=ContextPermissionObject(
+                    instance_id=policy.instance_id, context_id=self.context_id
+                ),
+                level=PermissionLevel.READ_WRITE,
+            )
+            decision = policy.resolve((write,), ownership=(write,))
+            if decision.denied:
+                raise PermissionDeniedError(
+                    decision.denied,
+                    writable_roots_only=decision.writable_roots_only,
+                    refusal=decision.refusal,
+                )
+            command_id = CommandId(
+                derive_intent_digest("native-code.work-item", str(operation_id))
+            )
+            message_id = derive_message_id(command_id, 0)
+            at = runtime.clock()
+            data: CreateWorkItem | StartWorkItem | CompleteWorkItem
+            if request.name == "work.create":
+                creation = WorkCreationRequest.model_validate(request.arguments)
+                anchor = queue.pending[0].conversation_reply_to
+                refs = tuple(
+                    dict.fromkeys(
+                        (
+                            *creation.initial_refs,
+                            *((anchor,) if anchor is not None else ()),
+                        )
+                    )
+                )
+                for ref in refs:
+                    if await runtime.contexts.get_message(self.context_id, ref) is None:
+                        raise PermissionError(
+                            "WorkItem citation does not belong to this Context"
+                        )
+                name = CREATE_WORK
+                data = CreateWorkItem(
+                    work_item_id=WorkItemId(f"work:{operation_id}"),
+                    context_id=self.context_id,
+                    goal=creation.goal,
+                    done_when=validate_claim(creation.done_when),
+                    initial_refs=refs,
+                    origin=WorkItemOrigin.AGENT,
+                    message_id=message_id,
+                    occurred_at=at,
+                )
+            else:
+                target = (
+                    WorkSettlementRequest.model_validate(request.arguments)
+                    if request.name == "work.complete"
+                    else WorkCompletionRequest.model_validate(request.arguments)
+                )
+                if (
+                    target.context_id != self.context_id
+                    or state.work.get(target.work_item_id) is None
+                ):
+                    raise PermissionError("WorkItem is unavailable in this Context")
+                if isinstance(target, WorkSettlementRequest):
+                    name = COMPLETE_WORK
+                    data = CompleteWorkItem(
+                        work_item_id=target.work_item_id,
+                        title=target.title,
+                        files=await self._publication_files(
+                            target.files, policy, command_id, at
+                        ),
+                        message_id=message_id,
+                        occurred_at=at,
+                    )
+                else:
+                    name = START_WORK
+                    data = StartWorkItem(
+                        work_item_id=target.work_item_id,
+                        message_id=message_id,
+                        occurred_at=at,
+                    )
+            await runtime.contexts.submit(
+                self.context_id,
+                Command(command_id=command_id, name=name, data=data),
+                deadline=deadline,
+            )
+            current = await runtime.contexts.current(self.context_id)
+            return {
+                **project_work_item_handle_data(
+                    current.work,
+                    data.work_item_id,
+                    user_timezone=None,
+                    ref_locations={},
+                    results=current.results,
+                ),
+                "active_subscriptions": [
+                    row.model_dump(mode="json")
+                    for row in active_agent_subscriptions(current)
+                ],
+            }
+
+    async def _publication_files(
+        self,
+        paths: tuple[str, ...],
+        policy: CurrentFilePolicy,
+        command_id: CommandId,
+        at: OccurredAt,
+    ) -> tuple[PublicationFile, ...]:
+        # Check and freeze every source before registering any file from this call.
+        prepared = {}
+        for path in dict.fromkeys(paths):
+            source = await to_thread.run_sync(self.publications.read, path, policy)
+            prepared.setdefault(source.canonical_path, source)
+        files = []
+        resources = self.runtime.authorities.resources(self.context_id)
+        for key, source in prepared.items():
+            resource_id = await resources.register(
+                idempotency_key=IdempotencyKey(
+                    derive_intent_digest(
+                        "native-code.work-publication", str(command_id), key
+                    )
+                ),
+                data=source.content,
+                media_type=source.media_type,
+                occurred_at=at,
+            )
+            files.append(
+                PublicationFile(
+                    path=key,
+                    resource=SubmittedResource(
+                        resource_id=resource_id,
+                        name=source.name,
+                        location=source.location,
+                    ),
+                )
+            )
+        return tuple(files)
+
+    async def _await_work_completion(
+        self,
+        request: WorkCompletionRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        runtime = self.runtime
+        subscription = runtime.contexts.subscribe_changes()
+        cursor: LogPosition | None = None
+        try:
+            while True:
+                async with runtime.coordinator.hold():
+                    source = await runtime.contexts.current(self.context_id)
+                    claim = source.code_runs.active
+                    operation = source.current_operations.get(operation_id)
+                    if (
+                        source.record.lifecycle is not ContextLifecycle.OPEN
+                        or source.record.paused
+                        or claim is None
+                        or claim.claim_id != origin.claim_message_id
+                        or claim.goal_revision != source.code_runs.goal_revision.value
+                        or operation is None
+                        or operation.origin != origin
+                        or operation.phase is not OperationPhase.EXECUTING
+                    ):
+                        raise PermissionError(
+                            "WorkItem waiting requires a live CodeRun claim"
+                        )
+                    source_policy = await runtime.configurations.runtime_file_policy(
+                        source
+                    )
+                    try:
+                        target = (
+                            source
+                            if request.context_id == self.context_id
+                            else await runtime.contexts.current(request.context_id)
+                        )
+                    except ContextNotFoundError:
+                        raise PermissionError(
+                            "WorkItem is unavailable in this Context"
+                        ) from None
+                    policy = (
+                        source_policy
+                        if target is source
+                        else await runtime.configurations.runtime_file_policy(target)
+                    )
+                    item = target.work.get(request.work_item_id)
+                    if item is None or item.context_id != request.context_id:
+                        raise PermissionError("WorkItem is unavailable in this Context")
+                    handoff = (
+                        None
+                        if target is source
+                        else await self.conversations.work_handoff_held(
+                            target, item.work_item_id, self.context_id
+                        )
+                    )
+                    if handoff is None:
+                        require_context_control_access(
+                            policy.lineage, self.context_id, FileAccess.READ_ONLY
+                        )
+                    read = PermissionRequirement(
+                        object=ContextPermissionObject(
+                            instance_id=policy.instance_id,
+                            context_id=request.context_id,
+                        ),
+                        level=PermissionLevel.READ,
+                    )
+                    decision = policy.resolve((read,), ownership=(read,))
+                    if not decision.permits_effect:
+                        raise PermissionDeniedError(
+                            tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                            writable_roots_only=decision.writable_roots_only,
+                            refusal=decision.refusal,
+                        )
+                    if cursor is None:
+                        if target is source:
+                            request_fact = await runtime.contexts.get_message(
+                                self.context_id, operation.request_message_id
+                            )
+                            if request_fact is None:
+                                raise PermissionError(
+                                    "WorkItem wait has no committed request"
+                                )
+                            cursor = request_fact[0]
+                        else:
+                            cursor = target.log_position
+                    page = await runtime.contexts.read_after(
+                        request.context_id, cursor, limit=64
+                    )
+                    for _, _, message in page:
+                        fact = message.data
+                        if (
+                            isinstance(fact, (WorkCompleted, WorkCancelled))
+                            and fact.work_item_id == item.work_item_id
+                        ):
+                            return project_work_terminal_fact(
+                                target.work, message, target.results
+                            )
+                    if page:
+                        cursor = page[-1][0]
+                    if len(page) == 64:
+                        continue
+                    if item.phase.is_terminal:
+                        return project_work_item_handle_data(
+                            target.work,
+                            item.work_item_id,
+                            user_timezone=None,
+                            ref_locations={},
+                            results=target.results,
+                        )
+                    relevant = frozenset(
+                        node.context_id
+                        for lineage in (source_policy.lineage, policy.lineage)
+                        for node in lineage.nodes
+                    )
+                while True:
+                    changes = await subscription.receive()
+                    if changes.unscoped or not relevant.isdisjoint(changes.contexts):
+                        break
+        finally:
+            with CancelScope(shield=True):
+                await subscription.aclose()
+
+    async def build_context(self, **_operation: object) -> Never:
+        raise PermissionError("CodeRun has no Step hook context")
+
+    async def dispatch_unrecorded(
+        self, request: SyscallRequest, **_operation: object
+    ) -> Never:
+        raise PermissionError(
+            f"CodeRun effects require a committed operation: {request.name}"
+        )
+
+
+@dataclass(frozen=True)
+class ContextCodeRuntimeFactory:
+    runtime: ContextPythonRuntimeFactory
+    conversations: ContextConversationDispatcher
+
+    async def workspace_routes(
+        self, personal_id: ContextId
+    ) -> tuple[dict[str, str], ...]:
+        entries = self.runtime.catalog.state.contexts.entries
+        routes: list[dict[str, str]] = []
+        for entry in entries:
+            intent = entry.intent
+            if (
+                entry.phase is not ContextProvisioningPhase.READY
+                or intent.parent_context_id != personal_id
+                or intent.layer is not AgentRole.WORKSPACE
+            ):
+                continue
+            try:
+                metadata = await self.runtime.contexts.read_routing_metadata(
+                    intent.context_id
+                )
+            except ContextRuntimeUnavailableError:
+                continue
+            if metadata.lifecycle is ContextLifecycle.OPEN:
+                routes.append(
+                    {"context_id": str(metadata.context_id), "goal": metadata.goal}
+                )
+        return tuple(routes)
+
+    @asynccontextmanager
+    async def __call__(
+        self, first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        runtime = self.runtime
+        owner = first_submission.context_id
+        root = runtime.instance_root
+        runtime_root = context_runtime_root(root, owner)
+        artifacts = context_runtime_artifacts_root(root, owner)
+        environment = context_environment_root(root, owner)
+        media = context_media_inputs_root(root, owner)
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(owner)
+            policy = await runtime.configurations.runtime_file_policy(state)
+            if policy != file_policy:
+                raise PermissionError(
+                    "Context file authority changed before CodeRun startup"
+                )
+            configuration = await runtime.configurations.configuration_for_held(state)
+            filesystem = runtime.authorities.filesystems.context_projection_held(
+                configuration
+            )
+            runtime.authorities.filesystems.provision_context_directories_held(
+                filesystem, configuration.workspace_id
+            )
+            boundary = resolve_boundary_for_mode(
+                runtime.process_boundary, policy.lineage.sandbox
+            )
+            bwrap = (
+                boundary.kind is ProcessBoundaryKind.BWRAP
+                and not boundary.isolation_released
+            )
+
+            def profile(ipc_root: Path | None):
+                return runtime.profile.compile_for_owner(
+                    policy=policy,
+                    configuration=configuration,
+                    projection=filesystem,
+                    runtime_root=runtime_root,
+                    environment_root=environment,
+                    media_inputs_root=media,
+                    constructor_private_tmp=bwrap,
+                    runtime_ipc_root=ipc_root,
+                    isolation_released=boundary.isolation_released,
+                    publication_only=False,
+                    constructs_process_home=bwrap,
+                )
+
+            compiled = profile(None)
+            dotenv = capture_startup_task_dotenv(
+                policy=policy, filesystem=filesystem, storage_profile=compiled.profile
+            )
+            selected = runtime.configurations.runtime_for(configuration)
+            registry = selected.registry
+            tools = registry.build_context_tool_docs_snapshot(configuration).tool_specs
+            native_tools = tuple(
+                tool
+                for tool in tools
+                if (tool.module, tool.name)
+                in {("work", "create"), ("web", "download"), ("web", "download_file")}
+            )
+            modules = registry.build_module_specs_for(link_map_for_tools(native_tools))
+            for directory in (artifacts, media, runtime_root / "package-cache"):
+                make_directories(directory)
+
+        await runtime.environment.ensure(
+            runtime_root=environment,
+            shared_dir=filesystem.shared_root,
+            context_id=owner,
+        )
+        process = SandboxProcess(
+            SandboxLaunchConfig(
+                task_dotenv=dotenv,
+                environment_root=environment,
+                runtime_artifacts_root=artifacts,
+                media_inputs_root=media,
+                workdir=filesystem.workdir,
+                private_root=filesystem.shared_root,
+                security_config=runtime.security,
+                runtime_identity=f"code-{token_hex(16)}",
+                zmq_hub=runtime.zmq,
+                host_environment=runtime.host_environment,
+                context_id=owner,
+                run_id=None,
+                builtin_module_specs=tuple(modules),
+                handle_classes=registry.handle_classes,
+                storage_available=runtime.storage_available,
+                shared_blob_owners_root=instance_shared_blob_owners_root(root),
+                python_runtime_source=runtime.environment.require_python_runtime_source,
+                silence_timeout=runtime.security.sandbox_silence_timeout,
+                high_water_mark=runtime.security.sandbox_zmq_hwm,
+                sandbox_ctx_setter_spec={
+                    "module": "perdura.abi.execution.current_context",
+                    "callable": "set_sandbox_ctx",
+                },
+                timezone_name=configuration.settings.user_timezone,
+                sandbox_profile=compiled.profile,
+                process_boundary=boundary,
+                process_registry=runtime.process_registry,
+                process_home_registry=runtime.process_home_registry,
+                filesystem_sources=compiled.sources,
+                filesystem_views=runtime.authorities.filesystem_views,
+                filesystem_ownership=compiled.ownership,
+                filesystem_bindings=compiled.bindings,
+                runtime_ipc_profile=profile,
+            )
+        )
+        values = FilesystemPythonValueRepository(context_store_root(root, owner))
+        process.bind_python_value_repository(values)
+        # The driver is first needed when opening an executable residency.
+        download_type: type[WebDownloadDriver] = import_module(
+            "perdura.plugins.builtin.web.driver"
+        ).WebDownloadDriver
+        downloads = download_type()
+        network = TaskEgressAuthority(
+            instance_id=file_policy.instance_id,
+            task_environment=build_task_process_environment(
+                host_environment=runtime.host_environment,
+                host_execution=runtime.security.host_execution,
+                task_dotenv=dotenv,
+                workdir=filesystem.workdir,
+                runtime={},
+                isolation_released=boundary.isolation_released,
+            ),
+            isolation_released=boundary.isolation_released,
+            upstream_proxy=runtime.upstream_proxy,
+        )
+        process.set_syscall_handler(
+            RecordedSandboxSyscallDispatcher(
+                goal_grants=runtime.goal_grants,
+                context_id=owner,
+                run_id=None,
+                access=runtime.contexts,
+                executor=ContextCodeEffects(
+                    runtime,
+                    owner,
+                    ManagedPublicationFileSource(process, filesystem),
+                    self.conversations,
+                    downloads,
+                    network,
+                ),
+                argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
+                    repository=values, transfer_reader=process, clock=runtime.clock
+                ),
+                visible_tool_owner=lambda tool_name: registry.resolve_visible_tool_result_owner(
+                    tool_name
+                ),
+                result_authority=registry.resolve_callable_result_authority,
+                hook_registry=RuntimeHookRegistry(),
+                clock=runtime.clock,
+                origin_resolver=step_operation_origin,
+                value_repository=values,
+            )
+        )
+        try:
+            await process.start()
+            # Both execution modes restore from the Context's committed lineage.
+            state = await runtime.contexts.snapshot(owner)
+            lineage = namespace_lineage(
+                state, runtime.bootstrap.runtime.residency.namespace_generation_keep
+            )
+            store = FilesystemNamespaceGenerationStore(root)
+            publication = NamespacePublication(store, owner)
+            if lineage:
+                stored = await read_latest_namespace_generation(store, owner, lineage)
+                if stored is None:
+                    raise RuntimeError("No committed Context namespace could be read")
+                publication.continue_from(stored)
+                generation = decode_generation(stored.payload)
+                recovery = await plan_handle_recovery(
+                    generation.handle_bindings,
+                    handle_classes=registry.handle_classes,
+                    authorities=recorded_handle_authorities(
+                        runtime.contexts,
+                        owner,
+                        user_timezone=configuration.settings.user_timezone,
+                    ),
+                    resource_authority_index=selected.resource_authority_index,
+                    context_id=owner,
+                    chain=contribution_owner_chain(
+                        context_lineage=tuple(
+                            node.context_id for node in policy.lineage.nodes
+                        )
+                    ),
+                )
+                await process.restore_current_task_namespace(
+                    encode_namespace_restore(generation, handles=recovery.handles)
+                )
+            execute = ResidentCodeRunExecutor(owner, process, values, runtime.clock)
+
+            async def execute_and_checkpoint(
+                submission: CodeRunSubmission, claim: CodeRunClaim
+            ) -> CodeRunSettlement:
+                current = await runtime.contexts.current(owner)
+                settlement = await execute(submission, claim)
+                if (
+                    submission.maintenance_input is not None
+                    or settlement.outcome
+                    not in {
+                        CodeRunOutcome.SUCCEEDED,
+                        CodeRunOutcome.NEEDS_DECISION,
+                    }
+                ):
+                    return settlement
+                command_id = code_run_settlement_command_id(claim.claim_id)
+                reference, _ = await publication.publish(
+                    process.dump_current_task_namespace,
+                    owner=NamespaceCodeRunOwner(claim_id=claim.claim_id),
+                    command_id=command_id,
+                    terminal_message_id=derive_message_id(command_id, 0),
+                )
+                return settlement.model_copy(
+                    update={
+                        "namespace_commit": NamespaceGenerationCommit(
+                            generation=reference, predecessor=current.namespace_head
+                        )
+                    }
+                )
+
+            yield execute_and_checkpoint
+        finally:
+            with CancelScope(shield=True):
+                try:
+                    await downloads.shutdown()
+                finally:
+                    await process.aclose()

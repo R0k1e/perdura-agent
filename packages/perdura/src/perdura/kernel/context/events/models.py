@@ -24,6 +24,7 @@ from perdura.abi.plugin.events import (
     TimerEventValue,
     TimerEverySource,
     WebhookEventValue,
+    WorkItemEventSource,
 )
 from perdura.primitive.identities import (
     ContextId,
@@ -89,6 +90,9 @@ class RuntimeSubscriptionNotCancellable(PermissionError):
 class EventSubscriptionRegistered(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     subscription: EventSubscription
+    code_goal_revision: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     timer_armed: bool = False
     timer_due_at: OccurredAt | None = None
 
@@ -177,6 +181,9 @@ class EventSubscriptionRecord(BaseModel):
 
     subscription: EventSubscription
     registered_message_id: MessageId
+    code_goal_revision: int | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
     cancelled: bool = False
     fire_count: int = Field(default=0, ge=0)
     # Timer occurrences that passed while the Host was stopped or the machine
@@ -214,7 +221,7 @@ def _is_exhausted(record: EventSubscriptionRecord) -> bool:
     if timer_fires_once(source) and record.missed_count > 0:
         # A one-off timer whose only time passed unfired has nothing left.
         return True
-    if isinstance(source, TimerAtSource):
+    if isinstance(source, (TimerAtSource, WorkItemEventSource)):
         return record.fire_count > 0
     if isinstance(source, RecurringTimerEventSource):
         # A one-shot relative timer (formerly `TimerAfterSource`) is
@@ -368,7 +375,11 @@ class EventState(BaseModel):
         )
 
     def register(
-        self, subscription: EventSubscription, message_id: MessageId
+        self,
+        subscription: EventSubscription,
+        message_id: MessageId,
+        *,
+        code_goal_revision: int | None = None,
     ) -> EventState:
         if self.get(subscription.subscription_id) is not None:
             raise ValueError(
@@ -383,6 +394,7 @@ class EventState(BaseModel):
                 EventSubscriptionRecord(
                     subscription=subscription,
                     registered_message_id=message_id,
+                    code_goal_revision=code_goal_revision,
                 ),
                 *records[position:],
             )

@@ -11,7 +11,7 @@ add a supervisor for every ancestry edge.
 | Authority | Durable state | Volatile responsibility |
 | --- | --- | --- |
 | `InstanceActor` | Administration, Catalog and Context provisioning directory | Serializes Instance Commands |
-| `ContextActor` | Declarations, communication, executions, Steps, Operations, Work, schedules, references and results | Serializes one Context's Commands |
+| `ContextActor` | Declarations, communication, executions, Steps, CodeRuns, Operations, Work, schedules, references and results | Serializes one Context's Commands |
 | `ContextSupervisor` | None | Opens Context writers lazily, quarantines unavailable owners and retires a deleting Context's owner |
 | `ContextExecutionSupervisor` | None | Owns one independent `ContextRunLoop` per started Context |
 | `ContextRunLoop` | None | Reconciles committed execution state, admits and dispatches Steps, brackets Python residency |
@@ -25,6 +25,46 @@ There is no Home role, permanent root Task, Home operation port or dispatch rela
 Instance and Context writers share the stateless domain-command processor,
 immutable Message ABI, typed Command registry and atomic append/current-state
 transaction. An execution or Python runtime owns no separate MessageLog.
+
+The CodeRun queue records the submitted program and inputs before returning its
+append receipt. A Context grants an exclusive claim for the queue head. Only
+that claim may settle the run. The current-state store retains pending entries,
+the active claim, and settled outcomes across Context reopen. The execution supervisor
+settles a recovered claim as interrupted before its loop reports ready.
+When an executor is supplied, a structured queue consumer in that loop
+subscribes before reading current state. It processes one claim at a time and
+shares a code capacity limit across Contexts, independently of the Run loop's
+residency slots. Stopping the loop cancels the consumer and joins it before
+releasing the Context subscription.
+A resident executor gives each sandbox submission the committed claim identity.
+A returned Python value is stored in the Context's value repository and the
+settlement holds its reference. Value pruning coordinates with claims so an
+uncommitted result stays available to the active executor.
+A CodeRun settlement requesting judgment also becomes an input in its owning
+Context. The ordinary wake dispatcher uses the settlement Message as the
+admission identity, so reconciliation after restart can admit an unconsumed
+request and recognizes one that already admitted a Run.
+Code submissions and claims capture the Context's code goal revision. An
+explicit goal change advances this revision and invalidates queued code and
+future effects from older claims. Normal conversation completion still expires
+the conversation's temporary grants, while the code goal revision stays fixed.
+A store without an existing code goal revision partition reconstructs the
+revision from committed goal edits. The latest accepted code submission or
+inference reply can supply the starting revision for the edits after it. This
+preserves revisions from earlier experimental Hosts and keeps goal edits in a
+legacy Context from introducing a new current-state partition.
+When the loop has a Context inference executor, a Dashboard input or a code
+judgment wake can use its admitted Run as an inference envelope. The completion
+settles that Run and consumes its exact input in the same append as its reply
+or code submission. This path does not allocate a Python Step.
+
+An anchored handoff from Personal records its Dashboard input and Workspace
+message in the Workspace's parent channel. A direct text reply on that thread
+is projected back onto the original Personal Dashboard message. The projection
+uses the Workspace reply identity so retry or restart preserves one reply.
+Each handoff uses its recorded Operation identity. Repeating that Operation
+keeps the receipt, while a Personal request can send separate instructions to
+the same Workspace.
 
 ## Context provisioning and recovery
 

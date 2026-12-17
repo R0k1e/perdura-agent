@@ -349,6 +349,9 @@ submodules, and `_asyncio` raise the same in-Step waiting refusal as
 `time.sleep`. The import hook belongs only to Agent builtins; an imported
 library uses its own builtins and the real standard library. This supported
 import surface is not a security boundary against Python reflection.
+A successfully prepared, isolated Managed Code Resource can import native
+`asyncio` for concurrency within its code block. The sandbox cancels and
+drains tasks spawned through its event loop before settling that block.
 Tool calls return Handles; their reading methods read results. Waiting uses
 an explicit WorkItem wait and `suspend`, a suspend timeout, or an event timer
 where available. Runtime and provider concurrency keep their existing
@@ -877,6 +880,13 @@ injected into the sandbox globals with `AGENT_OPERATION_FAILURES`.
 `KernelError` is not injected as a catch-all. `CheckFailed` stays
 `verify.CheckFailed`.
 
+In the Managed Code sandbox execution mode, result Handles that use the shared
+asynchronous result mixin also accept `await handle`. This dispatches the
+declared `get` tool and waits for its existing Operation's terminal record
+under the Operation deadline. Cancelling a waiter does not request cancellation
+of the shared Operation. Legacy Agent Steps retain their explicit waiting and
+settlement contracts.
+
 `RunFailed` is injected with them and is the one type the Agent raises rather
 than catches. It means the caller would have nothing usable: the asked-for
 thing does not exist, or every required part is impossible. A completed value
@@ -1338,6 +1348,24 @@ verify.CheckFailed with its report, or built-in argument errors; developer excep
 
 Personal follow-up messages to its workspace supplement that workspace goal.
 They retain Agent authority and grant neither permission nor approval.
+
+Managed Python exposes `await work.create(goal, done_when=...)`, then
+`await item.start()` and `await item.complete()` on the same WorkItem
+Handle. These calls use the active CodeRun claim and record the ordinary
+WorkItem transitions. Creation automatically cites the code submission's
+conversation input when present. `await item.complete(files=[...])`
+resolves relative paths in the Agent process's working directory. The Host
+opens each source through the same process's held filesystem view and the
+current Context file policy before publishing an immutable result version.
+
+A WorkItem in an owned Workspace can cite a request routed from Personal.
+The Runtime uses that citation or the WorkItem's originating routed
+conversation to deliver its recorded completion on the original Personal
+message. The owning Workspace's committed handoff establishes the route.
+Published attachments retain the bytes of the completion's exact version,
+and delivery is keyed by the completion's identity across Host restarts.
+A WorkItem that cites multiple eligible requests has no automatic delivery
+destination.
 
 Permission approval cards are runtime requests in the Agent's Mailbox. Their
 preview states the public call, target and level; native object identities and

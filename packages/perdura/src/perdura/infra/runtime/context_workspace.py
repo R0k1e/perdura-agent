@@ -112,7 +112,14 @@ class CurrentRunFilesystem:
             run.configuration.lineage[0].context_id,
             run.configuration.workspace_id,
         )
-        owner = run.configuration.workspace_id
+        self.provision_context_directories_held(
+            projection, run.configuration.workspace_id
+        )
+
+    def provision_context_directories_held(
+        self, projection: ContextFilesystemProjection, owner: ContextId | None
+    ) -> None:
+        self._coordinator.require_held()
         if owner is not None and self._directories.workspace_folder(owner) is not None:
             # An existing folder is the person's: it is never created here.
             if not projection.workdir.is_dir():

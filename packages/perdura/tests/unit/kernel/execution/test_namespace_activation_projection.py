@@ -200,7 +200,7 @@ async def test_fresh_and_resumed_activation_expose_the_same_public_names(
         fresh.handle_bindings(),
         handle_classes=HANDLE_CLASS_REGISTRY,
         authorities=context_state_durable_control_authorities(
-            reader, _CONTEXT_ID, _RUN_ID, messages=reader
+            reader, _CONTEXT_ID, messages=reader
         ),
         resource_authority_index=NO_RESOURCE_AUTHORITIES,
         context_id=_CONTEXT_ID,

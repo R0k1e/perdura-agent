@@ -61,6 +61,7 @@ class _Process:
         self._exec_trace_context = None
         self._exec_canonical_code: str | None = None
         self._exec_deadline_at: float | None = None
+        self._exec_submission = None
         self._closing = False
         self._syscall_tasks: set[asyncio.Task[None]] = set()
         self._execution_sequence_tasks: dict[int, asyncio.Task[None]] = {}
@@ -100,7 +101,10 @@ async def test_exec_result_waits_for_each_earlier_execution_message(
     release_syscall = asyncio.Event()
     expected_result = object()
 
-    async def blocked_syscall(_process: object, _message: object) -> None:
+    async def blocked_syscall(
+        _process: object, _message: object, *, submission: object
+    ) -> None:
+        assert submission is None
         syscall_started.set()
         await release_syscall.wait()
 
@@ -136,7 +140,10 @@ async def test_exec_result_waits_for_each_earlier_execution_message(
 async def test_exec_result_settles_when_an_earlier_execution_task_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def failed_syscall(_process: object, _message: object) -> None:
+    async def failed_syscall(
+        _process: object, _message: object, *, submission: object
+    ) -> None:
+        assert submission is None
         raise RuntimeError("confirm delivery failed")
 
     process = _Process()
@@ -182,7 +189,10 @@ async def test_exec_result_wait_for_preceding_task_is_bounded_by_step_deadline(
     waiting_for_preceding = asyncio.Event()
     timer: asyncio.Timeout | None = None
 
-    async def stalled_syscall(_process: object, _message: object) -> None:
+    async def stalled_syscall(
+        _process: object, _message: object, *, submission: object
+    ) -> None:
+        assert submission is None
         started.set()
         try:
             await asyncio.Event().wait()

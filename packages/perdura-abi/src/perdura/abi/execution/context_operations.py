@@ -23,6 +23,7 @@ from perdura.primitive.identities import (
     PluginVersion,
     RunId,
     SecretName,
+    WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -191,6 +192,12 @@ class ContextReferenceRequest(ContextTargetRequest):
 class ContextHistoryRequest(ContextTargetRequest):
     limit: int = Field(default=20, ge=1)
     step_seq: int | None = Field(default=None, ge=0)
+    before: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    work_item_id: WorkItemId | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
 
 
 class ContextFetchRequest(ContextTargetRequest):

@@ -256,6 +256,9 @@ class ActorCurrentStateMaterialization(BaseModel):
     # Partitions whose records this read left out on purpose; their descriptors
     # stay in the root, so the root and its digest are still checked whole.
     omitted_partitions: tuple[ActorStatePartition, ...] = ()
+    # Derived from the Context message log when its legacy revision partition
+    # is absent. This value is not part of the persisted Actor root.
+    context_goal_revision: int = Field(default=0, ge=0)
 
     def records_for_partition(
         self, partition: ActorStatePartition

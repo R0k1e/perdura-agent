@@ -2209,11 +2209,13 @@ def _build_runtime_bridge_builtins(
         fromlist: SandboxNamespaceValue = (),
         level: int = 0,
     ) -> SandboxNamespaceValue:
-        if level == 0 and (
-            name == "asyncio" or name.startswith("asyncio.") or name == "_asyncio"
+        if (
+            level == 0
+            and ctx.patch.get("execution_mode") != "code"
+            and (name == "asyncio" or name.startswith("asyncio.") or name == "_asyncio")
         ):
-            # Only Agent builtins use this hook. Imported libraries keep their
-            # own builtins and therefore use the real asyncio normally.
+            # Legacy Agent Steps keep their waiting contract. Managed Code
+            # uses the native loop, as imported libraries already do.
             raise NotAvailableInAStep("asyncio", "import")
         runtime_bindings = (
             system_ns if ctx.namespace_ref is None else ctx.namespace_ref._kernel_ns

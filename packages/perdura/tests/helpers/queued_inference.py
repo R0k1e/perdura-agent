@@ -615,7 +615,7 @@ def _text_completion(text: str, *, streamed: bool) -> tuple[bytes, str]:
 def _is_naming_request(payload: object) -> bool:
     """A request that offers no tool and is not the setup inference check."""
 
-    if requested_execute_python_tool(payload) or not isinstance(payload, dict):
+    if _requested_python_tool(payload) or not isinstance(payload, dict):
         return False
     messages = payload.get("messages")
     first = messages[0] if isinstance(messages, list) and messages else None
@@ -626,11 +626,15 @@ def _is_naming_request(payload: object) -> bool:
 
 
 def requested_execute_python_tool(payload: object) -> bool:
+    return _requested_python_tool(payload) == "execute_python"
+
+
+def _requested_python_tool(payload: object) -> str | None:
     if not isinstance(payload, dict):
-        return False
+        return None
     raw_tools = payload.get("tools")
     if not isinstance(raw_tools, list):
-        return False
+        return None
     for raw_tool in raw_tools:
         if not isinstance(raw_tool, dict):
             continue
@@ -638,9 +642,9 @@ def requested_execute_python_tool(payload: object) -> bool:
         name = (
             function.get("name") if isinstance(function, dict) else raw_tool.get("name")
         )
-        if name == "execute_python":
-            return True
-    return False
+        if isinstance(name, str) and name in {"execute_python", "code"}:
+            return name
+    return None
 
 
 class QueuedInferenceServer:
@@ -654,6 +658,7 @@ class QueuedInferenceServer:
         # per four request characters, so the context budget sees a prompt
         # that grows as its conversation grows.
         self.measures_request_size = measures_request_size
+        self.cached_input_tokens: int | None = None
         self.request_count = 0
         self._request_observation_lock = threading.Lock()
         # Not `requests`: image and recording subclasses already own that name
@@ -944,6 +949,9 @@ class QueuedInferenceServer:
                         if native_parts is not None
                         else []
                     )
+                python_tool = (
+                    _requested_python_tool(request_payload) or "execute_python"
+                )
                 if self.path.rstrip("/").endswith("/responses"):
                     if native_parts is not None:
                         summary, code = native_parts
@@ -957,7 +965,7 @@ class QueuedInferenceServer:
                                     "type": "function_call",
                                     "id": f"call-{outer.request_count}",
                                     "call_id": f"call-{outer.request_count}",
-                                    "name": "execute_python",
+                                    "name": python_tool,
                                     "arguments": raw_arguments
                                     if raw_arguments is not None
                                     else json.dumps({"code": code}),
@@ -1064,7 +1072,7 @@ class QueuedInferenceServer:
                         "id": call_id,
                         "type": "function",
                         "function": {
-                            "name": "execute_python",
+                            "name": python_tool,
                             "arguments": raw_arguments
                             if raw_arguments is not None
                             else json.dumps({"code": code}),
@@ -1101,11 +1109,7 @@ class QueuedInferenceServer:
                                     ),
                                 }
                             ],
-                            "usage": {
-                                "prompt_tokens": outer.input_tokens(request_payload),
-                                "completion_tokens": 5,
-                                "total_tokens": 15,
-                            },
+                            "usage": outer.chat_usage(request_payload),
                         }
                     ).encode()
                     self.send_response(200)
@@ -1150,11 +1154,7 @@ class QueuedInferenceServer:
                             ),
                         }
                     ],
-                    "usage": {
-                        "prompt_tokens": outer.input_tokens(request_payload),
-                        "completion_tokens": 5,
-                        "total_tokens": 15,
-                    },
+                    "usage": outer.chat_usage(request_payload),
                 }
                 body = (
                     f"data: {json.dumps(payload)}\n\n"
@@ -1198,6 +1198,17 @@ class QueuedInferenceServer:
         if not self.measures_request_size:
             return 10
         return max(10, len(json.dumps(request_payload)) // 4)
+
+    def chat_usage(self, request_payload: object) -> dict[str, object]:
+        inputs = self.input_tokens(request_payload)
+        usage: dict[str, object] = {
+            "prompt_tokens": inputs,
+            "completion_tokens": 5,
+            "total_tokens": inputs + 5,
+        }
+        if self.cached_input_tokens is not None:
+            usage["prompt_tokens_details"] = {"cached_tokens": self.cached_input_tokens}
+        return usage
 
     def _select_response(self) -> ScriptedTurn:
         """Take the next scripted turn. Called only with the queue non-empty.

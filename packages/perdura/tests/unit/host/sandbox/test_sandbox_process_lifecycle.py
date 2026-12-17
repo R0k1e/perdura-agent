@@ -19,6 +19,7 @@ import anyio
 import pytest
 from helpers.host_environment import real_host_execution_snapshot
 from helpers.native_shell_launch import native_shell_launch
+from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sandbox_run_admission import NoTaskNetworkEffects
 from loguru import logger
@@ -63,6 +64,7 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.models import StepOutput
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
     SandboxExecDeadlineExceeded,
@@ -362,8 +364,12 @@ async def test_ready_timeout_distinguishes_connected_child_from_unready_runtime(
     )
 
 
+@pytest.mark.parametrize("managed", [False, True])
 async def test_exec_block_deadline_expiry_raises_the_typed_deadline_crash(
-    tmp_path: Path, process_registry: ProcessRegistry, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    process_registry: ProcessRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    managed: bool,
 ) -> None:
     """EXEC-DEADLINE-RECOVERY-001: exec_block's own compute-deadline timeout
     raises SandboxExecDeadlineExceeded specifically, not the plain
@@ -394,7 +400,7 @@ async def test_exec_block_deadline_expiry_raises_the_typed_deadline_crash(
         task_id: str, message: dict[str, object], *, deadline: LocalDeadline
     ) -> None:
         del task_id, deadline
-        assert message["type"] == "exec"
+        assert message["type"] == ("prepare_code_runtime" if managed else "exec")
         assert timeout_scope is not None
         dispatched.set()
         timeout_scope.deadline = anyio.current_time()
@@ -409,11 +415,16 @@ async def test_exec_block_deadline_expiry_raises_the_typed_deadline_crash(
     with pytest.raises(SandboxExecDeadlineExceeded) as failure:
         await sandbox.exec_block(
             submission=SandboxSubmission(
-                kind=SandboxSubmissionKind.AGENT_STEP,
+                kind=SandboxSubmissionKind.CODE_RESOURCE
+                if managed
+                else SandboxSubmissionKind.AGENT_STEP,
                 token=SubmissionToken("step-exec-deadline"),
                 ordinal=0,
             ),
             canonical_code="result = 1",
+            code_preparation=CodeRuntimePreparation(args=encoded_python_value({}))
+            if managed
+            else None,
             first_operation_ordinal=0,
             deadline_at=kill_at,
             kill_at=kill_at,

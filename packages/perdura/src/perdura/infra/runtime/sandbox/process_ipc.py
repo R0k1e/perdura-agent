@@ -34,7 +34,12 @@ from perdura.abi.execution.sandbox import (
     AuthorizationWaitSuspended,
     SyscallHandlerStepAbort,
 )
+from perdura.abi.execution.sandbox_submission import (
+    SandboxSubmission,
+    SandboxSubmissionKind,
+)
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     RecordedSyscallFailure,
     RecordedSyscallOutcomeUnknown,
     SandboxSyscallReply,
@@ -66,6 +71,7 @@ from perdura.infra.runtime.sandbox.exec_output import (
     RETURN_CONTRACT_REJECTION_LOCATION,
 )
 from perdura.infra.telemetry import otel as observability_otel
+from perdura.kernel.context.code_run_state import CodeDecisionRequest
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepError,
@@ -80,6 +86,7 @@ from perdura.kernel.execution.sandbox_errors import (
 from perdura.kernel.run.failure import RunFailure
 from perdura.primitive.identities import (
     ContextId,
+    MessageId,
     OccurredAt,
     OperationId,
     RunId,
@@ -735,7 +742,9 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
         step_id=msg.get("step_id"),
         operation_id=msg.get("operation_id"),
     ):
-        task = asyncio.create_task(handle_syscall(proc, msg))
+        task = asyncio.create_task(
+            handle_syscall(proc, msg, submission=proc._exec_submission)
+        )
     sequence = _message_sequence(msg)
     _track_syscall_task(
         proc,
@@ -1026,13 +1035,28 @@ def _validated_resolved_file_writes(
     return validated
 
 
-async def handle_syscall(proc: SandboxProcess, msg: dict[str, Any]) -> None:
+async def handle_syscall(
+    proc: SandboxProcess,
+    msg: dict[str, Any],
+    *,
+    submission: SandboxSubmission | None = None,
+) -> None:
     task_id = proc._runtime_identity
+    wire_token = str(_require_syscall_field(msg, "step_id", task_id=task_id))
+    if submission is not None and str(submission.token) != wire_token:
+        raise ValueError("Sandbox syscall does not match the Host's active submission")
+    code_run_origin = (
+        CodeRunOperationOrigin(claim_message_id=MessageId(str(submission.token)))
+        if submission is not None
+        and submission.kind is SandboxSubmissionKind.CODE_RESOURCE
+        else None
+    )
     request = SandboxSyscallRequest(
         operation_id=OperationId(
             str(_require_syscall_field(msg, "operation_id", task_id=task_id))
         ),
-        step_id=StepId(str(_require_syscall_field(msg, "step_id", task_id=task_id))),
+        step_id=StepId(wire_token),
+        code_run_origin=code_run_origin,
         deadline_at=OccurredAt(_require_syscall_deadline(msg, task_id=task_id)),
         name=SyscallName(str(_require_syscall_field(msg, "name", task_id=task_id))),
         tool_name=(str(msg["tool_name"]) if msg.get("tool_name") else None),
@@ -1405,7 +1429,8 @@ async def deserialize_result(
                     captured_file_reads=captured_file_reads,
                     workdir_delta=workdir_delta,
                 )
-            return _failed_sandbox_outcome(
+            decision = msg.get("code_decision")
+            failure = _failed_sandbox_outcome(
                 reason=reason,
                 location=location,
                 failed_line=failed_line,
@@ -1426,6 +1451,11 @@ async def deserialize_result(
                 stated_by_tool_result=stated_by_tool_result,
                 failure_code=failure_code,
                 exception_type=exception_type,
+            )
+            if decision is None:
+                return failure
+            return failure.model_copy(
+                update={"code_decision": CodeDecisionRequest.model_validate(decision)}
             )
 
 

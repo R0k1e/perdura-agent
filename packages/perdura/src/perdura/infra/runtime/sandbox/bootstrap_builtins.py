@@ -777,11 +777,11 @@ class BoundToolMethod(KernelBoundIdentity):
         if check_failed is not None:
             self.CheckFailed = check_failed
 
-    def __call__(self, *args: object, **kwargs: object) -> UnawaitedCallGuard:
-        return UnawaitedCallGuard(
-            self._fn(*args, **kwargs),
-            callee=".".join(self.kernel_binding_path),
-        )
+    def __call__(self, *args: object, **kwargs: object) -> Awaitable[object]:
+        call = self._fn(*args, **kwargs)
+        if self._ctx is not None and self._ctx.execution_mode == "code":
+            return call
+        return UnawaitedCallGuard(call, callee=".".join(self.kernel_binding_path))
 
 
 class BoundSyncToolMethod(KernelBoundIdentity):

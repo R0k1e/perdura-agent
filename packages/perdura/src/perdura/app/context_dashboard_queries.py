@@ -13,7 +13,11 @@ from anyio.lowlevel import checkpoint
 from perdura.abi.context import ContextGoalStatus, ContextLifecycle
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import EventOperationOrigin, OperationPhase
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    EventOperationOrigin,
+    OperationPhase,
+)
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.message import Message, MessageAuthority
 from perdura.abi.observability import ContextUnavailableCause
@@ -29,6 +33,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticRecord,
 )
 from perdura.abi.tool.availability import AgentRole
+from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.app.application_boundary import BoundaryCallContext
 from perdura.app.channel_use_cases import (
     channel_attention,
@@ -73,6 +78,8 @@ from perdura.contracts.dashboard.activity import (
 from perdura.contracts.dashboard.contexts import (
     DashboardApplicationListView,
     DashboardAttentionView,
+    DashboardCodeExecutionView,
+    DashboardCodeWait,
     DashboardContextAlertView,
     DashboardContextApplicationListView,
     DashboardContextApplicationView,
@@ -197,6 +204,7 @@ from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     StepId,
     WorkItemId,
@@ -217,6 +225,50 @@ _ACTIVE_OR_PAUSED_PHASES = frozenset(
         RunPhase.CANCELLING,
     }
 )
+
+
+def _code_execution(state: ContextState) -> DashboardCodeExecutionView | None:
+    queue = state.code_runs
+    if not queue.pending:
+        return None
+    active = queue.active
+    waits: set[DashboardCodeWait] = set()
+    if active is not None:
+        current = state.current_operations
+        for operation in current.operations:
+            if (
+                operation.phase is not OperationPhase.EXECUTING
+                or not isinstance(operation.origin, CodeRunOperationOrigin)
+                or operation.origin.claim_message_id != active.claim_id
+            ):
+                continue
+            if operation.request.name == AWAIT_MESSAGE_REPLY:
+                waits.add(DashboardCodeWait.REPLY)
+            elif operation.request.name == "work.await_completion":
+                waits.add(DashboardCodeWait.WORK_ITEM)
+            elif operation.request.name == "operation.result.read":
+                arguments = operation.request.arguments
+                if (
+                    not isinstance(arguments, dict)
+                    or arguments.get("settle_seconds") == 0
+                ):
+                    continue
+                identity = arguments.get("operation_id")
+                target = (
+                    current.get(OperationId(identity))
+                    if isinstance(identity, str)
+                    else None
+                )
+                waits.add(
+                    DashboardCodeWait.DOWNLOAD
+                    if target is not None and target.request.name == "web.download"
+                    else DashboardCodeWait.OPERATION
+                )
+    return DashboardCodeExecutionView(
+        active=active is not None,
+        queued=len(queue.pending) - int(active is not None),
+        waits=tuple(sorted(waits)),
+    )
 
 
 def _waits_only_for_reply(state: ContextState) -> bool:
@@ -794,8 +846,8 @@ class ContextDashboardQueries:
             isinstance(event.subscription.action, SpawnActionSpec)
             for event in state.events.subscriptions
         )
-        # Activity facts may refer to historical Operations (for example, an
-        # operation-backed Work wait), even without a Spawn subscription.
+        # Activity facts may refer to historical Operations, including
+        # operation-backed Work waits without a Spawn subscription.
         source = await self._snapshot(call, state.record.context_id)
         identities: list[MessageId] = []
         opening = None
@@ -1121,6 +1173,7 @@ class ContextDashboardQueries:
                 if (instant := next_agent_timer_fire_at(state)) is None
                 else OccurredAt(instant),
                 waits_only_for_reply=_waits_only_for_reply(state),
+                code_execution=_code_execution(state),
                 firings_held_until=_firings_held_until(state),
                 paused=state.record.paused,
             ),
@@ -1375,6 +1428,7 @@ class ContextDashboardQueries:
             if (attention := run_needing_attention(state)) is None
             else attention.invocation.run_id,
             waits_only_for_reply=_waits_only_for_reply(state),
+            code_execution=_code_execution(state),
             continuation_conditions=self._continuation_conditions(state),
             firings_held_until=_firings_held_until(state),
             paused=state.record.paused,

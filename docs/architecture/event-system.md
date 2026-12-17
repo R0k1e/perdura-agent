@@ -295,9 +295,25 @@ The item's gist retains subscription identity, action text and canonical
 payload/header redaction. Fire, delivery and consumption are distinct facts;
 neither successful delivery nor an execution ending is a goal result.
 
-There is no Agent-visible Code action constructor. A historical CODE
-subscription still deserializes; when it fires, event activity reports
-`outcome_unknown` and starts no Code Resource.
+With the experimental native Runtime enabled, a conversation's CodeRun can
+register a timer using `events.source.timer.every`, `events.action.code`, and
+`events.subscribe`. The committed timer fire names one CodeRun for the owning
+Context. The action receives its static arguments in `args['input']` and the
+committed occurrence in `args['event']`. A Host reopening the Context checks
+retained firings against the CodeRun queue and its terminal facts before
+dispatch. A registration binds the Context goal revision. When the goal
+changes, an unstarted handler registered under the previous revision cannot
+execute, and its recorded firing remains visible in activity. A historical CODE subscription without a native conversation
+registration remains readable and reports `outcome_unknown`.
+
+A managed Python handler can also subscribe to
+`events.source.work_item(work_item_id)` while a WorkItem in its own Context
+is open. The next completion or cancellation and the matching one-shot
+`event.fired` commit in the same batch. The handler receives the exact
+terminal message ID, phase, and any immutable result attachments in
+`args["event"]`. Reopening the WorkItem preserves that occurrence. The
+ordinary CodeRun queue dispatches it after a restart without a waiting
+Python coroutine.
 
 The approved timer Spawn action binds the ordinary `session.spawn` call and
 acquires a fresh `shell.new_session()` receiver in the owning workspace on

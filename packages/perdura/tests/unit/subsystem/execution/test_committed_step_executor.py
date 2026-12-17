@@ -10,6 +10,7 @@ from helpers.runtime_context import runtime_context
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
+from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.agent_context import (
     AgentContext,
     AgentDataPlaneNamespaceObservation,
@@ -22,6 +23,12 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.execution.code_history_compaction import (
+    CodeHistoryCompactionPlan,
+    CodeHistoryCompactionRequest,
+    CodeHistorySourceRange,
+    CompactablePrefixMode,
+)
 from perdura.kernel.execution.committed_step_executor import (
     CommittedStepExecution,
     LiveStepExecution,
@@ -42,6 +49,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationAvailability,
     NamespaceGenerationFailure,
     NamespaceGenerationManifest,
+    NamespaceGenerationOwner,
     NamespaceGenerationPayload,
     NamespaceGenerationRead,
     NamespaceGenerationRef,
@@ -130,9 +138,9 @@ class _Runtime(LiveStepExecution):
 
 @dataclass
 class _CheckpointStore:
-    writes: list[tuple[ContextId, RunId, NamespaceGenerationManifest]] = field(
-        default_factory=list
-    )
+    writes: list[
+        tuple[ContextId, NamespaceGenerationOwner, NamespaceGenerationManifest]
+    ] = field(default_factory=list)
     restored: NamespaceGenerationRead | None = None
     deleted: list[tuple[ContextId, RunId, tuple[NamespaceGenerationRef, ...]]] = field(
         default_factory=list
@@ -141,13 +149,13 @@ class _CheckpointStore:
     def write_generation(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         *,
         base: NamespaceGenerationRef | None = None,
     ) -> NamespaceGenerationRef:
         del base
-        self.writes.append((context_id, run_id, manifest))
+        self.writes.append((context_id, owner, manifest))
         return NamespaceGenerationRef(
             step_terminal_message_id=manifest.step_terminal_message_id,
             manifest_sha256=NamespaceManifestChecksum("1" * 64),
@@ -156,10 +164,10 @@ class _CheckpointStore:
     def read(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         candidates: tuple[NamespaceGenerationRef, ...],
     ) -> NamespaceGenerationRead | None:
-        del context_id, run_id, candidates
+        del context_id, owner, candidates
         return self.restored
 
     def delete(
@@ -256,12 +264,12 @@ class _RejectingGenerationStore(_CheckpointStore):
     def write_generation(
         self,
         context_id: ContextId,
-        run_id: RunId,
+        owner: NamespaceGenerationOwner,
         manifest: NamespaceGenerationManifest,
         *,
         base: NamespaceGenerationRef | None = None,
     ) -> NamespaceGenerationRef:
-        del context_id, run_id, manifest, base
+        del context_id, owner, manifest, base
         raise RuntimeError("generation store unavailable")
 
 
@@ -619,9 +627,10 @@ async def test_step_that_changes_nothing_records_zero_distinct_from_a_step_with_
 
 
 @pytest.mark.anyio
-async def test_step_after_recovery_counts_against_the_restored_generation_not_empty() -> (
-    None
-):
+@pytest.mark.parametrize("compress_first", [False, True])
+async def test_step_after_recovery_counts_against_the_restored_generation_not_empty(
+    compress_first: bool,
+) -> None:
     recovered_variable = resident_variable("ns.recovered", estimated_bytes=8)
     recovered_observation = namespace_observation(recovered_variable, total_bytes=8)
     recovered_reference = NamespaceGenerationRef(
@@ -671,8 +680,32 @@ async def test_step_after_recovery_counts_against_the_restored_generation_not_em
         ),
     )
 
+    if compress_first:
+        compression = _directive(step_index=1).model_copy(
+            update={
+                "mode": StepMode.COMPRESSION,
+                "code_history_compaction": CodeHistoryCompactionRequest(
+                    plan=CodeHistoryCompactionPlan(
+                        mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
+                        source_characters=0,
+                        source_step_range=CodeHistorySourceRange(
+                            start_step_index=StepSeq(0), end_step_index=StepSeq(0)
+                        ),
+                        keep_steps=2,
+                    ),
+                    source_text="The previous Step established the namespace.",
+                ),
+            }
+        )
+        compressed = await executor.execute(
+            compression, execution_deadline=create_local_deadline(60.0)
+        )
+        assert compressed.namespace_manifest_sha256 is None
+        assert runtime.restored == []
+        assert store.writes == []
+
     report = await executor.execute(
-        _directive(step_index=1),
+        _directive(step_index=2 if compress_first else 1),
         execution_deadline=create_local_deadline(60.0),
     )
 

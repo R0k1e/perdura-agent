@@ -20,11 +20,8 @@ nothing else, and stating that keeps the dependency one-directional:
 from __future__ import annotations
 
 from enum import StrEnum, unique
-from functools import partial
-from hashlib import sha256
 from typing import Protocol
 
-from anyio import to_thread
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.kernel.execution.directives import (
@@ -43,24 +40,21 @@ from perdura.kernel.execution.models import (
     sorted_handle_types,
 )
 from perdura.kernel.execution.namespace_generation import (
-    AvailableNamespaceValueGraph,
-    HeldNamespaceBuffer,
-    NamespaceGenerationAvailability,
-    NamespaceGenerationBaseUnavailable,
     NamespaceGenerationFailure,
     NamespaceGenerationFailureObserver,
-    NamespaceGenerationManifest,
-    NamespaceGenerationPayload,
-    NamespaceGenerationRef,
     NamespaceGenerationStore,
     NamespaceLineageEntry,
     NamespacePayloadChecksum,
 )
 from perdura.kernel.execution.namespace_observation import StepNamespaceObservation
-from perdura.kernel.execution.namespace_transport import decode_generation
+from perdura.kernel.execution.namespace_publication import NamespacePublication
 from perdura.kernel.execution.observation_deltas import step_namespace_change_counts
-from perdura.kernel.execution.sandbox_errors import is_dead_residency_error
+from perdura.kernel.execution.sandbox_errors import (
+    SandboxCrashError,
+    is_dead_residency_error,
+)
 from perdura.kernel.run.commands import RunContinue
+from perdura.kernel.run.generation_recovery import read_latest_namespace_generation
 from perdura.primitive.identities import ContextId, MessageId, RunId, StepId
 
 
@@ -152,11 +146,7 @@ class PublishedStepNamespaceGenerations:
         self._generation_observer = generation_observer
         self._recovery_generations = recovery_generations
         self._environment_replaced = environment_replaced
-        # The generation the next one continues and the digests of its
-        # buffers: the last one this attempt read or published.
-        self._continued: (
-            tuple[NamespaceGenerationRef, frozenset[NamespacePayloadChecksum]] | None
-        ) = None
+        self._publication = NamespacePublication(generation_store, context_id)
 
     async def restore(
         self,
@@ -175,21 +165,11 @@ class PublishedStepNamespaceGenerations:
             if self._recovery_generations
             else None
         )
-        generation = None
-        for entry in self._recovery_generations:
-            generation = await to_thread.run_sync(
-                self._generation_store.read,
-                self._context_id,
-                entry.run_id,
-                (entry.generation,),
-            )
-            if generation is not None:
-                break
+        generation = await read_latest_namespace_generation(
+            self._generation_store, self._context_id, self._recovery_generations
+        )
         if generation is not None:
-            self._continued = (
-                generation.reference,
-                frozenset(generation.buffer_digests),
-            )
+            self._publication.continue_from(generation)
         if generation is None or expected is None:
             # Always ask the runtime. A fresh Step with no head records
             # nothing; an interrupted Step that saved no generation does.
@@ -228,25 +208,25 @@ class PublishedStepNamespaceGenerations:
     ) -> StepExecutionReport:
         if report.execution is None or _residency_is_dead(report):
             return report
-        base, held_buffers = self._continued or (None, frozenset())
-        manifest = _build_generation_manifest(
-            directive, await runtime.dump_namespace(held_buffers=held_buffers)
+        terminal_message_id = derive_step_terminal_message_id(
+            directive.step_started_message_id
         )
         try:
-            generation_ref = await self._write(manifest, base)
-        except NamespaceGenerationBaseUnavailable:
-            # The generation it continues no longer holds a buffer it names:
-            # dump again and write every buffer.
-            manifest = _build_generation_manifest(
-                directive, await runtime.dump_namespace(held_buffers=frozenset())
+            generation_ref, manifest = await self._publication.publish(
+                runtime.dump_namespace,
+                owner=self._run_id,
+                terminal_message_id=terminal_message_id,
+                command_id=derive_step_exit_command_id(
+                    directive.step_started_message_id
+                ),
             )
-            try:
-                generation_ref = await self._write(manifest, None)
-            except Exception as error:
-                return self._publication_failed(directive, report, manifest, error)
+        except SandboxCrashError:
+            # A lost residency must reach the runtime's restart/failure policy.
+            raise
         except Exception as error:
-            return self._publication_failed(directive, report, manifest, error)
-        self._continued = (generation_ref, _buffer_digests(manifest))
+            return self._publication_failed(
+                directive, report, terminal_message_id, error
+            )
         # Computed while both observations are in hand: what this Step published
         # against what it was shown, the two the Step's listed changes compare.
         # Recorded only alongside the checksum above -- a failed publish returns
@@ -277,26 +257,11 @@ class PublishedStepNamespaceGenerations:
             }
         )
 
-    async def _write(
-        self,
-        manifest: NamespaceGenerationManifest,
-        base: NamespaceGenerationRef | None,
-    ) -> NamespaceGenerationRef:
-        return await to_thread.run_sync(
-            partial(
-                self._generation_store.write_generation,
-                self._context_id,
-                self._run_id,
-                manifest,
-                base=base,
-            )
-        )
-
     def _publication_failed(
         self,
         directive: ExecuteCommittedStep,
         report: StepExecutionReport,
-        manifest: NamespaceGenerationManifest,
+        terminal_message_id: MessageId,
         error: Exception,
     ) -> StepExecutionReport:
         self._generation_observer.publish(
@@ -304,7 +269,7 @@ class PublishedStepNamespaceGenerations:
                 context_id=self._context_id,
                 run_id=self._run_id,
                 step_id=directive.step_id,
-                step_terminal_message_id=manifest.step_terminal_message_id,
+                step_terminal_message_id=terminal_message_id,
                 error_type=type(error).__name__,
                 reason=str(error),
             )
@@ -365,65 +330,6 @@ class WithdrawnStepNamespaceGenerations:
     ) -> StepExecutionReport:
         del runtime, directive
         return report
-
-
-def _load_generation_payload(encoded_payload: bytes) -> NamespaceGenerationPayload:
-    return decode_generation(encoded_payload)
-
-
-def _build_generation_manifest(
-    directive: ExecuteCommittedStep,
-    encoded_payload: bytes,
-) -> NamespaceGenerationManifest:
-    generation = _load_generation_payload(encoded_payload)
-    if generation.availability is NamespaceGenerationAvailability.AVAILABLE:
-        if generation.value_graph is None:
-            raise ValueError(
-                "step_namespace_generations._build_generation_manifest: available "
-                "payload has no value graph"
-            )
-        value_graph = AvailableNamespaceValueGraph(
-            payload_size=len(generation.value_graph),
-            checksum=NamespacePayloadChecksum(
-                sha256(generation.value_graph).hexdigest()
-            ),
-            payload=generation.value_graph,
-            buffers=generation.value_graph_buffers,
-        )
-    else:
-        if generation.unavailable is None:
-            raise ValueError(
-                "step_namespace_generations._build_generation_manifest: unavailable "
-                "payload has no reason"
-            )
-        value_graph = generation.unavailable
-    return NamespaceGenerationManifest(
-        step_terminal_message_id=derive_step_terminal_message_id(
-            directive.step_started_message_id
-        ),
-        committed_command_id=derive_step_exit_command_id(
-            directive.step_started_message_id
-        ),
-        value_graph=value_graph,
-        handle_bindings=generation.handle_bindings,
-        observation=generation.observation,
-    )
-
-
-def _buffer_digests(
-    manifest: NamespaceGenerationManifest,
-) -> frozenset[NamespacePayloadChecksum]:
-    """The digest of every buffer a published generation holds."""
-
-    value_graph = manifest.value_graph
-    if not isinstance(value_graph, AvailableNamespaceValueGraph):
-        return frozenset()
-    return frozenset(
-        buffer.sha256
-        if isinstance(buffer, HeldNamespaceBuffer)
-        else NamespacePayloadChecksum(sha256(buffer).hexdigest())
-        for buffer in value_graph.buffers
-    )
 
 
 def _residency_is_dead(report: StepExecutionReport) -> bool:

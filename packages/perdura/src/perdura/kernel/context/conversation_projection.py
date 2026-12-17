@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import MsgActionSpec
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
@@ -17,6 +19,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.code_run_state import CodeRunSettlement
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
     RunCommunicationOrigin,
@@ -34,6 +37,7 @@ from perdura.kernel.context.messages import (
     RunAdmitted,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.workspace_handoff import code_sent_handoff
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -71,6 +75,63 @@ def is_completed_blocking_approval_reply(
     )
 
 
+def pending_code_reply(
+    state: ContextState, request: PostedCommunicationMessage
+) -> PostedCommunicationMessage | None:
+    """The first unassigned mailbox input that answers this request."""
+    for item in state.conversation_inputs:
+        if (
+            item.channel_id != request.channel_id
+            or item.assigned_run_id is not None
+            or item.code_reply_consumed
+        ):
+            continue
+        reply = state.communication.posted_message(item.source_message_id)
+        if (
+            reply.reply_to == request.message_id
+            and reply.sender_endpoint_id == request.sender_endpoint_id
+            and isinstance(reply.content, TextMessageContent)
+            and not state.has_conversation_origin(
+                RunCommunicationOrigin(
+                    channel_id=request.channel_id,
+                    source_context_id=item.source_context_id,
+                    message_id=item.source_message_id,
+                )
+            )
+        ):
+            return reply
+    return None
+
+
+def code_reply_owns_input(
+    state: ContextState, posted: PostedCommunicationMessage
+) -> bool:
+    """Reserve one direct reply until its wait fails or durably returns it."""
+    if posted.reply_to is None or not isinstance(posted.content, TextMessageContent):
+        return False
+    active = state.code_runs.active
+    for operation in state.current_operations.operations:
+        if operation.request.name != AWAIT_MESSAGE_REPLY or not isinstance(
+            origin := operation.origin, CodeRunOperationOrigin
+        ):
+            continue
+        if (
+            active is None
+            or origin.claim_message_id != active.claim_id
+            or active.goal_revision != state.code_runs.goal_revision.value
+            or operation.phase
+            not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
+            or not state.code_runs.pending
+            or state.code_runs.pending[0].conversation_reply_to != posted.reply_to
+            or operation.request.arguments != {"message_id": posted.reply_to}
+        ):
+            continue
+        request = state.communication.posted_message(posted.reply_to)
+        if pending_code_reply(state, request) == posted:
+            return True
+    return False
+
+
 def conversation_candidate_runs(
     state: ContextState, posted: PostedCommunicationMessage
 ) -> tuple[RunRecord, ...]:
@@ -100,6 +161,45 @@ def conversation_candidate_runs(
     )
 
 
+def _consume_code_reply(state: ContextState, fact: SyscallSucceeded) -> ContextState:
+    operation = state.operations.require(fact.operation_id)
+    if operation.request.name != AWAIT_MESSAGE_REPLY or not isinstance(
+        operation.origin, CodeRunOperationOrigin
+    ):
+        return state
+    arguments = operation.request.arguments
+    anchor = arguments.get("message_id") if isinstance(arguments, dict) else None
+    value = fact.result.value
+    reply_id = value.get("message_id") if isinstance(value, dict) else None
+    if not isinstance(anchor, str) or not isinstance(reply_id, str):
+        raise ValueError("Recorded CodeRun reply requires a request and a reply")
+    if (
+        anchor == reply_id
+        and isinstance(value, dict)
+        and isinstance(value.get("work_item"), dict)
+        and code_sent_handoff(
+            state, operation.origin.claim_message_id, MessageId(anchor)
+        )
+        is not None
+    ):
+        return state
+    request = state.communication.posted_message(MessageId(anchor))
+    reply = pending_code_reply(state, request)
+    if reply is None or reply.message_id != reply_id:
+        raise ValueError("Recorded CodeRun reply must match the pending mailbox input")
+    return state.model_copy(
+        update={
+            "conversation_inputs": tuple(
+                item.model_copy(update={"code_reply_consumed": True})
+                if item.source_message_id == reply.message_id
+                and item.channel_id == reply.channel_id
+                else item
+                for item in state.conversation_inputs
+            )
+        }
+    )
+
+
 def project_conversation_input(
     state: ContextState,
     *,
@@ -107,6 +207,13 @@ def project_conversation_input(
     message: Message,
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> ContextState:
+    if (
+        isinstance(message.data, CodeRunSettlement)
+        and message.data.decision is not None
+    ):
+        return _own_input(state, position=position, message=message)
+    if isinstance(message.data, SyscallSucceeded):
+        state = _consume_code_reply(state, message.data)
     if isinstance(message.data, (SyscallSucceeded, SyscallSettledInError)):
         notice = message.data.spawn_notice
         if notice is not None and notice.context_id == state.record.context_id:

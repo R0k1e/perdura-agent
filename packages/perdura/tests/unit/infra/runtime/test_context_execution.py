@@ -3,9 +3,11 @@
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from time import time
+from unittest.mock import Mock
 
 import anyio
 import pytest
@@ -18,13 +20,19 @@ from helpers.native_run_execution import (
     NativeExecutionProjection,
     build_native_execution_supervisor,
 )
-from helpers.python_values import python_value_ref
+from helpers.python_values import encoded_python_value, python_value_ref
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationOutcome,
+    SyscallName,
+    SyscallRequest,
+)
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
@@ -40,25 +48,40 @@ from perdura.abi.notice.message_transform import (
     MessagePresentationRegistration,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
-from perdura.abi.plugin.endpoint import dashboard_endpoint_id
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall
+from perdura.abi.plugin.provider_usage import UsageMetrics
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
     RuntimeDiagnosticDraft,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_actor_access import ContextLogAdvanceSubscription
+from perdura.app.code_run_submission import record_model_reply, submit_model_code
+from perdura.app.context_actor_access import (
+    ContextAccessDenied,
+    ContextLogAdvanceSubscription,
+)
 from perdura.app.context_export_reads import ContextExportReads
 from perdura.app.context_step_admission import ContextStepAdmission
 from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import context_filesystem_roots
 from perdura.infra.runtime.context_execution import ContextRunLoop
-from perdura.infra.runtime.context_observer_supervisor import ObserverRestartPolicy
+from perdura.infra.runtime.context_observer_supervisor import (
+    OBSERVER_RESTART_POLICY,
+    ContextObserverSupervisor,
+    ConversationRunNaming,
+    EventSourceBindingRuntimePort,
+    ObserverQuarantine,
+    ObserverRestartPolicy,
+    OperationRecoveryCatchUp,
+)
 from perdura.infra.runtime.context_reference_inputs import ContextReferenceInputs
 from perdura.infra.runtime.context_resources import ContextResourceServices
 from perdura.infra.runtime.context_supervisor import (
     ContextActorArtifacts,
     ContextSupervisor,
 )
+from perdura.infra.runtime.delivery_observer import DeliveryCatchUp
 from perdura.infra.runtime.execution.step_runtime_preparation import (
     BoundStepRuntimePreparationResolver,
 )
@@ -67,15 +90,40 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     demoted_namespace_generation_dir,
     namespace_generation_dir,
 )
-from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
+from perdura.infra.runtime.schedule_service import (
+    ScheduleReconciler,
+    SystemScheduleClock,
+)
+from perdura.infra.telemetry.runtime_diagnostics import (
+    BindableRuntimeDiagnosticSink,
+    RuntimeDiagnosticSink,
+)
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.context_opening import (
+    operator_channel_id,
+)
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
 from perdura.kernel.config import StepExecutionConfig
+from perdura.kernel.context.code_run_definitions import (
+    CLAIM_CODE_RUN,
+    SUBMIT_CODE_RUN,
+    ClaimCodeRun,
+    SubmitCodeRun,
+)
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeDecisionRequest,
+    CodeRunClaim,
+    CodeRunId,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    CodeRunSubmission,
+    ContextInferenceOrigin,
+)
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
 from perdura.kernel.context.definitions import (
@@ -83,6 +131,8 @@ from perdura.kernel.context.definitions import (
     context_command_definitions,
     context_message_definitions,
 )
+from perdura.kernel.context.execution_input import pending_context_event_origins
+from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
     build_context_filesystem_projection,
@@ -90,6 +140,10 @@ from perdura.kernel.context.filesystem import (
 from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
+)
+from perdura.kernel.context.metadata_commands import (
+    CHANGE_CONTEXT_METADATA,
+    ChangeContextMetadata,
 )
 from perdura.kernel.context.models import (
     ContextDeclarations,
@@ -137,6 +191,7 @@ from perdura.kernel.execution.namespace_generation import (
     dump_namespace,
     load_namespace,
 )
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.namespace_transport import decode_generation
 from perdura.kernel.execution.opening_brief import (
     opening_brief_message_ids,
@@ -193,6 +248,12 @@ from perdura.kernel.run.inbox_lane import (
 )
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
 from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.syscall.commands import (
+    RECORD_SYSCALL_EXECUTION_STARTED,
+    RECORD_SYSCALL_REQUEST,
+    RecordSyscallExecutionStarted,
+    RecordSyscallRequest,
+)
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -2612,3 +2673,845 @@ async def test_deterministic_step_preparation_failure_stops_without_retry(
         step = state.step(run.step_ids[0])
         assert step.terminal is not None
         assert step.terminal.kind is StepTerminalKind.ERROR
+
+
+async def _record_unsettled_code_effects(
+    contexts: ContextSupervisor, claim: CodeRunClaim, now: OccurredAt
+) -> None:
+    for identity in ("started-effect", "pending-effect"):
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId(f"request-{identity}"),
+                name=RECORD_SYSCALL_REQUEST,
+                data=RecordSyscallRequest(
+                    operation_id=OperationId(identity),
+                    context_id=_OWNER,
+                    run_id=None,
+                    origin=CodeRunOperationOrigin(claim_message_id=claim.claim_id),
+                    request=SyscallRequest(
+                        name=SyscallName("entropy.bytes"),
+                        arguments={"n": 1},
+                        result_authority=MessageAuthority.RUNTIME,
+                    ),
+                    message_id=MessageId(f"requested-{identity}"),
+                    occurred_at=now,
+                    deadline_at=None,
+                    host_handle_source_operation_id=None,
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+    await contexts.submit(
+        _OWNER,
+        Command(
+            command_id=CommandId("started-effect"),
+            name=RECORD_SYSCALL_EXECUTION_STARTED,
+            data=RecordSyscallExecutionStarted(
+                operation_id=OperationId("started-effect"),
+                message_id=MessageId("started-effect"),
+                occurred_at=now,
+            ),
+        ),
+        deadline=create_local_deadline(2),
+    )
+
+
+async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) -> None:
+    now = OccurredAt(time())
+    pending = tuple(
+        CodeRunSubmission(
+            context_id=_OWNER,
+            code_run_id=CodeRunId(identity),
+            canonical_code="return args['value']",
+            inputs=CodeRuntimePreparation(
+                args=encoded_python_value({"value": identity})
+            ),
+            deadline_at=OccurredAt(now + 60),
+        )
+        for identity in ("first", "second")
+    )
+    submissions = tuple(
+        Command(
+            command_id=CommandId(f"submit-{item.code_run_id}"),
+            name=SUBMIT_CODE_RUN,
+            data=SubmitCodeRun(
+                message_id=MessageId(f"submitted-{item.code_run_id}"),
+                occurred_at=now,
+                source=_SOURCE,
+                submission=item,
+            ),
+        )
+        for item in pending
+    )
+    claim = CodeRunClaim(
+        code_run_id=pending[0].code_run_id,
+        context_id=_OWNER,
+        claim_id=MessageId("claim-first"),
+    )
+    async with _context(tmp_path) as contexts:
+        first = await contexts.submit(
+            _OWNER, submissions[0], deadline=create_local_deadline(2)
+        )
+        await contexts.submit(_OWNER, submissions[1], deadline=create_local_deadline(2))
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId("claim-first"),
+                name=CLAIM_CODE_RUN,
+                data=ClaimCodeRun(
+                    message_id=claim.claim_id,
+                    occurred_at=now,
+                    source=_SOURCE,
+                    claim=claim,
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+
+        await _record_unsettled_code_effects(contexts, claim, now)
+
+    async with _context(tmp_path) as contexts:
+        recovered = (await contexts.snapshot(_OWNER)).code_runs
+        assert recovered.pending == pending
+        assert recovered.active == claim
+        retry = await contexts.submit(
+            _OWNER, submissions[0], deadline=create_local_deadline(2)
+        )
+        assert retry == first
+        interruption = CodeRunSettlement(
+            claim=claim, outcome=CodeRunOutcome.INTERRUPTED
+        )
+        executor = _Executor()
+        factory = _ActorFactory(executor)
+        completions = _Completions(executor)
+        for _ in range(2):
+            async with build_native_execution_supervisor(
+                contexts, tmp_path, factory, completions, owner=_OWNER
+            ) as execution:
+                await execution.start(_OWNER)
+        assert not factory.activations
+        recovered_state = await contexts.snapshot(_OWNER)
+        assert (
+            recovered_state.operations.require(OperationId("started-effect")).outcome
+            is OperationOutcome.OUTCOME_UNKNOWN
+        )
+        assert (
+            recovered_state.operations.require(OperationId("pending-effect")).outcome
+            is OperationOutcome.CANCELLED
+        )
+        remaining = recovered_state.code_runs
+        assert remaining.pending == pending[1:]
+        assert remaining.active is None
+        assert remaining.settled == (interruption,)
+
+
+async def test_code_transport_loss_settles_effects_before_restart(
+    tmp_path: Path,
+) -> None:
+    now = OccurredAt(time())
+    async with _context(tmp_path) as contexts:
+
+        async def execute(
+            submission: CodeRunSubmission, claim: CodeRunClaim
+        ) -> CodeRunSettlement:
+            assert submission.code_run_id == claim.code_run_id
+            await _record_unsettled_code_effects(contexts, claim, now)
+            raise ConnectionError("Lost sandbox transport")
+
+        executor = _Executor()
+        async with build_native_execution_supervisor(
+            contexts,
+            tmp_path,
+            _ActorFactory(executor),
+            _Completions(executor),
+            owner=_OWNER,
+            execute_code=execute,
+        ) as execution:
+            subscription = contexts.subscribe(_OWNER)
+            try:
+                await execution.start(_OWNER)
+                await submit_model_code(
+                    contexts,
+                    context_id=_OWNER,
+                    inference_id=OperationId("lost-transport"),
+                    goal_revision=0,
+                    completion=ModelCompletion(
+                        finish_reason="tool_calls",
+                        usage=UsageMetrics(),
+                        tool_calls=(
+                            ModelToolCall(
+                                name="code",
+                                call_id="lost",
+                                arguments={"code": "return 42"},
+                            ),
+                        ),
+                    ),
+                    occurred_at=now,
+                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                    admission_deadline=create_local_deadline(2),
+                )
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while True:
+                        current = await contexts.snapshot(_OWNER)
+                        if current.code_runs.settled:
+                            break
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+            (settlement,) = current.code_runs.settled
+            assert settlement.outcome is CodeRunOutcome.INTERRUPTED
+            assert (
+                current.operations.require(OperationId("started-effect")).outcome
+                is OperationOutcome.OUTCOME_UNKNOWN
+            )
+            assert (
+                current.operations.require(OperationId("pending-effect")).outcome
+                is OperationOutcome.CANCELLED
+            )
+
+
+async def test_a_running_code_claim_does_not_block_the_context_run_loop(
+    tmp_path: Path,
+) -> None:
+    entered = anyio.Event()
+    release = anyio.Event()
+    second_entered = anyio.Event()
+    claims: list[CodeRunClaim] = []
+
+    async def execute(
+        submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        claims.append(claim)
+        if submission.canonical_code.strip() == "return 1":
+            entered.set()
+            await release.wait()
+        else:
+            second_entered.set()
+        return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
+
+    async with _context(tmp_path) as contexts:
+        worker = _Executor()
+        async with build_native_execution_supervisor(
+            contexts,
+            tmp_path,
+            _ActorFactory(worker),
+            _Completions(worker),
+            owner=_OWNER,
+            execute_code=execute,
+        ) as execution:
+            await execution.start(_OWNER)
+            accepted = []
+            for value in (1, 2):
+                now = OccurredAt(time())
+                completion = ModelCompletion(
+                    usage=UsageMetrics(),
+                    finish_reason="tool_calls",
+                    tool_calls=(
+                        ModelToolCall(
+                            call_id="provider-call",
+                            name="code",
+                            arguments={"code": f"return {value}"},
+                        ),
+                    ),
+                )
+                submission = partial(
+                    submit_model_code,
+                    contexts,
+                    context_id=_OWNER,
+                    inference_id=OperationId(f"inference-{value}"),
+                    goal_revision=0,
+                    completion=completion,
+                    occurred_at=now,
+                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                )
+                receipt = await submission(admission_deadline=create_local_deadline(2))
+                retry = await submission(admission_deadline=create_local_deadline(2))
+                assert retry == receipt
+                accepted.append(receipt.code_run_id)
+            assert accepted[0] != accepted[1]
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                await entered.wait()
+            await _admit(contexts)
+            state = await _wait_for_run_phase(
+                contexts, RunId("run"), RunPhase.SUCCEEDED
+            )
+            assert state.code_runs.active == claims[0]
+            assert state.record.permission_goal_epoch > 0
+            assert state.code_runs.goal_revision.value == 0
+            assert tuple(item.code_run_id for item in state.code_runs.pending) == tuple(
+                accepted
+            )
+            assert not second_entered.is_set()
+            subscription = contexts.subscribe(_OWNER)
+            try:
+                release.set()
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while True:
+                        queue = (await contexts.current(_OWNER)).code_runs
+                        if len(queue.settled) == 2:
+                            break
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+            assert second_entered.is_set()
+            assert tuple(item.claim for item in queue.settled) == tuple(claims)
+            assert not queue.pending
+
+
+@pytest.mark.parametrize("revise_goal", [False, True])
+async def test_code_judgment_is_a_durable_context_input(
+    tmp_path: Path, revise_goal: bool
+) -> None:
+    now = OccurredAt(time())
+    command = Command(
+        command_id=CommandId("submit-judgment"),
+        name=SUBMIT_CODE_RUN,
+        data=SubmitCodeRun(
+            message_id=MessageId("submitted-judgment"),
+            occurred_at=now,
+            source=_SOURCE,
+            submission=CodeRunSubmission(
+                code_run_id=CodeRunId("judgment"),
+                context_id=_OWNER,
+                canonical_code="raise NeedsDecision('Pick a revision')",
+                inputs=CodeRuntimePreparation(args=encoded_python_value({})),
+                deadline_at=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            ),
+        ),
+    )
+
+    async def execute(
+        submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        assert submission.code_run_id == claim.code_run_id
+        return CodeRunSettlement(
+            claim=claim,
+            outcome=CodeRunOutcome.NEEDS_DECISION,
+            decision=CodeDecisionRequest(reason="Pick a revision"),
+        )
+
+    async with native_external_runs(tmp_path) as opened:
+        contexts = opened.contexts
+        worker = _Executor()
+        async with build_native_execution_supervisor(
+            contexts,
+            tmp_path,
+            _ActorFactory(worker),
+            _Completions(worker),
+            owner=_OWNER,
+            execute_code=execute,
+        ) as execution:
+            await execution.start(_OWNER)
+            subscription = contexts.subscribe(_OWNER)
+            try:
+                await contexts.submit(
+                    _OWNER, command, deadline=create_local_deadline(2)
+                )
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while True:
+                        state = await contexts.current(_OWNER)
+                        if state.code_runs.settled:
+                            break
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+
+    async with native_external_runs(tmp_path, recover=True) as opened:
+        contexts = opened.contexts
+        await contexts.submit(_OWNER, command, deadline=create_local_deadline(2))
+        state = await contexts.snapshot(_OWNER)
+        definitions = contexts.artifacts_for(_OWNER).message_definitions
+        items = pending_context_event_origins(state, definitions)
+        assert len(items) == 1
+        frame = state.inbox.frame(items[0].message_id)
+        assert frame.meta.name == CODE_RUN_SETTLED
+        assert len(state.code_runs.settled) == 1
+
+        if revise_goal:
+            await contexts.submit(
+                _OWNER,
+                Command(
+                    command_id=CommandId("revise-before-code-judgment"),
+                    name=CHANGE_CONTEXT_METADATA,
+                    data=ChangeContextMetadata(
+                        context_id=_OWNER,
+                        expected_revision=state.record.revision,
+                        goal="A different goal",
+                        message_id=MessageId("code-judgment-goal-revised"),
+                        occurred_at=OccurredAt(time()),
+                        source=_SOURCE,
+                    ),
+                ),
+                deadline=create_local_deadline(2),
+            )
+        for _ in range(2):
+            await opened.conversation.dispatch_pending_context_conversation(_OWNER)
+        admitted = await contexts.snapshot(_OWNER)
+        judgment_wakes = tuple(
+            run
+            for run in admitted.runs
+            if run.invocation.wake_message_id == frame.meta.id
+        )
+        assert len(judgment_wakes) == (0 if revise_goal else 1)
+        assert admitted.code_runs.settled == state.code_runs.settled
+        assert all(
+            item.message_id != frame.meta.id
+            for item in pending_context_event_origins(admitted, definitions)
+        )
+
+
+@pytest.mark.parametrize("revise_during_startup", [False, True])
+async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
+    tmp_path: Path,
+    revise_during_startup: bool,
+) -> None:
+    invoked: list[CodeRunClaim] = []
+
+    async def execute(
+        submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        invoked.append(claim)
+        return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
+
+    opened: list[ContextId] = []
+
+    async def revise(contexts: ContextSupervisor) -> None:
+        state = await contexts.current(_OWNER)
+        await contexts.submit(
+            _OWNER,
+            Command(
+                command_id=CommandId("revise-queued-code-goal"),
+                name=CHANGE_CONTEXT_METADATA,
+                data=ChangeContextMetadata(
+                    context_id=_OWNER,
+                    expected_revision=state.record.revision,
+                    goal="A different goal",
+                    message_id=MessageId("queued-code-goal-revised"),
+                    occurred_at=_now(),
+                    source=_SOURCE,
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+
+    async with _context(tmp_path) as contexts:
+        now = OccurredAt(time())
+        state = await contexts.current(_OWNER)
+        receipt = await submit_model_code(
+            contexts,
+            context_id=_OWNER,
+            inference_id=OperationId("pre-revision-inference"),
+            goal_revision=state.code_runs.goal_revision.value,
+            completion=ModelCompletion(
+                finish_reason="tool_calls",
+                usage=UsageMetrics(),
+                tool_calls=(
+                    ModelToolCall(
+                        call_id="old-call", name="code", arguments={"code": "return 42"}
+                    ),
+                ),
+            ),
+            occurred_at=now,
+            code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+            admission_deadline=create_local_deadline(2),
+        )
+        if not revise_during_startup:
+            await revise(contexts)
+    async with _context(tmp_path) as contexts:
+        reopened = await contexts.current(_OWNER)
+        assert reopened.code_runs.goal_revision.value == int(not revise_during_startup)
+
+        @asynccontextmanager
+        async def open_runtime(
+            submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+        ):
+            assert file_policy.context_id == submission.context_id
+            opened.append(submission.context_id)
+            if revise_during_startup:
+                await revise(contexts)
+            yield execute
+
+        worker = _Executor()
+        async with build_native_execution_supervisor(
+            contexts,
+            tmp_path,
+            _ActorFactory(worker),
+            _Completions(worker),
+            owner=_OWNER,
+            code_runtime_factory=open_runtime,
+        ) as supervisor:
+            subscription = contexts.subscribe(_OWNER)
+            try:
+                await supervisor.start(_OWNER)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while True:
+                        current = await contexts.current(_OWNER)
+                        if current.code_runs.settled:
+                            break
+                        await subscription.receive()
+            finally:
+                await subscription.aclose()
+    assert opened == ([_OWNER] if revise_during_startup else [])
+    assert not invoked
+    (settlement,) = current.code_runs.settled
+    assert settlement.claim.code_run_id == receipt.code_run_id
+    assert settlement.outcome is CodeRunOutcome.CANCELLED
+
+
+@pytest.mark.parametrize("submit_code", [False, True])
+async def test_workspace_inference_keeps_its_origin_on_restart(
+    tmp_path: Path, submit_code: bool
+) -> None:
+    async def post(
+        opened: NativeExternalRuns,
+        *,
+        owner: ContextId,
+        command: PostCommunicationMessage,
+    ) -> None:
+        await opened.commands.submit(
+            owner,
+            Command(
+                command_id=CommandId(f"post-{command.message_id}"),
+                name=POST_MESSAGE,
+                data=command,
+            ),
+            deadline=create_local_deadline(2),
+        )
+
+    async def create_workspace(opened: NativeExternalRuns, key: str) -> ContextId:
+        response = await opened.client.post(
+            "/api/v1/contexts",
+            headers={"Idempotency-Key": key},
+            json={"goal": key, "spec": {"model_id": "model", "mcp_servers": []}},
+        )
+        assert response.status_code == 200, response.text
+        return ContextCreated.model_validate_json(response.content).context_id
+
+    first_anchor, second_anchor = (
+        MessageId("request-invoices"),
+        MessageId("request-receipts"),
+    )
+    async with native_external_runs(tmp_path) as opened:
+        first = await create_workspace(opened, "route-invoices")
+        second = await create_workspace(opened, "route-receipts")
+
+        async def post_request(anchor: MessageId) -> None:
+            await post(
+                opened,
+                owner=_OWNER,
+                command=PostCommunicationMessage(
+                    channel_id=operator_channel_id(_OWNER),
+                    sender_endpoint_id=dashboard_endpoint_id(_OWNER),
+                    content=TextMessageContent(
+                        kind=MessageContentKind.TEXT, text=str(anchor)
+                    ),
+                    attachments=(),
+                    message_id=anchor,
+                    occurred_at=_now(),
+                    reply_to=None,
+                    origin=None,
+                ),
+            )
+
+        async def route_inference(
+            state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+        ) -> None:
+            if origin.input_message_id not in routes:
+                assert (
+                    state.inbox.frame(origin.input_message_id).meta.name
+                    == CODE_RUN_SETTLED
+                )
+                await record_model_reply(
+                    opened.commands,
+                    context_id=_OWNER,
+                    inference_id=origin.operation_id,
+                    goal_revision=state.code_runs.goal_revision.value,
+                    completion=ModelCompletion(
+                        finish_reason="stop", usage=UsageMetrics()
+                    ),
+                    occurred_at=_now(),
+                    admission_deadline=create_local_deadline(2),
+                    inference_origin=origin,
+                )
+                return
+            now = _now()
+            await submit_model_code(
+                opened.commands,
+                context_id=_OWNER,
+                inference_id=run.invocation.operation_id,
+                goal_revision=state.code_runs.goal_revision.value,
+                inference_origin=origin,
+                reply_to=origin.input_message_id,
+                completion=ModelCompletion(
+                    finish_reason="tool_calls",
+                    usage=UsageMetrics(),
+                    tool_calls=(
+                        ModelToolCall(
+                            name="code",
+                            call_id=f"route-{origin.input_message_id}",
+                            arguments={"code": "return None"},
+                        ),
+                    ),
+                ),
+                occurred_at=now,
+                code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
+                admission_deadline=create_local_deadline(2),
+            )
+
+        routes = {
+            first_anchor: (first, "Check invoices"),
+            second_anchor: (second, "Check receipts"),
+        }
+        routed: dict[MessageId, MessageId] = {}
+
+        async def route_code(
+            submission: CodeRunSubmission, claim: CodeRunClaim
+        ) -> CodeRunSettlement:
+            anchor = submission.conversation_reply_to
+            assert anchor is not None
+            workspace, instruction = routes[anchor]
+            routed[anchor] = await opened.conversation.handoff_from_code(
+                claim=claim,
+                operation_id=OperationId(f"handoff-{anchor}"),
+                workspace_context_id=workspace,
+                instruction=instruction,
+            )
+            return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
+
+        worker = _Executor()
+        async with build_native_execution_supervisor(
+            opened.contexts,
+            tmp_path,
+            _ActorFactory(worker),
+            _Completions(worker),
+            owner=_OWNER,
+            execute_code=route_code,
+            execute_inference=route_inference,
+        ) as supervisor:
+            subscription = opened.contexts.subscribe(_OWNER)
+            try:
+                await supervisor.start(_OWNER)
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    for count, anchor in enumerate(routes, start=1):
+                        await post_request(anchor)
+                        while (
+                            len(
+                                (
+                                    await opened.contexts.current(_OWNER)
+                                ).code_runs.settled
+                            )
+                            < count
+                        ):
+                            await opened.conversation.dispatch_pending_context_conversation(
+                                _OWNER
+                            )
+                            await subscription.receive()
+            finally:
+                await subscription.aclose()
+        first_request, second_request = routed[first_anchor], routed[second_anchor]
+        settled_route = (await opened.contexts.current(_OWNER)).code_runs.settled[0]
+        with pytest.raises(ContextAccessDenied, match="current CodeRun claim"):
+            await opened.conversation.handoff_from_code(
+                claim=settled_route.claim,
+                operation_id=OperationId("expired-handoff"),
+                workspace_context_id=second,
+                instruction="Use the expired claim",
+            )
+        for workspace, request, text in (
+            (second, second_request, "Receipts are ready"),
+            (first, first_request, "Invoices are ready"),
+        ):
+
+            async def infer(
+                state: ContextState,
+                run: RunRecord,
+                origin: ContextInferenceOrigin,
+                *,
+                request: str = request,
+                text: str = text,
+            ) -> None:
+                assert origin.input_message_id == request
+                if submit_code:
+                    now = _now()
+                    await submit_model_code(
+                        opened.commands,
+                        context_id=state.record.context_id,
+                        inference_id=run.invocation.operation_id,
+                        inference_origin=origin,
+                        goal_revision=state.code_runs.goal_revision.value,
+                        completion=ModelCompletion(
+                            finish_reason="tool_calls",
+                            usage=UsageMetrics(),
+                            tool_calls=(
+                                ModelToolCall(
+                                    name="code",
+                                    call_id="handle-handoff",
+                                    arguments={"code": "return 42"},
+                                ),
+                            ),
+                        ),
+                        occurred_at=now,
+                        code_deadline=OccurredAt(
+                            now + RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        admission_deadline=create_local_deadline(2),
+                        reply_to=origin.input_message_id,
+                    )
+                    return
+                await record_model_reply(
+                    opened.commands,
+                    context_id=state.record.context_id,
+                    inference_id=run.invocation.operation_id,
+                    goal_revision=state.code_runs.goal_revision.value,
+                    completion=ModelCompletion(
+                        content=text, finish_reason="stop", usage=UsageMetrics()
+                    ),
+                    occurred_at=_now(),
+                    admission_deadline=create_local_deadline(2),
+                    reply_to=origin.input_message_id,
+                    inference_origin=origin,
+                )
+
+            await opened.conversation.dispatch_pending_context_conversation(workspace)
+            queued = await opened.contexts.current(workspace)
+            (run,) = queued.runs
+            assert run.invocation.communication_origin is not None
+            assert run.invocation.communication_origin.message_id == request
+            executor = _Executor()
+            factory = _ActorFactory(executor)
+            async with build_native_execution_supervisor(
+                opened.contexts,
+                tmp_path,
+                factory,
+                _Completions(executor),
+                owner=workspace,
+                execute_inference=infer,
+            ) as execution:
+                await execution.start(workspace)
+                settled = await _wait_for_external_run_phase(
+                    opened.contexts,
+                    workspace,
+                    run.invocation.run_id,
+                    RunPhase.SUCCEEDED,
+                )
+                assert not settled.steps
+                assert not factory.activations
+        await opened.conversation.dispatch_pending_context_conversation(second)
+
+    async with native_external_runs(tmp_path, recover=True) as reopened:
+        if submit_code:
+
+            async def execute(
+                submission: CodeRunSubmission, claim: CodeRunClaim
+            ) -> CodeRunSettlement:
+                assert submission.inference_origin is not None
+                return CodeRunSettlement(
+                    claim=claim, outcome=CodeRunOutcome.SUCCEEDED, value_excerpt="42"
+                )
+
+            async def reply_to_outcome(
+                state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+            ) -> None:
+                (outcome,) = state.code_runs.settled
+                assert outcome.outcome is CodeRunOutcome.SUCCEEDED
+                assert outcome.value_excerpt == "42"
+                assert outcome.conversation_reply_to is not None
+                await record_model_reply(
+                    reopened.commands,
+                    context_id=state.record.context_id,
+                    inference_id=run.invocation.operation_id,
+                    goal_revision=state.code_runs.goal_revision.value,
+                    completion=ModelCompletion(
+                        content=(
+                            "Receipts are ready"
+                            if state.record.context_id == second
+                            else "Invoices are ready"
+                        ),
+                        finish_reason="stop",
+                        usage=UsageMetrics(),
+                    ),
+                    occurred_at=_now(),
+                    admission_deadline=create_local_deadline(2),
+                    reply_to=outcome.conversation_reply_to,
+                    inference_origin=origin,
+                )
+
+            for workspace, request, anchor in (
+                (second, second_request, second_anchor),
+                (first, first_request, first_anchor),
+            ):
+                current = await reopened.contexts.current(workspace)
+                (run,) = current.runs
+                (submission,) = current.code_runs.pending
+                assert submission.inference_origin == ContextInferenceOrigin(
+                    run_id=run.invocation.run_id,
+                    operation_id=run.invocation.operation_id,
+                    input_message_id=request,
+                )
+                assert submission.conversation_reply_to == request
+                worker = _Executor()
+                schedules = Mock(spec=ScheduleReconciler)
+                schedules.reconcile.return_value = None
+                naming = Mock(spec=ConversationRunNaming)
+                naming.in_flight.return_value = False
+                observer = ContextObserverSupervisor(
+                    subscription_factory=reopened.contexts.subscribe,
+                    schedule_reconciler=schedules,
+                    delivery_catch_up=Mock(spec=DeliveryCatchUp),
+                    schedule_clock=SystemScheduleClock(),
+                    operation_recovery=Mock(spec=OperationRecoveryCatchUp),
+                    source_bindings=Mock(spec=EventSourceBindingRuntimePort),
+                    conversations=reopened.conversation,
+                    naming=naming,
+                    diagnostics=Mock(spec=RuntimeDiagnosticSink),
+                    cleanup_timeout_seconds=2,
+                    restart_policy=OBSERVER_RESTART_POLICY,
+                    quarantine=ObserverQuarantine(),
+                )
+                async with (
+                    build_native_execution_supervisor(
+                        reopened.contexts,
+                        tmp_path,
+                        _ActorFactory(worker),
+                        _Completions(worker),
+                        owner=workspace,
+                        execute_code=execute,
+                        execute_inference=reply_to_outcome,
+                    ) as supervisor,
+                    observer,
+                ):
+                    await reopened.contexts.current(_OWNER)
+                    subscription = reopened.contexts.subscribe(_OWNER)
+                    try:
+                        await observer.start(workspace)
+                        await supervisor.start(workspace)
+                        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                            while True:
+                                personal = await reopened.contexts.current(_OWNER)
+                                if any(
+                                    item.reply_to == anchor
+                                    and item.sender_endpoint_id
+                                    == context_endpoint_id(_OWNER)
+                                    for item in personal.communication.messages
+                                ):
+                                    break
+                                await subscription.receive()
+                    finally:
+                        await subscription.aclose()
+        else:
+            for workspace in (first, second, first):
+                await reopened.conversation.dispatch_pending_context_conversation(
+                    workspace
+                )
+        personal = await reopened.contexts.current(_OWNER)
+        replies = tuple(
+            (item.reply_to, item.content.text)
+            for item in personal.communication.messages
+            if item.sender_endpoint_id == context_endpoint_id(_OWNER)
+            and isinstance(item.content, TextMessageContent)
+        )
+        assert replies == (
+            (second_anchor, "Receipts are ready"),
+            (first_anchor, "Invoices are ready"),
+        )

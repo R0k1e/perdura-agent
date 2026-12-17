@@ -265,7 +265,6 @@ def _authorities(state: ContextState) -> dict[str, DurableControlAuthority]:
     return context_state_durable_control_authorities(
         CanonicalStateReader(state),
         _CONTEXT_ID,
-        _RUN_ID,
         messages=CanonicalStateReader(state),
     )
 

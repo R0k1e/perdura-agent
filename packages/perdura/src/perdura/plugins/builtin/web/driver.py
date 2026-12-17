@@ -25,6 +25,7 @@ from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.run_owned_operations import (
     RunOwnedOperationPort,
+    WebTransferHandlePort,
     require_run_owned_operations,
 )
 from perdura.abi.execution.sandbox import ISandboxCtx
@@ -35,6 +36,7 @@ from perdura.abi.execution.search_admission import (
     SearchAdmission,
 )
 from perdura.abi.execution.syscall import (
+    OperationOrigin,
     OperationOutcome,
     OperationRecord,
     SyscallError,
@@ -133,7 +135,6 @@ from perdura.abi.tool.handle import (
     BaseHandle,
     CancellableMixin,
     HandleTool,
-    ResultCapability,
 )
 from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
@@ -192,6 +193,7 @@ from perdura.plugins.builtin.web.types import DownloadedFile
 from perdura.plugins.network_httpx import EgressAsyncTransport, host_configured_client
 from perdura.plugins.tool.download_files import (
     DownloadDestination,
+    DownloadDestinationAuthority,
     DownloadDirectory,
 )
 from perdura.plugins.tool.handle_completion_tasks import (
@@ -200,7 +202,7 @@ from perdura.plugins.tool.handle_completion_tasks import (
     HandleOperationCancelled,
     await_operation_outcome,
 )
-from perdura.primitive.identities import ContextId, RunId, StepId
+from perdura.primitive.identities import ContextId, InstanceId, RunId, StepId
 from perdura.primitive.secret_input import SecretEncoding, SecretInput
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
@@ -243,7 +245,7 @@ DEFAULT_WEB_SEARCH_TIMEOUT_S = 120.0
 
 
 @builtin_handle
-class WebSearchHandle(CancellableMixin, ResultCapability, BaseHandle):
+class WebSearchHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one web search running in the background."""
 
     operation_id: OperationId = Field(frozen=True)
@@ -436,7 +438,7 @@ class WebResponseView(BaseModel):
 
 
 @builtin_handle
-class WebRequestHandle(CancellableMixin, ResultCapability, BaseHandle):
+class WebRequestHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one HTTP request running in the background."""
 
     operation_id: OperationId = Field(frozen=True)
@@ -896,6 +898,63 @@ class WebDownloadTool(Tool):
         return handle
 
 
+@builtin_tool(module="web")
+class WebDownloadFileTool(Tool):
+    """Wait for the recorded download result in a managed Code program."""
+
+    contract = tool_contract(
+        name="download_file",
+        execution=CallableExecutionSpec(
+            kind=CallableExecutionKind.KERNEL_CALL,
+            kernel_ops=frozenset({"web.download", "operation.result.read"}),
+        ),
+        description=(
+            "In managed Code, download a URL and return the absolute file path. "
+            "Use web.download when the program needs a cancellable Handle. "
+            "Secret references follow web.download rules."
+        ),
+        signature=(
+            "await web.download_file(url: str, *, filename: str | None = None, "
+            f"timeout: float = {DEFAULT_WEB_DOWNLOAD_TIMEOUT_S:g}, max_bytes: int | None = None, "
+            "headers: dict[str, str] | None = None) -> str"
+        ),
+        tier=ToolTier.SIGNED,
+        call_kind=ToolCallKind.SYSCALL,
+        return_kind=ToolReturnKind.VALUE,
+        gist=ToolGist.VALUE,
+        result_authority=MessageAuthority.RUNTIME,
+        secret_inputs=WebDownloadTool.contract.secret_inputs,
+    )
+
+    def setup(self, ctx: ISandboxCtx) -> None:
+        self._ctx = ctx
+        self._download = WebDownloadTool()
+        self._download.setup(ctx)
+
+    async def __call__(
+        self,
+        url: str,
+        *,
+        filename: str | None = None,
+        timeout: float = DEFAULT_WEB_DOWNLOAD_TIMEOUT_S,
+        max_bytes: int | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> str:
+        if self._ctx.execution_mode != "code":
+            raise ValueError("web.download_file requires managed Code")
+        transfer = await self._download(
+            url,
+            filename=filename,
+            timeout=timeout,
+            max_bytes=max_bytes,
+            headers=headers,
+        )
+        path = await transfer
+        if not isinstance(path, str):
+            raise TypeError("A completed Web download must return a file path")
+        return path
+
+
 # ── WebClients / make_web_ops — per-kernel web client state and op factory ──────
 
 
@@ -938,12 +997,12 @@ class PreparedWebCancel(BaseModel):
 
 
 def _endpoint_requirement(
-    ctx: StepKernelCtx, url: str, level: PermissionLevel
+    instance_id: InstanceId, url: str, level: PermissionLevel
 ) -> PermissionRequirement:
     destination = http_destination(url)
     return network_endpoint_requirement(
         destination,
-        instance_id=ctx.instance_id,
+        instance_id=instance_id,
         namespace=NetworkNamespace.TASK,
         level=level,
     )
@@ -1021,7 +1080,9 @@ class WebRequestDriver:
             provider_input=command,
             _execute=execute,
             requirements=(
-                _endpoint_requirement(ctx, request.url, PermissionLevel.READ_WRITE),
+                _endpoint_requirement(
+                    ctx.instance_id, request.url, PermissionLevel.READ_WRITE
+                ),
                 destination.requirement,
             ),
             ownership=ctx.filesystem_ownership,
@@ -1104,7 +1165,9 @@ class WebRequestDriver:
                 "A web request requires its actual rebindable network owner"
             )
         operations = require_run_owned_operations(ctx)
-        endpoint = _endpoint_requirement(ctx, prepared.url, PermissionLevel.READ_WRITE)
+        endpoint = _endpoint_requirement(
+            ctx.instance_id, prepared.url, PermissionLevel.READ_WRITE
+        )
         grant = await operations.prepare_web_transfer_admission(
             directory=destination.requirement,
             endpoint=endpoint,
@@ -1545,9 +1608,42 @@ class PreparedDownloadStart(BaseModel):
     timeout_seconds: float
     max_bytes: int | None
     context_id: ContextId
-    run_id: RunId
-    step_id: StepId
+    origin: OperationOrigin
     operation_id: OperationId
+
+    @classmethod
+    def from_request(
+        cls,
+        arguments: JsonObject,
+        *,
+        context_id: ContextId,
+        origin: OperationOrigin,
+        operation_id: OperationId,
+    ) -> Self:
+        if arguments.get("connect_id"):
+            raise ValueError("Download reconnection uses its retained Handle identity")
+        url = str(arguments.get("url") or "").strip()
+        validate_request_url(url, tool="web.download")
+        headers = _json_arguments(arguments.get("headers") or {})
+        timeout_seconds = admit_duration_seconds(
+            arguments.get("timeout", DEFAULT_WEB_DOWNLOAD_TIMEOUT_S),
+            parameter="timeout",
+        )
+        maximum = arguments.get("max_bytes")
+        if maximum is not None and (
+            not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1
+        ):
+            raise ValueError("web.download max_bytes must be a positive integer")
+        return cls(
+            url=url,
+            headers=headers,
+            filename=_optional_string(arguments.get("filename")),
+            timeout_seconds=timeout_seconds,
+            max_bytes=maximum,
+            context_id=context_id,
+            origin=origin,
+            operation_id=operation_id,
+        )
 
 
 class WebDownloadDriver(ResourceDriver):
@@ -1612,29 +1708,10 @@ class WebDownloadDriver(ResourceDriver):
     async def _prepare_download(
         self, arguments: JsonObject, ctx: StepKernelCtx
     ) -> PreparedEffectPort:
-        if arguments.get("connect_id"):
-            raise ValueError("Download reconnection uses its retained Handle identity")
-        url = str(arguments.get("url") or "").strip()
-        validate_request_url(url, tool="web.download")
-        headers = _json_arguments(arguments.get("headers") or {})
-        timeout_seconds = admit_duration_seconds(
-            arguments.get("timeout", DEFAULT_WEB_DOWNLOAD_TIMEOUT_S),
-            parameter="timeout",
-        )
-        maximum = arguments.get("max_bytes")
-        if maximum is not None and (
-            not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1
-        ):
-            raise ValueError("web.download max_bytes must be a positive integer")
-        command = PreparedDownloadStart(
-            url=url,
-            headers=headers,
-            filename=_optional_string(arguments.get("filename")),
-            timeout_seconds=timeout_seconds,
-            max_bytes=maximum,
+        command = PreparedDownloadStart.from_request(
+            arguments,
             context_id=ctx.context_id,
-            run_id=ctx.run_id,
-            step_id=ctx.step_id,
+            origin=ctx.operation_origin,
             operation_id=ctx.operation_id,
         )
         destination = await DownloadDestination.prepare(
@@ -1659,7 +1736,9 @@ class WebDownloadDriver(ResourceDriver):
             provider_input=command,
             _execute=execute,
             requirements=(
-                _endpoint_requirement(ctx, url, PermissionLevel.READ),
+                _endpoint_requirement(
+                    ctx.instance_id, command.url, PermissionLevel.READ
+                ),
                 destination.requirement,
             ),
             ownership=ctx.filesystem_ownership,
@@ -1742,28 +1821,40 @@ class WebDownloadDriver(ResourceDriver):
     ) -> JsonValue:
         if (
             command.context_id,
-            command.run_id,
-            command.step_id,
+            command.origin,
             command.operation_id,
-        ) != (ctx.context_id, ctx.run_id, ctx.step_id, ctx.operation_id):
+        ) != (ctx.context_id, ctx.operation_origin, ctx.operation_id):
             raise PermissionError("Prepared download belongs to another source")
         network = _require_network_egress(ctx, operation="web.download")
         if not isinstance(network, NetworkPermissionBindingPort):
             raise TypeError("A download requires its actual rebindable network owner")
-        endpoint = _endpoint_requirement(ctx, command.url, PermissionLevel.READ)
-        entry = (
-            destination.directory
-            if destination.directory is not None
-            else destination.creation
+        return await self.start_download(
+            command,
+            destination,
+            files=ctx,
+            operations=require_run_owned_operations(ctx),
+            network=network,
+            instance_id=ctx.instance_id,
+            run_id=ctx.run_id,
         )
-        if entry is None:
-            raise ValueError("Download destination has no actual source")
-        operations = require_run_owned_operations(ctx)
+
+    async def start_download(
+        self,
+        command: PreparedDownloadStart,
+        destination: DownloadDestination,
+        *,
+        files: DownloadDestinationAuthority,
+        operations: WebTransferHandlePort,
+        network: NetworkPermissionBindingPort,
+        instance_id: InstanceId,
+        run_id: RunId | None,
+    ) -> JsonValue:
+        endpoint = _endpoint_requirement(instance_id, command.url, PermissionLevel.READ)
         grant = await operations.prepare_web_transfer_admission(
             directory=destination.requirement,
             endpoint=endpoint,
             bindings=boundary_bindings(),
-            refusal_aliases=await destination.readmit(ctx),
+            refusal_aliases=await destination.readmit(files),
         )
         resolved = _resolve_download(
             command.url,
@@ -1771,9 +1862,9 @@ class WebDownloadDriver(ResourceDriver):
             filled=filled_arguments(),
             credentials=boundary_credentials(),
         )
-        directory = await destination.acquire(ctx)
+        directory = await destination.acquire(files)
         download_id = secrets.token_hex(_REQUEST_ID_BYTES)
-        operation_id = OperationId(f"handle:web:{ctx.context_id}:{download_id}")
+        operation_id = OperationId(f"handle:web:{command.context_id}:{download_id}")
         identity = WebDownloadIdentity(download_id=download_id, url=command.url)
         try:
             await operations.submit_handle_operation(
@@ -1815,21 +1906,21 @@ class WebDownloadDriver(ResourceDriver):
             task=task,
         )
         self._downloads[download_id] = resource
-        self._download_owners[download_id] = str(ctx.context_id)
+        self._download_owners[download_id] = str(command.context_id)
         self._completions.register_context_work(
             operation_id,
-            run_id=ctx.run_id,
-            context_id=ctx.context_id,
+            run_id=run_id,
+            context_id=command.context_id,
             close=resource.close,
         )
         task.add_done_callback(
             lambda future: self._schedule_download_completion(
                 future,
-                run_id=ctx.run_id,
+                run_id=run_id,
                 operations=operations,
                 operation_id=operation_id,
                 identity=identity,
-                context_id=ctx.context_id,
+                context_id=command.context_id,
             )
         )
         return {
@@ -1899,8 +1990,8 @@ class WebDownloadDriver(ResourceDriver):
         self,
         future: asyncio.Future[_WebDownloadResult],
         *,
-        run_id: RunId,
-        operations: RunOwnedOperationPort,
+        run_id: RunId | None,
+        operations: WebTransferHandlePort,
         operation_id: OperationId,
         identity: WebDownloadIdentity,
         context_id: ContextId,
@@ -1926,7 +2017,7 @@ class WebDownloadDriver(ResourceDriver):
         self,
         future: asyncio.Future[_WebDownloadResult],
         *,
-        operations: RunOwnedOperationPort,
+        operations: WebTransferHandlePort,
         operation_id: OperationId,
         identity: WebDownloadIdentity,
     ) -> None:
@@ -1948,7 +2039,7 @@ class WebDownloadDriver(ResourceDriver):
     async def _complete_download_operation(
         future: asyncio.Future[_WebDownloadResult],
         *,
-        operations: RunOwnedOperationPort,
+        operations: WebTransferHandlePort,
         operation_id: OperationId,
         identity: WebDownloadIdentity,
     ) -> None:
@@ -2094,6 +2185,14 @@ class WebDownloadDriver(ResourceDriver):
                 "WebDownloadDriver.web_download_cancel: operation access denied; "
                 f"operation_id={operation_id!r} context_id={current_context_id!r}"
             )
+        try:
+            return await self.cancel_download(record, download_id)
+        except PermissionError as refusal:
+            raise RuntimeError(str(refusal)) from refusal
+
+    async def cancel_download(
+        self, record: OperationRecord, download_id: str
+    ) -> dict[str, object]:
         arguments = record.request.arguments
         if not isinstance(arguments, dict):
             raise ValueError(
@@ -2101,19 +2200,15 @@ class WebDownloadDriver(ResourceDriver):
             )
         identity = WebDownloadIdentity.model_validate(arguments.get("identity"))
         if identity.download_id != download_id:
-            raise RuntimeError(
-                "WebDownloadDriver.web_download_cancel: download identity mismatch; "
-                f"operation_id={operation_id!r} download_id={download_id!r}"
+            raise PermissionError(
+                "The requested download differs from its recorded Handle"
             )
-        if record.result is not None or record.error is not None:
+        if record.outcome is not None:
             return {"ok": True, "cancelled": False, "download_id": download_id}
         if not self._is_authorized_live_download_access(
-            current_context_id, download_id
+            str(record.context_id), download_id
         ):
-            raise RuntimeError(
-                "[WebDownloadDriver] live download access denied: "
-                f"download_id={download_id!r}, current_run_id={current_run_id!r}"
-            )
+            raise PermissionError("The download is outside this live driver")
         resource = self._downloads.get(download_id)
         if resource is None:
             return {"ok": True, "cancelled": False, "download_id": download_id}

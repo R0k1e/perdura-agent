@@ -214,7 +214,7 @@ export const zhCNPersonal = {
   activityDetail: { record: "记录编号", technical: "技术细节", chronology: "发生了什么", chronologyPartial: "已加载记录里发生了什么", package: "软件包", context: "工作区", instance: "实例", catalog: "目录", reason: "原因", version: "版本", digest: "内容指纹" },
   runFailure: {
     export: "导出诊断", details: "查看详情", cause: { agent_reported: "它报告无法完成这项任务。", limit_reached: "达到了运行上限。", model_request_failed: "模型请求失败。", environment_failed: "运行环境出了问题。", runtime_fault: "内部错误使它停止了。", workspace_folder_missing: "它的工作区文件夹不见了。", unknown: "运行出错停止了。" }, limit: { no_progress: "连续几步都没有进展，已停止。", compute_ceiling: "某一步用的计算资源超过了单步上限。", step_compute_deadline: "某一步的代码超过了时间上限。", context_window: "对话已超出模型的上下文窗口。" } },
-  agentLine: { working: "正在工作", needsYou: "需要你确认", failed: "出错了", failedBecause: "出错了：{cause}", idle: "空闲", waiting: "等待中", backgroundWork: "后台操作", paused: "已暂停", providerRetry: { one: "等待模型服务 · 已失败 {count} 次", other: "等待模型服务 · 已失败 {count} 次" }, firingsHeldRetry: "自动运行已暂停，等你再试一次", firingsHeldMessage: "自动运行已暂停，等你发消息" },
+  agentLine: { working: "正在工作", codeQueued: "代码已排队", codeRunning: "正在执行代码", codeWaitReply: "等待回复", codeWaitWorkItem: "等待工作项完成", codeWaitDownload: "等待下载完成", codeWaitOperation: "等待操作完成", needsYou: "需要你确认", failed: "出错了", failedBecause: "出错了：{cause}", idle: "空闲", waiting: "等待中", backgroundWork: "后台操作", paused: "已暂停", providerRetry: { one: "等待模型服务 · 已失败 {count} 次", other: "等待模型服务 · 已失败 {count} 次" }, firingsHeldRetry: "自动运行已暂停，等你再试一次", firingsHeldMessage: "自动运行已暂停，等你发消息" },
   activityRunContinued: "收到你的回复后继续",
   executionTrigger: "回应：{excerpt}",
   executionNamingUsage: "命名用了 {model} 的 {input} 个输入和 {output} 个输出 token",

@@ -1,6 +1,7 @@
 """Shared native Run execution composition over real Context writers and Python Actors."""
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from time import time
 
@@ -18,7 +19,10 @@ from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.infra.persistence.context.layout import context_filesystem_roots
 from perdura.infra.runtime.context_execution import (
     AdmitRunStep,
+    CodeRunRuntimeFactory,
     ContextExecutionSupervisor,
+    ExecuteCodeRun,
+    ExecuteContextInference,
     ExecutionConfigurations,
     ExecutionContexts,
     RunCompletion,
@@ -35,6 +39,7 @@ from perdura.infra.runtime.run_opening_facts import FilesystemRunOpeningFacts
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
+from perdura.kernel.context.code_run_state import CodeRunSubmission
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
@@ -211,6 +216,9 @@ def build_native_execution_supervisor(
     restart_policy: ObserverRestartPolicy = OBSERVER_RESTART_POLICY,
     operation_recovery: InterruptedOperationRecovery | None = None,
     project_effect_uncertainty: bool = True,
+    execute_code: ExecuteCodeRun | None = None,
+    execute_inference: ExecuteContextInference | None = None,
+    code_runtime_factory: CodeRunRuntimeFactory | None = None,
 ) -> ContextExecutionSupervisor:
     def planner(*, context_id: ContextId) -> CurrentStateRunContinuationPlanner:
         return CurrentStateRunContinuationPlanner(
@@ -255,6 +263,18 @@ def build_native_execution_supervisor(
             user_owner_context_id=context_id,
         )
 
+    @asynccontextmanager
+    async def callback_runtime(
+        first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
+    ) -> AsyncIterator[ExecuteCodeRun]:
+        if (
+            execute_code is None
+            or first_submission.context_id != owner
+            or file_policy.context_id != owner
+        ):
+            raise ValueError("Test code executor does not belong to this Context")
+        yield execute_code
+
     return ContextExecutionSupervisor(
         contexts=contexts,
         configurations=NativeExecutionConfigurationChecks(contexts, owner)
@@ -284,6 +304,10 @@ def build_native_execution_supervisor(
         diagnostics=diagnostics,
         restart_policy=restart_policy,
         project_effect_uncertainty=project_effect_uncertainty,
+        code_runtime_factory=(
+            callback_runtime if execute_code is not None else code_runtime_factory
+        ),
+        execute_inference=execute_inference,
         **(
             {}
             if operation_recovery is None

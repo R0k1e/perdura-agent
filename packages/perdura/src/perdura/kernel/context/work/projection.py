@@ -6,9 +6,10 @@ from collections.abc import Mapping
 
 from perdura.abi.execution.syscall import OperationState
 from perdura.abi.json import JsonObject
-from perdura.kernel.context.work.models import WorkState
-from perdura.kernel.context.work.publications import ResultStore
-from perdura.kernel.context.work.records import WorkRef
+from perdura.abi.notice.message import Message
+from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted, WorkState
+from perdura.kernel.context.work.publications import ResultPublication, ResultStore
+from perdura.kernel.context.work.records import WorkPhase, WorkRef
 from perdura.kernel.context.work.wait_render import render_work_wait
 from perdura.kernel.context.work_ref_locations import WorkRefLocation
 from perdura.primitive.identities import MessageId, WorkItemId
@@ -52,13 +53,7 @@ def project_work_item_handle_data(
             if item.active_wait is not None
             else ""
         ),
-        "result": {
-            "version": max(ref.version for ref in latest.refs),
-            "title": latest.title,
-            "files": [ref.name for ref in latest.refs],
-            "attachments": [f"result:{ref.version_id}" for ref in latest.refs],
-            "at": float(max(store.resolve(ref).occurred_at for ref in latest.refs)),
-        }
+        "result": _project_publication(latest, store)
         if latest is not None
         else {
             "version": head.version,
@@ -68,6 +63,54 @@ def project_work_item_handle_data(
         }
         if head
         else None,
+    }
+
+
+def _project_publication(
+    publication: ResultPublication, store: ResultStore
+) -> JsonObject:
+    return {
+        "version": max(ref.version for ref in publication.refs),
+        "title": publication.title,
+        "files": [ref.name for ref in publication.refs],
+        "attachments": [f"result:{ref.version_id}" for ref in publication.refs],
+        "at": float(max(store.resolve(ref).occurred_at for ref in publication.refs)),
+    }
+
+
+def project_work_terminal_fact(
+    state: WorkState, message: Message, results: ResultStore
+) -> JsonObject:
+    """Preserve the outcome and result version of this exact committed transition."""
+    terminal = message.data
+    if not isinstance(terminal, (WorkCompleted, WorkCancelled)):
+        raise ValueError("Expected a committed WorkItem terminal fact")
+    item = state.require(terminal.work_item_id)
+    result: JsonObject | None
+    if isinstance(terminal, WorkCompleted):
+        phase = WorkPhase.COMPLETED
+        if terminal.publication is not None:
+            result = _project_publication(terminal.publication, results)
+        elif terminal.result is not None:
+            legacy = terminal.result
+            result = {
+                "version": legacy.version,
+                "title": legacy.title,
+                "files": [resource.name for resource in legacy.resources],
+                "at": float(message.meta.at),
+            }
+        else:
+            result = None
+    else:
+        phase = WorkPhase.CANCELLED
+        result = None
+    return {
+        "phase": phase.value,
+        "goal": item.goal,
+        "done_when": list(item.done_when or ()),
+        "active_wait": None,
+        "result": result,
+        "terminal_message_id": str(message.meta.id),
     }
 
 

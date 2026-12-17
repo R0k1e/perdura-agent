@@ -47,6 +47,27 @@ class CurrentFilePolicy(BaseModel):
             )
         return self
 
+    def same_execution_authority(self, other: Self) -> bool:
+        """Compare sandbox admission without presentation or control metadata."""
+        return (
+            self.model_dump(exclude={"lineage"})
+            == other.model_dump(exclude={"lineage"})
+            and self.lineage.model_dump(exclude={"nodes"})
+            == other.lineage.model_dump(exclude={"nodes"})
+            and len(self.lineage.nodes) == len(other.lineage.nodes)
+            and all(
+                left.context_id == right.context_id
+                and left.parent_context_id == right.parent_context_id
+                and left.layer == right.layer
+                and left.lifecycle == right.lifecycle
+                and left.permission_goal_epoch == right.permission_goal_epoch
+                and left.declarations == right.declarations
+                for left, right in zip(
+                    self.lineage.nodes, other.lineage.nodes, strict=True
+                )
+            )
+        )
+
     def resolve(
         self,
         requirements: tuple[PermissionRequirement, ...],

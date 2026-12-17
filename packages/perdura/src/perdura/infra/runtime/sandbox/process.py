@@ -1067,6 +1067,7 @@ class SandboxProcess:
         self._handle_classes = launch.handle_classes
         self._exec_trace_context: str | None = None
         self._exec_canonical_code: str | None = None
+        self._exec_submission: SandboxSubmission | None = None
         self._timezone_name: str | None = launch.timezone_name
         self._venv_python: Path | None = launch.venv_python or find_venv_python(
             launch.environment_root
@@ -1911,6 +1912,14 @@ class SandboxProcess:
                 ),
             )
             await self._egress_server.start()
+
+    def publication_view(self) -> tuple[HeldFilesystemView, SandboxProfile]:
+        """Return this process's retained native file view and launch storage policy."""
+        view = self._filesystem_view
+        profile = self._sandbox_profile
+        if view is None or profile is None:
+            raise PermissionError("The managed process has no live publication view")
+        return view, profile
 
     async def _acquire_filesystem_bindings(self) -> None:
         if self._filesystem_launch_lease is not None:
@@ -2874,6 +2883,7 @@ class SandboxProcess:
         first_operation_ordinal: int,
         deadline_at: OccurredAt,
         kill_at: OccurredAt,
+        code_preparation: CodeRuntimePreparation | None = None,
     ) -> SandboxStepOutcome:
         """Run one canonical block: dispatch its syscalls, bound it, report it.
 
@@ -2887,6 +2897,9 @@ class SandboxProcess:
         to the block it runs -- a check script and a Code Resource program
         reach the sandbox through here and are not Step bodies.
         """
+        managed_code = submission.kind is SandboxSubmissionKind.CODE_RESOURCE
+        if managed_code != (code_preparation is not None):
+            raise ValueError("Managed Code submissions require their own inputs")
         logger.debug(
             f"[sandbox.exec_block] kind={submission.kind.value} "
             f"submission_token={submission.token} ordinal={submission.ordinal} "
@@ -2908,6 +2921,7 @@ class SandboxProcess:
             loop = asyncio.get_running_loop()
             pending_exec: asyncio.Future[SandboxStepOutcome] = loop.create_future()
             self._pending_exec = pending_exec
+            self._exec_submission = submission
             try:
                 # The block's result is awaited until the kill bound: a block
                 # stopped at its deadline reports after it.
@@ -2928,6 +2942,8 @@ class SandboxProcess:
                 self._exec_canonical_code = canonical_code
                 remaining = max(0.0, float(kill_at) - time.time())
                 with anyio.fail_after(remaining):
+                    if code_preparation is not None:
+                        await self._prepare_code_runtime(code_preparation)
                     await self._send(
                         {
                             "type": "exec",
@@ -2954,6 +2970,18 @@ class SandboxProcess:
                         f"[sandbox.exec_block] submission_token={submission.token} sent, awaiting result..."
                     )
                     result = await pending_exec
+                    if (
+                        managed_code
+                        and result.captured_file_writes
+                        and self._on_syscall is not None
+                    ):
+                        # Legacy Step exit records its own trailing captures.
+                        # A CodeRun has only its committed claim and outcome.
+                        await self._on_syscall.record_resolved_writes(
+                            step_id=StepId(str(submission.token)),
+                            deadline_at=kill_at,
+                            writes=result.captured_file_writes,
+                        )
             except TimeoutError as error:
                 self.kill_process(reason="exec_step_deadline_expired")
                 raise SandboxExecDeadlineExceeded(
@@ -2994,6 +3022,7 @@ class SandboxProcess:
             finally:
                 if self._pending_exec is pending_exec:
                     self._pending_exec = None
+                self._exec_submission = None
                 _release_response_future(pending_exec)
                 spool_path.unlink(missing_ok=True)
             attributed_result = _attribute_address_space_ceiling(
@@ -3397,11 +3426,11 @@ class SandboxProcess:
             ok_type="apply_handle_states_ok",
         )
 
-    async def prepare_code_runtime(
+    async def _prepare_code_runtime(
         self,
         preparation: CodeRuntimePreparation,
     ) -> None:
-        """Install one Code Resource's initial args without a Task binding."""
+        """Install one Code Resource's args while its submission owns the sandbox."""
 
         payload = dump_namespace({"preparation": preparation})
         preparation_shm_uid = self._namespace_ipc_store.put(payload)
@@ -3586,7 +3615,7 @@ class SandboxProcess:
     async def _handle_syscall(
         self, msg: dict[str, Any]
     ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-        await handle_syscall(self, msg)
+        await handle_syscall(self, msg, submission=self._exec_submission)
 
     # ── Send to subprocess via ZMQHub ROUTER ──────────────────────────────────
 

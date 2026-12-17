@@ -21,6 +21,9 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.infra.persistence.message_log.current_state_record import (
+    read_current_state_partitions,
+)
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import (
     CONTEXT_HISTORY_PARTITIONS,
@@ -35,7 +38,10 @@ from perdura.kernel.context.state import (
     ContextState,
     CurrentContextState,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.actor_current_state import (
+    ActorStateOwnerId,
+)
+from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import CommandFingerprint
 from perdura.primitive.identities import (
     CommandId,
@@ -141,6 +147,41 @@ def _reassigned(state: ContextState) -> ContextState:
 
 
 @pytest.mark.anyio
+async def test_selected_read_omits_only_partitions_present_in_an_older_root(
+    tmp_path: Path,
+) -> None:
+    source = _aged()
+    plan = plan_initial_context_state(
+        ContextState(
+            record=source.record.model_copy(
+                update={"opened_message_id": None, "responsible_endpoint_id": None}
+            )
+        )
+    )
+    absent = ActorStatePartition.CONTEXT_CODE_GOAL_REVISION
+    assert absent not in plan.required_partitions
+    path = tmp_path / "older-domain.db"
+    store = await SQLiteMessageLog.create_exclusive(
+        path,
+        definitions=context_message_registry(),
+        scope=MessageScope.CONTEXT,
+        owner_id=plan.owner_id,
+        initial_plan=plan,
+    )
+    await store.close()
+    materialization = read_current_state_partitions(
+        path,
+        scope=MessageScope.CONTEXT,
+        partitions=(ActorStatePartition.CONTEXT_METADATA,),
+    )
+    assert absent not in materialization.omitted_partitions
+    assert ActorStatePartition.CONTEXT_STEP in materialization.omitted_partitions
+    assert {record.partition for record in materialization.records} == {
+        ActorStatePartition.CONTEXT_METADATA
+    }
+
+
+@pytest.mark.anyio
 async def test_current_state_is_what_its_history_rebuilds(tmp_path: Path) -> None:
     aged = _aged()
     path = tmp_path / "domain.db"
@@ -152,7 +193,12 @@ async def test_current_state_is_what_its_history_rebuilds(tmp_path: Path) -> Non
     finally:
         await store.close()
 
-    assert current_read.omitted_partitions == CONTEXT_HISTORY_PARTITIONS
+    assert current_read.root is not None
+    assert current_read.omitted_partitions == tuple(
+        descriptor.partition
+        for descriptor in current_read.root.partitions
+        if descriptor.partition in CONTEXT_HISTORY_PARTITIONS
+    )
     assert not any(
         record.partition in CONTEXT_HISTORY_PARTITIONS
         for record in current_read.records

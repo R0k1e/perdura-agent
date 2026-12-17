@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
 from typing import ClassVar
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
@@ -28,6 +29,8 @@ from perdura.abi.tool.specification import (
 from pydantic import Field, TypeAdapter
 
 COMMUNICATION_MESSAGE_HANDLE_TYPE = "CommunicationMessageHandle"
+AWAIT_MESSAGE_REPLY = "communication.await_reply"
+_JSON_OBJECT = TypeAdapter(JsonObject)
 _CHANNEL_MESSAGE_PAGE_ADAPTER = TypeAdapter(AgentChannelMessagePage)
 _CHANNEL_REPLY_THREAD_PAGE_ADAPTER = TypeAdapter(AgentChannelReplyThreadPage)
 
@@ -68,6 +71,18 @@ class CommunicationMessageHandle(BaseHandle):
     text: str = ""
     replies: int = 0
     delivery: str = "committed"
+
+    def __await__(self) -> Generator[object, None, JsonObject]:
+        if get_sandbox_ctx().execution_mode != "code":
+            raise TypeError("Direct reply waiting requires a managed Code runtime")
+        return self._await_reply().__await__()
+
+    async def _await_reply(self) -> JsonObject:
+        return _JSON_OBJECT.validate_python(
+            await get_sandbox_ctx().sys_call(
+                AWAIT_MESSAGE_REPLY, {"message_id": self.message_id}
+            )
+        )
 
 
 def communication_message_handle(result: object) -> CommunicationMessageHandle:

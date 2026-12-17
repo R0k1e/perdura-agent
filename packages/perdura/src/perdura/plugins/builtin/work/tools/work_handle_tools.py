@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
@@ -428,8 +429,14 @@ class complete(HandleTool):
         self, *, files: list[str] = _EMPTY_FILES, title: str | None = None
     ) -> JsonObject:
         handle = _handle(self)
-        result = await get_sandbox_ctx().sys_call(
-            "work.complete", handle._command_payload(files=files, title=title)
+        ctx = get_sandbox_ctx()
+        sources = (
+            [os.path.abspath(path) for path in files]
+            if ctx.execution_mode == "code"
+            else files
+        )
+        result = await ctx.sys_call(
+            "work.complete", handle._command_payload(files=sources, title=title)
         )
         return _finalize(handle, result, operation="work.complete")
 

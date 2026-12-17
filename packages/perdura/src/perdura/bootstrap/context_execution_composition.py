@@ -30,7 +30,9 @@ from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.settings_use_cases import SettingsUseCases
+from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
+from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
 from perdura.bootstrap.context_run_completion import CompleteContextRun
 from perdura.infra.persistence.context.layout import context_plugin_data_root
@@ -39,7 +41,9 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
 )
 from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
 from perdura.infra.process.managed_process import ProcessRegistry
-from perdura.infra.runtime.context_execution import ContextExecutionSupervisor
+from perdura.infra.runtime.context_execution import (
+    ContextExecutionSupervisor,
+)
 from perdura.infra.runtime.context_goal_value_transfer import (
     FilesystemGoalResultTransfer,
 )
@@ -51,7 +55,9 @@ from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.network_routes import (
     RunSessionNetworkRouteResolver,
 )
-from perdura.infra.runtime.execution.sandbox_launch import RunSandboxProfileResolver
+from perdura.infra.runtime.execution.run_sandbox_profile import (
+    ContextRunSandboxProfileResolver,
+)
 from perdura.infra.runtime.execution.task_environment_cache import protected_storage
 from perdura.infra.runtime.execution.task_environment_registry import (
     TaskEnvironmentRegistry,
@@ -101,7 +107,7 @@ def compose_context_python_runtime(
     scoped_im_runtime: ScopedIMRuntimeSupervisor,
     coordinated_im_operations: CoordinatedIMOperationPort,
     email: StandardEmailOperationPort,
-    sandbox_profile: RunSandboxProfileResolver,
+    sandbox_profile: ContextRunSandboxProfileResolver,
     task_environment_registry: TaskEnvironmentRegistry,
     context_runtime_cache: CacheArea,
     host_environment: HostExecutionSnapshot,
@@ -265,11 +271,30 @@ def compose_context_execution_supervisor(
     execution_clock: Callable[[], OccurredAt],
     bootstrap: FinalBootstrapConfig,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
+    code_runtime_factory: ContextCodeRuntimeFactory | None = None,
 ) -> ContextExecutionSupervisor:
     execution = ContextExecutionSupervisor(
         contexts=context_actors,
         configurations=context_configurations,
         runtime_factory=python_runtime,
+        code_runtime_factory=code_runtime_factory,
+        execute_inference=(
+            ContextCodeInferenceExecutor(
+                configurations=context_configurations,
+                inference=python_runtime.inference,
+                secret_values=python_runtime.secret_values,
+                diagnostics=runtime_diagnostic_sink,
+                capture=python_runtime.capture,
+                writer=execution_authorities.commands,
+                reader=context_actors,
+                clock=execution_clock,
+                admission_deadline=execution_deadline,
+                execution=bootstrap.runtime.step_execution,
+                workspace_routes=code_runtime_factory.workspace_routes,
+            )
+            if code_runtime_factory is not None
+            else None
+        ),
         projection_factory=projection,
         continuation_planner_factory=continuation_planner,
         retained_front=retained_front,
