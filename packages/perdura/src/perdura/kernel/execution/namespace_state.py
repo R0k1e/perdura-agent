@@ -266,6 +266,26 @@ class CodeRuntimePreparation(BaseModel):
     args: PythonValueGraph
 
 
+class CodeRunContextBinding(BaseModel):
+    """The Context that every CodeRun of one resident process reads as ``me``.
+
+    The Host sends it with each CodeRun start, beside that CodeRun's
+    preparation, so ``me`` follows the Context's current parent Channel and
+    settings. It is never persisted.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    goal: str
+    workspace: Path
+    agentdir: Path
+    userdir: Path
+    settings: StepSettingsBinding = StepSettingsBinding()
+    dashboard_channel_id: ChannelId
+    parent: StepParentBinding | None = None
+
+
 class StepRuntimePreparation(BaseModel):
     """Typed host-to-sandbox payload for one exact Step runtime context."""
 
@@ -399,6 +419,7 @@ class StepRuntimePreparation(BaseModel):
 
 
 __all__ = [
+    "CodeRunContextBinding",
     "CodeRuntimePreparation",
     "MailboxSnapshotMissingError",
     "MailboxTimeline",

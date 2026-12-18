@@ -18,7 +18,6 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
-    context_endpoint_id,
     parse_endpoint_id,
 )
 from perdura.infra.persistence.context.layout import (
@@ -34,9 +33,7 @@ from perdura.infra.runtime.execution.work_item_step_bindings import (
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
-from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.queries import (
-    channel_by_id,
     context_operator_channel,
 )
 from perdura.kernel.communication.transform import expand_attachment_paths
@@ -44,6 +41,7 @@ from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.admitted_history import admitted_step_floor
+from perdura.kernel.execution.code_run_context import parent_channel_binding
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.grounded_write_gate import grounded_write_grants
@@ -57,7 +55,6 @@ from perdura.kernel.execution.namespace_state import (
 from perdura.kernel.execution.runtime_context import (
     StepContextBinding,
     StepDashboardBinding,
-    StepParentBinding,
     StepSettingsBinding,
 )
 from perdura.kernel.execution.step_report import STEP_REPORT
@@ -111,7 +108,7 @@ class BoundStepRuntimePreparationResolver:
         channel = context_operator_channel(state.communication, self.context_id)
         if channel is None:
             raise ValueError("Executing Context has no canonical operator Channel")
-        parent = _parent_channel_binding(state, context_id=self.context_id)
+        parent = parent_channel_binding(state, context_id=self.context_id)
         repository = FilesystemPythonValueRepository(
             context_store_root(self.instance_root, self.context_id)
         )
@@ -243,39 +240,6 @@ class BoundStepRuntimePreparationResolver:
             else (),
             function_provenance_bound=True,
         )
-
-
-def _parent_channel_binding(
-    state: ContextState,
-    *,
-    context_id: ContextId,
-) -> StepParentBinding | None:
-    """Resolve only the already-created canonical Channel with this Context's parent."""
-
-    parent_context_id = state.record.parent_context_id
-    if parent_context_id is None:
-        return None
-    channel_id = parent_context_channel_id(context_id, parent_context_id)
-    channel = channel_by_id(state.communication, channel_id)
-    if channel is None or not channel.is_open:
-        return None
-    expected_members = frozenset(
-        {
-            context_endpoint_id(context_id),
-            context_endpoint_id(parent_context_id),
-        }
-    )
-    actual_members = frozenset(
-        membership.endpoint_id
-        for membership in state.communication.memberships
-        if membership.channel_id == channel_id
-    )
-    if actual_members != expected_members:
-        return None
-    return StepParentBinding(
-        channel_id=channel_id,
-        owner_context_id=context_id,
-    )
 
 
 def _historical_mailbox_snapshots(

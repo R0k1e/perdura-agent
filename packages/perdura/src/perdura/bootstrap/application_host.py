@@ -68,6 +68,7 @@ from perdura.app.context_activity_use_cases import ContextActivityUseCases
 from perdura.app.context_actor_access import ContextActorAccess
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_builtin_upgrade import ContextBuiltinRepin
+from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_completion import ContextCompletionUseCases
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
 from perdura.app.context_exports import ContextExports
@@ -1837,7 +1838,12 @@ async def _open_instance_runtime_capabilities(
                     runtime_diagnostic_sink=runtime_diagnostic_sink,
                     code_runtime_factory=(
                         ContextCodeRuntimeFactory(
-                            python_runtime, context.runtime.conversations
+                            python_runtime,
+                            context.runtime.conversations,
+                            ContextCapabilitiesQuery(
+                                python_runtime.configurations,
+                                dashboard_url=dashboard_url,
+                            ),
                         )
                         if os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME") == "1"
                         else None

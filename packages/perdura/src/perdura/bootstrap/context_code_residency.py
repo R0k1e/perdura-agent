@@ -15,6 +15,7 @@ from perdura.abi.execution.context_operations import (
     ContextHistoryRequest,
     ContextHostOperation,
     ContextSendRequest,
+    ContextTargetRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.entropy import EntropyRequest
@@ -69,6 +70,7 @@ from perdura.app.context_actor_access import (
     require_context_control_access,
 )
 from perdura.app.context_agent_reads import context_execution_history
+from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
@@ -141,6 +143,7 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.conversation_projection import pending_code_reply
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.observation import active_agent_subscriptions
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
@@ -157,12 +160,14 @@ from perdura.kernel.context.work.projection import (
 )
 from perdura.kernel.context.work.publications import PublishedResult
 from perdura.kernel.context.workspace_handoff import code_sent_handoff
+from perdura.kernel.execution.code_run_context import code_run_context_binding
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
 from perdura.kernel.execution.namespace_generation import (
     NamespaceCodeRunOwner,
     NamespaceGenerationCommit,
 )
 from perdura.kernel.execution.namespace_publication import NamespacePublication
+from perdura.kernel.execution.namespace_state import CodeRunContextBinding
 from perdura.kernel.execution.namespace_transport import (
     decode_generation,
     encode_namespace_restore,
@@ -255,6 +260,26 @@ class CodeDownloadCancel(BaseModel):
     download_id: str = Field(min_length=1)
 
 
+def _require_live_code_run_operation(
+    state: ContextState, origin: CodeRunOperationOrigin, operation_id: OperationId
+) -> None:
+    """Refuse a read unless it is the current operation of a live CodeRun."""
+
+    claim = state.code_runs.running_claim(origin.claim_message_id)
+    operation = state.current_operations.get(operation_id)
+    if (
+        state.record.lifecycle is not ContextLifecycle.OPEN
+        or state.record.paused
+        or claim is None
+        or claim.claim_id != origin.claim_message_id
+        or claim.goal_revision != state.code_runs.goal_revision.value
+        or operation is None
+        or operation.origin != origin
+        or operation.phase is not OperationPhase.EXECUTING
+    ):
+        raise PermissionError("This read requires its live CodeRun operation")
+
+
 @dataclass(frozen=True)
 class ContextCodeEffects:
     runtime: ContextPythonRuntimeFactory
@@ -263,6 +288,7 @@ class ContextCodeEffects:
     conversations: ContextConversationDispatcher
     downloads: "WebDownloadDriver"
     network: TaskEgressAuthority
+    capabilities: ContextCapabilitiesQuery
 
     async def execute(
         self,
@@ -389,6 +415,19 @@ class ContextCodeEffects:
                 history = ContextHistoryRequest.model_validate(request.arguments)
                 result = await self._read_agent_history(history, origin, operation_id)
             except (LookupError, PermissionDeniedError, OSError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=result))
+        if request.name == ContextHostOperation.CAPABILITIES:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("Capabilities require a CodeRun claim")
+                target = ContextTargetRequest.model_validate(request.arguments)
+                result = await self._read_capabilities(target, origin, operation_id)
+            except (LookupError, PermissionDeniedError, ValueError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
                         refusal, type(self).__name__, operation_id=operation_id
@@ -956,6 +995,23 @@ class ContextCodeEffects:
             with CancelScope(shield=True):
                 await subscription.aclose()
 
+    async def _read_capabilities(
+        self,
+        request: ContextTargetRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        if request.context_id != self.context_id:
+            raise PermissionError("A CodeRun reads only its own Context's capabilities")
+        async with self.runtime.coordinator.hold():
+            state = await self.runtime.contexts.snapshot(self.context_id)
+            _require_live_code_run_operation(state, origin, operation_id)
+            await self.runtime.configurations.require_context_access_held(
+                self.context_id
+            )
+            view = await self.capabilities.read_held(state)
+        return view.model_dump(mode="json")
+
     async def _read_agent_history(
         self,
         request: ContextHistoryRequest,
@@ -967,21 +1023,7 @@ class ContextCodeEffects:
             raise PermissionError("Exact Agent history is outside the admitted window")
         async with runtime.coordinator.hold():
             state = await runtime.contexts.snapshot(self.context_id)
-            claim = state.code_runs.running_claim(origin.claim_message_id)
-            operation = state.current_operations.get(operation_id)
-            if (
-                state.record.lifecycle is not ContextLifecycle.OPEN
-                or state.record.paused
-                or claim is None
-                or claim.claim_id != origin.claim_message_id
-                or claim.goal_revision != state.code_runs.goal_revision.value
-                or operation is None
-                or operation.origin != origin
-                or operation.phase is not OperationPhase.EXECUTING
-            ):
-                raise PermissionError(
-                    "Agent history requires its live CodeRun operation"
-                )
+            _require_live_code_run_operation(state, origin, operation_id)
             await runtime.configurations.require_context_access_held(self.context_id)
             target = (
                 state
@@ -1487,6 +1529,7 @@ class _ResidentCodeRuns:
 class ContextCodeRuntimeFactory:
     runtime: ContextPythonRuntimeFactory
     conversations: ContextConversationDispatcher
+    capabilities: ContextCapabilitiesQuery
 
     async def workspace_routes(
         self, personal_id: ContextId
@@ -1653,6 +1696,7 @@ class ContextCodeRuntimeFactory:
                     self.conversations,
                     downloads,
                     network,
+                    self.capabilities,
                 ),
                 argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
                     repository=values, transfer_reader=process, clock=runtime.clock
@@ -1701,8 +1745,21 @@ class ContextCodeRuntimeFactory:
                 await process.restore_current_task_namespace(
                     encode_namespace_restore(generation, handles=recovery.handles)
                 )
+            user_timezone = configuration.settings.user_timezone
+
+            async def context_binding() -> CodeRunContextBinding:
+                return code_run_context_binding(
+                    await runtime.contexts.snapshot(owner),
+                    workspace=filesystem.workdir,
+                    agentdir=filesystem.shared_root,
+                    userdir=filesystem.user_root,
+                    user_timezone=user_timezone,
+                )
+
             yield _ResidentCodeRuns(
-                ResidentCodeRunExecutor(owner, process, values, runtime.clock),
+                ResidentCodeRunExecutor(
+                    owner, process, values, runtime.clock, context_binding
+                ),
                 process,
                 publication,
                 runtime.contexts,

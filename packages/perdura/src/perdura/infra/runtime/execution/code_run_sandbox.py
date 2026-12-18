@@ -1,6 +1,6 @@
 """Execute committed CodeRuns on an already bound resident sandbox."""
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import Protocol
 
@@ -21,7 +21,10 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStopPoint,
     CodeRunSubmission,
 )
-from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
+    CodeRuntimePreparation,
+)
 from perdura.kernel.execution.python_value import (
     PythonValueGraph,
     PythonValueProducer,
@@ -48,6 +51,7 @@ class CodeRunSandbox(Protocol):
         submission: SandboxSubmission,
         canonical_code: str,
         code_preparation: CodeRuntimePreparation,
+        context: CodeRunContextBinding,
     ) -> SandboxCodeRunResult: ...
 
     def code_run_positions(self) -> dict[str, CodeRunStopPoint]: ...
@@ -62,8 +66,10 @@ class ResidentCodeRunExecutor:
         process: CodeRunSandbox,
         values: PythonValueRepository,
         clock: Callable[[], OccurredAt],
+        context: Callable[[], Awaitable[CodeRunContextBinding]],
     ) -> None:
         self._context_id = context_id
+        self._context = context
         self._process = process
         self._values = values
         self._clock = clock
@@ -90,6 +96,7 @@ class ResidentCodeRunExecutor:
                 ),
                 canonical_code=submission.canonical_code,
                 code_preparation=submission.inputs,
+                context=await self._context(),
             )
         except SandboxCrashError as error:
             return CodeRunSettlement(

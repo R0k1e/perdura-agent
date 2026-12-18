@@ -35,9 +35,9 @@ from typing import IO, Any, Unpack
 
 import greenback
 from loguru import logger
-from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
 from perdura.infra.runtime.sandbox.blob_store import read_shm
+from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_POSITIONS_FILE,
     CODE_RUN_RESULT,
@@ -66,7 +66,10 @@ from perdura.kernel.context.code_run_state import (
     NeedsDecision,
 )
 from perdura.kernel.execution.namespace_generation import load_namespace
-from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
+    CodeRuntimePreparation,
+)
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
     build_value_excerpt,
@@ -183,12 +186,21 @@ class CodeRunHost:
     monitor: threading.Thread | None = None
     stop_monitor: threading.Event = field(default_factory=threading.Event)
     stacks: IO[str] | None = None
+    me: CodeRunMe | None = None
 
-    def install(self, ns: dict[str, Any], loop: asyncio.AbstractEventLoop) -> None:
-        """Make the process ready to run CodeRuns; idempotent."""
+    def install(
+        self,
+        ns: dict[str, Any],
+        loop: asyncio.AbstractEventLoop,
+        context: CodeRunContextBinding,
+    ) -> None:
+        """Make the process ready to run CodeRuns; ``me`` takes each start's binding."""
 
+        if self.me is not None:
+            self.me.bind(context)
         if self.installed:
             return
+        self.me = CodeRunMe(context)
         previous = loop.get_task_factory()
         if previous is not None and not isinstance(previous, TaskFactory):
             raise TypeError("The previous asyncio task factory is not callable")
@@ -222,9 +234,7 @@ class CodeRunHost:
         bindings: dict[str, object] = {
             "args": ScopedArguments(),
             "NeedsDecision": NeedsDecision,
-            "me": types.SimpleNamespace(
-                context=AgentHandle(context_id=self.ctx.context_id)
-            ),
+            "me": self.me,
             "events": native_code_events(self.ctx),
             "__track_line__": make_track_line(self.ctx),
         }
@@ -279,17 +289,28 @@ def _code_run_host(ctx: SandboxProcessContext) -> CodeRunHost:
     return host
 
 
-def _decode_arguments(ctx: SandboxProcessContext, uid: object) -> dict[str, object]:
+def _decode_start(
+    ctx: SandboxProcessContext, uid: object
+) -> tuple[dict[str, object], CodeRunContextBinding]:
+    """One CodeRun's arguments and the Context binding sent with its start."""
+
     if not isinstance(uid, str) or not uid:
-        return {}
+        raise TypeError("A CodeRun start requires its preparation")
     encoded = read_shm(uid, namespace=ctx.blob_namespace)
     if not isinstance(encoded, bytes):
         raise TypeError("CodeRun arguments must arrive as bytes")
     decoded = load_namespace(encoded)
-    preparation = decoded.get("preparation") if isinstance(decoded, dict) else None
+    if not isinstance(decoded, dict):
+        raise TypeError("A CodeRun start must arrive as a namespace")
+    preparation = decoded.get("preparation")
     if not isinstance(preparation, CodeRuntimePreparation):
         raise TypeError("CodeRun arguments require a CodeRuntimePreparation")
-    return materialize_python_arguments(preparation.args)
+    context = decoded.get("context")
+    if not isinstance(context, CodeRunContextBinding):
+        raise TypeError("A CodeRun start requires its Context binding")
+    if context.context_id != ctx.context_id:
+        raise ValueError("A CodeRun's Context binding belongs to another Context")
+    return materialize_python_arguments(preparation.args), context
 
 
 def start_code_run(
@@ -302,17 +323,18 @@ def start_code_run(
     """Start one CodeRun as its own task beside any already running."""
 
     host = _code_run_host(ctx)
-    host.install(ns, loop)
     token = str(msg["submission_token"])
     if token in host.runs:
         raise RuntimeError(f"CodeRun is already running: {token!r}")
+    args, context = _decode_start(ctx, msg.get("preparation_shm_uid"))
+    host.install(ns, loop, context)
     code = str(msg["code"])
     filename = code_run_filename(token)
     run = CodeRunTask(
         token=token,
         filename=filename,
         source_lines=code.splitlines(keepends=True),
-        args=_decode_arguments(ctx, msg.get("preparation_shm_uid")),
+        args=args,
     )
     linecache.cache[filename] = (len(code), None, run.source_lines, filename)
     scope = SubmissionScope()

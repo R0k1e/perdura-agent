@@ -185,6 +185,7 @@ from perdura.kernel.execution.namespace_state import (
     StepAgentHandle,
     StepDashboardHandle,
     StepMailboxBodyBinding,
+    StepParentBinding,
     StepParentChannelHandle,
     StepRuntimeBinding,
     StepRuntimeMailboxHandleBinding,
@@ -238,20 +239,18 @@ _MODULE_IMPORT_STARTED_AT = time.monotonic()
 _DEFAULT_SECURITY_CONFIG = SecurityConfig()
 
 
-def _build_dashboard_handle(
-    preparation: StepRuntimePreparation,
+def build_dashboard_handle(
+    channel_id: str, owner_context_id: ContextId
 ) -> StepDashboardHandle:
-    dashboard = preparation.dashboard
+    """``me.dashboard``: the Context's own Channel to the person it serves."""
+
     handle_class = resolve_declared_handle_class("UserChannelHandle")
     handle = handle_class.model_validate(
-        {
-            "channel_id": dashboard.channel_id,
-            "owner_context_id": dashboard.owner_context_id,
-        }
+        {"channel_id": channel_id, "owner_context_id": owner_context_id}
     )
     if not isinstance(handle, StepDashboardHandle):
         raise TypeError(
-            "_build_dashboard_handle: resolved handle lacks dashboard "
+            "build_dashboard_handle: resolved handle lacks dashboard "
             f"identity contract; handle_type={type(handle).__qualname__!r}"
         )
     return handle
@@ -286,10 +285,11 @@ def _build_context_handle(preparation: StepRuntimePreparation) -> StepAgentHandl
     return handle
 
 
-def _build_parent_channel_handle(
-    preparation: StepRuntimePreparation,
+def build_parent_channel_handle(
+    binding: StepParentBinding | None,
 ) -> StepParentChannelHandle | None:
-    binding = preparation.parent
+    """``me.parent``: the canonical Channel with the parent Context, if any."""
+
     if binding is None:
         return None
     handle_class = resolve_declared_handle_class("ChannelHandle")
@@ -1276,7 +1276,9 @@ class TaskExecutionNamespace(dict):
         return_contract = materialize_return_contract(preparation.return_contract)
         self._function_provenance_bound = preparation.function_provenance_bound
         self._clear_context_handles()
-        dashboard = _build_dashboard_handle(preparation)
+        dashboard = build_dashboard_handle(
+            preparation.dashboard.channel_id, preparation.dashboard.owner_context_id
+        )
         binding = StepRuntimeBinding(
             goal=preparation.context.goal,
             endpoint_id=preparation.endpoint_id,
@@ -1291,7 +1293,7 @@ class TaskExecutionNamespace(dict):
             ),
             opened_message_id=preparation.context.opened_message_id,
             context=_build_context_handle(preparation),
-            parent=_build_parent_channel_handle(preparation),
+            parent=build_parent_channel_handle(preparation.parent),
             mailbox=MailboxTimeline(
                 current_step=current_step,
                 snapshots={
