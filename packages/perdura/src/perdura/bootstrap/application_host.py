@@ -1103,7 +1103,7 @@ async def _open_validated_application_services_with_process_broker(
             instance_state_provider.bind(lifecycle)
             tracing_config = TracingCaptureRuntimeConfig(
                 trace_enabled=lifecycle.state.settings.trace_enabled,
-                retention_max_traces=lifecycle.state.settings.retention_max_traces,
+                retention_max_diagnostics=lifecycle.state.settings.retention_max_diagnostics,
                 evaluation_preset=lifecycle.state.settings.evaluation_preset,
             )
             runtime_diagnostic_store = runtime_diagnostic_resources.enter_context(
@@ -1111,7 +1111,8 @@ async def _open_validated_application_services_with_process_broker(
                     SQLiteRuntimeDiagnosticStore(
                         resolve_runtime_diagnostic_database_path(paths.instance_dir),
                         storage_guard=root_lease.require,
-                        retention_max_records=tracing_config.retention_max_traces * 20,
+                        retention_max_records=tracing_config.retention_max_diagnostics
+                        * 20,
                         host_runtime_id=runtime_id,
                     )
                 )

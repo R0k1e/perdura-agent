@@ -189,7 +189,7 @@ async def test_disabled_capture_creates_no_span_file(tmp_path: Path) -> None:
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=False, retention_max_traces=500, evaluation_preset=False
+            trace_enabled=False, retention_max_diagnostics=500, evaluation_preset=False
         ),
         instance_dir=tmp_path,
     ) as store:
@@ -205,7 +205,7 @@ async def test_enabled_capture_yields_a_span_reader_that_sees_exported_spans(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, retention_max_traces=500, evaluation_preset=False
+            trace_enabled=True, retention_max_diagnostics=500, evaluation_preset=False
         ),
         instance_dir=tmp_path,
     ) as store:
@@ -242,7 +242,7 @@ async def test_evaluation_preset_selects_the_completion_capturing_preset(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, evaluation_preset=True, retention_max_traces=500
+            trace_enabled=True, evaluation_preset=True, retention_max_diagnostics=500
         ),
         instance_dir=tmp_path,
     ):
@@ -263,7 +263,7 @@ async def test_without_evaluation_preset_the_ordinary_default_is_selected(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, evaluation_preset=False, retention_max_traces=500
+            trace_enabled=True, evaluation_preset=False, retention_max_diagnostics=500
         ),
         instance_dir=tmp_path,
     ):
@@ -288,7 +288,7 @@ async def test_capture_binding_is_bound_to_the_resolved_capture(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, evaluation_preset=True, retention_max_traces=500
+            trace_enabled=True, evaluation_preset=True, retention_max_diagnostics=500
         ),
         instance_dir=tmp_path,
         capture_binding=binding,
@@ -305,7 +305,7 @@ async def test_capture_binding_is_left_unbound_when_trace_capture_is_disabled(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=False, retention_max_traces=500, evaluation_preset=False
+            trace_enabled=False, retention_max_diagnostics=500, evaluation_preset=False
         ),
         instance_dir=tmp_path,
         capture_binding=binding,
@@ -350,7 +350,7 @@ async def test_an_existing_trace_database_is_still_admitted_and_left_alone(
     async with open_trace_capture(
         otel=CAPTURE_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, retention_max_traces=500, evaluation_preset=False
+            trace_enabled=True, retention_max_diagnostics=500, evaluation_preset=False
         ),
         instance_dir=instance_root,
     ) as reader:

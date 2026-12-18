@@ -69,9 +69,9 @@ const FIELD_COPY_KEYS: Readonly<
     title: "settings.builtIn.fields.diagnosticsTraceEnabled.title",
     description: "settings.builtIn.fields.diagnosticsTraceEnabled.description",
   },
-  "diagnostics.retention_max_traces": {
-    title: "settings.builtIn.fields.diagnosticsRetentionMaxTraces.title",
-    description: "settings.builtIn.fields.diagnosticsRetentionMaxTraces.description",
+  "diagnostics.retention_max_diagnostics": {
+    title: "settings.builtIn.fields.diagnosticsRetentionMaxDiagnostics.title",
+    description: "settings.builtIn.fields.diagnosticsRetentionMaxDiagnostics.description",
   },
   "diagnostics.evaluation_preset": {
     title: "settings.builtIn.fields.diagnosticsEvaluationPreset.title",

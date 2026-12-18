@@ -257,7 +257,7 @@ def _settings_scalar_record(
         interaction_popup_enabled=settings.interaction_popup_enabled,
         interaction_sound_enabled=settings.interaction_sound_enabled,
         trace_enabled=settings.trace_enabled,
-        retention_max_traces=settings.retention_max_traces,
+        retention_max_diagnostics=settings.retention_max_diagnostics,
         evaluation_preset=settings.evaluation_preset,
         sandbox=settings.sandbox,
         approval=settings.approval,

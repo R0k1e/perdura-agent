@@ -173,11 +173,12 @@ and local CLI calls with no Bridge capabilities. Diagnostics has no built-in
 Plugin package or Bridge port. Instance Settings opens the existing native
 System, Usage, Attention and Traces views.
 
-Committed Instance settings own `trace_enabled`, `retention_max_traces` and
+Committed Instance settings own `trace_enabled`, `retention_max_diagnostics` and
 `evaluation_preset`. Their defaults and bounds are declared in
 `kernel/instance/settings_models.py`; retention must be positive. `trace_enabled`
-switches the local span file; `retention_max_traces` sizes the runtime diagnostic
-store (twenty records per unit); no other store reads it. The shared settings declarations mark them Instance-only, operator
+switches the local span file; `retention_max_diagnostics` sizes the runtime diagnostic
+store (twenty records per unit); no other store reads it. A stored setting under its
+earlier name `retention_max_traces` loads as `retention_max_diagnostics`. The shared settings declarations mark them Instance-only, operator
 writable and restart-required. The Host freezes these values before acquiring
 capture resources. Saving affects the next Host start. `perdura settings set` uses the settings-only composition to write those values
 before a resident Host starts; `settings get` reads the shared committed Instance

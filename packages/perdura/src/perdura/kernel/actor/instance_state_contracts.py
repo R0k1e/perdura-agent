@@ -39,6 +39,7 @@ from perdura.kernel.instance.settings_models import (
     InstanceSecretBinding,
     InstanceSettingField,
     InstanceSettingsState,
+    migrate_persisted_retention_key,
 )
 from perdura.kernel.instance.setup import InstanceSetupState
 from perdura.kernel.instance.webhook_delivery_state import WebhookDeliveryRecord
@@ -81,8 +82,8 @@ class InstanceSettingsScalarRecord(BaseModel):
     interaction_popup_enabled: bool
     interaction_sound_enabled: bool
     trace_enabled: bool = _INSTANCE_DEFAULTS.trace_enabled
-    retention_max_traces: int = Field(
-        default=_INSTANCE_DEFAULTS.retention_max_traces, ge=1
+    retention_max_diagnostics: int = Field(
+        default=_INSTANCE_DEFAULTS.retention_max_diagnostics, ge=1
     )
     evaluation_preset: bool = _INSTANCE_DEFAULTS.evaluation_preset
     sandbox: SandboxMode = SandboxMode.WORKSPACE_WRITE
@@ -98,7 +99,7 @@ class InstanceSettingsScalarRecord(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _migrate_removed_security_keys(cls, value: object) -> object:
-        return migrate_persisted_security(value)
+        return migrate_persisted_security(migrate_persisted_retention_key(value))
 
 
 class InstanceContextRootRecord(BaseModel):

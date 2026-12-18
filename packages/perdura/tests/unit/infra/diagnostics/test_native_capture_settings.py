@@ -24,12 +24,12 @@ def test_native_capture_values_and_reset_use_instance_defaults() -> None:
     configured = apply_instance_settings_patch(
         InstanceSettingsState(),
         InstanceSettingsPatch(
-            trace_enabled=False, retention_max_traces=800, evaluation_preset=True
+            trace_enabled=False, retention_max_diagnostics=800, evaluation_preset=True
         ),
     )
     assert (
         configured.trace_enabled,
-        configured.retention_max_traces,
+        configured.retention_max_diagnostics,
         configured.evaluation_preset,
     ) == (False, 800, True)
     reset = apply_instance_settings_patch(
@@ -37,14 +37,14 @@ def test_native_capture_values_and_reset_use_instance_defaults() -> None:
         InstanceSettingsPatch(
             reset_fields=(
                 InstanceSettingField.TRACE_ENABLED,
-                InstanceSettingField.RETENTION_MAX_TRACES,
+                InstanceSettingField.RETENTION_MAX_DIAGNOSTICS,
                 InstanceSettingField.EVALUATION_PRESET,
             )
         ),
     )
     assert (
         reset.trace_enabled,
-        reset.retention_max_traces,
+        reset.retention_max_diagnostics,
         reset.evaluation_preset,
     ) == (True, 500, False)
 
@@ -57,7 +57,7 @@ def test_context_cannot_declare_instance_capture_configuration() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ("trace_enabled", "retention_max_traces", "evaluation_preset")
+    "name", ("trace_enabled", "retention_max_diagnostics", "evaluation_preset")
 )
 def test_capture_controls_are_operator_only_and_restart_required(name: str) -> None:
     field = SETTINGS_FIELD_BY_NAME[name]
@@ -73,12 +73,13 @@ def test_prior_scalar_record_uses_native_defaults_without_rewriting_history() ->
     prior = {
         key: value
         for key, value in current.items()
-        if key not in {"trace_enabled", "retention_max_traces", "evaluation_preset"}
+        if key
+        not in {"trace_enabled", "retention_max_diagnostics", "evaluation_preset"}
     }
     decoded = InstanceSettingsScalarRecord.model_validate(prior)
     assert (
         decoded.trace_enabled,
-        decoded.retention_max_traces,
+        decoded.retention_max_diagnostics,
         decoded.evaluation_preset,
     ) == (True, 500, False)
 
@@ -92,4 +93,4 @@ def test_a_scalar_record_without_subagents_enabled_admits_the_default() -> None:
 
 def test_retention_must_be_positive() -> None:
     with pytest.raises(ValueError):
-        instance_settings_scoped_patch_from_fields({"retention_max_traces": 0})
+        instance_settings_scoped_patch_from_fields({"retention_max_diagnostics": 0})

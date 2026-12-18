@@ -231,7 +231,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="ef4c5edd079586ad3d43e1dccf51f016b77c611975aab6f304f607cc95b7dcce"
     ),
     ActorStatePartition.INSTANCE_SETTINGS: PersistedStructure(
-        digest="9765abe637f3abdb6e4d5334ad6cef5c1f1163e82731714ff87866bed89848b5"  # pragma: allowlist secret
+        digest="b37137770d01bcc2ac3b14937966b94f83632cc651daf588dd62d4469d563706"  # pragma: allowlist secret
     ),
     ActorStatePartition.INSTANCE_SETTINGS_MODEL: PersistedStructure(
         digest="4082c6fe4a8168e461c07b9135aecc3aa3b66f2079b6ebb5f043ca1497a77a18"
@@ -492,7 +492,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="1adc0b53545b3b4c6b6d73f8d25796291c07977e28c3bb1b45a265f64d6216a7"
     ),
     MessageName("instance.settings_changed"): PersistedStructure(
-        digest="18548badf0c10b190fd7658116933059a567af23bbe0c2fd133f1f70ff7a4997"  # pragma: allowlist secret
+        digest="9930019d22aad7ab75c83759c8ba60b24c237a88d4b0c41829dc8e8d2347c4a0"  # pragma: allowlist secret
     ),
     MessageName("instance.setup_phase_changed"): PersistedStructure(
         digest="2ba973ac769d010ebeff1befcca26975fcf9f1ad1b0b12b1bfb187cbddbe10ff"

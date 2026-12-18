@@ -185,7 +185,7 @@ async def test_evaluation_preset_selected_at_instance_level_captures_a_real_comp
     async with open_trace_capture(
         otel=OTelConfig(),
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, evaluation_preset=True, retention_max_traces=500
+            trace_enabled=True, evaluation_preset=True, retention_max_diagnostics=500
         ),
         instance_dir=tmp_path,
         capture_binding=binding,
@@ -227,7 +227,7 @@ async def test_without_the_evaluation_preset_a_real_completion_carries_no_comple
     async with open_trace_capture(
         otel=OTelConfig(),
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=True, evaluation_preset=False, retention_max_traces=500
+            trace_enabled=True, evaluation_preset=False, retention_max_diagnostics=500
         ),
         instance_dir=tmp_path,
         capture_binding=binding,

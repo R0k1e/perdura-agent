@@ -33,7 +33,7 @@ export const settings = {
     },
     fields: {
       diagnosticsTraceEnabled: {title: "Record execution traces", description: ""},
-      diagnosticsRetentionMaxTraces: {title: "Retained traces", description: ""},
+      diagnosticsRetentionMaxDiagnostics: {title: "Retained diagnostics", description: ""},
       diagnosticsEvaluationPreset: {title: "Evaluation capture", description: "Capture additional evidence for evaluation."},
       userTimezone: {
         title: "User timezone",

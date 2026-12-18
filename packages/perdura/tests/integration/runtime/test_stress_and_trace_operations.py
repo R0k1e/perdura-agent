@@ -177,7 +177,7 @@ def capture_config_from_payload(
     state = InstanceSettingsState.model_validate(payload)
     return TracingCaptureRuntimeConfig(
         trace_enabled=state.trace_enabled,
-        retention_max_traces=state.retention_max_traces,
+        retention_max_diagnostics=state.retention_max_diagnostics,
         evaluation_preset=state.evaluation_preset,
     )
 
@@ -383,7 +383,7 @@ async def test_disabled_capture_records_no_local_traces(tmp_path: Path) -> None:
     async with open_trace_capture(
         otel=EXTERNAL_EXPORT_OFF,
         tracing=TracingCaptureRuntimeConfig(
-            trace_enabled=False, retention_max_traces=500, evaluation_preset=False
+            trace_enabled=False, retention_max_diagnostics=500, evaluation_preset=False
         ),
         instance_dir=disabled_dir,
     ) as disabled_store:
@@ -396,7 +396,7 @@ async def test_disabled_capture_records_no_local_traces(tmp_path: Path) -> None:
     enabled_dir = tmp_path / "enabled-instance"
     (enabled_dir / "_instance").mkdir(parents=True)
     enabled_tracing = TracingCaptureRuntimeConfig(
-        trace_enabled=True, retention_max_traces=500, evaluation_preset=False
+        trace_enabled=True, retention_max_diagnostics=500, evaluation_preset=False
     )
     async with open_trace_capture(
         otel=EXTERNAL_EXPORT_OFF,
@@ -426,18 +426,18 @@ async def test_disabled_capture_records_no_local_traces(tmp_path: Path) -> None:
 
 def test_explicit_observability_setting_controls_the_resolved_capture_outcome() -> None:
     resolved = capture_config_from_payload(
-        {"trace_enabled": "false", "retention_max_traces": "123"}
+        {"trace_enabled": "false", "retention_max_diagnostics": "123"}
     )
 
     assert resolved.trace_enabled is False
-    assert resolved.retention_max_traces == 123
+    assert resolved.retention_max_diagnostics == 123
 
 
 def test_absent_observability_setting_uses_the_approved_enabled_default() -> None:
     resolved = capture_config_from_payload({})
 
     assert resolved.trace_enabled is True
-    assert resolved.retention_max_traces == 500
+    assert resolved.retention_max_diagnostics == 500
 
 
 @pytest.mark.anyio

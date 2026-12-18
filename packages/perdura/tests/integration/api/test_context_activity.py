@@ -822,7 +822,7 @@ async def test_activity_results_preserve_each_submission_version(
                 "settings",
                 "set",
                 "--no-trace-enabled",
-                "--retention-max-traces",
+                "--retention-max-diagnostics",
                 "800",
                 "--no-evaluation-preset",
             ],
