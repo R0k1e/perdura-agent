@@ -24,10 +24,10 @@ pytestmark = pytest.mark.contract_family("runtime.execution")
 
 def _user_contents(payload: object) -> str:
     assert isinstance(payload, dict)
+    messages = payload["messages"]
+    assert isinstance(messages, list)
     return "\n".join(
-        str(message["content"])
-        for message in payload["messages"]
-        if message["role"] == "user"
+        str(message["content"]) for message in messages if message["role"] == "user"
     )
 
 
