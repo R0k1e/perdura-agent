@@ -462,7 +462,7 @@ async def test_native_code_restores_the_committed_context_namespace(
             ),
             execute_python_turn(
                 "Update the saved values.",
-                "invoice_values.append(8)\nreturn sum(invoice_values)",
+                "invoice_values.append(8)\nsum(invoice_values)",
             ),
             "The new total is 50.",
             execute_python_turn(
@@ -472,7 +472,7 @@ async def test_native_code_restores_the_committed_context_namespace(
                 "older = await me.context.history(limit=1, before=page['next_before'])\n"
                 "assert older['items'][0]['step'] == 0 and 'next_before' not in older\n"
                 "assert (await me.context.history(step_seq=0))['items'][0]['step'] == 0\n"
-                "return sum(invoice_values)",
+                "sum(invoice_values)",
             ),
             "The saved total is 50.",
         ),
@@ -493,7 +493,13 @@ async def test_native_code_restores_the_committed_context_namespace(
             observed = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                predicate=lambda snapshot: (
+                    bool(snapshot.code_runs.settled)
+                    and any(
+                        getattr(item.content, "text", None) == "The new total is 50."
+                        for item in snapshot.communication.messages
+                    )
+                ),
                 what="native CodeRun to settle after reading the restored namespace",
             )
             (code,) = observed.code_runs.settled
@@ -532,10 +538,7 @@ async def test_native_code_restores_the_committed_context_namespace(
             assert len(history) == 3
             assert history[0]["step_id"] == observed.steps[0].step_id
             assert history[1]["code_run_id"] != history[2]["code_run_id"]
-            assert (
-                history[1]["code"]
-                == "invoice_values.append(8)\nreturn sum(invoice_values)"
-            )
+            assert history[1]["code"] == "invoice_values.append(8)\nsum(invoice_values)"
             assert history[2]["result"] == "50"
             assert "step" not in history[2]
             cursor = history[1]["terminal_message_id"]
@@ -568,7 +571,7 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                     "from pathlib import Path\n"
                     f"transfer = asyncio.create_task(web.download_file({url!r}, filename='sample.bin', timeout=45))\n"
                     "path = await transfer\n"
-                    "return Path(path).stat().st_size",
+                    "Path(path).stat().st_size",
                 ),
                 "The download is still running.",
                 "The download has finished.",
@@ -664,7 +667,7 @@ async def test_native_download_resolves_an_opaque_credential(
                     "reference = str(OpaqueSecretRef(name='download_token'))\n"
                     f"path = await web.download_file({origin.url('/fixture')!r}, "
                     "headers={'Authorization': reference})\n"
-                    "return Path(path).stat().st_size",
+                    "Path(path).stat().st_size",
                 ),
                 "The protected file was downloaded.",
             ),
@@ -726,8 +729,10 @@ async def test_native_download_cancellation_reaches_the_awaiting_python(
                     "try:\n"
                     "    await download\n"
                     "except OperationCancelled:\n"
-                    "    return 1\n"
-                    "return 0",
+                    "    result = 1\n"
+                    "else:\n"
+                    "    result = 0\n"
+                    "result",
                 ),
                 "The download was cancelled.",
             ),
@@ -789,8 +794,10 @@ async def test_code_run_cannot_await_an_unowned_download(
                 "    await get_sandbox_ctx().sys_call('operation.result.read', "
                 "{'operation_id': 'unknown-download', 'settle_seconds': None})\n"
                 "except Exception:\n"
-                "    return 1\n"
-                "return 0",
+                "    result = 1\n"
+                "else:\n"
+                "    result = 0\n"
+                "result",
             ),
             "The download is unavailable.",
         ),
@@ -827,7 +834,7 @@ async def test_matching_followup_resumes_the_same_code_run(
                 "Use the filename supplied as a direct reply.",
                 "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
                 "name = await CommunicationMessageHandle(message_id=args['input_message_id'])\n"
-                "return len(name['text'])",
+                "len(name['text'])",
             ),
             "I can answer while waiting for the filename.",
             "The filename was received.",
@@ -915,7 +922,7 @@ async def test_code_exception_preserves_the_resident_namespace(
             "The first calculation failed.",
             execute_python_turn(
                 "Retry using the values already in the live interpreter.",
-                "assert os.getpid() == process_id\nreturn sum(values)",
+                "assert os.getpid() == process_id\nsum(values)",
             ),
             "The saved values total 42.",
         ),
@@ -959,7 +966,7 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
                 "Write the result to a file and return twelve.",
                 "from pathlib import Path\n"
                 "Path('native-progress.txt').write_text('12')\n"
-                "return 3 * 4",
+                "3 * 4",
             ),
             "The result is 12.",
         ),
@@ -1005,7 +1012,7 @@ def _invoice_handoff_program(workspace_id: str, *, twice: bool = False) -> str:
     )
     if twice:
         invoice += "await workspace.send('Check its payment receipt')\n"
-    return invoice + "return"
+    return invoice + "None"
 
 
 @pytest.mark.anyio
@@ -1224,7 +1231,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                             "receipt = await sent\n"
                             "child = WorkItemHandle(**receipt['work_item'])\n"
                             "result = await child\n"
-                            "return result['phase']",
+                            "result['phase']",
                         ),
                         execute_python_turn(
                             "Start the delegated WorkItem while fetching its evidence.",
@@ -1233,7 +1240,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                             f"invoice = await web.download({origin.url('/gated?count=2')!r}, timeout=45)\n"
                             "await invoice\n"
                             "await item.complete()\n"
-                            "return item.phase",
+                            "item.phase",
                         ),
                     )
                 )
@@ -1326,7 +1333,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                             "Retain the completed invoice verification.",
                             "entry = args['history'][-1]\n"
                             "args['history'][:] = [dict(entry, text='Invoice 42 verified.')]\n"
-                            "return args",
+                            "args",
                         ),
                     )
                 )
@@ -1387,7 +1394,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
     opening = execute_python_turn(
         "Keep the Workspace open for future work.",
         "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
-        'action=events.action.msg(text="tick"))\nreturn True',
+        'action=events.action.msg(text="tick"))\nTrue',
     )
     async with scripted_inference(tmp_path, monkeypatch, (opening,)) as inference:
         async with open_lane_host(tmp_path) as host:
@@ -1422,7 +1429,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                         "import os\nfrom pathlib import Path\n"
                         "Path('invoices').mkdir()\nos.chdir('invoices')\n"
                         "Path('cwd-proof.txt').write_text('ready')\n"
-                        "return Path.cwd().name",
+                        "Path.cwd().name",
                     ),
                     "The invoice directory is ready.",
                 )
@@ -1461,7 +1468,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                         "from pathlib import Path\n"
                         "Path('managed-invoice.txt').write_text('Invoice 42 verified by Python.')\n"
                         "await item.complete(files=['managed-invoice.txt'])\n"
-                        "return item.phase",
+                        "item.phase",
                     ),
                     "Invoice 42 was checked.",
                 )
@@ -1948,7 +1955,7 @@ async def test_maintenance_freezes_each_workspace_channel_independently(
             execute_python_turn(
                 "Open the Workspace for invoice updates.",
                 "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
-                'action=events.action.msg(text="tick"))\nreturn True',
+                'action=events.action.msg(text="tick"))\nTrue',
             ),
             "Invoice status noted.",
         ),
@@ -2133,7 +2140,7 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
                         "first = args['history'][0]\n"
                         "args['standing_context'][:] = [dict(first, text='Retain the approval outcome.')]\n"
                         f"args['history'][:] = [dict(args['history'][-1], text={summary!r})]\n"
-                        "return args",
+                        "args",
                     ),
                     "I saved the payment date.",
                 )
@@ -2253,7 +2260,7 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
                 "import asyncio\nimport os\nos.urandom(7)\nawait asyncio.Event().wait()",
             ),
             "The job was cancelled.",
-            execute_python_turn("Calculate the new result.", "return 6 * 7"),
+            execute_python_turn("Calculate the new result.", "6 * 7"),
             "The new result is 42.",
         ),
     ):
@@ -2353,7 +2360,7 @@ def _operator_work_wait_program(context_id: str) -> str:
         "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
         f"item = WorkItemHandle(context_id={context_id!r}, work_item_id='operator-review')\n"
         "outcome = await item\n"
-        "return outcome['phase'], outcome['terminal_message_id']"
+        "outcome['phase'], outcome['terminal_message_id']"
     )
 
 
@@ -2541,9 +2548,9 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
                 "subscription = await events.subscribe("
                 "source=events.source.timer.every(3600, max_fires=1), "
                 "action=events.action.code("
-                "\"return args['input']['amount'] + args['event']['fire_ordinal']\", "
+                "\"args['input']['amount'] + args['event']['fire_ordinal']\", "
                 "arguments={'amount': 41}), name='Invoice calculation')\n"
-                "return subscription",
+                "subscription",
             ),
             "The job is registered.",
         ),
@@ -2697,10 +2704,10 @@ async def test_native_work_item_event_continues_after_restart(
         (
             execute_python_turn(
                 "Register the continuation.",
-                "return await events.subscribe(\n"
+                "await events.subscribe(\n"
                 "    source=events.source.work_item('review'),\n"
                 "    action=events.action.code("
-                "\"return args['event']['terminal_message_id']\"),\n"
+                "\"args['event']['terminal_message_id']\"),\n"
                 "    name='Review continuation',\n"
                 ")",
             ),
@@ -2845,12 +2852,12 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 "else:\n"
                 "    raise AssertionError('Completion accepted a missing file')\n"
                 "await item.complete()\n"
-                "return item.phase",
+                "item.phase",
             ),
             "Invoice 42 has been checked.",
             execute_python_turn(
                 "Recheck the amount of the same invoice.",
-                "await item.start()\nawait item.complete()\nreturn 'second check'",
+                "await item.start()\nawait item.complete()\n'second check'",
             ),
             "I checked it again.",
             execute_python_turn(
@@ -2868,7 +2875,7 @@ async def test_managed_python_creates_and_completes_its_work_item(
                 "assert 'Review invoice' in older['items'][0]['code']\n"
                 "assert 'next_before' not in older\n"
                 "assert not (await me.context.history(work_item_id='unrelated'))['items']\n"
-                "return page['items'][0]['status']",
+                "page['items'][0]['status']",
             ),
             "I found the recorded check.",
         ),
@@ -2943,7 +2950,7 @@ async def test_managed_judgment_runs_without_another_user_message(
                 "Request a judgment about the invoice.",
                 "amount = 42\nraise NeedsDecision('Choose the approved invoice amount')",
             ),
-            execute_python_turn("Reuse the approved amount.", "return amount"),
+            execute_python_turn("Reuse the approved amount.", "amount"),
             final_text,
         ),
     ) as inference:
@@ -3015,12 +3022,12 @@ async def test_policy_change_replaces_idle_code_residency(
         (
             execute_python_turn(
                 "Remember the prior interpreter and invoice value.",
-                "import os\nprior_pid = os.getpid()\ninvoice_value = 42\nreturn invoice_value",
+                "import os\nprior_pid = os.getpid()\ninvoice_value = 42\ninvoice_value",
             ),
             "The amount is 42.",
             execute_python_turn(
                 "Check the replacement interpreter can read committed values.",
-                "import os\nassert os.getpid() != prior_pid\nreturn invoice_value",
+                "import os\nassert os.getpid() != prior_pid\ninvoice_value",
             ),
             "The amount is still 42.",
         ),
@@ -3059,13 +3066,13 @@ async def test_native_conversation_stays_native_after_goal_edit(
         (
             execute_python_turn(
                 "Remember the prior interpreter and invoice value.",
-                "import os\nprior_pid = os.getpid()\ninvoice_value = 42\nreturn invoice_value",
+                "import os\nprior_pid = os.getpid()\ninvoice_value = 42\ninvoice_value",
             ),
             "The amount is 42.",
             "I will check the revised goal.",
             execute_python_turn(
                 "Check the replacement interpreter can read committed values.",
-                "import os\nassert os.getpid() != prior_pid\nreturn invoice_value",
+                "import os\nassert os.getpid() != prior_pid\ninvoice_value",
             ),
             "The amount is still 42.",
         ),
@@ -3146,7 +3153,7 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
             execute_python_turn(
                 "Keep the Workspace available.",
                 "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
-                'action=events.action.msg(text="tick"))\nreturn True',
+                'action=events.action.msg(text="tick"))\nTrue',
             ),
             execute_python_turn(
                 "Wait in the Workspace until it is safe to proceed.",

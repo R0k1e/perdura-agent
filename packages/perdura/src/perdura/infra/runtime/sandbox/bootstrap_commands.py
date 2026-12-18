@@ -42,6 +42,15 @@ from perdura.infra.runtime.sandbox.bootstrap_builtins import (
     Module,
     invoke_visible_tool_async,
 )
+from perdura.infra.runtime.sandbox.code_run_flow import (
+    cancel_code_run,
+    start_code_run,
+)
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_CANCEL,
+    CODE_RUN_RESULT,
+    CODE_RUN_START,
+)
 from perdura.infra.runtime.sandbox.exec_flow import (
     ToolMaps,
     emit_escaped_failure,
@@ -663,6 +672,47 @@ def _dispatch_check_code(
     handle_check_code(msg, ns, ctx)
 
 
+def _schedule_code_run(
+    msg: dict[str, Any],
+    ctx: SandboxProcessContext,
+    ns: ITaskExecutionNamespace,
+    tool_maps: ToolMaps,
+    loop: asyncio.AbstractEventLoop,
+) -> None:
+    try:
+        start_code_run(msg, ctx, _require_namespace_dict(ns), tool_maps, loop)
+    except Exception as exc:
+        write_msg(
+            ctx,
+            {
+                "type": CODE_RUN_RESULT,
+                "submission_token": msg.get("submission_token"),
+                "exit": "failed",
+                "exception_type": type(exc).__name__,
+                "detail": f"The CodeRun could not start: {exc}",
+                "traceback": None,
+                "failed_line": None,
+                "decision": None,
+                "value_excerpt": None,
+                "value_shm_uid": None,
+                "value_projection": None,
+                "file_writes": [],
+                "stdout_tail": "",
+                "stderr_tail": "",
+            },
+        )
+
+
+def _cancel_code_run(
+    msg: dict[str, Any],
+    ctx: SandboxProcessContext,
+    ns: ITaskExecutionNamespace,
+    tool_maps: ToolMaps,
+    loop: asyncio.AbstractEventLoop,
+) -> None:
+    cancel_code_run(msg, ctx, _require_namespace_dict(ns), tool_maps, loop)
+
+
 _ASYNC_DISPATCH_HANDLERS: dict[
     str,
     Callable[
@@ -677,6 +727,8 @@ _ASYNC_DISPATCH_HANDLERS: dict[
     ],
 ] = {
     "exec": _schedule_exec_step,
+    CODE_RUN_START: _schedule_code_run,
+    CODE_RUN_CANCEL: _cancel_code_run,
 }
 
 

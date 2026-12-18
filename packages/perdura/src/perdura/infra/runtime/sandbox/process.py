@@ -134,6 +134,12 @@ from perdura.infra.runtime.sandbox.bootstrap_view import (
     bootstrap_view_channel,
     receive_bootstrap_view,
 )
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_CANCEL,
+    CODE_RUN_START,
+    SandboxCodeRunResult,
+    read_code_run_positions,
+)
 from perdura.infra.runtime.sandbox.filesystem_bind_plan import (
     NativeFilesystemBinding,
     NativeFilesystemDenialMask,
@@ -202,6 +208,7 @@ from perdura.infra.runtime.sandbox.task_namespace_launch import (
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQPeerUnreachable
 from perdura.infra.telemetry.otel import get_tracer, inject_trace_context
 from perdura.kernel.config import SecurityConfig
+from perdura.kernel.context.code_run_state import CodeRunStopPoint
 from perdura.kernel.context.filesystem_sources import FilesystemSourceRegistry
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.models import StepError
@@ -986,6 +993,10 @@ class SandboxLaunchConfig:
         )
 
 
+# How long sending one CodeRun control message may wait for the transport.
+_CODE_RUN_SEND_SECONDS = 30.0
+
+
 class SandboxProcess:
     """Manages one sandboxed Python subprocess via ZMQ DEALER/ROUTER + PUSH/PULL.
 
@@ -1068,6 +1079,9 @@ class SandboxProcess:
         self._exec_trace_context: str | None = None
         self._exec_canonical_code: str | None = None
         self._exec_submission: SandboxSubmission | None = None
+        # CodeRuns running at once, each named by its submission token.
+        self._code_run_submissions: dict[str, SandboxSubmission] = {}
+        self._code_run_futures: dict[str, asyncio.Future[SandboxCodeRunResult]] = {}
         self._timezone_name: str | None = launch.timezone_name
         self._venv_python: Path | None = launch.venv_python or find_venv_python(
             launch.environment_root
@@ -2836,6 +2850,7 @@ class SandboxProcess:
         if self._pending_exec is not None and not self._pending_exec.done():
             self._pending_exec.set_exception(crash)
         self._pending_exec = None
+        self.fail_running_code(crash)
 
     @property
     def pid(self) -> int | None:
@@ -3033,6 +3048,83 @@ class SandboxProcess:
             )
             _log_exec_result(submission.token, attributed_result)
             return attributed_result
+
+    async def run_code(
+        self,
+        *,
+        submission: SandboxSubmission,
+        canonical_code: str,
+        code_preparation: CodeRuntimePreparation,
+    ) -> SandboxCodeRunResult:
+        """Start one CodeRun beside any already running and await its end.
+
+        No deadline bounds it: it ends when its code ends or when
+        `cancel_code` cancels it. A dead process ends it with
+        `SandboxCrashError`.
+        """
+
+        if submission.kind is not SandboxSubmissionKind.CODE_RESOURCE:
+            raise ValueError("run_code runs Code Resource submissions only")
+        token = str(submission.token)
+        if token in self._code_run_futures:
+            raise ValueError(f"CodeRun is already running: {token!r}")
+        future: asyncio.Future[SandboxCodeRunResult] = (
+            asyncio.get_running_loop().create_future()
+        )
+        preparation_uid = self._namespace_ipc_store.put(
+            dump_namespace({"preparation": code_preparation})
+        )
+        self._code_run_submissions[token] = submission
+        self._code_run_futures[token] = future
+        try:
+            await self._send(
+                deadline=self._control_send_deadline(),
+                msg={
+                    "type": CODE_RUN_START,
+                    "submission_token": token,
+                    "code": canonical_code,
+                    "preparation_shm_uid": preparation_uid,
+                    "trace_context": inject_trace_context(),
+                },
+            )
+            result = await asyncio.shield(future)
+            if result.file_writes and self._on_syscall is not None:
+                await self._on_syscall.record_resolved_writes(
+                    step_id=StepId(token),
+                    deadline_at=None,
+                    writes=result.file_writes,
+                )
+            return result
+        finally:
+            self._code_run_submissions.pop(token, None)
+            self._code_run_futures.pop(token, None)
+            self._namespace_ipc_store.delete(preparation_uid)
+
+    async def cancel_code(self, token: str) -> None:
+        """Raise CancelledError inside one running CodeRun only."""
+
+        if token in self._code_run_futures:
+            await self._send(
+                {"type": CODE_RUN_CANCEL, "submission_token": token},
+                deadline=self._control_send_deadline(),
+            )
+
+    def _control_send_deadline(self) -> LocalDeadline:
+        return LocalDeadline(anyio.current_time() + _CODE_RUN_SEND_SECONDS)
+
+    @property
+    def running_code_tokens(self) -> tuple[str, ...]:
+        return tuple(self._code_run_futures)
+
+    def code_run_positions(self) -> dict[str, CodeRunStopPoint]:
+        """Where each running CodeRun was at the monitor's last record."""
+
+        return read_code_run_positions(Path(self._runtime_artifacts_root))
+
+    def fail_running_code(self, crash: BaseException) -> None:
+        for future in tuple(self._code_run_futures.values()):
+            if not future.done():
+                future.set_exception(crash)
 
     async def _send_and_wait(
         self, prefix: str, msg: dict[str, Any], timeout_s: float | None = None

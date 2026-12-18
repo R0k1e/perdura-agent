@@ -343,11 +343,7 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
             ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_CODE_RUN_ACTIVE.partition,
                 read_segments=lambda state: (
-                    CONTEXT_CODE_RUN_ACTIVE.segment(
-                        ()
-                        if state.code_runs.active is None
-                        else (state.code_runs.active,)
-                    ),
+                    CONTEXT_CODE_RUN_ACTIVE.segment(state.code_runs.running),
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
@@ -645,8 +641,6 @@ def _current_fields(
     if configurations.keys() != {run.configuration_ref.sha256 for run in stored_runs}:
         raise ValueError("Persisted Run configurations must match their Run references")
     claims = CONTEXT_CODE_RUN_ACTIVE.payloads(materialization)
-    if len(claims) > 1:
-        raise ValueError("A Context has at most one active code run")
     return {
         "log_position": root.position,
         "record": ContextRecord(
@@ -672,7 +666,7 @@ def _current_fields(
             uses_stored_goal_revision=CONTEXT_CODE_GOAL_REVISION.partition
             in partitions,
             pending=CONTEXT_CODE_RUN_PENDING.payloads(materialization),
-            active=claims[0] if claims else None,
+            running=claims,
             settled=CONTEXT_CODE_RUN_SETTLED.payloads(materialization),
         ),
         "events": EventState(

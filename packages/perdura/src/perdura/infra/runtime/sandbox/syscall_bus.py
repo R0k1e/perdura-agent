@@ -54,25 +54,15 @@ from typing import (
     Any,  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
 )
 
-import anyio
 from anyio import to_thread
 from loguru import logger
-from perdura.abi.execution.agent_failure import (
-    CallOutcome,
-    call_outcome_sentence,
-)
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
 from perdura.abi.execution.sandbox import SuspendSignal
 from perdura.abi.execution.syscall import (
     AUTHORIZATION_WAIT_DEFERRED,
-    OperationOutcomeUnknown,
     RecordedSyscallFailure,
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
-    SyscallError,
-    SyscallErrorCategory,
-    SyscallErrorCode,
     operation_failure,
 )
 from perdura.abi.execution.tool_outcome import (
@@ -166,7 +156,7 @@ def write_msg(
     sequenced_message = msg
     # exec_result settles the Host wait even when prepare never minted a Step
     # identity, so it is sequenced without current_step_id.
-    if message_type == "exec_result" or (
+    if message_type in {"exec_result", "code_run_result"} or (
         ctx.current_step_id is not None
         and message_type in {"syscall_request", "terminal_log"}
     ):
@@ -360,43 +350,19 @@ async def _do_syscall(
         ),
     )
 
-    timeout = ctx.step_timeout
+    # The reply is awaited as long as the call runs: a call bounds itself
+    # with its own timeout, and the code that awaits it can stop awaiting.
+    scope = ctx.submission_scope()
+    scope.waiting_for = (
+        _CALL_LABEL.get()
+        or (None if tool_frame is None else tool_frame.tool_name)
+        or name
+    )
     try:
-        if timeout:
-            try:
-                with anyio.fail_after(timeout):
-                    result = await fut
-            except TimeoutError as err:
-                # The request was already published; giving up on the reply
-                # says nothing about whether the effect ran, so the Agent is
-                # told the one outcome a blind retry can duplicate.
-                raise OperationOutcomeUnknown(
-                    SyscallError(
-                        category=SyscallErrorCategory.TIMEOUT,
-                        code=SyscallErrorCode("sandbox_reply_deadline_expired"),
-                        developer=DeveloperDiagnostic(
-                            summary=(
-                                f"syscall {name!r} produced no reply within "
-                                f"{timeout}s; the effect may have run"
-                            )
-                        ),
-                        agent_sentence=call_outcome_sentence(
-                            _CALL_LABEL.get()
-                            or (None if tool_frame is None else tool_frame.tool_name)
-                            or name,
-                            CallOutcome.OUTCOME_UNKNOWN,
-                            "no reply arrived within its deadline",
-                        ),
-                        expected=True,
-                        details={
-                            "name": name,
-                            "operation_id": str(operation_id),
-                            "timeout_seconds": timeout,
-                        },
-                    )
-                ) from err
-        else:
+        try:
             result = await fut
+        finally:
+            scope.waiting_for = None
         logger.debug(f"[syscall_bus] result operation_id={operation_id} ok")
         ctx.record_syscall_settled(operation_id)
         if _stopped_waiting_for_approval(result):

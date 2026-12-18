@@ -1,0 +1,148 @@
+"""The wire protocol between the Host and the sandbox for concurrent CodeRuns.
+
+The Host starts a CodeRun with ``code_run_start`` and may cancel it with
+``code_run_cancel``; the sandbox answers each start with exactly one
+``code_run_result``. Several CodeRuns run at once, so each message names its
+CodeRun by its submission token.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from perdura.abi.execution.file_write_capture import CapturedFileWrite
+from perdura.abi.execution.python_value import HandleResultRef
+from perdura.kernel.context.code_run_state import (
+    OUTPUT_TAIL_CHARS,
+    TRACEBACK_CHARS,
+    CodeDecisionRequest,
+    CodeRunStopPoint,
+)
+from perdura.kernel.execution.public_value_projection import (
+    PythonValuePublicProjection,
+)
+from perdura.kernel.execution.python_value import PythonValueGraph
+
+CODE_RUN_START = "code_run_start"
+CODE_RUN_CANCEL = "code_run_cancel"
+CODE_RUN_RESULT = "code_run_result"
+# Where the sandbox's monitor thread records each running CodeRun's position,
+# relative to the runtime-artifact root, so a Host that kills the process can
+# still say where each CodeRun stopped.
+CODE_RUN_POSITIONS_FILE = "code-run-positions.json"
+CODE_RUN_STACKS_FILE = "code-run-stacks.txt"
+
+
+class CodeRunExit(StrEnum):
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    NEEDS_DECISION = "needs_decision"
+
+
+@dataclass(frozen=True)
+class SandboxCodeRunResult:
+    """What the sandbox reports when one CodeRun ends."""
+
+    exit: CodeRunExit
+    detail: str
+    value: PythonValueGraph | HandleResultRef | None
+    value_excerpt: str | None
+    value_projection: PythonValuePublicProjection | None
+    traceback: str | None
+    exception_type: str | None
+    failed_line: int | None
+    decision: CodeDecisionRequest | None
+    stdout_tail: str
+    stderr_tail: str
+    file_writes: tuple[CapturedFileWrite, ...]
+
+
+def parse_code_run_result(
+    msg: dict[str, Any],
+    *,
+    value: PythonValueGraph | HandleResultRef | None,
+) -> SandboxCodeRunResult:
+    """Validate one ``code_run_result`` message whose value was already read."""
+
+    raw_projection = msg.get("value_projection")
+    raw_decision = msg.get("decision")
+    raw_writes = msg.get("file_writes") or []
+    if not isinstance(raw_writes, list):
+        raise ValueError("code_run_result.file_writes must be a list")
+    failed_line = msg.get("failed_line")
+    traceback_text = msg.get("traceback")
+    return SandboxCodeRunResult(
+        exit=CodeRunExit(str(msg.get("exit"))),
+        detail=str(msg.get("detail") or ""),
+        value=value,
+        value_excerpt=(
+            msg["value_excerpt"] if isinstance(msg.get("value_excerpt"), str) else None
+        ),
+        value_projection=(
+            None
+            if raw_projection is None
+            else PythonValuePublicProjection.model_validate(raw_projection)
+        ),
+        traceback=(
+            traceback_text[-TRACEBACK_CHARS:]
+            if isinstance(traceback_text, str)
+            else None
+        ),
+        exception_type=(
+            msg["exception_type"]
+            if isinstance(msg.get("exception_type"), str)
+            else None
+        ),
+        failed_line=(
+            failed_line if type(failed_line) is int and failed_line > 0 else None
+        ),
+        decision=(
+            None
+            if raw_decision is None
+            else CodeDecisionRequest.model_validate(raw_decision)
+        ),
+        stdout_tail=str(msg.get("stdout_tail") or "")[-OUTPUT_TAIL_CHARS:],
+        stderr_tail=str(msg.get("stderr_tail") or "")[-OUTPUT_TAIL_CHARS:],
+        file_writes=tuple(
+            CapturedFileWrite.model_validate(item) for item in raw_writes
+        ),
+    )
+
+
+def read_code_run_positions(artifacts_root: Path) -> dict[str, CodeRunStopPoint]:
+    """The last position the monitor thread recorded for each running CodeRun."""
+
+    path = artifacts_root / CODE_RUN_POSITIONS_FILE
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    positions: dict[str, CodeRunStopPoint] = {}
+    for token, item in raw.items():
+        if not isinstance(item, dict):
+            continue
+        try:
+            positions[str(token)] = CodeRunStopPoint.model_validate(item)
+        except ValueError:
+            continue
+    return positions
+
+
+__all__ = [
+    "CODE_RUN_CANCEL",
+    "CODE_RUN_POSITIONS_FILE",
+    "CODE_RUN_RESULT",
+    "CODE_RUN_STACKS_FILE",
+    "CODE_RUN_START",
+    "CodeRunExit",
+    "SandboxCodeRunResult",
+    "parse_code_run_result",
+    "read_code_run_positions",
+]

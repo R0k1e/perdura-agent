@@ -225,6 +225,7 @@ class EventSubscriptionStatus(StrEnum):
 class SpawnHoldReason(StrEnum):
     CONSECUTIVE_FAILURES = "consecutive_failures"
     OUTCOME_UNKNOWN = "outcome_unknown"
+    NO_PROGRESS = "no_progress"
 
 
 class EventSourceRuntimeStatus(StrEnum):

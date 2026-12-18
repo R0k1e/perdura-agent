@@ -526,7 +526,11 @@ class ContextConversationDispatcher:
         | None = None,
     ) -> MessageId:
         state = await self._contexts.current(context_id)
-        claim = state.code_runs.active
+        claim = (
+            state.code_runs.running_claim(origin.claim_message_id)
+            if isinstance(origin, CodeRunOperationOrigin)
+            else None
+        )
         operation = state.current_operations.get(operation_id)
         if (
             not isinstance(origin, CodeRunOperationOrigin)
@@ -567,14 +571,18 @@ class ContextConversationDispatcher:
             personal = await self._contexts.current(claim.context_id)
             queue = personal.code_runs
             if (
-                queue.active != claim
+                queue.running_claim(claim.claim_id) != claim
                 or claim.goal_revision != queue.goal_revision.value
-                or not queue.pending
+                or queue.submission(claim.code_run_id) is None
             ):
                 raise ContextAccessDenied(
                     "Workspace handoff requires a current CodeRun claim"
                 )
-            submission = queue.pending[0]
+            submission = queue.submission(claim.code_run_id)
+            if submission is None:
+                raise ContextAccessDenied(
+                    "Workspace handoff requires a current CodeRun claim"
+                )
             anchor = submission.conversation_reply_to
             if submission.inference_origin is None or anchor is None:
                 raise ContextAccessDenied(

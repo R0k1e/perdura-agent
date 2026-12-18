@@ -109,20 +109,20 @@ def code_reply_owns_input(
     """Reserve one direct reply until its wait fails or durably returns it."""
     if posted.reply_to is None or not isinstance(posted.content, TextMessageContent):
         return False
-    active = state.code_runs.active
     for operation in state.current_operations.operations:
         if operation.request.name != AWAIT_MESSAGE_REPLY or not isinstance(
             origin := operation.origin, CodeRunOperationOrigin
         ):
             continue
+        active = state.code_runs.running_claim(origin.claim_message_id)
+        running = state.code_runs.running_submission(origin.claim_message_id)
         if (
             active is None
-            or origin.claim_message_id != active.claim_id
+            or running is None
             or active.goal_revision != state.code_runs.goal_revision.value
             or operation.phase
             not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
-            or not state.code_runs.pending
-            or state.code_runs.pending[0].conversation_reply_to != posted.reply_to
+            or running.conversation_reply_to != posted.reply_to
             or operation.request.arguments != {"message_id": posted.reply_to}
         ):
             continue

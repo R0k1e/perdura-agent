@@ -1288,7 +1288,7 @@ class RecordedSandboxSyscallDispatcher:
         return request.code_run_origin
 
     async def _answer(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
-        remaining = max(0.0, float(request.deadline_at) - float(self._clock()))
+        remaining = self._remaining(request.deadline_at)
         # The lock is outside the deadline scope. An already-expired deadline
         # cancels that scope before its body, and the lock's cancellation
         # checkpoint would then discard the request before provider entry.
@@ -1305,12 +1305,16 @@ class RecordedSandboxSyscallDispatcher:
             # The deadline bounds producing an outcome. Reusing one still
             # checks the full recorded request identity in the dispatcher.
             return await self._dispatch(request)
+        if math.isinf(remaining):
+            # A CodeRun call that states no timeout runs until it ends or its
+            # code stops awaiting it.
+            return await self._dispatch(request)
         try:
             with bind_effect_deadline(remaining), anyio.fail_after(remaining) as scope:
                 with (
                     bind_effect_deadline_scope(scope),
                     bind_step_stop_remaining(
-                        lambda: float(request.deadline_at) - float(self._clock())
+                        lambda: self._remaining(request.deadline_at)
                     ),
                 ):
                     return await self._dispatch(request)
@@ -1342,7 +1346,7 @@ class RecordedSandboxSyscallDispatcher:
                             ),
                             details={
                                 "operation_id": str(request.operation_id),
-                                "deadline_at": float(request.deadline_at),
+                                "deadline_at": request.deadline_at,
                             },
                         )
                     ),
@@ -1369,7 +1373,7 @@ class RecordedSandboxSyscallDispatcher:
                         details={
                             "operation_id": str(request.operation_id),
                             "phase": operation.phase.value,
-                            "deadline_at": float(request.deadline_at),
+                            "deadline_at": request.deadline_at,
                         },
                     )
                 ),
@@ -1399,7 +1403,7 @@ class RecordedSandboxSyscallDispatcher:
         self,
         *,
         step_id: StepId,
-        deadline_at: OccurredAt,
+        deadline_at: OccurredAt | None,
         writes: tuple[CapturedFileWrite, ...],
     ) -> None:
         """Land already-resolved writes carried early on this message.
@@ -1417,7 +1421,7 @@ class RecordedSandboxSyscallDispatcher:
         self,
         *,
         step_id: StepId,
-        deadline_at: OccurredAt,
+        deadline_at: OccurredAt | None,
         capture: CapturedFileWrite,
     ) -> None:
         request = SandboxSyscallRequest(
@@ -2160,7 +2164,7 @@ class RecordedSandboxSyscallDispatcher:
                 "Effect start requires the current operation source"
             )
         if isinstance(origin, CodeRunOperationOrigin):
-            claim = state.code_runs.active
+            claim = state.code_runs.running_claim(origin.claim_message_id)
             if (
                 claim is None
                 or claim.claim_id != origin.claim_message_id
@@ -2716,7 +2720,14 @@ class RecordedSandboxSyscallDispatcher:
             deadline=self._local_deadline(request.deadline_at),
         )
 
-    def _local_deadline(self, deadline_at: OccurredAt) -> LocalDeadline:
+    def _remaining(self, deadline_at: OccurredAt | None) -> float:
+        if deadline_at is None:
+            return math.inf
+        return max(0.0, float(deadline_at) - float(self._clock()))
+
+    def _local_deadline(self, deadline_at: OccurredAt | None) -> LocalDeadline:
+        if deadline_at is None:
+            return LocalDeadline.idle_only()
         remaining = max(0.0, float(deadline_at) - float(self._clock()))
         remaining += effect_deadline_extension()
         return LocalDeadline(anyio.current_time() + remaining)

@@ -1,0 +1,527 @@
+"""Run CodeRuns concurrently on the resident sandbox's one event loop.
+
+The process runs one event loop for its lifetime and one shared namespace.
+Each CodeRun is compiled against that namespace with top-level await and
+started with ``create_task``. A context variable names the CodeRun's scope, so
+its output, its syscalls and the tasks it creates belong to it. A CodeRun
+settles once every task in its scope has finished, and cancelling one CodeRun
+cancels only its own tasks.
+
+A monitor thread records where each CodeRun is, so a Host that has to kill the
+process can still say where every CodeRun stopped.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import builtins
+import contextvars
+import faulthandler
+import inspect
+import io
+import json
+import linecache
+import os
+import signal
+import sys
+import threading
+import traceback
+import types
+from collections.abc import Coroutine, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import IO, Any, Unpack
+
+import greenback
+from loguru import logger
+from perdura.abi.tool.agent_handle import AgentHandle
+from perdura.abi.tool.handle import BaseHandle
+from perdura.infra.runtime.sandbox.blob_store import read_shm
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_POSITIONS_FILE,
+    CODE_RUN_RESULT,
+    CODE_RUN_STACKS_FILE,
+)
+from perdura.infra.runtime.sandbox.code_task_scope import TaskFactory, TaskOptions
+from perdura.infra.runtime.sandbox.entropy_bridge import refill_entropy_pool
+from perdura.infra.runtime.sandbox.exec_flow import (
+    LineTrackingInjector,
+    ToolMaps,
+    make_track_line,
+    sync_fn_registrations,
+)
+from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
+from perdura.infra.runtime.sandbox.native_code_events import native_code_events
+from perdura.infra.runtime.sandbox.process_state import (
+    CURRENT_SUBMISSION_SCOPE,
+    SandboxProcessContext,
+    SubmissionScope,
+)
+from perdura.infra.runtime.sandbox.python_value import materialize_python_arguments
+from perdura.infra.runtime.sandbox.syscall_bus import write_msg
+from perdura.kernel.context.code_run_state import (
+    OUTPUT_TAIL_CHARS,
+    TRACEBACK_CHARS,
+    NeedsDecision,
+)
+from perdura.kernel.execution.namespace_generation import load_namespace
+from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.observation_render import (
+    VALUE_EXCERPT_CHARS,
+    build_value_excerpt,
+)
+from perdura.kernel.execution.public_value_projection import project_python_value
+from perdura.primitive.identities import StepId, StepSeq
+from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
+
+STACK_DUMP_SIGNAL = signal.SIGUSR2
+_MONITOR_INTERVAL_SECONDS = 1.0
+_COMPILE_FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+_PACKAGE_ROOT = str(Path(__file__).resolve().parents[3])
+
+
+def code_run_filename(token: str) -> str:
+    """The filename a CodeRun's code compiles under, unique to that CodeRun."""
+
+    return f"<coderun:{token}>"
+
+
+class _TailBuffer(io.TextIOBase):
+    """Keep the last characters written to one output stream."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._text = ""
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        self._text = (self._text + text)[-self._limit :]
+        return len(text)
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+
+@dataclass
+class CodeRunTask:
+    """The live state of one CodeRun inside the sandbox."""
+
+    token: str
+    filename: str
+    source_lines: list[str]
+    args: Mapping[str, object]
+    stdout: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
+    stderr: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
+    tasks: set[asyncio.Task[object]] = field(default_factory=set)
+    main: asyncio.Task[None] | None = None
+    cancel_requested: bool = False
+
+    def line_text(self, line: int) -> str | None:
+        if 1 <= line <= len(self.source_lines):
+            return self.source_lines[line - 1].rstrip()
+        return None
+
+
+def current_code_run() -> CodeRunTask | None:
+    scope = CURRENT_SUBMISSION_SCOPE.get()
+    run = None if scope is None else scope.code_run
+    return run if isinstance(run, CodeRunTask) else None
+
+
+class _ScopedStream(io.TextIOBase):
+    """``sys.stdout`` or ``sys.stderr``: the running CodeRun's, else the process's."""
+
+    def __init__(self, fallback: IO[str], *, stderr: bool) -> None:
+        self._fallback = fallback
+        self._stderr = stderr
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        run = current_code_run()
+        if run is None:
+            return self._fallback.write(text)
+        return (run.stderr if self._stderr else run.stdout).write(text)
+
+    def flush(self) -> None:
+        if current_code_run() is None:
+            self._fallback.flush()
+
+
+class ScopedArguments(Mapping[str, object]):
+    """``args``: the arguments of whichever CodeRun reads it."""
+
+    def _current(self) -> Mapping[str, object]:
+        run = current_code_run()
+        return {} if run is None else run.args
+
+    def __getitem__(self, key: str) -> object:
+        return self._current()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._current())
+
+    def __len__(self) -> int:
+        return len(self._current())
+
+    def __repr__(self) -> str:
+        return repr(dict(self._current()))
+
+
+@dataclass
+class CodeRunHost:
+    """The process-wide owner of every running CodeRun."""
+
+    ctx: SandboxProcessContext
+    runs: dict[str, CodeRunTask] = field(default_factory=dict)
+    installed: bool = False
+    monitor: threading.Thread | None = None
+    stop_monitor: threading.Event = field(default_factory=threading.Event)
+    stacks: IO[str] | None = None
+
+    def install(self, ns: dict[str, Any], loop: asyncio.AbstractEventLoop) -> None:
+        """Make the process ready to run CodeRuns; idempotent."""
+
+        if self.installed:
+            return
+        previous = loop.get_task_factory()
+        if previous is not None and not isinstance(previous, TaskFactory):
+            raise TypeError("The previous asyncio task factory is not callable")
+
+        def create_task(
+            event_loop: asyncio.AbstractEventLoop,
+            coroutine: Coroutine[object, object, object],
+            **kwargs: Unpack[TaskOptions],
+        ) -> asyncio.Future[object]:
+            task: asyncio.Future[object] = (
+                asyncio.Task(coroutine, loop=event_loop, **kwargs)
+                if previous is None
+                else previous(event_loop, coroutine, **kwargs)
+            )
+            context = kwargs.get("context")
+            scope = (
+                CURRENT_SUBMISSION_SCOPE.get()
+                if context is None
+                else context.get(CURRENT_SUBMISSION_SCOPE)
+            )
+            run = None if scope is None else scope.code_run
+            if isinstance(run, CodeRunTask) and isinstance(task, asyncio.Task):
+                run.tasks.add(task)
+                task.add_done_callback(run.tasks.discard)
+            return task
+
+        loop.set_task_factory(create_task)
+        sys.stdout = _ScopedStream(sys.stdout, stderr=False)
+        sys.stderr = _ScopedStream(sys.stderr, stderr=True)
+        update = getattr(ns, "update_kernel", None)
+        bindings: dict[str, object] = {
+            "args": ScopedArguments(),
+            "NeedsDecision": NeedsDecision,
+            "me": types.SimpleNamespace(
+                context=AgentHandle(context_id=self.ctx.context_id)
+            ),
+            "events": native_code_events(self.ctx),
+            "__track_line__": make_track_line(self.ctx),
+        }
+        for name, value in bindings.items():
+            if callable(update):
+                update(name, value)
+            else:
+                ns[name] = value
+        artifacts = Path(self.ctx.runtime_artifacts_root)
+        self.stacks = (artifacts / CODE_RUN_STACKS_FILE).open("w", encoding="utf-8")
+        faulthandler.register(STACK_DUMP_SIGNAL, file=self.stacks, all_threads=True)
+        self.monitor = threading.Thread(
+            target=self._record_positions,
+            args=(artifacts / CODE_RUN_POSITIONS_FILE,),
+            name="perdura-code-run-monitor",
+            daemon=True,
+        )
+        self.monitor.start()
+        self.installed = True
+
+    def _record_positions(self, path: Path) -> None:
+        while not self.stop_monitor.wait(_MONITOR_INTERVAL_SECONDS):
+            try:
+                positions = {}
+                for run in tuple(self.runs.values()):
+                    scope = _scope_of(run)
+                    line = 0 if scope is None else scope.current_line
+                    positions[run.token] = {
+                        "line": line if line > 0 else None,
+                        "text": run.line_text(line),
+                        "waiting_for": None if scope is None else scope.waiting_for,
+                    }
+                temporary = path.with_suffix(".tmp")
+                temporary.write_text(json.dumps(positions), encoding="utf-8")
+                os.replace(temporary, path)
+            except Exception as error:
+                logger.warning("CodeRun position record failed: {}", error)
+
+
+_SCOPES: dict[str, SubmissionScope] = {}
+
+
+def _scope_of(run: CodeRunTask) -> SubmissionScope | None:
+    return _SCOPES.get(run.token)
+
+
+def _code_run_host(ctx: SandboxProcessContext) -> CodeRunHost:
+    host = getattr(ctx, "code_run_host", None)
+    if not isinstance(host, CodeRunHost):
+        host = CodeRunHost(ctx)
+        ctx.code_run_host = host
+    return host
+
+
+def _decode_arguments(ctx: SandboxProcessContext, uid: object) -> dict[str, object]:
+    if not isinstance(uid, str) or not uid:
+        return {}
+    encoded = read_shm(uid, namespace=ctx.blob_namespace)
+    if not isinstance(encoded, bytes):
+        raise TypeError("CodeRun arguments must arrive as bytes")
+    decoded = load_namespace(encoded)
+    preparation = decoded.get("preparation") if isinstance(decoded, dict) else None
+    if not isinstance(preparation, CodeRuntimePreparation):
+        raise TypeError("CodeRun arguments require a CodeRuntimePreparation")
+    return materialize_python_arguments(preparation.args)
+
+
+def start_code_run(
+    msg: dict[str, Any],
+    ctx: SandboxProcessContext,
+    ns: dict[str, Any],
+    tool_maps: ToolMaps,
+    loop: asyncio.AbstractEventLoop,
+) -> None:
+    """Start one CodeRun as its own task beside any already running."""
+
+    host = _code_run_host(ctx)
+    host.install(ns, loop)
+    token = str(msg["submission_token"])
+    if token in host.runs:
+        raise RuntimeError(f"CodeRun is already running: {token!r}")
+    code = str(msg["code"])
+    filename = code_run_filename(token)
+    run = CodeRunTask(
+        token=token,
+        filename=filename,
+        source_lines=code.splitlines(keepends=True),
+        args=_decode_arguments(ctx, msg.get("preparation_shm_uid")),
+    )
+    linecache.cache[filename] = (len(code), None, run.source_lines, filename)
+    scope = SubmissionScope()
+    scope.code_run = run
+    scope.current_step_id = StepId(token)
+    scope.current_step_index = StepSeq(0)
+    scope._step_operation_ordinal = FIRST_SANDBOX_OPERATION_ORDINAL - 1
+    raw_trace = msg.get("trace_context")
+    scope.trace_context = raw_trace if isinstance(raw_trace, str) else None
+    context = contextvars.copy_context()
+    context.run(CURRENT_SUBMISSION_SCOPE.set, scope)
+    host.runs[token] = run
+    _SCOPES[token] = scope
+    run.main = loop.create_task(
+        greenback.with_portal_run(_run, host, run, code, ns, tool_maps),
+        name=f"code-run:{token}",
+        context=context,
+    )
+
+
+def cancel_code_run(
+    msg: dict[str, Any],
+    ctx: SandboxProcessContext,
+    _ns: dict[str, Any],
+    _tool_maps: ToolMaps,
+    _loop: asyncio.AbstractEventLoop,
+) -> None:
+    """Raise CancelledError in one CodeRun's tasks only."""
+
+    run = _code_run_host(ctx).runs.get(str(msg.get("submission_token")))
+    if run is None:
+        return
+    run.cancel_requested = True
+    if run.main is not None:
+        run.main.cancel()
+    for task in tuple(run.tasks):
+        task.cancel()
+
+
+def _split_value_expression(
+    tree: ast.Module,
+) -> tuple[ast.Module, ast.Expression | None]:
+    if tree.body and isinstance(tree.body[-1], ast.Expr):
+        last = tree.body[-1]
+        if not isinstance(last, ast.Expr):
+            raise TypeError("Expected an expression statement")
+        expression = ast.Expression(body=last.value)
+        ast.copy_location(expression, last)
+        return ast.Module(body=tree.body[:-1], type_ignores=[]), expression
+    return tree, None
+
+
+async def _evaluate(compiled: types.CodeType, ns: dict[str, Any]) -> object:
+    evaluator = builtins.__dict__["eval"]
+    result = evaluator(compiled, ns)
+    if compiled.co_flags & inspect.CO_COROUTINE:
+        return await result
+    return result
+
+
+def _agent_traceback(error: BaseException, run: CodeRunTask) -> tuple[str, int | None]:
+    """The traceback without the runtime's own frames, and the CodeRun's line."""
+
+    frames = [
+        frame
+        for frame in traceback.extract_tb(error.__traceback__)
+        if frame.filename == run.filename
+        or not frame.filename.startswith(_PACKAGE_ROOT)
+    ]
+    line = next(
+        (
+            frame.lineno
+            for frame in reversed(frames)
+            if frame.filename == run.filename and frame.lineno is not None
+        ),
+        None,
+    )
+    rendered = "".join(
+        [
+            "Traceback (most recent call last):\n",
+            *traceback.format_list(frames),
+            *traceback.format_exception_only(type(error), error),
+        ]
+    )
+    if len(rendered) > TRACEBACK_CHARS:
+        rendered = rendered[-TRACEBACK_CHARS:]
+    return rendered, line
+
+
+async def _await_scope(run: CodeRunTask) -> None:
+    """Structured settlement: wait until every task the CodeRun started ends."""
+
+    current = asyncio.current_task()
+    while pending := tuple(
+        task for task in run.tasks if task is not current and not task.done()
+    ):
+        if run.cancel_requested:
+            for task in pending:
+                task.cancel()
+        await asyncio.wait(pending)
+
+
+async def _settle_failure(
+    run: CodeRunTask, error: BaseException, report: dict[str, Any]
+) -> None:
+    await _await_scope(run)
+    rendered, line = _agent_traceback(error, run)
+    report["exit"] = "failed"
+    report["traceback"] = rendered
+    report["exception_type"] = type(error).__name__
+    report["detail"] = traceback.format_exception_only(type(error), error)[-1].strip()
+    report["failed_line"] = line
+
+
+async def _run(
+    host: CodeRunHost,
+    run: CodeRunTask,
+    code: str,
+    ns: dict[str, Any],
+    tool_maps: ToolMaps,
+) -> None:
+    ctx = host.ctx
+    report: dict[str, Any] = {
+        "type": CODE_RUN_RESULT,
+        "submission_token": run.token,
+        "value_excerpt": None,
+        "value_shm_uid": None,
+        "value_projection": None,
+        "traceback": None,
+        "exception_type": None,
+        "detail": "",
+        "failed_line": None,
+        "decision": None,
+    }
+    ctx.in_agent_exec = True
+    ctx.begin_step_file_ledger()
+    ctx.begin_step_unawaited_calls()
+    try:
+        try:
+            await refill_entropy_pool(ctx)
+            tree = ast.parse(code, filename=run.filename)
+            body, expression = _split_value_expression(tree)
+            body = LineTrackingInjector().visit(body)
+            ast.fix_missing_locations(body)
+            await _evaluate(
+                compile(body, run.filename, "exec", flags=_COMPILE_FLAGS), ns
+            )
+            value: object = None
+            if expression is not None:
+                ctx.current_line = expression.body.lineno
+                value = await _evaluate(
+                    compile(expression, run.filename, "eval", flags=_COMPILE_FLAGS),
+                    ns,
+                )
+            await _await_scope(run)
+        except NeedsDecision as decision:
+            await _await_scope(run)
+            report["exit"] = "needs_decision"
+            report["decision"] = decision.request.model_dump(mode="json")
+            report["detail"] = decision.request.reason
+        except asyncio.CancelledError as error:
+            if not run.cancel_requested:
+                await _settle_failure(run, error, report)
+            else:
+                await _await_scope(run)
+                report["exit"] = "cancelled"
+                report["detail"] = "The CodeRun was cancelled"
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as error:
+            await _settle_failure(run, error, report)
+        else:
+            report["exit"] = "succeeded"
+            if value is not None:
+                excerpt = build_value_excerpt(value, VALUE_EXCERPT_CHARS)
+                report["value_excerpt"] = excerpt
+                report["value_projection"] = project_python_value(
+                    value, fallback_excerpt=excerpt
+                ).model_dump(mode="json")
+                if not isinstance(value, BaseHandle):
+                    try:
+                        report["value_shm_uid"] = shm_put_python_value_impl(
+                            ctx, value, purpose="finish_payload"
+                        )
+                    except Exception as error:
+                        logger.debug("CodeRun value is not durable: {}", error)
+    finally:
+        ctx.in_agent_exec = False
+        host.runs.pop(run.token, None)
+        _SCOPES.pop(run.token, None)
+    try:
+        sync_fn_registrations(ns, ctx, tool_maps)
+        drain = getattr(ns, "drain_module_changes", None)
+        if callable(drain):
+            drain()
+        report["file_writes"] = ctx.resolved_step_file_writes()
+    except Exception as error:
+        logger.opt(exception=error).warning("CodeRun closing bookkeeping failed")
+        report["file_writes"] = []
+    report["stdout_tail"] = run.stdout.text
+    report["stderr_tail"] = run.stderr.text
+    write_msg(ctx, report)
+
+
+__all__ = [
+    "STACK_DUMP_SIGNAL",
+    "CodeRunHost",
+    "ScopedArguments",
+    "cancel_code_run",
+    "code_run_filename",
+    "start_code_run",
+]

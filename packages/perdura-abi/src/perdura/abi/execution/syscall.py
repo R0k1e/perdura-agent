@@ -537,7 +537,9 @@ class SandboxSyscallRequest(BaseModel):
     operation_id: OperationId
     step_id: StepId
     code_run_origin: CodeRunOperationOrigin | None = None
-    deadline_at: OccurredAt
+    # None for a CodeRun call that states no timeout of its own: it runs until
+    # it ends or the code stops awaiting it.
+    deadline_at: OccurredAt | None
     name: SyscallName
     tool_name: str | None = None
     invocation_key: str | None = None

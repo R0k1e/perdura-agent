@@ -8,7 +8,7 @@ from pathlib import Path
 from secrets import token_hex
 from typing import TYPE_CHECKING, Annotated, Never
 
-from anyio import CancelScope, move_on_after, to_thread
+from anyio import CancelScope, Lock, move_on_after, to_thread
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context_operations import (
@@ -80,8 +80,12 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_shared_blob_owners_root,
 )
-from perdura.infra.runtime.context_execution import ExecuteCodeRun
+from perdura.infra.runtime.context_execution import (
+    ExecuteCodeRun,
+    SettleCodeRunCallback,
+)
 from perdura.infra.runtime.context_submission_files import ManagedPublicationFileSource
+from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.code_run_download import CodeRunDownload
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.process_environment_preparation import (
@@ -120,6 +124,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
+    CodeRunStopPoint,
     CodeRunSubmission,
 )
 from perdura.kernel.context.conversation_projection import pending_code_reply
@@ -583,7 +588,7 @@ class ContextCodeEffects:
         runtime.coordinator.require_held()
         state = await runtime.contexts.current(self.context_id)
         queue = state.code_runs
-        claim = queue.active
+        claim = queue.running_claim(origin.claim_message_id)
         caller = state.current_operations.get(operation_id)
         if (
             state.record.lifecycle is not ContextLifecycle.OPEN
@@ -703,7 +708,8 @@ class ContextCodeEffects:
                     )
                     state = await runtime.contexts.current(self.context_id)
                     queue = state.code_runs
-                    claim = queue.active
+                    claim = queue.running_claim(origin.claim_message_id)
+                    running = queue.running_submission(origin.claim_message_id)
                     recorded = state.current_operations.get(operation_id)
                     request = inference_reply_input(state, anchor)
                     if (
@@ -711,8 +717,8 @@ class ContextCodeEffects:
                         or claim.claim_id != origin.claim_message_id
                         or claim.goal_revision != queue.goal_revision.value
                         or state.record.paused
-                        or not queue.pending
-                        or queue.pending[0].conversation_reply_to != anchor
+                        or running is None
+                        or running.conversation_reply_to != anchor
                         or recorded is None
                         or recorded.origin != origin
                         or recorded.phase is not OperationPhase.EXECUTING
@@ -759,7 +765,7 @@ class ContextCodeEffects:
             while True:
                 async with runtime.coordinator.hold():
                     source = await runtime.contexts.current(self.context_id)
-                    claim = source.code_runs.active
+                    claim = source.code_runs.running_claim(origin.claim_message_id)
                     operation = source.current_operations.get(operation_id)
                     if (
                         source.record.paused
@@ -832,7 +838,7 @@ class ContextCodeEffects:
             raise PermissionError("Exact Agent history is outside the admitted window")
         async with runtime.coordinator.hold():
             state = await runtime.contexts.snapshot(self.context_id)
-            claim = state.code_runs.active
+            claim = state.code_runs.running_claim(origin.claim_message_id)
             operation = state.current_operations.get(operation_id)
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN
@@ -916,7 +922,7 @@ class ContextCodeEffects:
         runtime = self.runtime
         async with runtime.coordinator.hold():
             state = await runtime.contexts.current(self.context_id)
-            active = state.code_runs.active
+            active = state.code_runs.running_claim(origin.claim_message_id)
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN
                 or state.record.paused
@@ -927,7 +933,8 @@ class ContextCodeEffects:
                 raise PermissionError(
                     "Event registration requires a live CodeRun claim"
                 )
-            inference = state.code_runs.pending[0].inference_origin
+            running = state.code_runs.running_submission(origin.claim_message_id)
+            inference = None if running is None else running.inference_origin
             if inference is None:
                 raise PermissionError(
                     "Event registration requires an originating conversation"
@@ -999,11 +1006,13 @@ class ContextCodeEffects:
         async with runtime.coordinator.hold():
             state = await runtime.contexts.current(self.context_id)
             queue = state.code_runs
-            claim = queue.active
+            claim = queue.running_claim(origin.claim_message_id)
+            running = queue.running_submission(origin.claim_message_id)
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN
                 or state.record.paused
                 or claim is None
+                or running is None
                 or claim.claim_id != origin.claim_message_id
                 or claim.goal_revision != queue.goal_revision.value
                 or state.operations.require(operation_id).origin != origin
@@ -1031,7 +1040,7 @@ class ContextCodeEffects:
             data: CreateWorkItem | StartWorkItem | CompleteWorkItem
             if request.name == "work.create":
                 creation = WorkCreationRequest.model_validate(request.arguments)
-                anchor = queue.pending[0].conversation_reply_to
+                anchor = running.conversation_reply_to
                 refs = tuple(
                     dict.fromkeys(
                         (
@@ -1155,7 +1164,7 @@ class ContextCodeEffects:
             while True:
                 async with runtime.coordinator.hold():
                     source = await runtime.contexts.current(self.context_id)
-                    claim = source.code_runs.active
+                    claim = source.code_runs.running_claim(origin.claim_message_id)
                     operation = source.current_operations.get(operation_id)
                     if (
                         source.record.lifecycle is not ContextLifecycle.OPEN
@@ -1274,6 +1283,66 @@ class ContextCodeEffects:
         raise PermissionError(
             f"CodeRun effects require a committed operation: {request.name}"
         )
+
+
+class _ResidentCodeRuns:
+    """The CodeRuns of one resident process, each committing at its settlement.
+
+    Settlements commit one at a time: each publishes the namespace as it is
+    now and names the generation it follows, then commits the settlement
+    before the next one publishes.
+    """
+
+    def __init__(
+        self,
+        execute: ResidentCodeRunExecutor,
+        process: SandboxProcess,
+        publication: NamespacePublication,
+        contexts: ContextSupervisor,
+        owner: ContextId,
+    ) -> None:
+        self._execute = execute
+        self._process = process
+        self._publication = publication
+        self._contexts = contexts
+        self._owner = owner
+        self._commit = Lock()
+
+    async def __call__(
+        self,
+        submission: CodeRunSubmission,
+        claim: CodeRunClaim,
+        settle: SettleCodeRunCallback,
+    ) -> CodeRunSettlement:
+        settlement = await self._execute(submission, claim)
+        async with self._commit:
+            if (
+                submission.maintenance_input is None
+                and settlement.outcome is not CodeRunOutcome.INTERRUPTED
+            ):
+                current = await self._contexts.current(self._owner)
+                command_id = code_run_settlement_command_id(claim.claim_id)
+                reference, _ = await self._publication.publish(
+                    self._process.dump_current_task_namespace,
+                    owner=NamespaceCodeRunOwner(claim_id=claim.claim_id),
+                    command_id=command_id,
+                    terminal_message_id=derive_message_id(command_id, 0),
+                )
+                settlement = settlement.model_copy(
+                    update={
+                        "namespace_commit": NamespaceGenerationCommit(
+                            generation=reference, predecessor=current.namespace_head
+                        )
+                    }
+                )
+            await settle(settlement)
+        return settlement
+
+    async def cancel(self, claim: CodeRunClaim) -> None:
+        await self._process.cancel_code(str(claim.claim_id))
+
+    def stop_points(self) -> dict[str, CodeRunStopPoint]:
+        return self._process.code_run_positions()
 
 
 @dataclass(frozen=True)
@@ -1494,38 +1563,13 @@ class ContextCodeRuntimeFactory:
                 await process.restore_current_task_namespace(
                     encode_namespace_restore(generation, handles=recovery.handles)
                 )
-            execute = ResidentCodeRunExecutor(owner, process, values, runtime.clock)
-
-            async def execute_and_checkpoint(
-                submission: CodeRunSubmission, claim: CodeRunClaim
-            ) -> CodeRunSettlement:
-                current = await runtime.contexts.current(owner)
-                settlement = await execute(submission, claim)
-                if (
-                    submission.maintenance_input is not None
-                    or settlement.outcome
-                    not in {
-                        CodeRunOutcome.SUCCEEDED,
-                        CodeRunOutcome.NEEDS_DECISION,
-                    }
-                ):
-                    return settlement
-                command_id = code_run_settlement_command_id(claim.claim_id)
-                reference, _ = await publication.publish(
-                    process.dump_current_task_namespace,
-                    owner=NamespaceCodeRunOwner(claim_id=claim.claim_id),
-                    command_id=command_id,
-                    terminal_message_id=derive_message_id(command_id, 0),
-                )
-                return settlement.model_copy(
-                    update={
-                        "namespace_commit": NamespaceGenerationCommit(
-                            generation=reference, predecessor=current.namespace_head
-                        )
-                    }
-                )
-
-            yield execute_and_checkpoint
+            yield _ResidentCodeRuns(
+                ResidentCodeRunExecutor(owner, process, values, runtime.clock),
+                process,
+                publication,
+                runtime.contexts,
+                owner,
+            )
         finally:
             with CancelScope(shield=True):
                 try:

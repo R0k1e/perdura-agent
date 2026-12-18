@@ -200,7 +200,7 @@ class CodeRunDownload:
 
     def _live_source(self, state: ContextState) -> OperationRecord:
         source = self._source(state)
-        claim = state.code_runs.active
+        claim = state.code_runs.running_claim(self.origin.claim_message_id)
         if (
             state.record.lifecycle is not ContextLifecycle.OPEN
             or state.record.paused
