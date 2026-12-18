@@ -1,18 +1,44 @@
 # Event system
 
-Events retain timer, webhook and file sources. Each subscription records a
-`source`, an `action` and its owning Context. An action defers an existing
-Agent tool call. The source supplies the occurrence. The tool owns argument
-validation, permissions, execution, recording and results. The action decides
-which results enter the owning Context's Mailbox.
+One primitive registers continuing work: a source plus a piece of code.
+
+```python
+await events.subscribe(source, action=None, *, notify="on_failure", name=None) -> EventSubscriptionHandle
+```
+
+`source` is a timer, a file, a webhook, or a message this Agent receives:
+`messages(channel=..., sender=..., reply_to=...)` matches by equality. `action`
+is an `async def` taking the occurrence or message. On a match the Runtime
+submits one CodeRun with `origin=subscription` whose body is
+`await action(event)`, run in the Agent's resident process against the
+namespace as it is then. Registration records the function's name and source;
+a rebuilt process whose namespace lacks the function defines it again from
+that source. With `action=None` no code runs: the occurrence is an Inbox input
+and the wake table decides whether the model wakes. `notify` sets when the
+action's settlement wakes the model, by default only on failure,
+`needs_decision` or an unknown outcome; the action's return value is written to
+that settlement. There is no message or spawn action: an action that runs a
+program calls `shell` like any other code. The occurrence supplies data; the
+Operations the action calls own validation, permissions, recording and
+results.
+
+A message source claims a received message in the second place of the
+[Inbox claim order](fact-to-mailbox-notice-pipeline.md): after a live coroutine
+awaiting it and before the wake table. A message an action claimed does not
+wake the model; an action that raises `NeedsDecision` hands the message and its
+reason to the model. Personal subscribes only to messages it receives, which is
+how it routes them by rule; timer, file and webhook sources belong to
+workspaces and their children. A wait that must resume by itself after a Host
+restart subscribes to its answer, such as
+`messages(reply_to=card.id)`, instead of awaiting it in a coroutine.
 
 Adapters validate external payloads and submit exact typed Commands. Timer
 delivery is reconciled from the existing schedule service. File delivery is
 edge-triggered by at most one watcher per active Context -- the Host's own
 FSEvents stream on macOS and its own inotify watches on Linux -- over the
-Context shared roots, execution workspaces and named directories requested by
-active Events. Agent Events remain Context-owned after their registering execution settles; runtime
-instruction Events hold a watcher only while their execution is live. A Context with
+Context shared roots, workspaces and named directories requested by
+active Events. Agent Events remain Context-owned after the CodeRun that registered them settles;
+runtime instruction Events hold a watcher only while the Agent's resident process is live. A Context with
 no active file Event holds no OS watch, and no database, environment,
 step-output, python-values, or memory directory is watched. Generated and vendored trees inside a watched workspace
 are filtered out. Changes arrive already coalesced, so one batch costs one read
@@ -34,19 +60,19 @@ are removed. A webhook firing's `event.fired`
 item states the authority `external`.
 
 The Context retains one default subscription per declared resident-content root,
-reused by successive executions. Its live execution binds that subscription to
-its current paths. The watches over this content (`AGENTS.md` under the Context shared root and the execution workspace) do not
+reused for the Context's lifetime. The resident process binds that subscription to
+its current paths. The watches over this content (`AGENTS.md` under the Context shared root and the workspace) do not
 depend on a notification arriving, because macOS FSEvents can drop one under
 filesystem load without saying so. For them the binding compares each declared
 path's own entry, `(st_size, st_mtime_ns)` or absent, on every trigger it
-already has at a filesystem moment -- a Step exit after Agent code ran, a Run
-starting or settling, a file subscription registered or withdrawn, a change of
+already has at a filesystem moment -- a CodeRun settling after Agent code ran, an
+inference starting or ending, a file subscription registered or withdrawn, a change of
 the file policy of the Context or an ancestor, a watcher batch, a watcher start,
 and the one reconcile that follows the Context's observers starting -- and that
 comparison alone fires: a path appearing fires `created`, a different entry
 fires `modified`, a path's first reading and a deletion fire nothing. Only the
-live executions' declared paths are read, so a moment costs nothing per ended
-execution, and nothing is timed, polled or traversed. A log advance that is none
+live declared paths are read, so a moment costs nothing per ended
+CodeRun, and nothing is timed, polled or traversed. A log advance that is none
 of these moments, such as Operation bookkeeping, reconciles no file work; work a
 moment could not finish, such as a root that does not exist yet, is retried at
 every advance until it is done. An ancestor's policy change reaches a
@@ -57,7 +83,7 @@ notifications are rebuilt, it arms its root directory alone and reads no entry
 below it, because a notification for it only runs the comparison. For the same
 reason a watcher batch whose every hint names an entry of such a root that is
 neither a declared path, its ancestor nor its direct entry runs no census and
-no comparison: a Run's own writes into its workspace change no declared entry.
+no comparison: a CodeRun's own writes into its workspace change no declared entry.
 A hint without a name, a hint for the root itself and a hint for a root an Agent
 subscription watches still run both. One watcher batch, and one watcher start,
 derives each watch's storage profile once; every held source is still checked
@@ -78,7 +104,7 @@ every directory component literal, and only the last component free to hold a
 wildcard (`report.csv`, `inbox/*.txt`). The binding reads the entries that
 component names, each as `(st_size, st_mtime_ns)`, without descending, for
 the active Context-owned Agent Events, including those registered by a settled
-execution. An entry appearing fires
+CodeRun. An entry appearing fires
 `created`, a different entry fires `modified`, an entry gone fires `deleted`,
 each when the subscription asks for it, and a notification for such an entry
 fires nothing by itself, so one change fires once. Observers reconcile once
@@ -107,7 +133,7 @@ the notification census only: a change reaches it from an FSEvents or inotify
 notification or, on a platform with kqueue, from the kernel notification
 described below.
 
-A parked Context watching a directory the person named gets no log advance when
+An idle Context watching a directory the person named gets no log advance when
 a file arrives there, and FSEvents can lose the one notification without a drop
 flag. Where the platform offers kqueue, the binding therefore also holds kernel
 notifications, which do not go through `fseventsd`, for what it compares on
@@ -165,8 +191,8 @@ namespace, owner, requested identity and verified aliases. The subscription stor
 that source evidence. Registration requires READ on the actual watched directory
 and READ_WRITE on the owning Context before starting a watcher. Each observation
 and firing resolves current authority again, including NONE. An Allow once
-that the registration took holds for that subscription's observations while it
-is active in the current goal, beside the goal's task grants. Replacing a source
+that the registration took covers that registration's one Operation; later
+observations read the Context's workspace grants. Replacing a source
 does not redirect a watch. Recovery must reacquire that same source identity;
 missing or changed evidence provides no authority. A firing's path is relative
 to the retained directory. Reading file bytes and writing action outputs still
@@ -198,9 +224,8 @@ it is seen and ends its file's wait. One binding holds at most
 as every change did before files were settled. The waiting set is not
 recorded, so a file still waiting when the Host stops is judged by the
 restart rules above. A resident-content watch fires when its comparison sees
-the change: the watch lasts only while its execution is live, an execution
-that parks right after writing its instructions would end it inside the
-window, and its fire only says that the next Step reads them again.
+the change, without the settle window: its fire only says that the next
+inference reads the declared files again.
 
 Interval and cron sources require an explicit positive integer `max_fires`.
 Each committed firing consumes one count, and exhaustion removes its pending
@@ -209,12 +234,11 @@ keeps its one-fire bound and `timer.at` remains one-shot. There is no expiry
 field, omitted-bound default, or unbounded stored timer form.
 
 The firing that uses a timer subscription's last count records `last_firing`,
-and its owner is told the subscription ended, once and with that firing: a
-message action's `event.fired` item carries `subscription_ended`, and a Spawn
-action reports the terminal of its last invocation, a zero exit included, with
-`subscription_ended` and the subscription Handle whose `history()` reads every
-invocation. A last occurrence that waits behind a running invocation ends the
-subscription when it settles. A subscription its owner cancels gives no such
+and its owner is told the subscription ended, once and with that firing: the
+`event.fired` input of a subscription without an action, or the settlement of
+the last action CodeRun, carries `subscription_ended`, whatever its outcome. A
+last occurrence that waits behind a running action CodeRun ends the
+subscription when that CodeRun settles. A subscription its owner cancels gives no such
 notice.
 
 A timer occurrence whose time passed while the Host was stopped or the computer
@@ -230,33 +254,23 @@ occurrences, the first and last missed instants and the next regular time. A
 counted subscription spends no count on them and counts at most the firings it
 had left. A timer with one firing -- `timer.at`, `timer.after` or a
 `max_fires` of one -- has no next regular time, so its missed fact ends it as
-exhausted. The fact is addressed to the subscription's owner whatever its
-action, opens an execution on an idle Context the way a firing does, wakes
-under the same covering-wait rule as `event.fired`, and satisfies a wait on
-that subscription. WorkItem deadlines and timed suspends are not occurrences:
-a deadline that passed during a stop still ends its wait when found.
+exhausted. The fact is addressed to the subscription's owner and is consumed
+the way a firing of that subscription is: the action receives it, or, without
+an action, it is an Inbox input.
 
-Every Step observes the current active Agent subscriptions, including an empty
-set and an unchanged set. The observation carries identity, source, action,
-origin, the optional short name, committed fire count, and next scheduled
-instant. The name is the label recorded at registration. Runtime instruction
-watches are excluded. WorkItem completion and cancellation return that same
-current observation after committing the transition; `state()` remains the
-item-only projection. WorkItem and goal completion do not unsubscribe.
+The current state section lists the active Agent subscriptions, including an
+empty set. Each row carries identity, source, whether it has an action, origin,
+the optional short name, committed fire count, and next scheduled instant. The
+name is the label recorded at registration. Runtime instruction watches are
+excluded. WorkItem completion and cancellation do not unsubscribe.
 
-An Event timer and a WorkItem deadline share this Schedule service but have
-different owners and downstream facts. An Event timer owns an EVENT_TIMER
-schedule for a subscription. Registration arms its schedule, and the
-`event.fired` record advances that schedule and arms any renewal in the same
-transaction. Intervals renew from their prior due time. Cron records the
-evaluated next due time as part of the arm. `wait(timeout=seconds)` owns a
-one-shot WORK_DEADLINE schedule for the current WorkItem. An absolute wall-clock wake is
-`events.source.timer.at` then wait that subscription. An Event timer never creates a
-current WorkItem `active_wait` implicitly; only an Agent's explicit
-`wait(EventSubscriptionHandle)` creates that WorkItem wait. Registration does
-not alter `event.fired` delivery or its `WakeAlways` wake, does not admit a
-subscription into a waiting Context, and does not couple subscription and WorkItem
-lifetimes.
+An Event timer owns an `EVENT_TIMER` schedule in the Context's Schedule
+service. Registration arms its schedule, and the `event.fired` record advances
+that schedule and arms any renewal in the same transaction. Intervals renew
+from their prior due time. Cron records the evaluated next due time as part of
+the arm. An absolute wall-clock occurrence is `events.source.timer.at`; a
+delay inside running code is `asyncio.sleep`. A subscription changes no
+WorkItem state, and subscription and WorkItem lifetimes are not coupled.
 
 A subscription is cancelled through the Handle `events.subscribe` returned or,
 for one whose Handle the code does not hold, by the id its
@@ -274,7 +288,7 @@ one an Agent's `events.subscribe` registered and `runtime` for one the runtime
 registered for a Context, including default instruction watches. A row
 of `events.list_subscriptions()` carries it. The Agent's cancel refuses a
 `runtime` subscription as `RuntimeSubscriptionNotCancellable`; the runtime
-ends its default instruction watcher when the execution ends, while the stored Event
+ends its default instruction watcher when the resident process ends, while the stored Event
 remains in the Context history. Every subscription records its origin explicitly;
 a missing origin is refused rather than inferred from its identifier.
 
@@ -282,57 +296,43 @@ Public and Dashboard event subscription reads project this same typed `origin`.
 The browser uses the recorded origin for cancellation controls; it does not
 decode subscription IDs or introduce another legacy-origin resolver.
 
-`events.action.msg(text)` targets only the subscription's owning Context.
-A committed fire retains frozen source/action provenance and deterministically
-links one canonical Context input. Shared input admission/recovery delivers it
-once across the fire-before-input crash gap. Idle actionable input starts a
-fresh execution; paused Contexts queue it until explicit resume. Busy input joins
-the ordinary next-Step mailbox. No action supplies a goal, arguments, return
-shape, foreign target or execution name.
+A committed fire retains frozen source and action provenance and
+deterministically links one consumer: one action CodeRun, or one Inbox input
+when the subscription has no action. Shared catch-up delivers it once across
+the fire-before-consumer crash gap. Paused Contexts queue it until explicit
+resume. No action supplies a task, arguments, return shape, foreign target or
+execution name.
 
-The item's gist retains subscription identity, action text and canonical
-`event_firing_facts`. Webhook content keeps external-data authority and existing
-payload/header redaction. Fire, delivery and consumption are distinct facts;
-neither successful delivery nor an execution ending is a goal result.
+An input's gist retains subscription identity and canonical
+`event_firing_facts`; an action receives the same occurrence as its argument.
+Webhook content keeps external-data authority and existing payload/header
+redaction. Fire, consumption and the action's settlement are distinct facts;
+none of them settles a WorkItem.
 
-With the experimental native Runtime enabled, a conversation's CodeRun can
-register a timer using `events.source.timer.every`, `events.action.code`, and
-`events.subscribe`. The committed timer fire names one CodeRun for the owning
-Context. The action receives its static arguments in `args['input']` and the
-committed occurrence in `args['event']`. A Host reopening the Context checks
-retained firings against the CodeRun queue and its terminal facts before
-dispatch. A registration binds the Context goal revision. When the goal
-changes, an unstarted handler registered under the previous revision cannot
-execute, and its recorded firing remains visible in activity. A historical CODE subscription without a native conversation
-registration remains readable and reports `outcome_unknown`.
+A Host reopening the Context checks retained firings against the CodeRun
+records and their settlements before submitting an action again, so a firing
+runs its action once. An action CodeRun is checked against the current
+instructions revision and current authority like every CodeRun.
 
-A managed Python handler can also subscribe to
-`events.source.work_item(work_item_id)` while a WorkItem in its own Context
-is open. The next completion or cancellation and the matching one-shot
-`event.fired` commit in the same batch. The handler receives the exact
-terminal message ID, phase, and any immutable result attachments in
-`args["event"]`. Reopening the WorkItem preserves that occurrence. The
-ordinary CodeRun queue dispatches it after a restart without a waiting
-Python coroutine.
+A subscription can also take `events.source.work_item(work_item_id)` while a
+WorkItem in its own Context is open. The next completion or cancellation and the
+matching one-shot `event.fired` commit in the same batch. The action receives
+the exact terminal message ID, phase, and any immutable result attachments.
+Reopening the WorkItem preserves that occurrence. After a restart the action
+runs from the committed firing without a waiting Python coroutine.
 
-The approved timer Spawn action binds the ordinary `session.spawn` call and
-acquires a fresh `shell.new_session()` receiver in the owning workspace on
-each selected firing. The subscription owns its `shell.invocation`, which
-records the exact fire as origin. The invocation uses current Context authority. A
+A program an action runs through `shell` uses current Context authority. A
 permission refusal raises one card for the subscription naming it, its command
 and the exact path, host or command refused; no second card is raised while one
-waits or after a denial in the goal. The exit status decides the firing's
-outcome: a refused command that still exits 0 succeeded, and one that does not
-fails the firing. Allow once on that card covers the subscription's later firings in the
-goal, and a granted path outside the writable roots becomes writable to them. Exit zero stays
-quiet, except for the last invocation, which reports that the subscription
-ended. Nonzero exit, timeout, permission refusal and launch failure deliver
-one outcome. A third consecutive failure or an unknown outcome pauses the
-subscription. One occurrence can wait while an invocation runs.
-The invocation terminal carries the identity of an actionable outcome and is
-itself the owner's Mailbox input. A successful zero exit clears the failure
-streak. `subscription.history()` reads the ordinary invocation Handles in
-firing order. A message action supplies a next-firing input for a Work wait.
+waits or after a denial for that subscription. Allow once on that card
+covers the one refused Operation; allow for this workspace covers the
+subscription's later firings, and a granted path outside the writable roots
+becomes writable to them. The
+consecutive no-progress ceiling, counted per subscription, pauses a
+subscription whose action keeps settling without progress and tells the person
+the source, the count and the latest error. One occurrence can wait while an
+action CodeRun runs. `subscription.history()` reads the action CodeRuns'
+settlements in firing order.
 
 A paused subscription resumes by its owner's
 `EventSubscriptionHandle.resume()`, the `event.resume_subscription` operation,
@@ -356,19 +356,18 @@ Public `ContextEvent` and `EventActivity` values are disposable Public HTTP read
 views consumed by the remote SDK. They are not execution events or persistence
 records. `ContextEvent` exposes structured `source`, `action`, the optional
 short `name`, runtime status, `registered_at`, `next_fire_at`,
-`last_fired_at`, fire count, and for a Spawn action its latest run (its
-firing time, outcome and exit status) and any pause reason. The name is
+`last_fired_at`, fire count, and for a subscription with an action its latest
+action CodeRun (its firing time and terminal state) and any pause reason. The name is
 presentation metadata on the
 subscription. An unnamed subscription leaves it unset; the Dashboard then
 labels the row by the source kind and does not derive a name from the action.
 
-A fired activity presents committed fire/input identity and action delivery or
-consumption evidence. Source rejection admits no action. Pending delivery is
-not success or failure, and no activity infers a function result from an
-execution terminal. Message and CODE action outcomes use only their existing
-canonical delivery/Operation authorities. Dashboard execution attribution is
-read-only evidence; Public/SDK event views expose no execution id. A Spawn
-fire that ran its command to an end also states the command's exit status and
+A fired activity presents committed fire identity and its consumer: the Inbox
+input, or the action CodeRun and its settlement. Source rejection admits no
+action. A pending consumer is not success or failure, and no activity infers a
+WorkItem result from a CodeRun terminal. Dashboard CodeRun attribution is
+read-only evidence; Public/SDK event views expose no execution id. A firing
+whose action ran a program to an end also states the program's exit status and
 the first non-empty line it wrote to standard error.
 
 Activity is read through one Context-scoped operation whose `event_id`, `since`,
@@ -380,20 +379,20 @@ reason and source readiness,
 and links to the bounded Records history. A selected activity reads that one
 record.
 
-A rule whose action runs a program is the one exception: its detail reads this
-walk for that rule and lists its five latest runs, each with when it fired, how
-it ended and the first line of its error. A run whose command exited non-zero
-reads as failed, whatever its Operation outcome.
+A rule with an action is the one exception: its detail reads this walk for
+that rule and lists its five latest action CodeRuns, each with when it fired,
+how it settled and the first line of its error.
 
-Dashboard Activity and receipts share one scheduled shell row per subscription
-in the requested time window. The backend folds at the Activity high-water mark
+Dashboard Activity and receipts share one scheduled row per subscription in
+the requested time window. The backend folds at the Activity high-water mark
 before paging and orders the row by its latest occurrence. The row carries the
-occurrence and attempt counts, latest status, any pause reason, observed Bash
-execution time, and zero model calls. Subscription detail keeps each occurrence
-and its invocation evidence. A Work receipt includes the folded row when its
-Steps uniquely own the subscription registration. Workspace active time unions
-observed shell and Step intervals, including overlaps between subscriptions.
-The additional shell time is unattributed in the workspace receipt totals.
+occurrence and attempt counts, latest status, any pause reason, observed action
+CodeRun time, and zero model calls. Subscription detail keeps each occurrence
+and its action settlement. A Work receipt includes the folded row when its
+CodeRuns uniquely own the subscription registration. Workspace active time
+unions observed CodeRun and inference intervals, including overlaps between
+subscriptions. Action time not attributed to a WorkItem is unattributed in the
+workspace receipt totals.
 
 The Public Context Event schedule read is a separate, read-only
 projection for future timeline shape. It starts at each active subscription's
@@ -419,10 +418,10 @@ Plugin source/action declarations and fire Commands live in
 `perdura.abi.plugin.events`. Disposable Public read views live in
 `perdura.contracts.public.events.views`; implementation lives in
 `perdura.plugins.builtin.events`, `perdura.infra.runtime.event_source_binding`, and
-the Context event reducer. Shared Context input admission owns message-action
-catch-up at startup and on log advance. There is no event-to-execution factory,
-terminal completion witness or per-fire goal-result transfer. CODE handling
-retains its own Operation boundary.
+the Context event reducer. The Inbox claim owns catch-up of committed firings
+at startup and on log advance. There is no event-to-execution factory,
+terminal completion witness or per-fire result transfer. An action runs as an
+ordinary CodeRun with its own Operations.
 Exact durable-effect recovery and terminal cleanup are covered through actual
 Actor/SQLite restart tests; a model-backed Host and browser journey remain
 separate acceptance boundaries.
@@ -451,10 +450,8 @@ exactly one of three ways:
 
 One Command, `event.record_source_failure`
 (`kernel/context/events/source_failure.py`), commits all three facts. They are
-addressed to their Context and wake it the way a directed message does: on an
-idle Context each one admits an execution (`project_conversation_input`), and
-at every ablation level, because whether a source can deliver at all is not an
-event. They hold no Context state. The Dashboard and Public Event reads show an active file
+addressed to their Context as Inbox inputs and wake it the way a directed
+message does, because whether a source can deliver at all is not an event. They hold no Context state. The Dashboard and Public Event reads show an active file
 subscription's `source_runtime` as `unavailable` while the latest file-events
 fact of its Context is `event.source_unavailable`. Each source decides which
 handling a failure is, because only it knows what its errors mean; the shared
