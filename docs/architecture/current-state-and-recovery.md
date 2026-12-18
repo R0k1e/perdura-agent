@@ -40,7 +40,11 @@ Instance recovery assembles `InstanceState` from bounded current-state records.
 
 A Context opens with current state only, so opening costs the same however long
 its history is. Host start reads only each Context's root and metadata, so its
-cost does not depend on the size of any Context. Current partitions hold snapshots: each object's current
+cost does not depend on the size of any Context. Startup reconciliation of
+closed Contexts, workspace reclaim and Run filesystem projections decide from
+current state; a Context loads its history only for a Command, an interrupted
+Step to recover, or input whose wake cannot be decided from bounded evidence.
+Current partitions hold snapshots: each object's current
 state, the latest namespace commit, the unclaimed Inbox, subscriptions,
 WorkItems, running CodeRuns and routing counts. A snapshot holds current
 state, not history: a Channel snapshot keeps its cursor, unread count and the

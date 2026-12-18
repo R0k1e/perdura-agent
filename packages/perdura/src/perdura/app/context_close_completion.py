@@ -41,7 +41,7 @@ class ContextCloseCommandPort(Protocol):
 
 
 class ClosedContextSnapshots(Protocol):
-    async def snapshot(self, context_id: ContextId) -> ContextState: ...
+    async def current(self, context_id: ContextId) -> ContextState: ...
 
 
 class ContextCloseCompletion:
@@ -77,7 +77,7 @@ class ContextCloseCompletion:
             entry = directory.entry(descendant_id)
             if entry is None or entry.phase is not ContextProvisioningPhase.READY:
                 continue
-            descendant = await self._contexts.snapshot(descendant_id)
+            descendant = await self._contexts.current(descendant_id)
             if descendant.record.lifecycle is not ContextLifecycle.CLOSED:
                 return False
         return True
@@ -124,7 +124,7 @@ class ContextCloseCompletion:
             await self._release_creator_held(context_id)
 
     async def _release_creator_held(self, context_id: ContextId) -> None:
-        state = await self._contexts.snapshot(context_id)
+        state = await self._contexts.current(context_id)
         record = state.record
         creator = record.goal_signature.creator
         if (
@@ -136,12 +136,12 @@ class ContextCloseCompletion:
         entry = self._directory().entry(creator.context_id)
         if entry is None or entry.phase is not ContextProvisioningPhase.READY:
             return
-        source = await self._contexts.snapshot(creator.context_id)
+        source = await self._contexts.current(creator.context_id)
         # A creator that is itself closing has its executions cancelled; its
         # result read has nobody left to wake.
         if source.record.lifecycle is not ContextLifecycle.OPEN:
             return
-        operation = source.operations.get(creator.operation_id)
+        operation = source.current_operations.get(creator.operation_id)
         if operation is None or operation.outcome is not None:
             return
         await self._commands.submit_held(
