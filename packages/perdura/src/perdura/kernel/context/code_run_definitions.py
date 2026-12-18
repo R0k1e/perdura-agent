@@ -9,6 +9,7 @@ from perdura.abi.execution.syscall import (
     operation_outcome_certainty,
 )
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
+from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message import (
     ExternalProtocolData,
     Message,
@@ -44,6 +45,8 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
     ContextInferenceOrigin,
     InferenceNote,
+    NamespaceView,
+    NamespaceWriter,
 )
 from perdura.kernel.context.code_run_state import (
     SUBMIT_CODE_RUN as SUBMIT_CODE_RUN,
@@ -93,6 +96,7 @@ CANCEL_CODE_RUN = CommandName("code_run.cancel")
 # records them.
 END_INFERENCE = CommandName("inference.record_reply")
 INFERENCE_ENDED = "inference.reply_recorded"
+CODE_RUN_NAMESPACE_OBSERVED = parse_message_name("code_run.namespace_observed")
 
 
 def code_run_settlement_command_id(claim_id: MessageId) -> CommandId:
@@ -180,6 +184,11 @@ class SettleCodeRun(RecordCodeRunTransition):
     settlement: CodeRunSettlement
     # The consecutive no-progress limit this settlement is judged against.
     progress_limit: int = Field(default=5, ge=1)
+    # The resident namespace observed after this CodeRun published it, as the
+    # sandbox reported it.
+    namespace: Annotated[
+        JsonValue, ExternalProtocolData(protocol="sandbox.namespace-observation")
+    ] = None
 
 
 def inference_reply_input(
@@ -345,6 +354,16 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         else None
     )
     queue = _transition(state, data)
+    if isinstance(data, CodeRunSubmitted):
+        *earlier, submitted = queue.pending
+        queue = queue.model_copy(
+            update={
+                "pending": (
+                    *earlier,
+                    submitted.model_copy(update={"submitted_at": message.meta.at}),
+                )
+            }
+        )
     if isinstance(data, CodeRunSettlement):
         state = _hold_stalled_subscription(state, submission, data)
     if isinstance(data, CodeRunSettlement) and data.namespace_commit is not None:
@@ -426,6 +445,80 @@ def _with_note(
     )
     return queue.model_copy(
         update={"notes": (*queue.notes, note)[-INFERENCE_NOTE_LIMIT:]}
+    )
+
+
+def _reduce_namespace_view(state: BaseModel, message: Message) -> BaseModel:
+    if not isinstance(state, ContextState) or not isinstance(
+        message.data, NamespaceView
+    ):
+        raise ValueError("Namespace view reducer requires Context state")
+    head = state.namespace_head
+    if head is None or head.code_run_claim_id != message.data.claim_id:
+        raise ContextCommandRefused(
+            "A namespace view must describe the current Context namespace"
+        )
+    return state.model_copy(
+        update={
+            "code_runs": state.code_runs.model_copy(
+                update={"namespace_view": message.data}
+            )
+        }
+    )
+
+
+def _namespace_view(
+    state: ContextState,
+    settlement: CodeRunSettlement,
+    observation: AgentDataPlaneNamespaceObservation,
+) -> NamespaceView:
+    """Name the CodeRun behind each claim the observation records as a writer."""
+
+    queue = state.code_runs
+    previous = queue.namespace_view
+    claims = {
+        str(claim)
+        for claim in (
+            *(variable.last_changed_step_id for variable in observation.variables),
+            *(function.last_modified_step_id for function in observation.functions),
+        )
+        if claim is not None
+    }
+    writers: list[NamespaceWriter] = []
+    for claim_id in sorted(claims):
+        if claim_id == settlement.claim.claim_id:
+            claim = settlement.claim
+        else:
+            claim = queue.running_claim(MessageId(claim_id))
+        if claim is not None:
+            submission = queue.submission(claim.code_run_id)
+            writers.append(
+                NamespaceWriter(
+                    claim_id=claim.claim_id,
+                    code_run_id=claim.code_run_id,
+                    title=None if submission is None else submission.title,
+                )
+            )
+            continue
+        known = None if previous is None else previous.writer(claim_id)
+        if known is None:
+            known = next(
+                (
+                    NamespaceWriter(
+                        claim_id=item.claim.claim_id,
+                        code_run_id=item.claim.code_run_id,
+                    )
+                    for item in queue.settled
+                    if item.claim.claim_id == claim_id
+                ),
+                None,
+            )
+        if known is not None:
+            writers.append(known)
+    return NamespaceView(
+        claim_id=settlement.claim.claim_id,
+        observation=observation.model_dump(mode="json"),
+        writers=tuple(writers),
     )
 
 
@@ -526,15 +619,24 @@ _SPECS = (
 
 
 def code_run_message_definitions() -> tuple[MessageDefinition, ...]:
-    return tuple(
+    return (
+        *(
+            MessageDefinition(
+                name=parse_message_name(name),
+                scope=MessageScope.CONTEXT,
+                payload=payload,
+                schema_version=SchemaVersion(1),
+                reducer=_reduce,
+            )
+            for _, _, name, payload in _SPECS
+        ),
         MessageDefinition(
-            name=parse_message_name(name),
+            name=CODE_RUN_NAMESPACE_OBSERVED,
             scope=MessageScope.CONTEXT,
-            payload=payload,
+            payload=NamespaceView,
             schema_version=SchemaVersion(1),
-            reducer=_reduce,
-        )
-        for _, _, name, payload in _SPECS
+            reducer=_reduce_namespace_view,
+        ),
     )
 
 
@@ -760,6 +862,26 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
                         data=edit,
                     ),
                 )
+        if data.namespace is not None and fact.namespace_commit is not None:
+            edits = (
+                *edits,
+                Message(
+                    meta=MessageMeta(
+                        id=derive_message_id(CommandId(str(data.message_id)), 2),
+                        name=CODE_RUN_NAMESPACE_OBSERVED,
+                        at=data.occurred_at,
+                        source=data.source,
+                        caused_by=data.message_id,
+                    ),
+                    data=_namespace_view(
+                        state,
+                        fact,
+                        AgentDataPlaneNamespaceObservation.model_validate(
+                            data.namespace
+                        ),
+                    ),
+                ),
+            )
     else:
         raise ValueError("Unknown code run command")
     message = Message(
@@ -785,7 +907,11 @@ def code_run_command_definitions() -> tuple[CommandDefinition, ...]:
             authorizer=_authorize,
             decision=_decide,
             emitted_message_names=(
-                (parse_message_name(name), MAINTAINED_HISTORY_COMMITTED)
+                (
+                    parse_message_name(name),
+                    MAINTAINED_HISTORY_COMMITTED,
+                    CODE_RUN_NAMESPACE_OBSERVED,
+                )
                 if command == SETTLE_CODE_RUN
                 else (parse_message_name(name),)
             ),

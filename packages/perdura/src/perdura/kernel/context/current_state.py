@@ -35,6 +35,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_MAINTAINED_HISTORY,
     CONTEXT_METADATA,
     CONTEXT_NAMESPACE_HEAD,
+    CONTEXT_NAMESPACE_VIEW,
     CONTEXT_OPERATION,
     CONTEXT_PERMISSION_RULE,
     CONTEXT_PLUGIN_BINDING,
@@ -360,6 +361,16 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_NAMESPACE_VIEW.partition,
+                read_segments=lambda state: (
+                    CONTEXT_NAMESPACE_VIEW.segment(
+                        ()
+                        if state.code_runs.namespace_view is None
+                        else (state.code_runs.namespace_view,)
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RESULT_STORE.partition,
                 read_segments=lambda state: (
                     CONTEXT_RESULT_STORE.segment((state.results,)),
@@ -485,6 +496,7 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_CODE_RUN_PENDING.partition,
         CONTEXT_CODE_RUN_SETTLED.partition,
         CONTEXT_INFERENCE_NOTE.partition,
+        CONTEXT_NAMESPACE_VIEW.partition,
     }
 )
 
@@ -681,6 +693,9 @@ def _current_fields(
                     CONTEXT_INFERENCE_NOTE.payloads(materialization),
                     key=lambda note: note.at,
                 )
+            ),
+            namespace_view=next(
+                iter(CONTEXT_NAMESPACE_VIEW.payloads(materialization)), None
             ),
         ),
         "events": EventState(

@@ -2774,7 +2774,9 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
 
     async with _context(tmp_path) as contexts:
         recovered = (await contexts.snapshot(_OWNER)).code_runs
-        assert recovered.pending == pending
+        assert recovered.pending == tuple(
+            item.model_copy(update={"submitted_at": now}) for item in pending
+        )
         assert recovered.running == (claim,)
         retry = await contexts.submit(
             _OWNER, submissions[0], deadline=create_local_deadline(2)
@@ -2799,7 +2801,7 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
             is OperationOutcome.CANCELLED
         )
         remaining = recovered_state.code_runs
-        assert remaining.pending == pending[1:]
+        assert remaining.pending == recovered.pending[1:]
         assert not remaining.running
         (interruption,) = remaining.settled
         assert interruption.claim == claim

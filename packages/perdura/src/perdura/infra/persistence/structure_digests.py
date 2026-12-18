@@ -42,7 +42,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="e908894b18fccbd51ef4cfb3af0f76073132c1c45c23e429baa3165424b552ae"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_CODE_RUN_PENDING: PersistedStructure(
-        digest="29918d1678aef29fc02c3116e0b80ca22e99d0febd7aef95206acc82eebee22f"  # pragma: allowlist secret
+        digest="516a8dcf92c65eef98e034b99bbd883e56ca442d6289fb520f6d41f46cb3e561"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_CODE_RUN_SETTLED: PersistedStructure(
         digest="691f7c8a6d68336d87fcee4695720689e3cc02f39becd1efe788c8ce3fb30331"  # pragma: allowlist secret
@@ -50,8 +50,14 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
     ActorStatePartition.CONTEXT_INFERENCE_NOTE: PersistedStructure(
         digest="3b6c403807007cd880971f0d27729349c86af9ebffa7833aba18b9f4805bbbc5"  # pragma: allowlist secret
     ),
+    ActorStatePartition.CONTEXT_NAMESPACE_VIEW: PersistedStructure(
+        digest="d847ad693e81bf2d8a3bdc9761be25a435660d9a9e2da095ed7f5f3f60d52baf"  # pragma: allowlist secret
+    ),
+    MessageName("code_run.namespace_observed"): PersistedStructure(
+        digest="d847ad693e81bf2d8a3bdc9761be25a435660d9a9e2da095ed7f5f3f60d52baf"  # pragma: allowlist secret
+    ),
     MessageName("code_run.submitted"): PersistedStructure(
-        digest="5629f9fa2070d7d80cc75e6e999e4b11bce043bb6966de6493a7ff75f7302e41"  # pragma: allowlist secret
+        digest="29a7fe39ad5107fb5ab6d1cd5c1c530e01b70170e2be6489a1b94f3090a9928d"  # pragma: allowlist secret
     ),
     MessageName("code_run.claimed"): PersistedStructure(
         digest="e908894b18fccbd51ef4cfb3af0f76073132c1c45c23e429baa3165424b552ae"  # pragma: allowlist secret

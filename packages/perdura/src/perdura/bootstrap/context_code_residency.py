@@ -1429,7 +1429,9 @@ class _ResidentCodeRuns:
         publication: NamespacePublication,
         contexts: ContextSupervisor,
         owner: ContextId,
+        value_limit: int,
     ) -> None:
+        self._value_limit = value_limit
         self._execute = execute
         self._process = process
         self._publication = publication
@@ -1444,6 +1446,7 @@ class _ResidentCodeRuns:
         settle: SettleCodeRunCallback,
     ) -> CodeRunSettlement:
         settlement = await self._execute(submission, claim)
+        namespace = None
         async with self._commit:
             if (
                 submission.maintenance_input is None
@@ -1467,7 +1470,10 @@ class _ResidentCodeRuns:
                         )
                     }
                 )
-            await settle(settlement)
+                namespace = await self._process.observe_data_plane_namespace(
+                    value_limit=self._value_limit
+                )
+            await settle(settlement, namespace=namespace)
         return settlement
 
     async def cancel(self, claim: CodeRunClaim) -> None:
@@ -1701,6 +1707,7 @@ class ContextCodeRuntimeFactory:
                 publication,
                 runtime.contexts,
                 owner,
+                runtime.security.max_var_value_len,
             )
         finally:
             with CancelScope(shield=True):

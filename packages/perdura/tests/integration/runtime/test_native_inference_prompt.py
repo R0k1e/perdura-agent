@@ -1,0 +1,162 @@
+"""What one native inference reads and what its own text reaches."""
+
+from pathlib import Path
+
+import pytest
+from helpers.conversation_runs import converse, personal_context_id
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import open_lane_host
+from helpers.queued_inference import code_tool_turn, scripted_inference
+from perdura.abi.plugin.endpoint import context_endpoint_id
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId
+
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
+pytestmark = pytest.mark.contract_family("runtime.execution")
+
+
+def _user_contents(payload: object) -> str:
+    assert isinstance(payload, dict)
+    return "\n".join(
+        str(message["content"])
+        for message in payload["messages"]
+        if message["role"] == "user"
+    )
+
+
+def _sent_by_agent(state: ContextState) -> list[str]:
+    endpoint = context_endpoint_id(state.record.context_id)
+    return [
+        str(getattr(message.content, "text", ""))
+        for message in state.communication.messages
+        if message.sender_endpoint_id == endpoint
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_later_inference_sees_the_names_an_earlier_code_run_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Total the invoices.",
+                "invoice_total = 40 + 2\ninvoice_total",
+                title="Total the invoices",
+            ),
+            "The total is ready.",
+            "I can read it.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Total the invoices")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: snapshot.code_runs.namespace_view
+                is not None,
+                what="the settled CodeRun's namespace view",
+            )
+            (settled,) = state.code_runs.settled
+            await converse(host, context, "What is the total?")
+            later = _user_contents(inference.received_payloads[-1])
+            (row,) = [
+                line for line in later.splitlines() if line.startswith("invoice_total")
+            ]
+            assert "42" in row
+            assert str(settled.claim.code_run_id).startswith("r_")
+            assert f"{settled.claim.code_run_id} (Total the invoices)" in row
+
+
+@pytest.mark.anyio
+async def test_model_text_stays_with_the_agent_and_reaches_no_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    thought = "The invoice batch looks incomplete."
+    async with scripted_inference(
+        tmp_path, monkeypatch, (thought, "Still thinking.")
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Look at the invoice batch")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.notes),
+                what="the inference's own note",
+            )
+            assert [note.text for note in state.code_runs.notes] == [thought]
+            assert thought not in _sent_by_agent(state)
+            await converse(host, context, "Anything else?")
+            assert thought in _user_contents(inference.received_payloads[-1])
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Accepts a Channel ID as repr-quoted data for a fixed reply.",
+)
+def _reply_program(channel_id: str) -> str:
+    return (
+        "from perdura.abi.tool.communication_message import (\n"
+        "    CommunicationMessageHandle,\n"
+        "    send_to_channel,\n"
+        ")\n"
+        f"await send_to_channel({channel_id!r}, 'Forty-two.', "
+        "reply_to=CommunicationMessageHandle(message_id=args['input_message_id']))\n"
+        "None"
+    )
+
+
+@pytest.mark.anyio
+async def test_a_reply_sent_from_code_reaches_the_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            channel = str(operator_channel_id(ContextId(context)))
+            inference.load(
+                (
+                    code_tool_turn("Answer the question.", _reply_program(channel)),
+                    "Sent.",
+                )
+            )
+            await converse(host, context, "What is six times seven?")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled),
+                what="the CodeRun that sent the reply",
+            )
+            (sent,) = state.code_runs.settled
+            assert sent.outcome is CodeRunOutcome.SUCCEEDED, (
+                sent.detail,
+                sent.traceback,
+            )
+            (question,) = [
+                message
+                for message in state.communication.messages
+                if getattr(message.content, "text", None) == "What is six times seven?"
+            ]
+            (answer,) = [
+                message
+                for message in state.communication.messages
+                if message.reply_to == question.message_id
+            ]
+            assert answer.channel_id == question.channel_id
+            assert answer.sender_endpoint_id == context_endpoint_id(ContextId(context))
+            assert getattr(answer.content, "text", None) == "Forty-two."
+            assert _sent_by_agent(state) == ["Forty-two."]

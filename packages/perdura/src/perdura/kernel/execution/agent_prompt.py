@@ -159,15 +159,16 @@ class AgentPromptSnapshot(BaseModel):
     def _require_state_segment_step_index(self) -> AgentPromptSnapshot:
         if self.current_step_index is not None or self.current_state is None:
             return self
-        needs_step_index = self.current_state.sections or (
-            self.current_state.form is StateSegmentForm.CHANGES
+        # A Step's state segment is headed by the Step it describes; only an
+        # inference outside any Step, which has no window, states it bare.
+        needs_step_index = self.current_state.form is StateSegmentForm.CHANGES or (
+            bool(self.current_state.sections) and self.window_policy is not None
         )
         if needs_step_index:
             raise ValueError(
-                "AgentPromptSnapshot: a state segment is headed by the Step it "
-                "describes, so a snapshot carrying a state-placement section, "
-                "or a CHANGES form that renders its heading even with none, "
-                "requires current_step_index"
+                "AgentPromptSnapshot: a Step's state segment, and any CHANGES "
+                "form, is headed by the Step it describes, so it requires "
+                "current_step_index"
             )
         return self
 
@@ -360,10 +361,9 @@ def render_state_segment_text(snapshot: AgentPromptSnapshot) -> str:
         return ""
     step_index = snapshot.current_step_index
     if step_index is None:
-        raise ValueError(
-            "render_agent_provider_messages: a state segment requires the Step "
-            "index its heading states; current_step_index is None"
-        )
+        # An inference outside any Step states the current state as it is.
+        body = render_data_plane_sections(sections)
+        return f"[State]\n\n{body}" if body else "[State]"
     if state.form is StateSegmentForm.CHANGES:
         heading = f"[State Changes @ Step {int(step_index)}]"
         body = render_data_plane_sections(sections, describe=False)

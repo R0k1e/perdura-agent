@@ -239,13 +239,10 @@ class CurrentState(BaseModel):
 
     @model_validator(mode="after")
     def _state_has_a_step(self) -> Self:
-        if (
-            self.sections or self.form is StateSegmentForm.CHANGES
-        ) and self.step_index is None:
+        if self.form is StateSegmentForm.CHANGES and self.step_index is None:
             raise ValueError(
-                "CurrentState: non-empty state sections, or a CHANGES form "
-                "that renders its heading even with none, require "
-                "current_step_index"
+                "CurrentState: a CHANGES form renders its Step heading even "
+                "with no sections, so it requires current_step_index"
             )
         return self
 

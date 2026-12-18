@@ -230,6 +230,7 @@ class ContextCodeInferenceExecutor:
                 conversation_anchor=anchor,
                 maintenance_input=maintenance_input,
                 workspaces=workspaces,
+                now=self.clock(),
             ),
             inference_id=origin.operation_id,
             goal_revision=goal_revision,

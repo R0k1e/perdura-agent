@@ -7,6 +7,7 @@ scanned.
 """
 
 import json
+from collections.abc import Callable
 
 from perdura.abi.execution.syscall import operation_outcome_certainty
 from perdura.abi.notice.agent_context import (
@@ -28,6 +29,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     CodeRunSettlement,
     ContextInferenceOrigin,
+    NamespaceView,
 )
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
@@ -39,6 +41,16 @@ from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
     ContextPrefix,
 )
+from perdura.kernel.execution.agent_prompt_namespace_rendering import (
+    handle_container_tallies,
+    render_functions_section,
+    render_handles_section,
+    render_variables_section,
+)
+from perdura.kernel.execution.agent_prompt_segments import (
+    CurrentState,
+    StateSegmentForm,
+)
 from perdura.kernel.run.maintenance_round import (
     MAINTENANCE_HISTORY_LIMIT,
     MaintainedContextHistory,
@@ -48,6 +60,7 @@ from perdura.primitive.identities import (
     ChannelId,
     EndpointId,
     MessageId,
+    OccurredAt,
 )
 
 EXECUTION_PROTOCOL = """\
@@ -115,8 +128,12 @@ def render_inference_prompt(
     conversation_anchor: MessageId | None = None,
     maintenance_input: MaintainedContextHistory | None = None,
     workspaces: tuple[dict[str, str], ...] = (),
+    now: OccurredAt | None = None,
 ) -> AgentPromptSnapshot:
-    """Build the prompt one native inference sends, and the Dashboard shows."""
+    """Build the prompt one native inference sends, and the Dashboard shows.
+
+    ``now`` dates the running time of each running CodeRun.
+    """
 
     owner = state.record.context_id
     original = inference_reply_input(
@@ -168,7 +185,7 @@ def render_inference_prompt(
             if maintained is None or not first_visible
             else _maintained_prefix(state, channel)
         ),
-        current_state=None,
+        current_state=_current_state(state, now),
         retained_turns=(),
         definition_change_pending=False,
         current_mailbox_content=json.dumps(
@@ -413,3 +430,125 @@ def _maintained_prefix(
             placement=SectionPlacement.DEFINITION,
         ),
     )
+
+
+def _current_state(state: ContextState, now: OccurredAt | None) -> CurrentState | None:
+    """The running CodeRuns and the resident namespace they share."""
+
+    sections = (*_running_code(state, now), *_namespace(state))
+    if not sections:
+        return None
+    return CurrentState(
+        sections=sections,
+        form=StateSegmentForm.FULL,
+        full_sections=sections,
+    )
+
+
+def _running_code(
+    state: ContextState, now: OccurredAt | None
+) -> tuple[AgentDataPlaneSection, ...]:
+    queue = state.code_runs
+    rows: list[str] = []
+    for claim in queue.running:
+        submission = queue.submission(claim.code_run_id)
+        row = str(claim.code_run_id)
+        if submission is None:
+            rows.append(row)
+            continue
+        if submission.title is not None:
+            row += f" {json.dumps(submission.title, ensure_ascii=False)}"
+        if now is not None and submission.submitted_at is not None:
+            elapsed = max(0, int(float(now) - float(submission.submitted_at)))
+            row += f"  running {elapsed}s"
+        if submission.write_names:
+            row += f"  writes {', '.join(submission.write_names)}"
+        rows.append(row)
+    if not rows:
+        return ()
+    return (
+        AgentDataPlaneSection(
+            kind="running_code",
+            title="Running code",
+            body="\n".join(rows),
+            placement=SectionPlacement.STATE,
+        ),
+    )
+
+
+def _namespace(state: ContextState) -> tuple[AgentDataPlaneSection, ...]:
+    view = state.code_runs.namespace_view
+    head = state.namespace_head
+    if view is None or head is None or head.code_run_claim_id != view.claim_id:
+        return ()
+    observation = view.observed()
+    annotate = _writer_annotation(state, view)
+    sections: list[AgentDataPlaneSection] = []
+    if observation.functions:
+        sections.append(
+            AgentDataPlaneSection(
+                kind=AgentDataPlaneSectionKind.FUNCTIONS,
+                title="Functions",
+                body=render_functions_section(observation.functions, annotate=annotate),
+                placement=SectionPlacement.STATE,
+            )
+        )
+    if observation.handles:
+        sections.append(
+            AgentDataPlaneSection(
+                kind=AgentDataPlaneSectionKind.HANDLES,
+                title="Handles",
+                body=render_handles_section(
+                    observation.handles,
+                    flat_handle_container_public_paths=(
+                        observation.flat_handle_container_public_paths
+                    ),
+                    container_tallies=handle_container_tallies(
+                        observation.handles,
+                        observation.flat_handle_container_public_paths,
+                    ),
+                ),
+                placement=SectionPlacement.STATE,
+            )
+        )
+    variables = render_variables_section(observation, annotate=annotate)
+    if variables:
+        sections.append(
+            AgentDataPlaneSection(
+                kind=AgentDataPlaneSectionKind.VARIABLES,
+                title="Variables",
+                body=variables,
+                placement=SectionPlacement.STATE,
+            )
+        )
+    return tuple(sections)
+
+
+def _writer_annotation(
+    state: ContextState, view: NamespaceView
+) -> Callable[[str, str | None], str]:
+    """Name the CodeRun that last wrote a name, and any running one writing it."""
+
+    queue = state.code_runs
+    writing: dict[str, list[str]] = {}
+    for claim in queue.running:
+        submission = queue.submission(claim.code_run_id)
+        if submission is None:
+            continue
+        for name in submission.write_names:
+            writing.setdefault(name, []).append(str(claim.code_run_id))
+
+    def annotate(public_path: str, writer_id: str | None) -> str:
+        notes: list[str] = []
+        writer = view.writer(writer_id)
+        if writer is not None:
+            notes.append(
+                f"written by {writer.code_run_id}"
+                + ("" if writer.title is None else f" ({writer.title})")
+            )
+        running = writing.get(public_path)
+        if running:
+            notes.append(f"being written by {', '.join(running)}")
+        return f"  # {'; '.join(notes)}" if notes else ""
+
+    return annotate

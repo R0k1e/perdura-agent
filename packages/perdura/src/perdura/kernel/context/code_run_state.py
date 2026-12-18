@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from enum import StrEnum
-from typing import NewType
+from typing import Annotated, NewType
 
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.execution.syscall import (
@@ -17,6 +17,8 @@ from perdura.abi.execution.syscall import (
     OperationOutcomeCertainty,
     SyscallName,
 )
+from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
@@ -35,7 +37,14 @@ from perdura.primitive.identities import (
     SubscriptionId,
 )
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    model_validator,
+)
 
 CodeRunId = NewType("CodeRunId", str)
 SUBMIT_CODE_RUN = CommandName("code_run.submit")
@@ -148,6 +157,11 @@ class CodeRunSubmission(BaseModel):
     # Set once someone asked to cancel this CodeRun; the resident process
     # raises CancelledError in its tasks only.
     cancel_reason: str | None = Field(default=None, min_length=1, max_length=500)
+    # When the submission committed; absent from submissions committed before
+    # running CodeRuns showed their running time.
+    submitted_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -334,6 +348,39 @@ class InferenceNote(BaseModel):
     at: OccurredAt
 
 
+class NamespaceWriter(BaseModel):
+    """The CodeRun behind one claim that wrote a namespace name."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    claim_id: MessageId
+    code_run_id: CodeRunId
+    title: str | None = None
+
+
+class NamespaceView(BaseModel):
+    """The resident namespace as the CodeRun settling ``claim_id`` left it.
+
+    The observation names each writer by its claim; ``writers`` resolves
+    those claims to their CodeRuns.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    claim_id: MessageId
+    # The sandbox's own observation, as it reported it.
+    observation: Annotated[
+        JsonValue, ExternalProtocolData(protocol="sandbox.namespace-observation")
+    ]
+    writers: tuple[NamespaceWriter, ...] = ()
+
+    def observed(self) -> AgentDataPlaneNamespaceObservation:
+        return AgentDataPlaneNamespaceObservation.model_validate(self.observation)
+
+    def writer(self, claim_id: str | None) -> NamespaceWriter | None:
+        return next((item for item in self.writers if item.claim_id == claim_id), None)
+
+
 class CodeGoalRevision(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -352,6 +399,8 @@ class CodeRunState(BaseModel):
     settled: tuple[CodeRunSettlement, ...] = ()
     # The latest inference notes, oldest first.
     notes: tuple[InferenceNote, ...] = ()
+    # The namespace the latest committed CodeRun left.
+    namespace_view: NamespaceView | None = None
 
     def submission(self, code_run_id: CodeRunId) -> CodeRunSubmission | None:
         return next(
