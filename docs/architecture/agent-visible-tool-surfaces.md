@@ -950,7 +950,9 @@ a web request its method and URL, and a file watch its
 folder. Allow once admits only the item shown, for the one Operation that
 takes it. Allow for this workspace records the chosen scope on the requesting
 Context, where it covers every later call, CodeRun and subscription firing of
-that Context; a child Agent's answers are recorded on that child.
+that Context until the Context closes, across Host restarts. A child Agent
+starts with its parent's workspace grants as they stand at its creation; a
+child's later answers stay on that child.
 The original call continues after the answer; the Agent does not retry it. Always allow is
 stored on the instance. A scope is the item itself or one the Host offered: a
 containing folder matched by whole path components, never home, a root or
@@ -964,7 +966,8 @@ Requests that arrive while a card of the same CodeRun is unanswered join it as a
 checklist. Deny is not stored as a sandbox grant. Under
 `never` the same leaving shows one card that does not wait, then is refused.
 A domain grant is an object rule on the requesting Context. A workspace rule
-stays on that Context and is not copied into a child. A continuing rule
+stays on that Context; a child created later starts with it, and it reaches no
+parent, sibling or already existing child. A continuing rule
 inherits through lineage and is not copied into a child. An explicit none remains until the operator changes it.
 
 `UserChannelHandle.request_approval(permissions)` remains an explicit typed
@@ -975,9 +978,9 @@ The returned `ApprovalRequestHandle` exposes that request's recorded decision.
 Reasons explain canonical requirements; command output and private boundary
 facts remain execution evidence rather than a second approval authority.
 
-A workspace answer is held on the requesting Context for its later calls and
-wakes, whatever its instructions say. An Allow once answer is held until one
-Operation takes it. Child Contexts share neither. Always allow is the instance list.
+A workspace answer is durable state of the requesting Context for its later
+calls and wakes, whatever its instructions say, until the Context closes. An
+Allow once answer is held until one Operation takes it and is never copied. Always allow is the instance list.
 An Agent cannot edit the sandbox mode, the approval
 policy, the network switch, or an always-allow entry, and a textual reply is
 not authorization.

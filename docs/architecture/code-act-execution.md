@@ -199,14 +199,18 @@ entry that covers the leaving permits it under both policies. Allow once
 admits the pending call after its card is answered; the awaiting code
 continues in the same call without retrying it. The waiting call occupies no
 inference, and other CodeRuns and inferences proceed. Allow once covers that
-one Operation. A workspace grant is recorded on the requesting Context and
-covers its later calls, CodeRuns and subscription firings; child Contexts do
-not inherit it, and a child Agent's grants are recorded on that child. No
-process-global grant table supplies this authority.
+one Operation. A workspace grant is durable state of the requesting
+Context, recorded through its normal records and read from its snapshot. It
+covers the Context's later calls, CodeRuns and subscription firings across
+Host restarts and ends when the Context closes. A child Agent starts with its
+parent's workspace grants as they stand at its creation, at every level;
+grants made later on a child stay on that child. No process-global grant
+table supplies this authority.
 Deny is not stored as a sandbox grant. A missing account or counterpart uses
 that same card and continuation. An explicit none stays in force until the
-operator changes the rule the card names. A workspace grant stays on the
-requesting Context; a continuing object grant inherits through lineage.
+operator changes the rule the card names. A workspace grant made after a
+child's creation stays on the Context that received it; a continuing object
+grant inherits through lineage.
 
 `PermissionRequirement` still names a typed canonical object and a positive
 level, `READ` or `READ_WRITE`. That object is how a provider names the target

@@ -114,9 +114,13 @@ Patching both paths makes each harder to delete. This decision keeps one.
     oldest tail entries by id and requests Maintenance again.
 13. **Grants are once or for the workspace.** Without a goal, no grant is
     scoped to a goal or to an instructions revision. A grant answered on a card
-    covers one Operation (Allow once) or the workspace: it is recorded on the
-    requesting Context and covers its later calls, CodeRuns and subscription
-    firings; a child Agent's grants are recorded on that child. The former task
+    covers one Operation (Allow once) or the workspace. A workspace grant is
+    durable state of the requesting Context, recorded through its records and
+    read from its snapshot; it covers later calls, CodeRuns and subscription
+    firings, survives Host restarts and ends when the Context closes. A child
+    Agent starts with its parent's workspace grants as they stand at its
+    creation, at every level; grants made later stay on the Context that
+    received them and reach no parent or sibling. The former task
     grant is the workspace grant. Always-allow entries and continuing object
     rules are unchanged.
 

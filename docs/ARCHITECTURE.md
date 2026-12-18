@@ -183,8 +183,12 @@ is the selected enabled profile, the admitted credential mapping, and the
 current revisions of this Context. A sandbox mode,
 an always-allow entry, and an all-objects grant do not authorize an account.
 A grant answered on a card is either once, for one Operation, or for the
-workspace, recorded on the requesting Context; a child Agent's grants are
-recorded on that child. Neither depends on the instructions. Continuing
+workspace. A workspace grant is durable state of the requesting Context,
+recorded through its normal records and read from its snapshot; it survives
+Host restarts and ends when the Context closes. A child Agent starts with its
+parent's workspace grants as they stand at its creation, at every level; a
+grant made later stays on the Context that received it. Neither scope depends
+on the instructions. Continuing
 object rules inherit through lineage. A leaving under on-request records or reuses one
 approval and the work waits. A call made by a CodeRun waits inside that
 running code while the card is pending; the inference lane stays free, and the

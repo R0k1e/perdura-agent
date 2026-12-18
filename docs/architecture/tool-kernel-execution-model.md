@@ -151,8 +151,11 @@ Operation whose call waits on the card, and for no other Operation. A
 subscription's observations and actions read the Context's workspace grants.
 A workspace answer records the chosen scope on the requesting Context. It
 covers that Context's later calls, inferences, CodeRuns and subscription
-firings, whatever its instructions say, and does not inherit to children; a
-child Agent's answers are recorded on that child. Always allow updates the
+firings, whatever its instructions say, across Host restarts until the
+Context closes. It is durable Context state, recorded through the Context's
+records and read from its snapshot. A child Agent starts with its parent's
+workspace grants as they stand at its creation, at every level; a child's
+later answers stay on that child and reach no parent or sibling. Always allow updates the
 instance's revocable list of leaving grants and applies under either approval
 policy. Deny stores no grant. The scope is the item or one the Host offered on
 the card: an existing containing folder that is not home, a filesystem root, or
@@ -190,7 +193,7 @@ The recovered communication effect retains its original operation provenance;
 its actor admits a business post only after that granted operation has crossed
 the exclusive EXECUTING barrier. Ordinary CodeRun provenance still requires a
 live CodeRun.
-Once and workspace grants do not inherit; continuing rules follow the existing lineage rules.
+Allow once is never copied; workspace grants pass only to a child at its creation; continuing rules follow the existing lineage rules.
 Neither sandbox nor object answers silently override an explicit none.
 Changing a block is a version-checked edit of the actual writer;
 an ancestor or blanket rule says that its effect is broader.
