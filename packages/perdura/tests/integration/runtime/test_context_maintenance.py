@@ -1337,6 +1337,9 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 )
                 assert done.code_runs.settled[-1].claim == waiting.code_runs.running[0]
                 assert done.code_runs.settled[-1].value_excerpt == "'completed'"
+                # Each settled CodeRun wakes its Context for one closing reply;
+                # those wakes are admitted after the CodeRun settles.
+                await inference.await_script_consumed()
                 for context_id in (workspace, personal):
                     await wait_for_context_state(
                         server,
