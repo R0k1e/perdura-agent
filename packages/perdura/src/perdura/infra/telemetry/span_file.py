@@ -1,0 +1,311 @@
+"""Bounded jsonl span file: the Instance's optional local OpenTelemetry export.
+
+Spans are written one JSON object per line to a file under the Instance's log
+directory. The file is bounded by size: when the active file reaches its
+limit it replaces the single rotated generation, so the pair never holds more
+than twice the limit and the oldest spans are discarded first. The diagnostics
+bundle, `perdura observe trace` and the Dashboard read the same pair.
+
+The exporter runs inside the BatchSpanProcessor's export thread, outside the
+asyncio event loop, and owns the only writer of the file.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+from threading import Lock
+
+from anyio import to_thread
+from opentelemetry.sdk.resources import SERVICE_NAME
+from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
+from perdura.abi.json import JsonObject
+from perdura.abi.observability import SpanRecord, TraceSummary
+from perdura.primitive.identities import ContextId, RunId
+from pydantic import TypeAdapter, ValidationError
+
+SPAN_FILE_NAME = "spans.jsonl"
+ROTATED_SPAN_FILE_NAME = "spans.1.jsonl"
+SPAN_FILE_MAX_BYTES = 16 * 1024 * 1024
+
+_JSON_OBJECT = TypeAdapter(JsonObject)
+_RUN_ID_KEY = "perdura.run_id"
+_CONTEXT_ID_KEY = "perdura.context_id"
+
+
+def resolve_span_file_path(instance_dir: Path) -> Path:
+    """Return the active span file; it sits beside the Host log."""
+    return instance_dir / "_instance" / "logs" / SPAN_FILE_NAME
+
+
+def _rotated_path(path: Path) -> Path:
+    return path.with_name(ROTATED_SPAN_FILE_NAME)
+
+
+class JsonlSpanExporter(SpanExporter):
+    """Append finished spans to the bounded span file."""
+
+    def __init__(self, path: Path, *, max_bytes: int = SPAN_FILE_MAX_BYTES) -> None:
+        if max_bytes < 1:
+            raise ValueError(
+                f"JsonlSpanExporter: max_bytes must be >= 1; actual={max_bytes!r}"
+            )
+        self._path = path
+        self._max_bytes = max_bytes
+        self._lock = Lock()
+
+    def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
+        lines = [
+            _encode(record) + "\n"
+            for span in spans
+            if (record := _span_record(span)) is not None
+        ]
+        if not lines:
+            return SpanExportResult.SUCCESS
+        try:
+            with self._lock:
+                # Never recreate the Instance root or its `_instance` directory:
+                # a removed Instance stays removed, so this export fails.
+                self._path.parent.mkdir(exist_ok=True)
+                if (
+                    self._path.is_file()
+                    and self._path.stat().st_size >= self._max_bytes
+                ):
+                    self._path.replace(_rotated_path(self._path))
+                with self._path.open("a", encoding="utf-8") as handle:
+                    handle.writelines(lines)
+        except OSError:
+            return SpanExportResult.FAILURE
+        return SpanExportResult.SUCCESS
+
+    def shutdown(self) -> None:
+        return None
+
+
+def _encode(record: SpanRecord) -> str:
+    return record.model_dump_json()
+
+
+def _span_record(span: ReadableSpan) -> SpanRecord | None:
+    context = span.get_span_context()
+    if context is None:
+        return None
+    attributes = {str(key): value for key, value in (span.attributes or {}).items()}
+    resource = span.resource.attributes if span.resource is not None else {}
+    parent = span.parent
+    start_ns = int(span.start_time or 0)
+    end_ns = int(span.end_time or 0)
+    context_id = str(attributes.get(_CONTEXT_ID_KEY, ""))
+    run_id = str(attributes.get(_RUN_ID_KEY, ""))
+    return SpanRecord(
+        span_id=format(context.span_id, "016x"),
+        trace_id=format(context.trace_id, "032x"),
+        parent_span_id=format(parent.span_id, "016x") if parent is not None else None,
+        name=span.name,
+        start_ns=start_ns,
+        end_ns=end_ns,
+        duration_ns=max(0, end_ns - start_ns),
+        status_code=span.status.status_code.name,
+        status_message=span.status.description or "",
+        service_name=str(resource.get(SERVICE_NAME, "")),
+        context_id=ContextId(context_id) if context_id else None,
+        run_id=RunId(run_id) if run_id else None,
+        attributes=_json_attributes(attributes),
+    )
+
+
+def _json_attributes(attributes: dict[str, object]) -> JsonObject:
+    # Attribute values may be tuples or other OpenTelemetry sequence types.
+    decoded = _JSON_OBJECT.validate_json(json.dumps(attributes, default=str))
+    return decoded
+
+
+class SpanFileReader:
+    """Read the span file pair; every read sees the spans retained right now."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    @property
+    def rotated(self) -> bool:
+        """Whether a full generation was already replaced, so older spans are gone."""
+        return _rotated_path(self._path).is_file()
+
+    def read_all(self) -> tuple[SpanRecord, ...]:
+        """Every retained span with its effective Context and Run.
+
+        A span that records no Context or Run takes its trace root's. The
+        rotated generation reads first, and the last copy of a span id wins.
+        """
+        retained: dict[str, SpanRecord] = {}
+        for path in (_rotated_path(self._path), self._path):
+            for record in _read_file(path):
+                retained[record.span_id] = record
+        return _with_effective_identity(tuple(retained.values()))
+
+    async def list_recent_traces(
+        self,
+        limit: int = 50,
+        *,
+        context_id: ContextId | None = None,
+        run_id: RunId | None = None,
+    ) -> list[TraceSummary]:
+        if limit < 1:
+            raise ValueError(
+                f"SpanFileReader.list_recent_traces: limit must be >= 1; got {limit}"
+            )
+        spans = await to_thread.run_sync(self.read_all)
+        return _summaries(spans, limit, context_id=context_id, run_id=run_id)
+
+    async def get_trace_spans(self, trace_id: str) -> list[SpanRecord]:
+        spans = await to_thread.run_sync(self.read_all)
+        return _in_order(span for span in spans if span.trace_id == trace_id)
+
+    async def list_run_spans(
+        self, *, context_id: ContextId, run_id: RunId
+    ) -> list[SpanRecord]:
+        """Every retained span of the traces one Run opened."""
+        spans = await to_thread.run_sync(self.read_all)
+        owned = {
+            span.trace_id
+            for span in spans
+            if span.context_id == context_id and span.run_id == run_id
+        }
+        return _in_order(span for span in spans if span.trace_id in owned)
+
+    async def list_context_spans(
+        self, *, context_ids: tuple[ContextId, ...], limit: int
+    ) -> list[SpanRecord]:
+        """Spans whose effective Context is one of `context_ids`.
+
+        The effective Context is the span's own Context, else its trace root's.
+        At most `limit` traces are admitted, newest first per Context in the
+        order given; spans of another Context on an admitted trace are omitted.
+        """
+        if limit < 1:
+            raise ValueError(
+                f"SpanFileReader.list_context_spans: limit must be >= 1; got {limit}"
+            )
+        if not context_ids:
+            return []
+        spans = await to_thread.run_sync(self.read_all)
+        selected = set(context_ids)
+        by_trace: dict[str, list[SpanRecord]] = {}
+        latest: dict[tuple[ContextId, str], int] = {}
+        for span in spans:
+            effective = span.context_id
+            if effective is None or effective not in selected:
+                continue
+            by_trace.setdefault(span.trace_id, []).append(span)
+            key = (effective, span.trace_id)
+            latest[key] = max(latest.get(key, 0), span.start_ns)
+        admitted: list[str] = []
+        for context_id in context_ids:
+            ranked = sorted(
+                (
+                    (start, trace_id)
+                    for (owner, trace_id), start in latest.items()
+                    if owner == context_id
+                ),
+                reverse=True,
+            )
+            for _start, trace_id in ranked[:limit]:
+                if trace_id not in admitted:
+                    admitted.append(trace_id)
+                if len(admitted) >= limit:
+                    break
+            if len(admitted) >= limit:
+                break
+        return [span for trace_id in admitted for span in _in_order(by_trace[trace_id])]
+
+
+def _with_effective_identity(
+    spans: tuple[SpanRecord, ...],
+) -> tuple[SpanRecord, ...]:
+    roots = {span.trace_id: span for span in spans if span.parent_span_id is None}
+    projected: list[SpanRecord] = []
+    for span in spans:
+        root = roots.get(span.trace_id)
+        if root is None or (span.context_id and span.run_id):
+            projected.append(span)
+            continue
+        projected.append(
+            span.model_copy(
+                update={
+                    "context_id": span.context_id or root.context_id,
+                    "run_id": span.run_id or root.run_id,
+                }
+            )
+        )
+    return tuple(projected)
+
+
+def _read_file(path: Path) -> Iterable[SpanRecord]:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            yield SpanRecord.model_validate_json(line)
+        except ValidationError:
+            # A torn final line from an interrupted write is not a span.
+            continue
+
+
+def _in_order(spans: Iterable[SpanRecord]) -> list[SpanRecord]:
+    return sorted(spans, key=lambda span: span.start_ns)
+
+
+def _summaries(
+    spans: Sequence[SpanRecord],
+    limit: int,
+    *,
+    context_id: ContextId | None,
+    run_id: RunId | None,
+) -> list[TraceSummary]:
+    by_trace: dict[str, list[SpanRecord]] = {}
+    for span in spans:
+        by_trace.setdefault(span.trace_id, []).append(span)
+    summaries: list[TraceSummary] = []
+    for trace_id, members in by_trace.items():
+        root = next((span for span in members if span.parent_span_id is None), None)
+        if root is None:
+            continue
+        if context_id is not None and root.context_id != context_id:
+            continue
+        if run_id is not None and root.run_id != run_id:
+            continue
+        start_ns = min(span.start_ns for span in members)
+        summaries.append(
+            TraceSummary(
+                trace_id=trace_id,
+                root_name=root.name,
+                context_id=root.context_id,
+                run_id=root.run_id,
+                status=root.status_code,
+                start_ns=start_ns,
+                duration_ns=max(span.end_ns for span in members) - start_ns,
+                span_count=len(members),
+            )
+        )
+    summaries.sort(key=lambda summary: summary.start_ns, reverse=True)
+    return summaries[:limit]
+
+
+__all__ = [
+    "ROTATED_SPAN_FILE_NAME",
+    "SPAN_FILE_MAX_BYTES",
+    "SPAN_FILE_NAME",
+    "JsonlSpanExporter",
+    "SpanFileReader",
+    "resolve_span_file_path",
+]

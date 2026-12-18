@@ -154,7 +154,7 @@ describe("buildScopedSettingsPatch", () => {
 
 it("builds native diagnostic patches from boolean and number controls", () => {
   expect(buildScopedSettingsPatch(
-    { diagnostics: { trace_enabled: true, retention_max_traces: 900, evaluation_preset: true } },
-    { diagnostics: { trace_enabled: false, retention_max_traces: 500, evaluation_preset: false } },
-  )).toEqual({ diagnostics: { trace_enabled: true, retention_max_traces: 900, evaluation_preset: true } });
+    { diagnostics: { trace_enabled: true, retention_max_diagnostics: 900, evaluation_preset: true } },
+    { diagnostics: { trace_enabled: false, retention_max_diagnostics: 500, evaluation_preset: false } },
+  )).toEqual({ diagnostics: { trace_enabled: true, retention_max_diagnostics: 900, evaluation_preset: true } });
 });

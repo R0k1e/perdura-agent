@@ -32,7 +32,7 @@ _ARRAY = TypeAdapter(list[JsonValue])
 _RETIRED_DIAGNOSTICS_PLUGIN = "observability"
 _PROOF_CAPTURE_POLICY: dict[str, JsonValue] = {
     "trace_enabled": False,
-    "retention_max_traces": 800,
+    "retention_max_diagnostics": 800,
     "evaluation_preset": False,
 }
 _ACTIVITY_INDEX = "idx_message_log_name_time_seq"
@@ -569,7 +569,8 @@ def _require_capture_policy(values: dict[str, JsonValue], location: str) -> None
 def _observation_snapshot(proof_root: Path) -> dict[str, str]:
     return {
         path.name: sha256(path.read_bytes()).hexdigest()
-        for path in (proof_root / "instance").glob("traces.db*")
+        for pattern in ("runtime-diagnostics.db*", "traces.db*")
+        for path in (proof_root / "instance").glob(pattern)
     }
 
 
@@ -611,7 +612,7 @@ async def _prepare_native_capture_policy(
                 "settings",
                 "set",
                 "--no-trace-enabled",
-                "--retention-max-traces",
+                "--retention-max-diagnostics",
                 "800",
                 "--no-evaluation-preset",
             ],

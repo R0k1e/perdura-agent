@@ -20,6 +20,22 @@ from perdura.abi.runtime_diagnostics import (
 from perdura.infra.persistence.message_log.schema import readonly_uri
 from perdura.primitive.identities import ContextId, OperationId, RunId, StepId
 
+# The diagnostics store owns its own Instance-root file. `traces.db` is the file
+# an earlier release shared between spans and diagnostics; a current Host never
+# opens or writes it, and the storage gate still admits it where it exists.
+RUNTIME_DIAGNOSTIC_DATABASE_NAME = "runtime-diagnostics.db"
+LEGACY_TRACE_DATABASE_NAME = "traces.db"
+
+
+def resolve_runtime_diagnostic_database_path(instance_dir: Path) -> Path:
+    """Return the Instance-owned diagnostics database location.
+
+    Observation databases live as direct children of the Instance root: the
+    storage generation gate admits them only at that depth.
+    """
+    return instance_dir / RUNTIME_DIAGNOSTIC_DATABASE_NAME
+
+
 # The recency indexes carry the listing order in full, so pruning the oldest
 # records and reading one Run or Step newest-first each walk an index instead
 # of sorting the table; they replace the two indexes this schema drops.
@@ -218,8 +234,8 @@ class SQLiteRuntimeDiagnosticStore(RuntimeDiagnosticSink):
     """Persist diagnostics through one connection that runtime threads share.
 
     The connection is opened on first use and every use of it holds the
-    store's lock. The table is observation-only state inside traces.db, so it
-    uses the trace writer's own WAL and synchronous=NORMAL durability: a crash
+    store's lock. The table is observation-only state in its own database, so it
+    uses WAL and synchronous=NORMAL durability: a crash
     of the process keeps every committed record, and a power loss may drop the
     last ones.
 
@@ -479,8 +495,11 @@ def _record(row: tuple[object, ...]) -> RuntimeDiagnosticRecord:
 
 
 __all__ = [
+    "LEGACY_TRACE_DATABASE_NAME",
+    "RUNTIME_DIAGNOSTIC_DATABASE_NAME",
     "RUNTIME_DIAGNOSTIC_SCHEMA",
     "BindableRuntimeDiagnosticSink",
     "RuntimeDiagnosticSink",
     "SQLiteRuntimeDiagnosticStore",
+    "resolve_runtime_diagnostic_database_path",
 ]

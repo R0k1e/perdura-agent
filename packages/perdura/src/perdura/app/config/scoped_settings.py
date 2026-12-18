@@ -38,7 +38,7 @@ class ScopedDiagnosticsSettingsPatch(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     trace_enabled: bool | None = None
-    retention_max_traces: int | None = None
+    retention_max_diagnostics: int | None = None
     evaluation_preset: bool | None = None
 
 

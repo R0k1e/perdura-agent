@@ -126,7 +126,7 @@ def test_stalled_thread_stack_is_written_to_log_and_diagnostics(tmp_path: Path) 
     try:
         with closing(
             SQLiteRuntimeDiagnosticStore(
-                tmp_path / "traces.db", retention_max_records=5
+                tmp_path / "runtime-diagnostics.db", retention_max_records=5
             )
         ) as diagnostics:
             watchdog = LoopWatchdog(

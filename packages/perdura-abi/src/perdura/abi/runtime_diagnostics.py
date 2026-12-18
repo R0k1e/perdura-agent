@@ -108,5 +108,5 @@ __all__ = [
 @dataclass(frozen=True, slots=True)
 class TracingCaptureRuntimeConfig:
     trace_enabled: bool
-    retention_max_traces: int
+    retention_max_diagnostics: int
     evaluation_preset: bool

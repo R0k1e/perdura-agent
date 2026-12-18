@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-trace-store"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member covers removal of the separate traces.db store."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "b916ad63eb906c983d2da1b8bbbbabc825800a39" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The separate trace database, its schema, migration chain and retention are removed; OpenTelemetry instrumentation stays as an optional export (external collector or jsonl in the diagnostics bundle); startup phase timings are written to the Host log or health record."
+acceptance = ["No traces.db is created on a fresh Instance.", "perdura observe trace and the diagnostics bundle read the new sources or are adjusted accordingly.", "Upgrade of an Instance with an existing traces.db leaves it unused without failing."]
+
+[change.contract.autonomy]
+allowed = ["Delete the trace store and adjust its readers"]
+requires_confirmation = ["Dropping model-call or Operation timing data that is not already recorded elsewhere"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."

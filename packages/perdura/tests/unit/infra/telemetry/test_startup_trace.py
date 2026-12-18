@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from loguru import logger
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
@@ -316,3 +317,26 @@ async def test_overlapping_tasks_restore_their_own_startup_binding() -> None:
             tasks.create_task(first_host())
             tasks.create_task(second_host())
     assert try_active() is None
+
+
+def test_startup_phase_timings_reach_the_host_log_once() -> None:
+    lines: list[str] = []
+    sink_id = logger.add(lambda message: lines.append(str(message)), level="DEBUG")
+    try:
+        with startup_session() as started:
+            with started.phase(RuntimeStartupPhaseName.CONFIG_LOAD):
+                pass
+            with started.phase(RuntimeStartupPhaseName.STORE_OPEN):
+                pass
+            started.emit_host_spans()
+            started.emit_host_spans()
+    finally:
+        logger.remove(sink_id)
+
+    startup_lines = [line for line in lines if "startup" in line.lower()]
+    assert len(startup_lines) == 1
+    for phase in (
+        RuntimeStartupPhaseName.CONFIG_LOAD,
+        RuntimeStartupPhaseName.STORE_OPEN,
+    ):
+        assert phase.value in startup_lines[0]

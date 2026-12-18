@@ -24,7 +24,7 @@ it("reads native diagnostics controls and patches their real Instance HTTP bound
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const fields = [
     { key: "diagnostics.trace_enabled", control_kind: "boolean", local_value: false, effective_value: false, metadata: { restart_required: true } },
-    { key: "diagnostics.retention_max_traces", control_kind: "number", local_value: 500, effective_value: 500, metadata: { restart_required: true } },
+    { key: "diagnostics.retention_max_diagnostics", control_kind: "number", local_value: 500, effective_value: 500, metadata: { restart_required: true } },
     { key: "diagnostics.evaluation_preset", control_kind: "boolean", local_value: false, effective_value: false, metadata: { restart_required: true } },
   ].map((field) => ({ ...field, section: "diagnostics", editable: true, secret: false, supported_scopes: ["instance"], inherited_from: "instance" }));
   const document = { scope: "instance", context_id: null, run_id: null, revision: 3, lineage: [], read_only: false, surfaces: [{ id: "diagnostics", groups: [{ id: "diagnostics-capture", kind: "scoped-fields", field_keys: fields.map((field) => field.key) }] }], fields };

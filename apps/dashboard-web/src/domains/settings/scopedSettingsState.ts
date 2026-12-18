@@ -61,10 +61,10 @@ export function buildScopedSettingsPatch(
       diagnosticsPatch[fieldName] = draftValue;
     }
   }
-  const retention = getByPath(draft, "diagnostics.retention_max_traces");
-  if (retention !== getByPath(baseline, "diagnostics.retention_max_traces")) {
+  const retention = getByPath(draft, "diagnostics.retention_max_diagnostics");
+  if (retention !== getByPath(baseline, "diagnostics.retention_max_diagnostics")) {
     if (typeof retention !== "number") throw new Error("Diagnostic retention requires a number");
-    diagnosticsPatch.retention_max_traces = retention;
+    diagnosticsPatch.retention_max_diagnostics = retention;
   }
   if (Object.keys(diagnosticsPatch).length > 0) patch.diagnostics = diagnosticsPatch;
 

@@ -341,23 +341,21 @@ from perdura.infra.runtime.tree_discard import TreeDiscard
 from perdura.infra.setup.playwright_runtime_probe import (
     PlaywrightProbeResult,
 )
-from perdura.infra.telemetry.capture import (
-    open_trace_capture,
-    resolve_trace_database_path,
-)
+from perdura.infra.telemetry.capture import open_trace_capture
 from perdura.infra.telemetry.otel import BindableLocalTraceCapture
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
     RuntimeDiagnosticSink,
     SQLiteRuntimeDiagnosticStore,
+    resolve_runtime_diagnostic_database_path,
 )
+from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.infra.telemetry.startup import (
     active as active_startup,
 )
 from perdura.infra.telemetry.startup import (
     startup_session,
 )
-from perdura.infra.telemetry.trace_store import KernelTraceStore
 from perdura.infra.transport.gateway.webhook.ingress import (
     ConfiguredWebhookIngressAuthenticator,
 )
@@ -1105,15 +1103,16 @@ async def _open_validated_application_services_with_process_broker(
             instance_state_provider.bind(lifecycle)
             tracing_config = TracingCaptureRuntimeConfig(
                 trace_enabled=lifecycle.state.settings.trace_enabled,
-                retention_max_traces=lifecycle.state.settings.retention_max_traces,
+                retention_max_diagnostics=lifecycle.state.settings.retention_max_diagnostics,
                 evaluation_preset=lifecycle.state.settings.evaluation_preset,
             )
             runtime_diagnostic_store = runtime_diagnostic_resources.enter_context(
                 closing(
                     SQLiteRuntimeDiagnosticStore(
-                        resolve_trace_database_path(paths.instance_dir),
+                        resolve_runtime_diagnostic_database_path(paths.instance_dir),
                         storage_guard=root_lease.require,
-                        retention_max_records=tracing_config.retention_max_traces * 20,
+                        retention_max_records=tracing_config.retention_max_diagnostics
+                        * 20,
                         host_runtime_id=runtime_id,
                     )
                 )
@@ -1126,7 +1125,7 @@ async def _open_validated_application_services_with_process_broker(
                 tracing=tracing_config,
                 instance_dir=paths.instance_dir,
                 capture_binding=trace_capture_binding,
-            ) as trace_store:
+            ) as span_reader:
                 services, observability = await _build_application_services(
                     host_runtime_id=runtime_id,
                     lifecycle=lifecycle,
@@ -1137,7 +1136,7 @@ async def _open_validated_application_services_with_process_broker(
                     secret_backend=secret_backend,
                     asset_grants=plugin_asset_grants,
                     backend_server_state=backend_server_state,
-                    trace_store=trace_store,
+                    span_reader=span_reader,
                     runtime_diagnostic_store=runtime_diagnostic_store,
                     process_boundary=process_boundary,
                     mcp_oauth_state_path=instance_mcp_oauth_state_path(
@@ -2036,7 +2035,7 @@ async def _build_application_services(
     secret_backend: SecretOperationBackend,
     asset_grants: SignedPluginAssetGrantAuthority,
     backend_server_state: BackendServerState,
-    trace_store: KernelTraceStore | None,
+    span_reader: SpanFileReader | None,
     runtime_diagnostic_store: SQLiteRuntimeDiagnosticStore,
     process_boundary: ResolvedProcessBoundary,
     mcp_oauth_state_path: Path,
@@ -2056,7 +2055,7 @@ async def _build_application_services(
             runtime=capabilities.context_runtime,
             settings=capabilities.settings,
             process_boundary=process_boundary,
-            trace_store=trace_store,
+            span_reader=span_reader,
             runtime_diagnostic_store=runtime_diagnostic_store,
             store_usage=StoreUsageReader(
                 instance_root=config.instance_dir,

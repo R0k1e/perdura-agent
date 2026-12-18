@@ -60,7 +60,7 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
             "settings",
             "set",
             "--no-trace-enabled",
-            "--retention-max-traces",
+            "--retention-max-diagnostics",
             "800",
             "--no-evaluation-preset",
         ],
@@ -218,7 +218,7 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         settings = application_services(reopened).runtime.state.settings
         assert (
             settings.trace_enabled,
-            settings.retention_max_traces,
+            settings.retention_max_diagnostics,
             settings.evaluation_preset,
         ) == (False, 800, False)
         old_result = await reopened.http.get(
@@ -239,7 +239,8 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
         }
         assert native_fields["diagnostics.trace_enabled"]["effective_value"] is False
         assert (
-            native_fields["diagnostics.retention_max_traces"]["effective_value"] == 800
+            native_fields["diagnostics.retention_max_diagnostics"]["effective_value"]
+            == 800
         )
         assert (
             native_fields["diagnostics.evaluation_preset"]["effective_value"] is False
@@ -252,12 +253,12 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
             key: native_fields[key]["depends_on"]
             for key in (
                 "diagnostics.trace_enabled",
-                "diagnostics.retention_max_traces",
+                "diagnostics.retention_max_diagnostics",
                 "diagnostics.evaluation_preset",
             )
         } == {
             "diagnostics.trace_enabled": None,
-            "diagnostics.retention_max_traces": "diagnostics.trace_enabled",
+            "diagnostics.retention_max_diagnostics": "diagnostics.trace_enabled",
             "diagnostics.evaluation_preset": "diagnostics.trace_enabled",
         }
         traces = await reopened.http.get("/ui-api/v1/diagnostics/traces")

@@ -12,7 +12,7 @@ store.
 Canonical domain truth remains in per-Context MessageLogs. The diagnostic bundle is
 the single portable diagnostic format under
 [`perdura.infra.diagnostics`](../../packages/perdura/src/perdura/infra/diagnostics/).
-Trace databases and telemetry exporters are observation-only and cannot rebuild
+The span file and telemetry exporters are observation-only and cannot rebuild
 domain state. Health values are disposable current-state projections.
 
 Trace summaries and span details carry nullable Context and execution identities.
@@ -122,7 +122,7 @@ recovery unchanged.
   secret-like environment variables before applying heuristic redaction.
   Credential files are never diagnostic archive members.
 - [`perdura.infra.telemetry`](../../packages/perdura/src/perdura/infra/telemetry/) owns
-  OpenTelemetry capture and the trace store.
+  OpenTelemetry capture, the bounded local span file and the runtime diagnostic store.
 - [`perdura.cli.process_logging`](../../apps/perdura-cli/src/perdura/cli/process_logging.py)
   owns Host process logging: admission, sinks, rotation, and correlation.
 - [`perdura.primitive.logging`](../../packages/perdura-abi/src/perdura/primitive/logging.py)
@@ -133,11 +133,36 @@ recovery unchanged.
 - [`perdura.cli.commands.diagnostic`](../../apps/perdura-cli/src/perdura/cli/commands/diagnostic.py)
   is the operator CLI entrypoint.
 
+### Span storage and export
+
+The Host keeps no trace database and no trace schema. OpenTelemetry
+instrumentation stays in place and feeds optional exports configured through
+the profile: an external OTLP collector (or the console exporter) and, while
+`trace_enabled` is on, the local span file `_instance/logs/spans.jsonl`
+(`perdura.infra.telemetry.span_file`). The span file holds one `SpanRecord` JSON
+object per line and is bounded by size: when the active file reaches its limit
+it replaces the single rotated generation `spans.1.jsonl`, so the pair never
+holds more than twice the limit and the oldest spans leave first. Rotation is
+by span, not by trace, so a trace that straddles the rotation can lose its
+oldest spans. The diagnostics bundle writes the retained spans of its scope as
+`spans.jsonl`; `perdura observe trace` and the Dashboard Traces view read the
+same pair through `SpanFileReader`, which gives each span without its own
+Context or Run the identity of its trace root. Startup phase timings are also
+written to the Host log (below). Model-call and Operation timings live in the
+Inference and Operation records, not in spans.
+
+The runtime diagnostic store has its own Instance-root database,
+`runtime-diagnostics.db`. An earlier release kept diagnostics and spans together
+in `traces.db`; a current Host never opens, migrates or deletes that file. The
+storage generation gate still admits it, the protected-storage boundary still
+denies Run capabilities access to it, and an Instance that carries one starts
+and upgrades normally. Its diagnostics and spans are not read.
+
 ### Context/execution observation series
 
 CLI `observe usage`, `run-series` and `trace` compose the native diagnostics
-queries over exact-current persisted Context and Instance snapshots. They open
-existing telemetry stores read-only, create no execution Host or capture resources,
+queries over exact-current persisted Context and Instance snapshots. They read
+the runtime diagnostic database and span file read-only, create no execution Host or capture resources,
 perform no sandbox probes and can read while a resident Host owns the Instance.
 The canonical query computations remain shared with Dashboard observation.
 
@@ -148,9 +173,12 @@ and local CLI calls with no Bridge capabilities. Diagnostics has no built-in
 Plugin package or Bridge port. Instance Settings opens the existing native
 System, Usage, Attention and Traces views.
 
-Committed Instance settings own `trace_enabled`, `retention_max_traces` and
+Committed Instance settings own `trace_enabled`, `retention_max_diagnostics` and
 `evaluation_preset`. Their defaults and bounds are declared in
-`kernel/instance/settings_models.py`; retention must be positive. The shared settings declarations mark them Instance-only, operator
+`kernel/instance/settings_models.py`; retention must be positive. `trace_enabled`
+switches the local span file; `retention_max_diagnostics` sizes the runtime diagnostic
+store (twenty records per unit); no other store reads it. A stored setting under its
+earlier name `retention_max_traces` loads as `retention_max_diagnostics`. The shared settings declarations mark them Instance-only, operator
 writable and restart-required. The Host freezes these values before acquiring
 capture resources. Saving affects the next Host start. `perdura settings set` uses the settings-only composition to write those values
 before a resident Host starts; `settings get` reads the shared committed Instance
@@ -168,11 +196,12 @@ so system-clock adjustments cannot reverse intervals or alter their durations:
 config load, plugin declaration, browser probe, process-boundary resolution,
 store open, store recovery, provider composition, and HTTP ready on the HTTP
 path. Debug logging separately reports the duration of Context Builtin
-rebinding and stored permission migration. After capture opens, the existing tracer emits `host.startup` and its children
-into the Instance trace store with those timestamps. A local CLI resident
+rebinding and stored permission migration. When startup completes, one debug-level Host log line reports the total and every phase
+duration (a healthy start prints no new info line). After capture opens, the existing tracer also emits `host.startup` and
+its children, with those timestamps, to whatever span exports are configured. A local CLI resident
 open emits `cli.run` from that factory open until the first inference
 `complete()` begins. `RuntimeStatsView.startup` is the live diagnostics projection of the
-same in-memory record; a diagnostics/system read does not query traces.db
+same in-memory record; a diagnostics/system read never reads the span file
 for startup. Host-level spans carry no Context or execution identity.
 
 [Dashboard observability routes](../../packages/perdura/src/perdura/api/http/dashboard/observability.py)
@@ -418,8 +447,7 @@ selectors. A subtree reads those diagnostics and spans for every canonical
 selected Context id, including a missing, unreadable, or identity-mismatched
 descendant, and including a Context-level diagnostic that has no execution id. That
 read uses `SQLiteRuntimeDiagnosticStore.list_records(context_id=...)`,
-`KernelTraceStore.list_context_spans`, and
-`retention_state(context_id=...)`. It does not use the Context store's execution list
+and `SpanFileReader.list_context_spans`. It does not use the Context store's execution list
 and does not infer membership from trace metadata. Each span is selected by
 its effective Context ownership, independent of the trace root: the span's own
 Context id when that id is set, otherwise the trace root's Context id. A
@@ -431,7 +459,7 @@ stores. The Instance-wide support evidence above stays unfiltered by this
 span selection. `diagnostics.jsonl` is
 the exported scope's retained `RuntimeDiagnosticRecord` rows (one JSON object
 per line) and `spans.jsonl` is its retained OTel spans, both read verbatim
-from the existing `SQLiteRuntimeDiagnosticStore` and `KernelTraceStore` read
+from the existing `SQLiteRuntimeDiagnosticStore` and `SpanFileReader` read
 authorities and, like every other canonical member, present only when the
 scope has matching retained evidence. The manifest declares `not_truncated`,
 `truncated`, or `unknown` for each member, and its `scope` is `instance`,
@@ -440,13 +468,10 @@ scope has matching retained evidence. The manifest declares `not_truncated`,
 `complete`; a subtree that omitted an unreadable or mismatched descendant, or
 a subtree error archive whose collection stopped early, is `partial`. Exact
 Context and Instance manifests leave `selection` empty and `evidence_status`
-`complete`, including when their own collection fails. Span
-retention pruning is observed in the same `traces.db` through a bounded ledger;
-a trace retention record reports its recorded completeness without rebuilding
-earlier history. The span exporter retains the existing trace-schema
-initialization and adjacent upgrade hook. Recorded CLI observation instead opens
-an exact-current trace schema read-only. The Instance span collector reports
-when its safety ceiling is reached. The subtree applies that same span ceiling,
+`complete`, including when their own collection fails. The
+span file is size-bounded, so a `spans.jsonl` member reports `truncated` with
+`spans_retention_pruned` once the file has replaced its previous generation.
+The Instance span collector reports when its safety ceiling is reached. The subtree applies that same span ceiling,
 and the same diagnostic-record ceiling, to the whole selected membership and
 records truncation when either ceiling is reached. Redaction ends by replacing
 the current user's home directory, as configured and as resolved, with `~` and
