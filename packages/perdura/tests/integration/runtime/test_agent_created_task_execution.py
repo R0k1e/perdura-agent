@@ -2,8 +2,9 @@
 
 One root Context delegates three children in turn: a Python model value with a
 typed return, a `list[str]` return, and a returned Resource Handle. Each root
-Step that resumes on a child's result starts the next child, and the last one
-writes the three reports the tests read.
+Step that starts a child awaits its result; the next root Step reads that
+result again and starts the next child, and the last one writes the three
+reports the tests read.
 """
 
 from __future__ import annotations
@@ -62,7 +63,7 @@ review = await agents.create(
     args={"order": Order(symbol="BTC", usd=59900)},
     returns=Recommendation,
 )
-await suspend()"""
+await review.result()"""
 
 _START_LIST_STR_CHILD = """paths_work = await work.create(
     "Receive the listed paths.",
@@ -74,7 +75,7 @@ listed = await agents.create(
     "Return two markdown paths.",
     returns=list[str],
 )
-await suspend()"""
+await listed.result()"""
 
 _START_HANDLE_CHILD = """handle_work = await work.create(
     "Receive the child Context's Resource Handle.",
@@ -86,7 +87,7 @@ handle_builder = await agents.create(
     "Start one shell.spawn and return its Handle.",
     returns=object,
 )
-await suspend()"""
+await handle_builder.result()"""
 
 _ROOT_START = execute_python_turn(
     "Delegating a Python model value.", _START_PYTHON_VALUE_CHILD
@@ -107,7 +108,7 @@ _PYTHON_VALUE_CHILD_RETURN = execute_python_turn(
 )
 
 _ROOT_READ_PYTHON_VALUE = execute_python_turn(
-    "Reading the materialized Python result and waiting on its completed child again.",
+    "Reading the materialized Python result in a new parent execution.",
     """recommendation = await review.result()
 recommendation_received = isinstance(recommendation, Recommendation)
 recommendation_report = {
@@ -115,7 +116,6 @@ recommendation_report = {
     "approved": recommendation.approved,
     "symbol": recommendation.symbol,
 }
-await suspend()
 """,
 )
 

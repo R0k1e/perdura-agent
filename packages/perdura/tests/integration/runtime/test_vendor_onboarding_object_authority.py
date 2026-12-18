@@ -214,7 +214,7 @@ async def refused_send(**kwargs):
         return failure.error.details["requirements"]
     raise AssertionError("An unauthorized recipient reached its transport")
 """
-    # An open WorkItem with no registered wait does not let suspend park.
+    # Each turn ends its Step idle until the operator's next message.
     park = "\nawait suspend()"
     return (
         execute_python_turn(
@@ -231,7 +231,7 @@ connecting = await comms.email.connect("vendor")
             refused
             + """account = await connecting
 original = await account.open("INBOX", "7")
-message = await original
+message = await original.get()
 assert "return the onboarding" in message["text"]
 first = await refused_send(subject="Onboarding", to="supplier@example.test", body="Ready")
 second = await refused_send(subject="Onboarding", to="SUPPLIER@example.test", body="Ready")
