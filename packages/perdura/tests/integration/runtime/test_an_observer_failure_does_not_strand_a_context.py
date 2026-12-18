@@ -68,7 +68,6 @@ def _build_subscribe_and_park() -> ExecutePythonTurn:
 (Path(me.workspace) / "inbox").mkdir(parents=True, exist_ok=True)
 waited = await events.subscribe(
     source=events.source.file.watch(["__WAITED__"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
 )
 await suspend()""".replace("__WAITED__", _WAITED),
     )

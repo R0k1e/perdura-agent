@@ -61,7 +61,6 @@ def _watch_and_park(pattern: str, change: str) -> tuple[object, ...]:
             "Watching the folder the person named.",
             "tables = await events.subscribe(\n"
             f"    source=events.source.file.watch([{pattern!r}], changes=[{change!r}]),\n"
-            "    action=events.action.msg(text='a table changed'),\n"
             ")\n"
             "await suspend()",
         ),
@@ -194,11 +193,11 @@ async def _parked_watch_sees(
     return result.output, watch[1]
 
 
-def _gist(fired: object) -> tuple[object, object, object]:
+def _gist(fired: object) -> tuple[object, object]:
     assert isinstance(fired, dict), fired
     event = fired["event"]
     assert isinstance(event, dict), event
-    return (fired["text"], event["path"], event["change"])
+    return (event["path"], event["change"])
 
 
 async def test_a_file_dropped_while_the_agent_is_parked_wakes_it(
@@ -214,9 +213,7 @@ async def test_a_file_dropped_while_the_agent_is_parked_wakes_it(
         ),
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("a table changed", "sales.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("sales.csv", "created")]
     assert fire_count == 1
 
 
@@ -239,7 +236,5 @@ async def test_a_file_rewritten_in_place_while_the_agent_is_parked_wakes_it_once
         folder_change=_rewrite_in_place,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("a table changed", "report.csv", "modified")
-    ]
+    assert [_gist(item) for item in fired] == [("report.csv", "modified")]
     assert fire_count == 1

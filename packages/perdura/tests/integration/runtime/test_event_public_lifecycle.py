@@ -18,7 +18,6 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.syscall import EventOperationOrigin, OperationOutcome
 from perdura.abi.plugin.data_plane_binding import OwnedDataPlaneSurfaceBinding
 from perdura.abi.plugin.events import EventSubscriptionStatus, SubscriptionId
 from perdura.bootstrap import context_background_services
@@ -62,21 +61,18 @@ _SCHEDULE_AND_REFUSE = execute_python_turn(
     "Registering future timers, then refusing an impossible cron.",
     """subscription = await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=2),
-    action=events.action.msg(text="scheduled"),
     name="Morning check",
 )
 cron_subscription = await events.subscribe(
     source=events.source.timer.cron(
         "30 4 * * *", timezone_name="Asia/Tokyo", max_fires=1
     ),
-    action=events.action.msg(text="Tokyo schedule"),
 )
 try:
     await events.subscribe(
         source=events.source.timer.cron(
             "0 0 30 2 *", timezone_name="UTC", max_fires=1
         ),
-        action=events.action.msg(text="never fires"),
     )
 except OperationFailure as error:
     rows = await events.list_subscriptions()
@@ -98,9 +94,8 @@ else:
 
 valid_subscription = await events.subscribe(
     source=events.source.timer.cron(
-        "30 4 * * *", timezone_name="Asia/Tokyo", max_fires=1
+        "45 4 * * *", timezone_name="Asia/Tokyo", max_fires=1
     ),
-    action=events.action.msg(text="valid cron after refusal"),
 )
 report["valid_subscription_id"] = valid_subscription.subscription_id
 refused_bounds = []
@@ -146,12 +141,12 @@ _NEAR_TERM_TIMER = execute_python_turn(
     """import time
 await events.subscribe(
     source=events.source.timer.at(time.time() + 0.5),
-    action=events.action.msg(text="race fire"),
+    name="race fire",
 )
 # A later timer keeps the workspace from being reclaimed before the pause.
 await events.subscribe(
     source=events.source.timer.at(time.time() + 3600),
-    action=events.action.msg(text="later fire"),
+    name="later fire",
 )
 await suspend()""",
 )
@@ -169,19 +164,19 @@ _TIMER_FAMILY = execute_python_turn(
 
 absolute = await events.subscribe(
     source=events.source.timer.at(time.time() + 2.0),
-    action=events.action.msg(text="absolute fire"),
+    name="absolute fire",
 )
 bounded = await events.subscribe(
     source=events.source.timer.every(1.0, max_fires=2),
-    action=events.action.msg(text="bounded fire"),
+    name="bounded fire",
 )
 cancelled_interval = await events.subscribe(
     source=events.source.timer.every(2.0, max_fires=10),
-    action=events.action.msg(text="cancelled_interval fire"),
+    name="cancelled_interval fire",
 )
 outliving = await events.subscribe(
     source=events.source.timer.every(3.0, max_fires=10),
-    action=events.action.msg(text="fire after the registering execution settles"),
+    name="fire after the registering execution settles",
 )
 return True""",
 )
@@ -192,7 +187,7 @@ _NAMED_MINUTE_CRON = execute_python_turn(
     source=events.source.timer.cron(
         "* * * * *", timezone_name="UTC", max_fires=1
     ),
-    action=events.action.msg(text="named minute cron"),
+    name="named minute cron",
 )
 await suspend()""",
 )
@@ -211,7 +206,7 @@ _WATCH_AND_RETURN = execute_python_turn(
     "Register a Context-owned file subscription and end current work.",
     """subscription = await events.subscribe(
     source=events.source.file.watch(["inbox/*.txt"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
+    name="the inbox changed",
 )
 return True""",
 )
@@ -221,7 +216,7 @@ _WATCH_AND_COMPUTE = execute_python_turn(
     """from pathlib import Path
 subscription = await events.subscribe(
     source=events.source.file.watch(["inbox/*.txt"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
+    name="the inbox changed",
 )
 released = Path(me.agentdir) / "step_released.marker"
 while not released.exists():
@@ -290,9 +285,9 @@ async def _events(client: Client, context_id: ContextId) -> dict:
     listed = await client.events.list_events(context_id)
     assert isinstance(listed, Success), listed
     return {
-        event.action.text: event
+        _recorded_name(event) or event.source.cron_expr: event
         for event in listed.unwrap().root
-        if event.origin.value == "agent" and event.action.kind.value == "msg"
+        if event.origin.value == "agent" and event.action is None
     }
 
 
@@ -363,8 +358,8 @@ async def test_the_public_schedule_is_read_from_the_exact_context_event(
             context_id = await _create_context(host, "register future Context timers")
             await _finish_current_work(host, context_id)
             by_text = await _events(host.sdk, context_id)
-            event = by_text["scheduled"]
-            cron = by_text["Tokyo schedule"]
+            event = by_text["Morning check"]
+            cron = by_text["30 4 * * *"]
             for subscription in (event, cron):
                 assert subscription.owner_context_id == context_id.root
                 assert subscription.source.kind.value == "timer"
@@ -408,7 +403,7 @@ async def test_the_public_schedule_is_read_from_the_exact_context_event(
             assert report["error_type"] == "OperationFailed"
             assert report["error_code"] == "kernel_operation_refused"
             assert report["impossible_subscription_listed"] is False
-            valid = by_text["valid cron after refusal"]
+            valid = by_text["45 4 * * *"]
             assert valid.event_id == report["valid_subscription_id"]
             assert valid.source.timezone_name == "Asia/Tokyo"
             assert valid.status.value == "cancelled"
@@ -425,35 +420,34 @@ async def test_the_public_schedule_is_read_from_the_exact_context_event(
             assert all(row.next_fire_at is not None for row in retained_events)
             assert len(repeated_rows) == len(expected_ids) - 1
             assert Counter(repeated_rows) < Counter(report["cancelled_subscriptions"])
-            named = by_text["scheduled"]
-            unnamed = by_text["Tokyo schedule"]
+            named = by_text["Morning check"]
+            unnamed = by_text["30 4 * * *"]
             assert _recorded_name(named) == "Morning check"
             assert _recorded_name(unnamed) is None
-            assert _recorded_name(by_text["valid cron after refusal"]) is None
-            assert named.action.text == "scheduled"
-            assert unnamed.action.text == "Tokyo schedule"
+            assert _recorded_name(by_text["45 4 * * *"]) is None
+            assert named.action is None
+            assert unnamed.action is None
             named_id = named.event_id
             named_next = named.next_fire_at
             named_source = named.source.model_dump(mode="json")
-            named_action = named.action.model_dump(mode="json")
             unnamed_next = unnamed.next_fire_at
             await _assert_dashboard_subscription_names(
                 host, context_id, named_id, named_next, named_source
             )
         async with open_lane_host(store_root) as reopened:
             retained = await _events(reopened.sdk, context_id)
-            reloaded = retained["scheduled"]
-            reloaded_unnamed = retained["Tokyo schedule"]
+            reloaded = retained["Morning check"]
+            reloaded_unnamed = retained["30 4 * * *"]
             assert _recorded_name(reloaded) == "Morning check"
             assert _recorded_name(reloaded_unnamed) is None
-            assert _recorded_name(retained["valid cron after refusal"]) is None
+            assert _recorded_name(retained["45 4 * * *"]) is None
             assert reloaded.event_id == named_id
             assert reloaded.next_fire_at == named_next
             assert reloaded.source.model_dump(mode="json") == named_source
-            assert reloaded.action.model_dump(mode="json") == named_action
+            assert reloaded.action is None
             assert reloaded_unnamed.next_fire_at == unnamed_next
             assert reloaded_unnamed.source.timezone_name == "Asia/Tokyo"
-            assert reloaded_unnamed.action.text == "Tokyo schedule"
+            assert reloaded_unnamed.action is None
             assert reloaded_unnamed.status.value == "active"
             await _assert_dashboard_subscription_names(
                 reopened, context_id, named_id, named_next, named_source
@@ -467,11 +461,12 @@ def _dashboard_agent_events(payload: object) -> dict[str, dict[str, object]]:
         assert isinstance(item, dict)
         if item.get("origin") != "agent":
             continue
-        action = item.get("action")
-        assert isinstance(action, dict)
-        text = action.get("text")
-        if isinstance(text, str):
-            shown[text] = item
+        assert item.get("action") is None
+        source = item.get("source")
+        assert isinstance(source, dict)
+        label = item.get("name") or source.get("cron_expr")
+        if isinstance(label, str):
+            shown[label] = item
     return shown
 
 
@@ -485,27 +480,24 @@ async def _assert_dashboard_subscription_names(
     response = await host.http.get(f"/ui-api/v1/contexts/{context_id.root}/events")
     assert response.status_code == 200, response.text
     shown = _dashboard_agent_events(response.json())
-    named = shown["scheduled"]
-    unnamed = shown["Tokyo schedule"]
+    named = shown["Morning check"]
+    unnamed = shown["30 4 * * *"]
     assert named["name"] == "Morning check"
     assert named["event_id"] == named_id
     assert named["next_fire_at"] == named_next
     assert named["status"] == "active"
-    action = named["action"]
     source = named["source"]
-    assert isinstance(action, dict)
+    assert named["action"] is None
+    assert named["notify"] == "on_failure"
     assert isinstance(source, dict)
-    assert action["text"] == "scheduled"
     assert source["kind"] == "timer"
     assert source["schedule"] == "every"
     assert source["seconds"] == named_source["seconds"]
     assert unnamed["name"] is None
     assert unnamed["status"] == "active"
     unnamed_source = unnamed["source"]
-    unnamed_action = unnamed["action"]
     assert isinstance(unnamed_source, dict)
-    assert isinstance(unnamed_action, dict)
-    assert unnamed_action["text"] == "Tokyo schedule"
+    assert unnamed["action"] is None
     assert unnamed_source["timezone_name"] == "Asia/Tokyo"
     assert unnamed_source["cron_expr"] == "30 4 * * *"
     assert unnamed["next_fire_at"] is not None
@@ -551,8 +543,7 @@ async def test_a_cron_fires_at_the_instant_its_expression_names(
                     host_server_state(host.app),
                     context_id=context_id.root,
                     predicate=lambda state: any(
-                        getattr(event.subscription.action, "text", None)
-                        == "named minute cron"
+                        event.subscription.name == "named minute cron"
                         for event in state.events.subscriptions
                     ),
                     what="the named-minute cron subscription to be recorded",
@@ -565,8 +556,7 @@ async def test_a_cron_fires_at_the_instant_its_expression_names(
                     context_id=context_id.root,
                     predicate=lambda state: any(
                         event.fire_count >= 1
-                        and getattr(event.subscription.action, "text", None)
-                        == "named minute cron"
+                        and event.subscription.name == "named minute cron"
                         for event in state.events.subscriptions
                     ),
                     what="the named-minute cron to fire",
@@ -575,7 +565,7 @@ async def test_a_cron_fires_at_the_instant_its_expression_names(
             event = (await _events(host.sdk, context_id))["named minute cron"]
             (fired,) = await _activity(host.sdk, context_id, event.event_id)
             assert fired.root.event_id == event.event_id
-            assert fired.root.execution.kind.value == "msg"
+            assert fired.root.execution.kind.value == "wake"
             assert fired.root.execution.owner_context_id == context_id.root
             assert fired.root.outcome is None
             assert fired.root.occurred_at % 60.0 <= 10.0
@@ -612,8 +602,7 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
                 host_server_state(host.app),
                 context_id=context_id.root,
                 predicate=lambda snapshot: any(
-                    event.fire_count >= 1
-                    and getattr(event.subscription.action, "text", None) == "race fire"
+                    event.fire_count >= 1 and event.subscription.name == "race fire"
                     for event in snapshot.events.subscriptions
                 ),
                 what="the timer to fire after the pause observation",
@@ -630,7 +619,7 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
             )
             assert any(
                 event.status is EventSubscriptionStatus.ACTIVE
-                and getattr(event.subscription.action, "text", None) == "later fire"
+                and event.subscription.name == "later fire"
                 for event in settled.events.subscriptions
             )
             after_fire = await host.http.get(
@@ -665,7 +654,7 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
                 predicate=lambda state: sum(
                     event.fire_count >= 2
                     for event in state.events.subscriptions
-                    if getattr(event.subscription.action, "text", None)
+                    if event.subscription.name
                     in {"bounded fire", "cancelled_interval fire"}
                 )
                 == 2,
@@ -712,7 +701,7 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
             bounded_fires = await _activity(host.sdk, context_id, bounded.event_id)
             assert len(bounded_fires) == 2
             assert all(
-                item.root.execution.kind.value == "msg" for item in bounded_fires
+                item.root.execution.kind.value == "wake" for item in bounded_fires
             )
             response = await host.http.get(
                 f"/ui-api/v1/contexts/{context_id.root}/activity",
@@ -743,134 +732,12 @@ async def test_context_timers_fire_exactly_their_public_occurrences(
             ]
 
 
-@pytest.mark.anyio
-async def test_scheduled_shells_fold_into_activity_and_the_registering_items_receipt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "scheduled-shell"
-    now = OccurredAt(time())
-    changed = anyio.Event()
-
-    async def wait_until(_clock: SystemScheduleClock, _due_at: OccurredAt) -> None:
-        nonlocal changed
-        await changed.wait()
-        changed = anyio.Event()
-
-    monkeypatch.setattr(SystemScheduleClock, "wait_until", wait_until)
-    monkeypatch.setattr(ContextHostRuntime, "command_time", lambda _runtime: now)
-    register = execute_python_turn(
-        "Register the workspace check and complete its setup.",
-        """item = await work.create("Schedule the check", refs=[me.context], done_when="The check is scheduled.")
-await item.start()
-await events.subscribe(
-    source=events.source.timer.every(3600.0, max_fires=3),
-    action=events.action.spawn(["bash", "-c", "printf check >> timer-check.txt"]),
-    name="Workspace check",
-)
-await item.complete()
-return True""",
-    )
-    async with scripted_inference(root, monkeypatch, (register,)) as inference:
-        async with open_lane_host(root) as host:
-            context_id = await _create_context(host, "Schedule a workspace check")
-            await _finish_current_work(host, context_id)
-            server = host_server_state(host.app)
-            before = await wait_for_context_state(
-                server,
-                context_id=context_id.root,
-                predicate=lambda state: state.record.goal_outcome is not None,
-                what="the registration Run to settle",
-            )
-            (item,) = before.work.items
-            calls = inference.request_count
-            previous = before.log_position
-            for count in (1, 2):
-                listed = await host.sdk.events.list_events(context_id)
-                assert isinstance(listed, Success), listed
-                (event,) = (
-                    row
-                    for row in listed.unwrap().root
-                    if row.action.kind.value == "spawn"
-                )
-                assert event.next_fire_at is not None
-                now = OccurredAt(event.next_fire_at)
-                changed.set()
-                after = await wait_for_context_state(
-                    server,
-                    context_id=context_id.root,
-                    predicate=lambda state, expected=count: sum(
-                        isinstance(operation.origin, EventOperationOrigin)
-                        and operation.outcome is OperationOutcome.SUCCEEDED
-                        for operation in state.operations.operations
-                    )
-                    == expected,
-                    what="the scheduled shell to settle",
-                )
-                assert len(after.runs) == len(before.runs)
-                assert len(after.steps) == len(before.steps)
-                assert inference.request_count == calls
-                with sqlite3.connect(
-                    context_store_path(root, RuntimeContextId(context_id.root))
-                ) as database:
-                    rows = database.execute(
-                        "SELECT name FROM message_log WHERE seq > ? AND seq <= ? ORDER BY seq",
-                        (previous, after.log_position),
-                    ).fetchall()
-                assert rows == [
-                    ("event.fired",),
-                    ("syscall.requested",),
-                    ("syscall.execution_started",),
-                    ("syscall.succeeded",),
-                ]
-                previous = after.log_position
-
-            marker = (
-                context_workspace_root(root, RuntimeContextId(context_id.root))
-                / "timer-check.txt"
-            )
-            assert marker.read_text(encoding="utf-8") == "checkcheck"
-            assert len(await _activity(host.sdk, context_id, event.event_id)) == 2
-            activity = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id.root}/activity",
-                params={"filter": "events"},
-            )
-            assert activity.status_code == 200, activity.text
-            page = DashboardWorkActivityPage.model_validate_json(activity.content)
-            (folded,) = (
-                row
-                for row in page.items
-                if isinstance(row, DashboardWorkActivityEventFired)
-                and row.event_id == event.event_id
-            )
-            assert folded.spawn is not None
-            assert folded.spawn.occurrence_count == folded.spawn.attempted_count == 2
-            assert folded.spawn.executing_seconds > 0
-            receipt = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id.root}/receipts/{item.work_item_id}"
-            )
-            assert receipt.status_code == 200, receipt.text
-            assert [
-                row["spawn"] for row in receipt.json()["activity"] if row.get("spawn")
-            ] == [folded.spawn.model_dump(mode="json")]
-            directory = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id.root}/receipts"
-            )
-            assert directory.status_code == 200, directory.text
-            totals = directory.json()
-            (item_receipt,) = totals["items"]
-            assert totals["unattributed"]["active_seconds"] > 0
-            assert totals["totals"]["active_seconds"] == pytest.approx(
-                item_receipt["summary"]["active_seconds"]
-                + totals["unattributed"]["active_seconds"]
-            )
-
-
 def _bounded_fires(state: ContextState) -> int:
     return max(
         (
             event.fire_count
             for event in state.events.subscriptions
-            if getattr(event.subscription.action, "text", None) == "bounded restart"
+            if event.subscription.name == "bounded restart"
         ),
         default=0,
     )
@@ -915,7 +782,7 @@ async def test_a_partial_timer_bound_survives_host_restart(
         "Register a three-fire timer and park.",
         """await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=3),
-    action=events.action.msg(text="bounded restart"),
+    name="bounded restart",
 )
 await suspend()""",
     )
@@ -1005,7 +872,7 @@ async def test_a_file_fire_is_projected_with_its_context_and_path(
             assert activity.root.occurrence.path == "inbox/hit.txt"
             assert activity.root.occurrence.change.value == "created"
             assert activity.root.outcome is None
-            assert activity.root.execution.kind.value == "msg"
+            assert activity.root.execution.kind.value == "wake"
             assert activity.root.execution.owner_context_id == context_id.root
 
 
@@ -1156,7 +1023,6 @@ async def _dashboard_source_runtime(host: LaneHost, context_id: ContextId) -> st
     (shown,) = (
         item
         for item in response.json()
-        if item["origin"] == "agent"
-        and item["action"].get("text") == "the inbox changed"
+        if item["origin"] == "agent" and item.get("name") == "the inbox changed"
     )
     return str(shown["source_runtime"])

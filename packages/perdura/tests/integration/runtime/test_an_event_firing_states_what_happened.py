@@ -63,7 +63,6 @@ _WATCH_AND_WRITE = execute_python_turn(
 
 subscription = await events.subscribe(
     source=events.source.file.watch(["inbox/*.txt"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
 )
 workdir = Path(me.workspace)
 (workdir / "inbox").mkdir(parents=True, exist_ok=True)
@@ -82,7 +81,6 @@ _READ_THE_FILE_FIRING_AND_ARM_A_TIMER = execute_python_turn(
     + """file_firing = {"fired": fired, "subscription_id": subscription.subscription_id}
 subscription = await events.subscribe(
     source=events.source.timer.after(0.5),
-    action=events.action.msg(text="the timer fired"),
 )
 await suspend()""",
 )
@@ -198,7 +196,7 @@ async def test_a_file_firing_states_its_path_and_change_to_its_owner(
 
     assert gist["subscription"] == "subscription"
     assert gist["subscription_id"] == subscription_id
-    assert gist["text"] == "the inbox changed"
+    assert "text" not in gist
     event = gist["event"]
     assert isinstance(event, dict)
     assert set(event) == {"kind", "path", "change", "occurred_at"}
@@ -217,7 +215,7 @@ async def test_a_timer_firing_states_its_schedule_facts_to_its_owner(
 
     assert gist["subscription"] == "subscription"
     assert gist["subscription_id"] == subscription_id
-    assert gist["text"] == "the timer fired"
+    assert "text" not in gist
     event = gist["event"]
     assert isinstance(event, dict)
     assert set(event) == {"kind", "fired_at", "fire_ordinal"}

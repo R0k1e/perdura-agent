@@ -117,7 +117,6 @@ from_rows = [
 
 subscription = await events.subscribe(
     source=events.source.timer.after(3600.0),
-    action=events.action.msg(text="never fires in this test"),
 )
 listed = [
     row for row in await events.list_subscriptions()

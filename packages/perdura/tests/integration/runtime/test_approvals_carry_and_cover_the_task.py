@@ -327,7 +327,7 @@ async def test_a_watch_allowed_for_its_task_reaches_its_host_on_every_tick(
                     "Reading the price, then again when the timer fires.",
                     _fetch(origin.base_url, "/tick-1") + "assert status == 200\n"
                     "await events.subscribe(source=events.source.timer.after(0.5), "
-                    'action=events.action.msg(text="check the price"))\n'
+                    ")\n"
                     "await suspend()",
                 ),
                 _turn(
@@ -403,7 +403,6 @@ def _subscribe(folder: Path) -> str:
     return (
         "watch = await events.subscribe(\n"
         f"    source=events.source.file.watch([{str(folder)!r}]),\n"
-        "    action=events.action.msg(text='a file arrived'),\n"
         ")\n"
     )
 

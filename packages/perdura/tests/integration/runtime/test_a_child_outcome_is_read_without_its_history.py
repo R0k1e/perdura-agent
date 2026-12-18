@@ -34,7 +34,6 @@ _KEEP_A_TIMER_AND_RETURN = execute_python_turn(
     "Keeping an hourly check and returning.",
     """await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=24),
-    action=events.action.msg(text="Check the reading list."),
 )
 return""",
 )

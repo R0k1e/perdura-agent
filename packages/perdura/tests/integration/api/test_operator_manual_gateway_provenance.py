@@ -104,7 +104,7 @@ except Exception as error:
                 (
                     execute_python_turn(
                         "Wait for the operator to configure setup.",
-                        'await events.subscribe(source=events.source.timer.after(3600.0), action=events.action.msg("Continue."))\nawait suspend()',
+                        "await events.subscribe(source=events.source.timer.after(3600.0))\nawait suspend()",
                     ),
                 )
                 if source == "agent_none"

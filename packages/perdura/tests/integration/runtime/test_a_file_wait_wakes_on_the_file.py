@@ -77,7 +77,6 @@ def _wait_for_the_file(pattern: str, changes: tuple[str, ...]) -> tuple[object, 
             "Waiting for the export the person named.",
             "export = await events.subscribe(\n"
             f"    source=events.source.file.watch([{pattern!r}], changes={list(changes)!r}),\n"
-            "    action=events.action.msg(text='the export arrived'),\n"
             ")\n"
             "await suspend()",
         ),
@@ -102,7 +101,6 @@ def _subscribe_to_a_missing_folder(pattern: str) -> tuple[object, ...]:
             "try:\n"
             "    await events.subscribe(\n"
             f"        source=events.source.file.watch([{pattern!r}]),\n"
-            "        action=events.action.msg(text='the export arrived'),\n"
             "    )\n"
             "    refused = None\n"
             "except Exception as error:\n"
@@ -247,11 +245,11 @@ async def _wake_on(
     return result.output, watch[1]
 
 
-def _gist(fired: object) -> tuple[object, object, object]:
+def _gist(fired: object) -> tuple[object, object]:
     assert isinstance(fired, dict), fired
     event = fired["event"]
     assert isinstance(event, dict), event
-    return (fired["text"], event["path"], event["change"])
+    return (event["path"], event["change"])
 
 
 def _download_by_rename(folder: Path) -> None:
@@ -276,9 +274,7 @@ async def test_a_downloaded_file_renamed_into_place_wakes_its_agent_once(
         arrive=_download_by_rename,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("export.csv", "created")]
     assert fire_count == 1
 
 
@@ -302,9 +298,7 @@ async def test_a_folder_named_through_a_symbolic_link_wakes_its_agent(
         ),
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("export.csv", "created")]
     assert fire_count == 1
 
 
@@ -327,9 +321,7 @@ async def test_a_file_in_a_subfolder_created_after_the_wait_wakes_its_agent_once
         arrive=_export_into_a_new_folder,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -360,9 +352,7 @@ async def test_a_file_in_a_new_subfolder_wakes_its_agent_once_when_every_hint_is
         arrive=_export_into_a_new_folder,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -388,9 +378,7 @@ async def test_a_file_in_an_existing_subfolder_wakes_its_agent_once_when_every_h
         ),
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -440,9 +428,7 @@ async def test_a_file_written_before_the_watch_is_armed_wakes_its_agent_once(
         arrive=export_then_arm,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -494,9 +480,7 @@ async def test_a_file_written_while_the_watch_is_rearmed_wakes_its_agent_once(
         arrive=export_then_rearm,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -550,9 +534,7 @@ async def test_a_file_written_before_the_folder_is_first_read_wakes_its_agent_on
         on_park=subscribed.set,
     )
 
-    assert [_gist(item) for item in fired] == [
-        ("the export arrived", "nightly/export.csv", "created")
-    ]
+    assert [_gist(item) for item in fired] == [("nightly/export.csv", "created")]
     assert fire_count == 1
 
 
@@ -571,9 +553,7 @@ async def test_a_file_already_there_wakes_its_agent_only_when_it_is_replaced(
         arrive=_download_by_rename,
     )
 
-    assert [(text, path) for text, path, _ in map(_gist, fired)] == [
-        ("the export arrived", "export.csv")
-    ]
+    assert [path for path, _ in map(_gist, fired)] == ["export.csv"]
     assert fire_count == 1
 
 

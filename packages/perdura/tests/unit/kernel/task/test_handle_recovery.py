@@ -43,7 +43,6 @@ from perdura.abi.plugin.events import (
     EventSourceKind,
     EventSubscription,
     EventSubscriptionOrigin,
-    MsgActionSpec,
     SubscriptionId,
     TimerEverySource,
 )
@@ -885,7 +884,6 @@ def test_event_subscription_identity_is_the_subscription_id_alone() -> None:
     handle = EventSubscriptionHandle(
         subscription_id="sub-1",
         source={"kind": "timer", "schedule": "every", "seconds": 5, "max_fires": 3},
-        action={"kind": "msg", "text": "wake"},
     )
     assert handle.identity_data() == {"subscription_id": "sub-1"}
 
@@ -903,7 +901,6 @@ def _event_state(subscription_id: str) -> ContextState:
                             owner_context_id=_CONTEXT_ID,
                             registered_by_run_id=_RUN_ID,
                             source=TimerEverySource(seconds=30.0, max_fires=3),
-                            action=MsgActionSpec(text="ping"),
                         ),
                         registered_message_id=MessageId("message-recovery"),
                     ),

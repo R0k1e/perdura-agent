@@ -44,10 +44,6 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.plugin.events import (
-    FIRE_EVENT_TIMER,
-    FireEventTimer,
-)
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
@@ -410,7 +406,7 @@ async def test_a_settled_goal_runs_no_idle_maintenance(
 ) -> None:
     keep_watching = execute_python_turn(
         "Keep the workspace watching after the goal returned.",
-        'await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn True',
+        "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn True",
     )
     async with scripted_inference(tmp_path, monkeypatch, (keep_watching, _MAINTAIN)):
         async with open_lane_host(tmp_path) as host:
@@ -1427,7 +1423,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
     opening = execute_python_turn(
         "Keep the Workspace open for future work.",
         "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
-        'action=events.action.msg(text="tick"))\nTrue',
+        ")\nTrue",
     )
     async with scripted_inference(tmp_path, monkeypatch, (opening, "")) as inference:
         async with open_lane_host(tmp_path) as host:
@@ -1984,7 +1980,7 @@ async def test_maintenance_freezes_each_workspace_channel_independently(
             execute_python_turn(
                 "Open the Workspace for invoice updates.",
                 "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
-                'action=events.action.msg(text="tick"))\nTrue',
+                ")\nTrue",
             ),
             "",
             "Invoice status noted.",
@@ -2529,6 +2525,38 @@ async def test_native_work_item_wait_releases_on_durable_completion(
             )
 
 
+async def _start_runtime_work_item(
+    runtime: ContextHostRuntime, owner: ContextId, work: WorkItemId
+) -> None:
+    for name, data in (
+        (
+            CREATE_WORK,
+            CreateWorkItem(
+                work_item_id=work,
+                context_id=owner,
+                goal=f"Work on {work}",
+                initial_refs=(),
+                origin=WorkItemOrigin.RUNTIME,
+                message_id=MessageId(f"create-{work}"),
+                occurred_at=OccurredAt(time()),
+            ),
+        ),
+        (
+            START_WORK,
+            StartWorkItem(
+                work_item_id=work,
+                message_id=MessageId(f"start-{work}"),
+                occurred_at=OccurredAt(time()),
+            ),
+        ),
+    ):
+        await runtime.commands.submit(
+            owner,
+            Command(command_id=CommandId(str(data.message_id)), name=name, data=data),
+            deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
+        )
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("revise_goal", (False, True))
 async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
@@ -2553,11 +2581,11 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
         (
             execute_python_turn(
                 "Register this invoice calculation.",
+                "async def invoice_total(event):\n"
+                "    return {'invoice': 42}[event['work_item_id']]\n"
                 "subscription = await events.subscribe("
-                "source=events.source.timer.every(3600, max_fires=1), "
-                "action=events.action.code("
-                "\"args['input']['amount'] + args['event']['fire_ordinal']\", "
-                "arguments={'amount': 41}), name='Invoice calculation')\n"
+                "events.source.work_item('invoice'), invoice_total, "
+                "name='Invoice calculation')\n"
                 "subscription",
             ),
             "The job is registered.",
@@ -2566,10 +2594,11 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             owner = ContextId(context)
-            await post_directed_message(host, context, "Register this background job")
             server = host_server_state(host.app)
             runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
+            await _start_runtime_work_item(runtime, owner, WorkItemId("invoice"))
+            await post_directed_message(host, context, "Register this background job")
             opening = await wait_for_context_state(
                 server,
                 context_id=context,
@@ -2589,16 +2618,13 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
                     idempotency_key=IdempotencyKey("pause-before-code-event-fire"),
                 )
             ).unwrap()
-            schedule = runtime.resident_state(owner).schedules.schedules[-1]
             fire = Command(
-                command_id=CommandId("fire-invoice-code-event"),
-                name=FIRE_EVENT_TIMER,
-                data=FireEventTimer(
-                    schedule_id=schedule.schedule_id,
-                    fired_at=schedule.due_at,
-                    schedule_message_id=MessageId("invoice-event-schedule-fired"),
-                    event_message_id=MessageId("invoice-event-fired"),
-                    next_schedule_message_id=None,
+                command_id=CommandId("complete-invoice"),
+                name=COMPLETE_WORK,
+                data=CompleteWorkItem(
+                    work_item_id=WorkItemId("invoice"),
+                    message_id=MessageId("complete-invoice"),
+                    occurred_at=OccurredAt(time()),
                 ),
             )
             for _ in range(2):
@@ -2687,7 +2713,7 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
             )
             assert activity.status_code == 200, activity.text
             (firing,) = activity.json()
-            assert firing["activity_id"] == "invoice-event-fired"
+            assert firing["occurrence"]["terminal_message_id"] == "complete-invoice"
             assert firing["outcome"] == "succeeded"
             assert firing["execution"]["phase"] == "settled"
             assert firing["execution"].get("error") is None
@@ -2705,10 +2731,11 @@ async def test_native_work_item_event_continues_after_restart(
         (
             execute_python_turn(
                 "Register the continuation.",
+                "async def continue_review(event):\n"
+                "    return event['terminal_message_id']\n"
                 "await events.subscribe(\n"
-                "    source=events.source.work_item('review'),\n"
-                "    action=events.action.code("
-                "\"args['event']['terminal_message_id']\"),\n"
+                "    events.source.work_item('review'),\n"
+                "    continue_review,\n"
                 "    name='Review continuation',\n"
                 ")",
             ),
@@ -3134,7 +3161,7 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
             execute_python_turn(
                 "Keep the Workspace available.",
                 "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
-                'action=events.action.msg(text="tick"))\nTrue',
+                ")\nTrue",
             ),
             "",
             execute_python_turn(

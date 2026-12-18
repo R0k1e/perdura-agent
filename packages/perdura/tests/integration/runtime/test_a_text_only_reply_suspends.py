@@ -48,7 +48,6 @@ _REGISTER_TIMER_PROGRAM = execute_python_turn(
     "Registering a recurring timer that re-checks.",
     """subscription = await events.subscribe(
     source=events.source.timer.every(1.0, max_fires=10),
-    action=events.action.msg(text="re-check"),
 )
 print("registered")""",
 )

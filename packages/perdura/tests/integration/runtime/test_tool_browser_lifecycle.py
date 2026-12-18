@@ -2883,7 +2883,7 @@ await page.goto("http://0.0.0.0:{fixture.port}/")""",
             # reclaim it, and its page, between the two executions.
             execute_python_turn(
                 "End the initial work.",
-                'keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn {}',
+                "keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn {}",
             ),
             execute_python_turn(
                 "Reuse the same page and park on a durable condition.",
@@ -3026,7 +3026,7 @@ await page.goto("http://0.0.0.0:{fixture.port}/")""",
             # reclaim it, and its page, between the two executions.
             execute_python_turn(
                 "End the initially authorized work.",
-                'keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn {}',
+                "keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn {}",
             ),
             execute_python_turn(
                 "Attempt navigation after the operator withdrew network access.",

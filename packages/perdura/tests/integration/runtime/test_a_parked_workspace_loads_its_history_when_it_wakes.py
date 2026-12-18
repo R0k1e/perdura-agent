@@ -62,7 +62,6 @@ _WAIT_ON_A_TIMER_AND_PARK = execute_python_turn(
     "Checking the list every ten minutes, then parking.",
     """reminder = await events.subscribe(
     source=events.source.timer.every(600.0, max_fires=24),
-    action=events.action.msg(text="Check the reading list."),
 )
 item = await work.create("Keep the reading list", done_when="The list is kept.")
 await item.start()

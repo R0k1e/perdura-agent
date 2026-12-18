@@ -846,7 +846,7 @@ _STOP_WHAT_IS_STOPPED_PROGRAM = execute_python_turn(
     return {"refused": type(error).__name__}
 
 subscription = await events.subscribe(
-    source=events.source.timer.every(3600, max_fires=3), action=events.action.msg("tick")
+    source=events.source.timer.every(3600, max_fires=3)
 )
 cancelled_item = await work.create(
     goal="an item to cancel twice", refs=[me.mailbox[0][0]], done_when=["never"]

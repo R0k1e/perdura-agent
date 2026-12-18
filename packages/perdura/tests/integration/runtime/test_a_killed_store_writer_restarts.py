@@ -79,7 +79,7 @@ marker = Path(me.workspace) / "capture-crash-marker.txt"
 with marker.open("a", encoding="utf-8") as stream:
     stream.write("one effect\n")
 print(marker.name)
-await events.subscribe(source=events.source.timer.after(3600.0), action=events.action.msg("Continue."))
+await events.subscribe(source=events.source.timer.after(3600.0))
 await suspend()""",
 )
 _EXIT_PROJECTION_CUTS = {

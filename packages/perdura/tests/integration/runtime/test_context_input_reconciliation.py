@@ -181,12 +181,12 @@ async def test_a_paused_event_input_survives_restart_and_keeps_its_wake_provenan
         "Subscribe before parking the current work.",
         "subscription = await events.subscribe(\n"
         'source=events.source.file.watch(["signal.txt"], changes=["created"]),\n'
-        'action=events.action.msg(text="Retained event input"))\nawait suspend()',
+        ")\nawait suspend()",
     )
     consume = execute_python_turn(
         "Read the retained event in its fresh execution.",
         'firing = next(item for item in me.mailbox[me.step] if item.meta["name"] == "event.fired")\n'
-        'assert firing.gist["text"] == "Retained event input"\nreturn',
+        'assert firing.gist["event"]["path"] == "signal.txt"\nreturn',
     )
     async with scripted_inference(root, monkeypatch, (subscribe, consume)) as inference:
         async with open_lane_host(root) as host:
@@ -328,12 +328,12 @@ async def test_an_event_after_return_waits_for_a_real_message_to_reopen_the_goal
         "Subscribe and return the current goal.",
         "subscription = await events.subscribe(\n"
         'source=events.source.file.watch(["signal.txt"], changes=["created"]),\n'
-        'action=events.action.msg(text="Retained event input"))\nreturn',
+        ")\nreturn",
     )
     consume = execute_python_turn(
         "Read the retained event after the real message.",
         'firing = next(item for item in me.mailbox[me.step] if item.meta["name"] == "event.fired")\n'
-        'assert firing.gist["text"] == "Retained event input"\nreturn',
+        'assert firing.gist["event"]["path"] == "signal.txt"\nreturn',
     )
     async with scripted_inference(root, monkeypatch, (subscribe, consume)) as inference:
         async with open_lane_host(root) as host:

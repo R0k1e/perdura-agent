@@ -27,7 +27,6 @@ _STORE_AND_WAIT = execute_python_turn(
     """stored = await workspace.secrets.store("restart-credential", "restart-secret-bytes")
 wake = await events.subscribe(
     source=events.source.timer.after(3600.0),
-    action=events.action.msg(text="restart backstop"),
 )
 await suspend()""",
 )

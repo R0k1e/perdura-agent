@@ -293,7 +293,7 @@ async def test_runs_its_own_wakes_start_are_not_named(
             execute_python_turn(
                 "Waiting for the build.",
                 "await events.subscribe(source=events.source.timer.after(0.1), "
-                'action=events.action.msg("Check the build."))\nawait suspend()',
+                ")\nawait suspend()",
             )
             for _ in range(_WAKES)
         ),
@@ -507,7 +507,7 @@ async def test_an_event_input_continues_its_context_conversation(
     root = tmp_path / "event-conversation"
     subscribe = execute_python_turn(
         "Scheduling a follow-up input.",
-        'await events.subscribe(source=events.source.timer.after(0.2), action=events.action.msg("Follow up once"))\nawait suspend()',
+        "await events.subscribe(source=events.source.timer.after(0.2))\nawait suspend()",
     )
     follow_up = execute_python_turn(
         "Following up.", 'await me.dashboard.send("followed up")\nreturn'

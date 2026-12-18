@@ -34,7 +34,6 @@ _WAIT_THEN_SEND = execute_python_turn(
     "from pathlib import Path\n"
     "reminder = await events.subscribe(\n"
     "    source=events.source.timer.after(1.0),\n"
-    "    action=events.action.msg(text='weekly reminder'),\n"
     ")\n"
     f"Path('plan.md').write_text({_PLAN_TEXT!r})\n"
     f"await me.dashboard.send({_SENT_TEXT!r}, files=['plan.md'])\n"

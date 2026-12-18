@@ -283,17 +283,8 @@ class TestToolDocProvider:
             if spec.module == "events"
         }
         assert {tool.name: tool.signature for tool in doc.tools} == declared
-        assert {"events.action", "events.source", "events.webhook"} <= set(doc.related)
-
-    def test_info_events_action_module_exposes_builder_surface(self):
-        snapshot = _tool_docs_snapshot()
-        doc = render_info("events.action")
-        declared = {
-            spec.name: signature_with_inline_shapes(spec.signature, snapshot.shape_docs)
-            for spec in snapshot.tool_specs
-            if spec.module == "events.action"
-        }
-        assert {tool.name: tool.signature for tool in doc.tools} == declared
+        assert {"events.source", "events.webhook"} <= set(doc.related)
+        assert "events.action" not in doc.related
 
     def test_info_im_module_exposes_namespace_connect_methods(self):
         doc = render_info("comms")

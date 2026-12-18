@@ -48,7 +48,7 @@ _TITLE = "Weather desk"
 _SUBSCRIBE = execute_python_turn(
     "Watch hourly.",
     "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
-    'action=events.action.msg(text="tick"))\nreturn',
+    ")\nreturn",
 )
 
 

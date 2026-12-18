@@ -19,7 +19,6 @@ from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FireOrdinal,
-    MsgActionSpec,
     RegisterEventSubscription,
     SubscriptionId,
     TimerEverySource,
@@ -231,7 +230,6 @@ async def test_event_registration_states_context_and_current_run(tmp_path: Path)
                 "seconds": 2,
                 "max_fires": 1,
             },
-            "action": {"kind": "msg", "text": "ready"},
         },
     )
     subscription = context.commands[-1].data.subscription
@@ -253,7 +251,6 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
         webhooks=unused_webhooks(context),
         file_sources=unused_file_sources(context, tmp_path),
     )
-    action_text = "Check the supplier export and write the comparison."
     source = {
         "kind": "timer",
         "schedule": "every",
@@ -264,7 +261,6 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
         EventOperation.REGISTER,
         {
             "source": source,
-            "action": {"kind": "msg", "text": action_text},
             "name": "  Morning export  ",
         },
     )
@@ -275,8 +271,7 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
     assert subscription.subscription_id == SubscriptionId(
         f"event:{context.operation_id}"
     )
-    assert isinstance(subscription.action, MsgActionSpec)
-    assert subscription.action.text == action_text
+    assert subscription.action is None
     assert isinstance(subscription.source, TimerEverySource)
     assert subscription.source.seconds == 86400
     messages = decide_register_event_subscription(
@@ -289,7 +284,7 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
     assert registered.meta.name == EVENT_SUBSCRIPTION_REGISTERED
     assert isinstance(registered.data, EventSubscriptionRegistered)
     assert registered.data.subscription.name == "Morning export"
-    assert registered.data.subscription.action.text == action_text
+    assert registered.data.subscription.action is None
     context.state = project_context_batch(context.state, messages)
     scheduled = context.state.schedules.require(
         derive_event_schedule_id(subscription.subscription_id, FireOrdinal(1))
@@ -305,7 +300,7 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
     row = listed[0]
     assert isinstance(row, dict)
     assert row["name"] == "Morning export"
-    assert row["action"]["text"] == action_text
+    assert row["action"] is None
     assert row["source"]["seconds"] == 86400
     before = len(context.commands)
     for refused in (" ", "two\nlines", "x" * 81, 1, True, ["Morning"]):
@@ -314,7 +309,6 @@ async def test_a_named_subscription_is_retained_apart_from_its_source_and_action
                 EventOperation.REGISTER,
                 {
                     "source": source,
-                    "action": {"kind": "msg", "text": action_text},
                     "name": refused,
                 },
             )
@@ -429,7 +423,6 @@ async def test_event_cancel_is_context_owned_and_preserves_runtime_origin(
         owner_context_id=context.context_id,
         registered_by_run_id=context.state.runs[0].invocation.run_id,
         source=TimerEverySource(seconds=10, max_fires=3),
-        action=MsgActionSpec(text="ready"),
     )
     record = EventSubscriptionRecord(
         subscription=subscription, registered_message_id=MessageId("registered")

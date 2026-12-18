@@ -65,7 +65,6 @@
 "packages/perdura/tests/integration/runtime/test_vendor_onboarding_object_authority.py::test_vendor_onboarding_preserves_object_authority_and_confidentiality[asyncio]" = 24
 "apps/perdura-cli/tests/integration/test_a_killed_command_leaves_no_package_root.py::test_deleting_the_cache_root_while_no_host_runs_loses_no_state" = 23
 "packages/perdura/tests/integration/runtime/test_a_killed_context_lifecycle_restarts.py::test_a_killed_context_lifecycle_resumes_on_the_same_instance[asyncio-partial-root]" = 23
-"packages/perdura/tests/integration/runtime/test_a_refused_scheduled_command_asks.py::test_allow_once_lets_the_next_firings_write_and_the_next_goal_asks_again[asyncio]" = 23
 "packages/perdura/tests/integration/test_im_no_profile_onboarding.py::test_microsoft_mailbox_setup_uses_a_browser_challenge[asyncio-revoked]" = 23
 "browser-lifecycle" = 22
 "packages/perdura/tests/integration/runtime/test_a_first_park_loads_no_native_library.py::test_a_park_without_a_frame_loads_no_native_library[asyncio]" = 22
@@ -104,7 +103,6 @@
 "packages/perdura/tests/integration/runtime/test_a_killed_store_writer_restarts.py::test_a_killed_compound_exit_keeps_both_receipts_and_one_file_effect[asyncio-before-commit]" = 20
 "packages/perdura/tests/integration/runtime/test_a_killed_store_writer_restarts.py::test_a_killed_reply_send_keeps_the_outcome_and_effect[asyncio-before-send]" = 20
 "packages/perdura/tests/integration/runtime/test_a_killed_store_writer_restarts.py::test_a_killed_syscall_result_keeps_only_committed_resource_bytes[asyncio-after-publish]" = 20
-"packages/perdura/tests/integration/runtime/test_a_paused_spawn_subscription_resumes.py::test_a_paused_spawn_subscription_resumes_and_its_next_firing_runs[asyncio]" = 20
 "packages/perdura/tests/integration/runtime/test_an_unknown_mcp_tool_name_is_refused_at_the_call.py::test_owned_mcp_catalog_reads_use_the_registered_session[asyncio]" = 20
 "packages/perdura/tests/integration/runtime/test_context_maintenance.py::test_short_executions_share_the_maintenance_round_after_restart[asyncio]" = 20
 "packages/perdura/tests/integration/runtime/test_context_message_round_trip.py::test_a_parent_wait_reads_the_child_reply_from_the_child_channel[asyncio-False]" = 20
@@ -155,7 +153,6 @@
 "apps/perdura-cli/tests/integration/test_loop_watchdog_process_pause.py::test_stopped_host_reports_observer_delay_without_idle_dump" = 17
 "packages/perdura/tests/integration/runtime/test_a_context_closes_with_its_children.py::test_host_start_closes_an_open_child_left_under_a_closed_parent[asyncio]" = 17
 "packages/perdura/tests/integration/runtime/test_a_killed_store_writer_restarts.py::test_a_killed_transaction_keeps_one_atomic_command_prefix[asyncio-before-commit]" = 17
-"packages/perdura/tests/integration/runtime/test_a_person_resumes_a_paused_subscription.py::test_a_person_resumes_a_paused_subscription_and_its_next_firing_runs[asyncio]" = 17
 "packages/perdura/tests/integration/runtime/test_a_worker_lane_runs_agent_tests.py::test_agent_tests_share_one_lane_host_until_one_leaves_its_turns" = 17
 "packages/perdura/tests/integration/runtime/test_a_workspace_can_be_an_existing_folder.py::test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it[asyncio]" = 17
 "packages/perdura/tests/integration/runtime/test_an_agent_is_addressed_by_messages.py::test_a_returned_context_replies_and_a_revised_goal_reopens[asyncio]" = 17
@@ -304,7 +301,6 @@
 "packages/perdura/tests/integration/runtime/test_im_activation_on_a_host.py::test_a_discovery_source_is_delivered_once_across_binding[asyncio]" = 13
 "packages/perdura/tests/integration/runtime/test_im_activation_on_a_host.py::test_explicit_discovered_conversation_retains_ingress_and_verification_receipt[asyncio]" = 13
 "packages/perdura/tests/integration/runtime/test_im_setup_native_context_continuation.py::test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt[asyncio]" = 13
-"packages/perdura/tests/integration/runtime/test_missed_timer_firings_are_told.py::test_a_scheduled_shell_runs_none_of_its_missed_firings[asyncio]" = 13
 "packages/perdura/tests/integration/runtime/test_ordinary_transcript_withholds_projected_state.py::test_a_child_context_runs_without_either_inventory[asyncio]" = 13
 "packages/perdura/tests/integration/runtime/test_personal_hears_every_workspace_outcome.py::test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal[asyncio]" = 13
 "packages/perdura/tests/integration/runtime/test_python_file_access_continues_after_approval.py::test_a_pre_effect_directory_creation_resumes_once_after_restart[asyncio]" = 13
@@ -445,16 +441,12 @@
 "packages/perdura/tests/integration/api/test_personal_agent_initialization.py::test_actual_directory_approval_reuses_reads_without_write_or_symlink_escape[asyncio]" = 10
 "packages/perdura/tests/integration/api/test_personal_agent_initialization.py::test_an_unused_late_approval_ends_with_its_receivers_task[asyncio]" = 10
 "packages/perdura/tests/integration/api/test_personal_agent_initialization.py::test_network_task_authority_reuses_actual_objects_and_expires[asyncio-web]" = 10
-"packages/perdura/tests/integration/runtime/test_a_command_run_reports_its_exit_and_error_line.py::test_a_failed_command_run_states_its_exit_status_and_first_error_line[asyncio]" = 10
-"packages/perdura/tests/integration/runtime/test_a_counted_timer_reports_its_end.py::test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet[asyncio-msg]" = 10
-"packages/perdura/tests/integration/runtime/test_a_counted_timer_reports_its_end.py::test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet[asyncio-spawn]" = 10
+"packages/perdura/tests/integration/runtime/test_a_counted_timer_reports_its_end.py::test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_a_created_child_has_a_channel_with_its_parent.py::test_child_run_speaks_on_its_parent_channel_without_operator_leak[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_a_goal_can_be_revised.py::test_an_untyped_settled_goal_reopens_and_completes_again[asyncio-return-returned]" = 10
 "packages/perdura/tests/integration/runtime/test_a_handle_record_is_not_the_calls_time.py::test_a_slow_handle_record_still_returns_its_handle[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_a_later_run_reads_its_context_namespace.py::test_a_carried_function_shows_its_source[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_a_lost_instruction_notification_still_wakes_its_task.py::test_a_rewrite_whose_notification_is_lost_still_wakes_its_task[asyncio]" = 10
-"packages/perdura/tests/integration/runtime/test_a_refused_scheduled_command_asks.py::test_a_denial_leaves_the_firings_refused_and_the_schedule_pauses[asyncio]" = 10
-"packages/perdura/tests/integration/runtime/test_a_refused_scheduled_command_asks.py::test_refused_firings_while_the_card_waits_raise_one_card[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_a_rejected_image_does_not_rewrite_a_stated_capability.py::test_an_image_the_provider_refuses_is_sent_once_and_then_withdrawn[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_a_reply_park_does_not_loop.py::test_a_failed_maintenance_step_does_not_keep_the_run_alive[asyncio]" = 10
 "packages/perdura/tests/integration/runtime/test_a_settled_goal_is_not_woken_by_its_own_readiness.py::test_readiness_during_a_suspending_step_wakes_once_after_it_ends[asyncio]" = 10

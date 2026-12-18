@@ -22,7 +22,6 @@ from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
-    MsgActionSpec,
     SubscriptionId,
 )
 from perdura.abi.tool.availability import AgentRole
@@ -92,7 +91,6 @@ class _Runtime:
             origin=EventSubscriptionOrigin.AGENT,
             source=FileEventSource(paths=("*.txt",)),
             filesystem_source=prepared_host_watch_source(root),
-            action=MsgActionSpec(text="Changed"),
         )
         self.state = ContextState(
             record=record,

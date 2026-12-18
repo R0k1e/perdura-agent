@@ -17,7 +17,6 @@ from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FireOrdinal,
-    MsgActionSpec,
     SubscriptionId,
     TimerEverySource,
 )
@@ -193,7 +192,6 @@ def _state(*schedules: ScheduleRecord) -> ContextState:
         subscription_id=SubscriptionId("subscription-1"),
         owner_context_id=_CONTEXT_ID,
         source=TimerEverySource(seconds=5.0, max_fires=2),
-        action=MsgActionSpec(text="wake"),
     )
     return ContextState(
         record=ContextRecord(

@@ -29,7 +29,6 @@ from perdura.abi.plugin.events import (
     FileChangeKind,
     FileEventSource,
     FilesystemWatchSource,
-    MsgActionSpec,
     RuntimeEventSourceSpec,
     SubscriptionId,
     TimerAtSource,
@@ -230,7 +229,6 @@ def _state(
                         registered_by_run_id=RunId("file-registration")
                         if isinstance(source, FileEventSource)
                         else None,
-                        action=MsgActionSpec(text="fired"),
                     ),
                     registered_message_id=MessageId(f"event-registered-{index}"),
                 )
@@ -652,8 +650,7 @@ async def test_event_read_keeps_an_explicit_name_apart_from_source_and_action() 
     original = _state(TimerEverySource(seconds=86400, max_fires=3))
     record = original.events.subscriptions[0]
     subscription = record.subscription.model_copy(update={"name": "Morning export"})
-    assert isinstance(subscription.action, MsgActionSpec)
-    assert subscription.action.text == "fired"
+    assert subscription.action is None
     assert isinstance(subscription.source, TimerEverySource)
     assert subscription.source.seconds == 86400
     state = original.model_copy(
@@ -693,10 +690,8 @@ async def test_event_read_keeps_an_explicit_name_apart_from_source_and_action() 
 
     assert row.name == "Morning export"
     assert dashboard.name == "Morning export"
-    assert isinstance(row.action, MsgActionSpec)
-    assert isinstance(dashboard.action, MsgActionSpec)
-    assert row.action.text == "fired"
-    assert dashboard.action.text == "fired"
+    assert row.action is None
+    assert dashboard.action is None
     assert isinstance(row.source, TimerEverySource)
     assert isinstance(dashboard.source, TimerEverySource)
     assert row.source.seconds == 86400

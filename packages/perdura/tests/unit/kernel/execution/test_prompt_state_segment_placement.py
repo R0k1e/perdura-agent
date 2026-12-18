@@ -56,8 +56,8 @@ from perdura.abi.notice.retained_turn_window import (
 )
 from perdura.abi.plugin.data_plane import HOST_DATA_PLANE_OWNER
 from perdura.abi.plugin.events import (
+    EventFunctionAction,
     EventSubscriptionOrigin,
-    MsgActionSpec,
     SubscriptionId,
     TimerEverySource,
 )
@@ -430,7 +430,6 @@ def test_an_unchanged_step_keeps_subscriptions_in_the_retained_state(
             ContextSubscriptionObservation(
                 subscription_id=SubscriptionId("timer-current"),
                 source=TimerEverySource(seconds=60.0, max_fires=2),
-                action=MsgActionSpec(text="check"),
                 origin=EventSubscriptionOrigin.AGENT,
                 fire_count=1,
                 next_fire_at=OccurredAt(120.0),
@@ -1047,7 +1046,10 @@ def test_a_recorded_subscription_name_leads_its_line_without_replacing_the_sourc
     None
 ):
     source = TimerEverySource(seconds=86400, max_fires=4)
-    action = MsgActionSpec(text="Export the morning sheet")
+    action = EventFunctionAction(
+        name="export_morning_sheet",
+        code="async def export_morning_sheet(event):\n    return event\n",
+    )
     unnamed = ContextSubscriptionObservation(
         subscription_id=SubscriptionId("timer-current"),
         source=source,
@@ -1063,4 +1065,4 @@ def test_a_recorded_subscription_name_leads_its_line_without_replacing_the_sourc
     assert named.name is not None
     assert named_line.startswith(named.name)
     assert named_line.endswith(unnamed_line)
-    assert action.text not in named_line
+    assert action.name not in named_line

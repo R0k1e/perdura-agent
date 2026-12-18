@@ -94,9 +94,18 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
     }
     selected = registry.build_context_tool_docs_snapshot(_configuration(depth))
     available = {spec.qualified_name for spec in selected.tool_specs}
-    # Subscriptions belong to workspaces: the whole events module leaves Personal.
+    # Personal keeps its subscriptions and the end of its own WorkItems; timer,
+    # file and webhook sources belong to workspaces.
     events = (
-        {name for name in full if name.startswith("events.")} if depth == 1 else set()
+        {name for name in full if name.startswith("events.")}
+        - {
+            "events.subscribe",
+            "events.unsubscribe",
+            "events.list_subscriptions",
+            "events.source.work_item",
+        }
+        if depth == 1
+        else set()
     )
     assert available == full - masked - events
     (handle,) = [

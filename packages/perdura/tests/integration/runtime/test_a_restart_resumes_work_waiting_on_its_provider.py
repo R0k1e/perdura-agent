@@ -226,7 +226,6 @@ async def test_a_stop_during_a_provider_retry_resumes_the_run_and_keeps_the_time
         "Tick every hour and park.",
         "await events.subscribe(\n"
         "    source=events.source.timer.every(3600.0, max_fires=10),\n"
-        '    action=events.action.msg(text="tick"),\n'
         ")\n"
         "await suspend()",
     )

@@ -131,7 +131,7 @@ async def test_no_agent_closes_itself_and_personal_reopens_an_archived_workspace
             inference.enqueue_response(
                 execute_python_turn(
                     "Keep the operator workspace watching.",
-                    'tick = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn True',
+                    "tick = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn True",
                 )
             )
             await _state(
@@ -165,8 +165,8 @@ return""",
         pass
     else:
         raise RuntimeError("A workspace Agent ended itself by a control")
-await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))
-await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]), action=events.action.msg(text="files"))
+await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))
+await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]))
 helper = await agents.create("Park until closed.")
 await suspend()""",
                 )
@@ -389,7 +389,7 @@ async def test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it(
         ),
         execute_python_turn(
             "Wait for the reminder time.",
-            'await events.subscribe(source=events.source.timer.after(0.5), action=events.action.msg(text="time"))\nawait suspend()',
+            "await events.subscribe(source=events.source.timer.after(0.5))\nawait suspend()",
         ),
         execute_python_turn("Remind and finish.", "return"),
         execute_python_turn("The reminder went out.", "return"),
@@ -600,7 +600,7 @@ async def test_failed_subscribed_and_app_workspaces_stay_open(
             inference.enqueue_response(
                 execute_python_turn(
                     "Watch every hour.",
-                    'tick = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn True',
+                    "tick = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn True",
                 )
             )
             subscribed_id = await _create(host, "subscribed")

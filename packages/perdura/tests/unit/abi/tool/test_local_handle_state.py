@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from helpers.json_narrowing import as_dict
 from perdura.abi.context import ContextGoalStatus
-from perdura.abi.plugin.events import MsgActionSpec, TimerEverySource
+from perdura.abi.plugin.events import TimerEverySource
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.communication_message import CommunicationMessageHandle
 from perdura.plugins.builtin.events.events import EventSubscriptionHandle
@@ -144,7 +144,6 @@ async def test_subscription_state_distinguishes_an_exhausted_source() -> None:
     subscription = EventSubscriptionHandle(
         subscription_id="timer",
         source=TimerEverySource(seconds=10, max_fires=2),
-        action=MsgActionSpec(text="Check"),
         status="exhausted",
         fire_count=2,
     )

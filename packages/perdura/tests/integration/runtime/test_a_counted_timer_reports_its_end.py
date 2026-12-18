@@ -59,10 +59,6 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.events")]
 
 _FIRES = 2
 _INTERVAL = 0.5
-_ACTIONS = {
-    "msg": 'events.action.msg(text="tick")',
-    "spawn": 'events.action.spawn(["true"])',
-}
 
 
 class _HeldClock:
@@ -87,18 +83,16 @@ class _HeldClock:
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit a fixed events.subscribe program choosing one of two literal actions; the only shell command is the literal `true`, run by the subscription.",
+    reason="Emit a fixed events.subscribe program whose firings wake the Agent; it runs no shell command.",
 )
-def _subscribe_program(action: str):
+def _subscribe_program():
     return execute_python_turn(
         "Subscribing a counted timer and one I cancel, then parking.",
         f"""ticks = await events.subscribe(
     source=events.source.timer.every({_INTERVAL}, max_fires={_FIRES}),
-    action={_ACTIONS[action]},
 )
 other = await events.subscribe(
     source=events.source.timer.every({_INTERVAL}, max_fires={_FIRES}),
-    action={_ACTIONS[action]},
 )
 await other.unsubscribe()
 FIRES = {_FIRES}
@@ -166,9 +160,8 @@ def _last_firing_time(state: ContextState) -> float:
     return float(pending.due_at) + _INTERVAL * (_FIRES - 1)
 
 
-@pytest.mark.parametrize("action", sorted(_ACTIONS))
 async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "instance"
     clock = _HeldClock(monkeypatch)
@@ -176,7 +169,7 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (_subscribe_program(action), *(_RECORD_PROGRAM,) * _FIRES),
+        (_subscribe_program(), *(_RECORD_PROGRAM,) * _FIRES),
     ):
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
@@ -184,7 +177,7 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
                     goal="Run a counted timer and collect what it reports",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
-                idempotency_key=IdempotencyKey(f"counted-timer-{action}"),
+                idempotency_key=IdempotencyKey("counted-timer"),
             )
             assert isinstance(created, Success), created
             context_id = created.unwrap().context_id
@@ -214,11 +207,7 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
     assert all(gist["subscription_id"] == report["ticks"] for gist in gists), gists
     ended = [gist for gist in gists if gist.get("subscription_ended")]
     assert len(ended) == 1, gists
-    if action == "msg":
-        assert [gist["event"]["fire_ordinal"] for gist in gists] == list(
-            range(1, _FIRES + 1)
-        )
-        assert ended[0]["event"]["fire_ordinal"] == _FIRES
-    else:
-        assert ended[0]["result"]["exit_code"] == 0
-        assert ended[0]["subscription"]
+    assert [gist["event"]["fire_ordinal"] for gist in gists] == list(
+        range(1, _FIRES + 1)
+    )
+    assert ended[0]["event"]["fire_ordinal"] == _FIRES

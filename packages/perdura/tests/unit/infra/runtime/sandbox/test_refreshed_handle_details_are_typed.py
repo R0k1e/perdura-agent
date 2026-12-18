@@ -6,7 +6,7 @@ import warnings
 from pathlib import Path
 
 import pytest
-from perdura.abi.plugin.events import MsgActionSpec, TimerAtSource
+from perdura.abi.plugin.events import EventFunctionAction, TimerAtSource
 from perdura.abi.tool.handle_status import HandleStates
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
@@ -32,7 +32,6 @@ def _namespace_holding_a_subscription(root: Path) -> TaskExecutionNamespace:
     namespace["subscription"] = EventSubscriptionHandle(
         subscription_id="subscription-1",
         source=TimerAtSource(fire_at=1794561242.0),
-        action=MsgActionSpec(text="time tick 1 of 2"),
     )
     return namespace
 
@@ -61,7 +60,10 @@ def test_a_refreshed_timer_subscription_serializes_without_a_warning(
                         "schedule": "at",
                         "fire_at": 1794561242.0,
                     },
-                    "action": {"kind": "msg", "text": "time tick 1 of 2"},
+                    "action": {
+                        "name": "tick",
+                        "code": "async def tick(event):\n    pass\n",
+                    },
                 }
             ),
         )
@@ -74,9 +76,9 @@ def test_a_refreshed_timer_subscription_serializes_without_a_warning(
 
     assert dumped["fire_count"] == 1
     assert dumped["source"]["fire_at"] == 1794561242.0
-    assert dumped["action"]["text"] == "time tick 1 of 2"
+    assert dumped["action"]["name"] == "tick"
     assert isinstance(handle.source, TimerAtSource)
-    assert isinstance(handle.action, MsgActionSpec)
+    assert isinstance(handle.action, EventFunctionAction)
 
 
 def test_refreshed_details_that_do_not_fit_the_field_are_refused(

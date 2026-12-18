@@ -54,7 +54,6 @@ _SUBSCRIBE_WRITE_AND_PARK = execute_python_turn(
 workdir = Path(me.workspace)
 compared = await events.subscribe(
     source=events.source.file.watch(["inbox/*.txt"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
 )
 
 (workdir / "inbox").mkdir(parents=True, exist_ok=True)

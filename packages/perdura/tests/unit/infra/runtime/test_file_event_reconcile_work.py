@@ -50,7 +50,6 @@ from perdura.abi.plugin.events import (
     FileChangeKind,
     FileEventSource,
     FileEventValue,
-    MsgActionSpec,
     RecordExternalEventFire,
     SubscriptionId,
 )
@@ -306,7 +305,6 @@ def _subscription(
         registered_by_run_id=run_id,
         origin=origin,
         source=FileEventSource(paths=("AGENTS.md",), changes=changes, recursive=False),
-        action=MsgActionSpec(text="instructions changed"),
     )
 
 
@@ -774,7 +772,6 @@ def _agent_subscription(
         owner_context_id=_CONTEXT,
         registered_by_run_id=RunId("run-live"),
         source=FileEventSource(paths=paths, changes=changes),
-        action=MsgActionSpec(text="notes changed"),
     )
 
 

@@ -35,7 +35,6 @@ _NATIVE_LIBRARIES = ("pyarrow", "numpy")
 
 _PARK_ON_A_TIMER = """subscription = await events.subscribe(
     source=events.source.timer.after(1.0),
-    action=events.action.msg(text="wake"),
 )
 await suspend()"""
 

@@ -17,7 +17,6 @@ from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FileEventSource,
-    MsgActionSpec,
     SubscriptionId,
 )
 from perdura.abi.plugin.permission import (
@@ -123,7 +122,6 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
         source=FileEventSource(
             directory=str(tmp_path), paths=("**/*",), recursive=True
         ),
-        action=MsgActionSpec(text="Files changed"),
     )
     events = EventState().register(subscription, MessageId("registered"))
     state = ContextState(record=record, runs=(run,), events=events)
@@ -255,7 +253,6 @@ async def test_a_stored_none_keeps_the_workdir_and_a_new_root_rebinds(
                     origin=EventSubscriptionOrigin.AGENT,
                     filesystem_source=prepared_host_watch_source(directory),
                     source=FileEventSource(directory=str(directory), paths=("**/*",)),
-                    action=MsgActionSpec(text="Changed"),
                 )
             )
         events = EventState()

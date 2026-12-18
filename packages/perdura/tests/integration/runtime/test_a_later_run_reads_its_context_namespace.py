@@ -139,7 +139,6 @@ import pandas
 df = pandas.DataFrame({'revenue': [3, 5]})
 await events.subscribe(
     source=events.source.file.watch(["*.txt"], changes=["created"]),
-    action=events.action.msg(text="a text file arrived"),
 )""",
 )
 _SUSPEND = execute_python_turn("Waiting.", "await suspend()")
@@ -683,7 +682,7 @@ async def test_underscore_names_survive_suspend_and_recovery(
             "Bind temporary and durable names, then suspend.",
             "_underscored = 42\nkept_name = 7\n"
             "await events.subscribe(source=events.source.timer.after(0.01), "
-            'action=events.action.msg("Continue."))\nawait suspend()',
+            ")\nawait suspend()",
         ),
         execute_python_turn(
             "Observe the live names after waking.",

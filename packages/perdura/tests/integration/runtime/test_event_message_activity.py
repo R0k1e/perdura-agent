@@ -28,7 +28,6 @@ async def test_a_message_fire_reports_its_owner_without_an_operation_outcome(
         "Subscribe to the Context workspace for a later input.",
         "subscription = await events.subscribe(\n"
         '    source=events.source.file.watch(["signal.txt"], changes=["created"]),\n'
-        '    action=events.action.msg(text="Read the signal"),\n'
         ")\nreturn",
     )
     async with scripted_inference(root, monkeypatch, (turn,)):
@@ -77,7 +76,7 @@ async def test_a_message_fire_reports_its_owner_without_an_operation_outcome(
             assert activity["event_id"] == subscription["event_id"]
             assert activity["occurrence"]["path"] == "signal.txt"
             assert activity["execution"] == {
-                "kind": "msg",
+                "kind": "wake",
                 "owner_context_id": owner,
             }
             assert activity["outcome"] is None

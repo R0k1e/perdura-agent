@@ -72,15 +72,12 @@ os.utime(existing, (long_ago, long_ago))
 
 waited = await events.subscribe(
     source=events.source.file.watch(["__WAITED__"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
 )
 older = await events.subscribe(
     source=events.source.file.watch(["__OLDER__"], changes=["created", "modified"]),
-    action=events.action.msg(text="an older file changed"),
 )
 fired = await events.subscribe(
     source=events.source.file.watch(["__FIRED__"], changes=["created"]),
-    action=events.action.msg(text="the fired directory changed"),
 )
 (workdir / "fired" / "one.txt").write_text("fires before the kill\\n", encoding="utf-8")
 await suspend()""".replace("__WAITED__", _WAITED)

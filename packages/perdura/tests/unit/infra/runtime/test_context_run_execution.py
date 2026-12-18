@@ -24,7 +24,6 @@ from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FireEventTimer,
-    MsgActionSpec,
     RegisterEventSubscription,
     SubscriptionId,
     TimerAtSource,
@@ -466,9 +465,6 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
                             subscription_id=SubscriptionId("later-timer"),
                             owner_context_id=context_id,
                             source=TimerAtSource(fire_at=8),
-                            action=MsgActionSpec(
-                                text="Wake after immutable checkpoint"
-                            ),
                         ),
                         event_message_id=MessageId("later-registered"),
                         schedule_message_id=MessageId("later-scheduled"),

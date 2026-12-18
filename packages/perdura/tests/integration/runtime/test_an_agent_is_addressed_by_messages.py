@@ -1097,11 +1097,9 @@ async def test_a_parent_reads_child_setup_and_refreshes_frozen_evidence(
             "Setting up the child and submitting its first result.",
             """timer = await events.subscribe(
     source=events.source.timer.every(86400.0, max_fires=3),
-    action=events.action.msg(text="Review the field log"),
 )
 ended = await events.subscribe(
     source=events.source.timer.every(172800.0, max_fires=3),
-    action=events.action.msg(text="Obsolete reminder"),
 )
 await events.unsubscribe(ended.subscription_id)
 result_item = await work.create("Publish field log", refs=[me.context], done_when="The field log is available for review.")
@@ -1124,7 +1122,7 @@ assert frozen["status"] == "pending"
 agent_subscriptions = tuple(row for row in frozen["active_subscriptions"] if row["origin"] == "agent")
 assert len(agent_subscriptions) == 1
 active = agent_subscriptions[0]
-assert active["action"]["text"] == "Review the field log"
+assert active["action"] is None
 assert active["next_fire_at"] is not None
 assert frozen["latest_result"]["title"] == "Other result"
 assert [row["name"] for row in frozen["latest_result"]["resources"]] == ["other.md"]

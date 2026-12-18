@@ -127,7 +127,6 @@ _SCRIPTED_TIMER_THEN_SUSPEND_CODE = execute_python_turn(
     "Registering one timer and parking until it fires.",
     """await events.subscribe(
     source=events.source.timer.after(2.0),
-    action=events.action.msg(text='the timer fired'),
 )
 await suspend()""",
 )

@@ -25,12 +25,11 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
-    CodeActionSpec,
+    EventFunctionAction,
     EventSubscription,
     EventSubscriptionOrigin,
     FilesystemWatchSource,
     FireOrdinal,
-    MsgActionSpec,
     RuntimeEventSourceSpec,
     SubscriptionId,
     TimerAtSource,
@@ -243,7 +242,7 @@ def subscription(
     *,
     owner: ContextId = CONTEXT_ID,
     registered_by: RunId | None = RUN_ID,
-    action: MsgActionSpec | CodeActionSpec | None = None,
+    action: EventFunctionAction | None = None,
     source: RuntimeEventSourceSpec | None = None,
     filesystem_source: FilesystemWatchSource | None = None,
     cancelled: bool = False,
@@ -261,7 +260,7 @@ def subscription(
                     source=source
                     if source is not None
                     else TimerAtSource(fire_at=100.0),
-                    action=action if action is not None else MsgActionSpec(text="ping"),
+                    action=action,
                 ),
                 registered_message_id=MessageId("subscription-registered"),
                 cancelled=cancelled,

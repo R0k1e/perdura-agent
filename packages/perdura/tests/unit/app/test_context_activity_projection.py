@@ -22,7 +22,6 @@ from perdura.abi.plugin.events import (
     EventSourceKind,
     FileEventSource,
     FireOrdinal,
-    MsgActionSpec,
     ScheduleId,
     SubscriptionId,
     TimerEventSource,
@@ -562,7 +561,6 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
         EventFired(
             subscription_id=SubscriptionId("rule"),
             source=source,
-            action=MsgActionSpec(text="Message action"),
         ),
         identity="fired",
     )

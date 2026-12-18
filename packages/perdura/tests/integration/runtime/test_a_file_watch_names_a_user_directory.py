@@ -54,7 +54,6 @@ def _subscribe_and_park(pattern: str) -> tuple[object, ...]:
             "Watching the exports directory.",
             "exports = await events.subscribe(\n"
             f"    source=events.source.file.watch([{pattern!r}], changes=['created']),\n"
-            "    action=events.action.msg(text='an export arrived'),\n"
             ")\n"
             "await suspend()",
         ),
