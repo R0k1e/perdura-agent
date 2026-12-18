@@ -31,12 +31,18 @@ from perdura.kernel.instance.definition_core import core_command_definitions
 from perdura.kernel.instance.definitions import instance_message_definitions
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
+from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
     MessageId,
     OccurredAt,
     OperationId,
+)
+from perdura.primitive.object_identity import (
+    ObjectKind,
+    is_short_object_id,
+    short_id_from_digest,
 )
 from pydantic import ValidationError
 
@@ -542,3 +548,90 @@ def test_a_deleted_context_is_never_provisioned_again() -> None:
     )
     with pytest.raises(ValueError):
         admit_context_intent(deleted, retried, MessageId("retried-intent"))
+
+
+def _personal_directory() -> ContextDirectory:
+    return admit_context_intent(
+        ContextDirectory(), root_intent(), MessageId("root-intent")
+    )
+
+
+def _workspace_intent(
+    context_id: ContextId, operation_id: OperationId
+) -> ContextProvisioningIntent:
+    return ContextProvisioningIntent(
+        initial_responsible=responsible_descriptor(context_id),
+        initial_declarations=ContextDeclarations(),
+        parent_endpoint=responsible_descriptor(ContextId("personal")),
+        context_id=context_id,
+        parent_context_id=ContextId("personal"),
+        layer=AgentRole.WORKSPACE,
+        operation_id=operation_id,
+        title="Workspace",
+        goal="Work",
+    )
+
+
+def _ready_personal_directory() -> ContextDirectory:
+    return acknowledge_context_ready(
+        _personal_directory(),
+        ContextId("personal"),
+        MessageId("root-intent"),
+        MessageId("root-opened"),
+    )
+
+
+def test_new_contexts_take_the_short_form_and_a_retry_returns_the_same_one() -> None:
+    digest = sha256_hex("create workspace one")
+    source = (None, None, OperationId(digest))
+    directory = _ready_personal_directory()
+
+    minted = directory.mint_context_id(digest, source)
+    assert is_short_object_id(minted, ObjectKind.AGENT)
+    directory = admit_context_intent(
+        directory,
+        _workspace_intent(minted, OperationId(digest)),
+        MessageId("workspace-intent"),
+    )
+
+    assert directory.mint_context_id(digest, source) == minted
+    assert directory.context_for_source(source) == minted
+
+
+def test_a_prefix_collision_with_another_operation_extends_deterministically() -> None:
+    first_digest = sha256_hex("first operation")
+    second_digest = sha256_hex("second operation")
+    taken = ContextId(short_id_from_digest(ObjectKind.AGENT, second_digest))
+    directory = admit_context_intent(
+        _ready_personal_directory(),
+        _workspace_intent(taken, OperationId(first_digest)),
+        MessageId("workspace-intent"),
+    )
+
+    minted = directory.mint_context_id(
+        second_digest, (None, None, OperationId(second_digest))
+    )
+
+    assert minted != taken
+    assert minted == short_id_from_digest(ObjectKind.AGENT, second_digest, 13)
+    assert directory.entry(taken) is not None
+    admit_context_intent(
+        directory,
+        _workspace_intent(minted, OperationId(second_digest)),
+        MessageId("second-intent"),
+    )
+
+
+def test_a_context_stored_with_a_long_identity_is_returned_not_duplicated() -> None:
+    digest = sha256_hex("created before the upgrade")
+    long_identity = ContextId(digest)
+    directory = admit_context_intent(
+        _ready_personal_directory(),
+        _workspace_intent(long_identity, OperationId(digest)),
+        MessageId("workspace-intent"),
+    )
+
+    minted = directory.mint_context_id(digest, (None, None, OperationId(digest)))
+
+    assert minted == long_identity
+    assert len(directory.entries) == 2

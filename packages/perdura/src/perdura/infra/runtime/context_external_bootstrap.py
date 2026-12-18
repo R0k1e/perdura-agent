@@ -42,7 +42,7 @@ from perdura.kernel.messaging.definition_publication_names import CONTEXT_PLUGIN
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_intent_digest,
-    derive_message_id,
+    stored_message_id,
 )
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import CommandName, ContextId, PluginName
@@ -275,9 +275,10 @@ class ExternalContextBootstrap:
             )
             if receipt is None:
                 return None
-            message_id = derive_message_id(command_id, 0)
-            if message_id not in receipt.receipt.message_ids:
+            stored_id = stored_message_id(command_id, receipt.receipt.message_ids)
+            if stored_id is None:
                 raise ContextRuntimeUnavailableError(context_id)
+            message_id = stored_id
             positioned = await self.contexts.get_message(context_id, message_id)
             if positioned is None:
                 raise ContextRuntimeUnavailableError(context_id)

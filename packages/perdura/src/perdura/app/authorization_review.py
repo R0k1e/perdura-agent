@@ -52,6 +52,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_intent_digest,
     derive_message_id,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import CommandCommitReceipt, PositionedMessage
 from perdura.primitive.identities import (
@@ -87,9 +88,10 @@ async def recorded_ancestor_digest(
 
     if receipt is None:
         return None
-    message_id = derive_message_id(command_id, 0)
-    if message_id not in receipt.receipt.message_ids:
+    stored_id = stored_message_id(command_id, receipt.receipt.message_ids)
+    if stored_id is None:
         return None
+    message_id = stored_id
     positioned = await get_message(message_id)
     if positioned is None:
         return None

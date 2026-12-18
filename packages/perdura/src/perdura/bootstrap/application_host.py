@@ -374,6 +374,7 @@ from perdura.kernel.execution.profile_config import OTelConfig
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.resource.models import ResourceScope
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId, RunId
+from perdura.primitive.object_identity import ObjectKind, new_object_id
 from pydantic import BaseModel
 
 
@@ -1519,8 +1520,8 @@ async def _open_context_services(
             )
             intent = personal_context_intent(
                 state=runtime.state,
-                context_id=ContextId(uuid4().hex),
-                operation_id=OperationId(uuid4().hex),
+                context_id=ContextId(new_object_id(ObjectKind.AGENT)),
+                operation_id=OperationId(new_object_id(ObjectKind.OPERATION)),
                 builtin_packages=builtin_package_identities,
                 file_refusals=default_file_refusals(host_home=Path.home()),
             )

@@ -70,11 +70,11 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunClaim,
-    CodeRunId,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    code_run_id_forms,
     event_code_command_id,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
@@ -1585,8 +1585,8 @@ class ContextRunLoop:
             if subscription is None or fire.action != subscription.action:
                 continue
             command_id = event_code_command_id(message.meta.id)
-            code_run_id = CodeRunId(str(command_id))
-            if code_run_id in admitted:
+            code_run_id, legacy_code_run_id = code_run_id_forms(command_id)
+            if code_run_id in admitted or legacy_code_run_id in admitted:
                 continue
             parsed = parse_agent_code(fire.action.program)
             arguments = EventActionArguments(
@@ -1596,7 +1596,7 @@ class ContextRunLoop:
                 event=fire.source.model_dump(mode="json"),
             )
             now = self._clock()
-            message_id = derive_message_id(command_id, 0)
+            message_id = derive_message_id(CommandId(str(code_run_id)), 0)
             await self._submit_retry(
                 Command(
                     command_id=command_id,
