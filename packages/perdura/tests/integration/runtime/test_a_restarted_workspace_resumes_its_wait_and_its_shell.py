@@ -56,7 +56,7 @@ await suspend()""",
 _RUN_A_NEW_COMMAND = execute_python_turn(
     "The long command ended; running a new one and parking again.",
     """session = await shell.new_session()
-await (await session.spawn(["bash", "-c", "printf resumed"])).get()
+await (await session.spawn(["bash", "-c", "printf resumed"]))
 await suspend()""",
 )
 

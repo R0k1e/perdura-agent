@@ -60,7 +60,7 @@ Path("child_script.py").write_text(
 session = await shell.new_session()
 scripted = await (await session.spawn([sys.executable, "child_script.py"]))
 
-removal = await (await session.spawn(["rm", "-rf", str(runtime_package)])).get()
+removal = await (await session.spawn(["rm", "-rf", str(runtime_package)]))
 refusals = {}
 for name, attempt in (
     ("rmtree", lambda: shutil.rmtree(runtime_package)),

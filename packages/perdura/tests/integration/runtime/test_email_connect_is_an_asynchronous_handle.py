@@ -230,7 +230,7 @@ observation_report = {
 )
 def _collect_program(*, handles: int, list_folders: bool) -> ExecutePythonTurn:
     gets = "\n".join(
-        f"mailbox_{index} = await connecting_{index}.get()" for index in range(handles)
+        f"mailbox_{index} = await connecting_{index}" for index in range(handles)
     )
     folders = "list(await mailbox_0.list_folders())" if list_folders else "None"
     return execute_python_turn(

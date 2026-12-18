@@ -108,10 +108,10 @@ shown_local = await show(path=local)
 
 session = await shell.new_session()
 count_held = ["bash", "-c", 'printf %s "$HELD" | wc -c']
-from_store = await (await session.spawn(count_held, env={{"HELD": stored}}, timeout=30)).get()
+from_store = await (await session.spawn(count_held, env={{"HELD": stored}}, timeout=30))
 rows = await workspace.secrets.list()
 from_rows = [
-    (await (await session.spawn(count_held, env={{"HELD": row["reference"]}}, timeout=30)).get())["exit_code"]
+    (await (await session.spawn(count_held, env={{"HELD": row["reference"]}}, timeout=30)))["exit_code"]
     for row in rows
 ]
 
