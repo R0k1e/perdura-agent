@@ -392,8 +392,7 @@ def build_bwrap_cmd(
     cmd.extend(_resolve_file_refusals(profile, file_bindings, file_denial_masks))
     # Re-assert the standard /dev nodes LAST so no profile/root bind above can
     # leave them shadowed and unopenable. This includes /dev/random and
-    # /dev/urandom: C libraries may require real entropy during sandbox startup,
-    # while agent-code determinism is enforced by Python-level exec scoping.
+    # /dev/urandom: C libraries may require real entropy during sandbox startup.
     cmd.extend(_reassert_standard_dev_nodes())
     cmd = _without_unreachable_optional_binds(cmd)
     capability_operation = (

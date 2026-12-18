@@ -1362,8 +1362,6 @@ async def test_replacement_runtime_receives_the_last_committed_namespace(
                         instance_root=tmp_path,
                         filesystem=factory.filesystems[-1],
                         shown_root_index_grants=lambda run: (),
-                        commitment_authority=True,
-                        past_is_retrievable=True,
                     ).resolve(
                         CommittedStepExecution.model_validate(directive.model_dump())
                     )
@@ -2690,7 +2688,7 @@ async def _record_unsettled_code_effects(
                     run_id=None,
                     origin=CodeRunOperationOrigin(claim_message_id=claim.claim_id),
                     request=SyscallRequest(
-                        name=SyscallName("entropy.bytes"),
+                        name=SyscallName("shell.execute"),
                         arguments={"n": 1},
                         result_authority=MessageAuthority.RUNTIME,
                     ),

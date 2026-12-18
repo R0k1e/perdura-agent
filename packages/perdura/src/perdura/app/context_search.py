@@ -13,11 +13,6 @@ from perdura.abi.tool.search_plane import (
     SearchPlane,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.admitted_history import (
-    admitted_step_floor,
-    history_reading_step,
-    step_is_inside,
-)
 from perdura.kernel.execution.step_prompt_record import StepPromptRecord
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId
@@ -38,11 +33,8 @@ class ContextHistorySearch:
     def __init__(
         self,
         history: ContextSearchReadPort,
-        *,
-        past_is_retrievable: bool = True,
     ) -> None:
         self._history = history
-        self._past_is_retrievable = past_is_retrievable
 
     async def search(
         self,
@@ -52,7 +44,6 @@ class ContextHistorySearch:
         query: str,
         plane: SearchPlane,
         limit: int | None,
-        caller_state: ContextState | None = None,
     ) -> JsonObject:
         if not query.strip() or (limit is not None and limit < 1):
             raise ValueError("Search requires a query and a positive optional limit")
@@ -62,24 +53,7 @@ class ContextHistorySearch:
         needle = query.casefold()
         items: list[JsonValue] = []
         steps = state.steps
-        reading = history_reading_step(
-            caller_state,
-            caller,
-            target_context_id=context_id,
-            past_is_retrievable=self._past_is_retrievable,
-        )
-        floor = (
-            None
-            if reading is None
-            else admitted_step_floor(
-                reading, past_is_retrievable=self._past_is_retrievable
-            )
-        )
         for step in steps:
-            if reading is not None and not step_is_inside(
-                step, reading=reading, floor=floor
-            ):
-                continue
             prompt = state.step_prompts.get(step.step_id)
             record = _step_record(step, prompt)
             if plane is SearchPlane.OBSERVATION:

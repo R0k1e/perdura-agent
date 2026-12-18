@@ -10,7 +10,6 @@ resource the real sandbox image itself creates keeps both edges real instead.
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import secrets
 import sys
@@ -1271,22 +1270,11 @@ async def test_successful_sandbox_close_retires_its_allocation_domain(
         await hub.stop()
 
 
-class _DeterminismSyscalls:
-    """The kernel edge a plain Step reaches: its per-Step entropy."""
+class _PlainStepSyscalls:
+    """The kernel edge a plain Step reaches: it makes no syscall of its own."""
 
     async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
-        match str(request.name):
-            case "entropy.bytes":
-                requested = int(request.arguments["n"])
-                value: dict[str, object] = {
-                    "data_b64": base64.b64encode(bytes(requested)).decode("ascii")
-                }
-            case other:
-                raise AssertionError(f"unexpected syscall from a plain Step: {other}")
-        return SandboxSyscallReply(
-            operation_id=request.operation_id,
-            outcome=RecordedSyscallSuccess(result=SyscallResult(value=value)),
-        )
+        raise AssertionError(f"unexpected syscall from a plain Step: {request.name}")
 
     async def record_resolved_writes(
         self,
@@ -1323,7 +1311,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     release = anyio.Event()
     origins: list[CodeRunOperationOrigin] = []
 
-    class GatedEntropy:
+    class GatedSend:
         async def execute(
             self,
             request: SyscallRequest,
@@ -1337,6 +1325,15 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             del step_id, deadline, step_index
             assert isinstance(origin, CodeRunOperationOrigin)
             if request.name == ContextHostOperation.SEND:
+                if not entered.is_set():
+                    origins.append(origin)
+                    entered.set()
+                    await release.wait()
+                    # The gated send only has to stay in flight; the Context
+                    # it names is not authorized for it at this point.
+                    return RecordedSyscallSuccess(
+                        result=SyscallResult(value={"message_id": "gated"})
+                    )
                 message_id = await opened.conversation.send_from_code_operation(
                     owner,
                     origin,
@@ -1346,18 +1343,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 return RecordedSyscallSuccess(
                     result=SyscallResult(value={"message_id": str(message_id)})
                 )
-            assert str(request.name) == "entropy.bytes"
-            origins.append(origin)
-            entered.set()
-            await release.wait()
-            requested = int(request.arguments["n"])
-            return RecordedSyscallSuccess(
-                result=SyscallResult(
-                    value={
-                        "data_b64": base64.b64encode(bytes(requested)).decode("ascii")
-                    }
-                )
-            )
+            raise AssertionError(f"unexpected syscall name={request.name!r}")
 
         async def build_context(self, **kwargs: object) -> Never:
             raise AssertionError(f"Unexpected hook request: {kwargs.keys()}")
@@ -1413,7 +1399,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     context_id=owner,
                     run_id=None,
                     access=contexts,
-                    executor=GatedEntropy(),
+                    executor=GatedSend(),
                     argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
                         repository=values,
                         transfer_reader=sandbox,
@@ -1562,7 +1548,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                                 name="code",
                                 call_id="call-code",
                                 arguments={
-                                    "code": "import asyncio\nreturn await asyncio.sleep(0, result=42)"
+                                    "code": (
+                                        "from perdura.abi.tool.agent_handle import AgentHandle\n"
+                                        f"target = AgentHandle(context_id={str(workspace)!r})\n"
+                                        "await target.send('Prepare the invoice')\n"
+                                        "return 42"
+                                    )
                                 },
                             ),
                         ),
@@ -1694,15 +1685,15 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert entry.text == "The invoice is still under review."
             assert state.maintained_history.through_message_id == route_anchor
             for terminal in (settlement, judgment):
-                (entropy,) = tuple(
+                (sent,) = tuple(
                     record
                     for record in state.operations.operations
-                    if record.request.name == "entropy.bytes"
+                    if record.request.name == ContextHostOperation.SEND
                     and record.origin
                     == CodeRunOperationOrigin(claim_message_id=terminal.claim.claim_id)
                 )
-                assert entropy.run_id is None
-                assert entropy.outcome is OperationOutcome.SUCCEEDED
+                assert sent.run_id is None
+                assert sent.outcome is OperationOutcome.SUCCEEDED
             route = await read_model_inference(
                 recovered.contexts, context_id=owner, inference_id=route_inferences[0]
             )
@@ -1711,6 +1702,8 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 record
                 for record in state.operations.operations
                 if record.request.name == ContextHostOperation.SEND
+                and record.origin
+                == CodeRunOperationOrigin(claim_message_id=judgment.claim.claim_id)
             )
             assert handoff_record.origin == CodeRunOperationOrigin(
                 claim_message_id=judgment.claim.claim_id
@@ -1753,7 +1746,7 @@ async def test_managed_code_reuses_one_live_python_process(
 ) -> None:
     hub = ZMQHub()
     sandbox = await _live_sandbox(tmp_path / "code", hub, process_registry)
-    sandbox.set_syscall_handler(_DeterminismSyscalls())
+    sandbox.set_syscall_handler(_PlainStepSyscalls())
     try:
         await sandbox.start()
         pid = sandbox.pid
@@ -1865,7 +1858,7 @@ async def test_managed_code_reuses_one_live_python_process(
         await sandbox.aclose()
 
         restored = await _live_sandbox(tmp_path / "restored", hub, process_registry)
-        restored.set_syscall_handler(_DeterminismSyscalls())
+        restored.set_syscall_handler(_PlainStepSyscalls())
         try:
             await restored.start()
             await restored.restore_current_task_namespace(
@@ -1933,7 +1926,7 @@ async def test_segments_the_sandbox_hands_over_are_released_once_consumed(
         process_registry,
         process_boundary=SHARED_LOOPBACK_BOUNDARY if strict else None,
     )
-    sandbox.set_syscall_handler(_DeterminismSyscalls())
+    sandbox.set_syscall_handler(_PlainStepSyscalls())
     try:
         await sandbox.start()
         await sandbox.exec_step(
@@ -2010,7 +2003,7 @@ async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
     reads: list[SandboxSyscallRequest] = []
     release = anyio.Event()
 
-    class SharedResult(_DeterminismSyscalls):
+    class SharedResult(_PlainStepSyscalls):
         async def __call__(self, request: SandboxSyscallRequest) -> SandboxSyscallReply:
             if request.name == "tool.result":
                 return SandboxSyscallReply(

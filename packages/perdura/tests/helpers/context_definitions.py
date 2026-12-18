@@ -15,10 +15,6 @@ from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.delivery_wake import (
-    DeliveryWakeRule,
-    keep_declared_wake,
-)
 from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
 )
@@ -27,9 +23,7 @@ from perdura.primitive.identities import PluginName
 from pydantic import BaseModel
 
 
-def context_message_registry(
-    wake_rule: DeliveryWakeRule = keep_declared_wake,
-) -> EffectiveMessageDefinitionRegistry:
+def context_message_registry() -> EffectiveMessageDefinitionRegistry:
     """The native core definitions and presentations used by Context commands."""
     registry = MessageDefinitionRegistry()
     for definition in context_message_definitions():
@@ -40,9 +34,7 @@ def context_message_registry(
         additional_presentations=(),
     )
     registry.close()
-    definitions, _installer = compose_effective_message_definition_registry(
-        registry, wake_rule=wake_rule
-    )
+    definitions, _installer = compose_effective_message_definition_registry(registry)
     return definitions
 
 

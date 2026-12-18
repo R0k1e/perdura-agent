@@ -505,8 +505,6 @@ async def runtime(tmp_path: Path) -> AsyncIterator[_Runtime]:
             configurations=queries,
             capabilities=capabilities,
             memory=memory,
-            guide_owner_exclusion_factory=lambda registry,
-            guides: registry.excluded_message_guide_owners,
             step_compute_seconds=60,
         )
         harness = _Runtime(

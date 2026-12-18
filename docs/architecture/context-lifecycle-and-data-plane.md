@@ -104,9 +104,8 @@ indexed payload representation.
 
 For each admitted Step of a state-projecting presentation,
 `kernel/run/directive_builder.py` uses the execution's projection binding to
-recall memory for each visible Message. The ordinary transcript, which
-`minus_pi` resolves, does not insert those implicit hits. A result the model
-asks for still arrives as that call's observation.
+recall memory for each visible Message. A result the model asks for still
+arrives as that call's observation.
 `MemoryRuntimes.binding(run)` authorizes the Context's own store, its workspace
 root's store and explicitly authorized target Context stores. Personal and
 sibling-workspace memory require source grants. `recall_visible_messages_memory` ranks those runtimes together
@@ -548,12 +547,9 @@ and each derives both of the declared dimensions -- a *target*
 (`code_history` or `retained_turns`) and a *replacement semantics*
 (`range_anchored_index` or `summary_discard`). The trigger is not one of the
 dimensions: every configuration crosses the same budget.
-`compactable_prefix_mode` (`perdura.app.ablation_surfaces`) derives the
-mode from the window and the ablation policy: `CODE_HISTORY_INDEX` only for a
-bounded window over a retrievable past, `RETAINED_TURNS_SUMMARY` otherwise.
-Code History receives an entry exactly when a Step leaves a jumping window,
-so an unbounded window would starve an index, and a past that cannot be read
-back gains nothing from one. Under the summary mode a jumping floor never
+The mode is `CODE_HISTORY_INDEX` for a run's bounded jumping window:
+Code History receives an entry exactly when a Step leaves that window.
+Under the summary mode a jumping floor never
 passes one Step beyond the summary's cursor: a turn leaves the window only
 through a Compression Step, and Code History stays empty
 (`advance_code_history_window` appends nothing once a summary exists; a
@@ -574,47 +570,11 @@ anchor suggests, and the difference is stated rather than implied.
 `CodeHistoryCompactionResult.range_anchored_intent_index` is validated as a
 non-empty string; the range lives in `source_step_range` and in the rendered
 header, and `apply_code_history_compaction` discards the compacted entries'
-`canonical_code`. The compacted Steps themselves survive in Context state.
-When the past is retrievable, `man()` and `task.canonical_code` still return
-the source of a Step that left a still-live named function, keyed by that
-function's recorded `last_modified_step_id`. When it is not, the manual still
-names the defining Step, and source is returned only when that Step's index
-is inside the reading Step's recorded retained-turn window: at or above the
-floor, with the reading Step itself inside. Source outside that window is
-withheld as an absent code, without claiming the Step has no canonical
-implementation and without failing the manual. Context search stays callable
-and returns the exact recorded evidence of Steps inside that same window,
-still without a `StepId`, and withholds Steps outside it. In-window mailbox
-coordinates stay readable. There is no index-to-`StepId` lookup, and none is
+`canonical_code`. The compacted Steps themselves survive in Context state, so
+`man()` and `task.canonical_code` still return the source of a Step that left a
+still-live named function, keyed by that function's recorded
+`last_modified_step_id`. There is no index-to-`StepId` lookup, and none is
 added here.
-
-History and search resolve the reading Step from the validated caller's
-Operation origin, not from the latest Step of the requested Context. Step
-numbers belong to one Context, so without retrievable history a cross-Context
-history or search request is refused when its membership in the caller's
-recorded window cannot be proved. Current-state, delivered-message and result
-reads keep their independent contracts. A known target outside this window
-is refused with `history_outside_window`, not reported as missing. Its public
-details identify the numeric reading Step and floor and the authorized target
-Context; they do not substitute an unrelated Context's Step number.
-
-Persisted communication history answers under the same window.
-`resolve_channel_history` (`perdura.kernel.communication.queries`) answers one
-channel history read under a named `ChannelHistoryResolution`, selected once
-per run by `channel_history_resolution` (`perdura.app.ablation_surfaces`):
-`RETRIEVED` is `messages_for_channel` unchanged. `WITHDRAWN` keeps the method,
-validates the channel and the page bound, and returns only the messages whose
-canonical identities were recorded visible on a Step the reading Step's
-retained window keeps, including every identity recorded for the reading Step,
-in committed order. Occurrence time does not decide membership. A thread read
-refuses an anchor outside that identity set without returning its body; an
-anchor inside the set pages the retained subsequence and does not return an
-expired root body. A cursor outside the set does not return the message. A
-page whose retained set is empty is empty; a page that still has retained
-messages is not emptied. Storage, operator diagnostics, and trajectory export
-stay unfiltered. What is withdrawn is exact history outside the window, not
-the name -- `channel.messages` stays declared on `MessageEndpointProtocol`,
-stays in the capability catalogue and stays callable.
 
 The retained-turn window itself is a stated mode, not a number.
 `RetainedTurnWindow` (`perdura.abi.notice.retained_turn_window`) is jumping,

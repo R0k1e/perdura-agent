@@ -50,7 +50,6 @@ from perdura.infra.runtime.execution.run_communication_operations import (
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import ImEndpointDescriptor
-from perdura.kernel.communication.queries import ChannelHistoryResolution
 from perdura.primitive.identities import ChannelId, ContextId, RunId
 
 _EMAIL_EXECUTION_OWNER = EmailExecutionOwner(
@@ -176,7 +175,6 @@ async def _channel(communication, operation, arguments):
             boundary.template.services,
             filesystem_projection=communication.filesystem_projection,
             im_admission=communication.im_admission,
-            channel_history=communication.channel_history,
             submission_files=_ProjectionPublication(
                 communication.filesystem_projection
             ),
@@ -333,24 +331,16 @@ async def test_email_intent_retains_recipient_roles_and_exact_origin(tmp_path):
     assert target.bcc_endpoint_ids == (email_endpoint_id("bcc@example.test"),)
 
 
-async def test_channel_history_refuses_nonmember_and_withdrawal_keeps_watermark(
+async def test_channel_history_refuses_a_nonmember(
     tmp_path,
 ):
     context, communication, _ = families(tmp_path)
     channel_id = operator_channel_id(context.context_id)
-    posted = await _channel(
+    await _channel(
         communication,
         ChannelOperation.SEND,
         {"channel_id": channel_id, "text": "Original"},
     )
-    withdrawn = replace(
-        communication, channel_history=ChannelHistoryResolution.WITHDRAWN
-    )
-    history = await _channel(
-        withdrawn, ChannelOperation.MESSAGES, {"channel_id": channel_id}
-    )
-    assert history["messages"] == []
-    assert history["has_more"] is False
     memberships = tuple(
         member
         for member in context.state.communication.memberships
@@ -373,9 +363,9 @@ async def test_channel_history_refuses_nonmember_and_withdrawal_keeps_watermark(
             ChannelOperation.SEND,
             {"channel_id": channel_id, "text": "Refused"},
         )
-    assert (
-        context.state.communication.posted_message(posted["message_id"]).content.text
-        == "Original"
+    assert any(
+        getattr(message.content, "text", None) == "Original"
+        for message in context.state.communication.messages
     )
 
 

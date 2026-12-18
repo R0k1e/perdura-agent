@@ -263,7 +263,6 @@ from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
     PostCommunicationMessage,
 )
-from perdura.kernel.communication.queries import ChannelHistoryResolution
 from perdura.kernel.context.definitions import validate_live_operation_permission_origin
 from perdura.kernel.context.events.models import EventFired, SpawnFireReference
 from perdura.kernel.context.events.spawn import retained_spawn_identity
@@ -275,10 +274,6 @@ from perdura.kernel.context.permissions import (
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.publications import PublicationFile
-from perdura.kernel.execution.admitted_history import (
-    admitted_step_floor,
-    step_is_inside,
-)
 from perdura.kernel.execution.file_shown_messages import (
     SHOW_FILE_SHOWN,
     PublishFileShown,
@@ -427,7 +422,6 @@ class RunOperationServices:
     public_base_url: str
     endpoint_limit: int
     deliveries_per_minute: int
-    channel_history: ChannelHistoryResolution
     sandbox_profile: SandboxProfile
     configurations: ContextRuntimeQueries | None = None
     remember_always_allow: (
@@ -502,7 +496,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     clock: Callable[[], OccurredAt]
     deadline_factory: Callable[[], LocalDeadline]
     user_timezone: str | None
-    past_is_retrievable: bool
     secret_backend: SecretOperationPort
     services: RunOperationServices
     mailbox_handle_bindings: tuple[StepRuntimeMailboxHandleBinding, ...] = ()
@@ -715,14 +708,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 or step.execution is None
             ):
                 raise ContextAccessDenied("Prepared canonical source ownership changed")
-            reading = state.step(self.step_id)
-            floor = admitted_step_floor(
-                reading, past_is_retrievable=self.past_is_retrievable
-            )
-            visible = step_is_inside(step, reading=reading, floor=floor)
             return {
                 "step_id": str(prepared.step_id),
-                "canonical_code": step.execution.canonical_code if visible else None,
+                "canonical_code": step.execution.canonical_code,
             }
 
     async def _validate_prepared_read_source(
@@ -811,7 +799,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             self,
             self.services.filesystem_projection,
             files,
-            self.services.channel_history,
             self.services.im_admission,
             operation_origin=(
                 OperationCommunicationOrigin(

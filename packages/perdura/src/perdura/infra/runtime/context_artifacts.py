@@ -36,10 +36,6 @@ from perdura.kernel.messaging.definition_publication import (
     StartupMessageDefinitionLoader,
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
-from perdura.kernel.messaging.delivery_wake import (
-    DeliveryWakeRule,
-    keep_declared_wake,
-)
 from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
 )
@@ -66,7 +62,6 @@ def build_context_message_artifacts(
     builtin_package_identities: frozenset[BuiltinPluginPackageIdentity],
     builtin_definitions: tuple[MessageDefinition, ...],
     builtin_presentations: tuple[MessagePresentationRegistration, ...],
-    wake_rule: DeliveryWakeRule = keep_declared_wake,
 ) -> ContextMessageArtifacts:
     registry = MessageDefinitionRegistry()
     for definition in (*context_message_definitions(), *builtin_definitions):
@@ -82,9 +77,7 @@ def build_context_message_artifacts(
         additional_presentations=builtin_presentations,
     )
     registry.close()
-    definitions, installer = compose_effective_message_definition_registry(
-        registry, wake_rule=wake_rule
-    )
+    definitions, installer = compose_effective_message_definition_registry(registry)
     publications = PinnedPluginMessageDefinitionPublicationLoader(
         instance_package_reader,
         builtin_package_identities,
@@ -106,7 +99,6 @@ class NativeContextArtifactsFactory:
     execution_config: StepExecutionConfig
     skill_is_effective: SkillAvailability
     delivery_policies: DeliveryPolicyResolver
-    wake_rule: DeliveryWakeRule = keep_declared_wake
 
     async def build(self) -> ContextActorArtifacts:
         return await run_sync(self._build)
@@ -119,7 +111,6 @@ class NativeContextArtifactsFactory:
             builtin_package_identities=self.builtin_package_identities,
             builtin_definitions=self.builtin_definitions,
             builtin_presentations=self.builtin_presentations,
-            wake_rule=self.wake_rule,
         )
         commands = CommandDefinitionRegistry()
         for definition in (

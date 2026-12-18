@@ -4,9 +4,6 @@ import builtins
 from pathlib import Path
 
 import pytest
-from helpers.entropy_surface import (
-    preserved_entropy_surface,
-)
 from helpers.file_surface import restore_file_surface, snapshot_file_surface
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.infra.runtime.sandbox import patches
@@ -70,21 +67,20 @@ def test_installed_file_boundary_keeps_nested_inputs_read_only(
         run_id=RunId("run"),
         runtime_identity="lease",
     )
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        try:
-            install_patches(_patch_config(tmp_path, "run"), ctx)
-            ctx.begin_step_identity(
-                step_id=StepId("step"),
-                step_index=StepSeq(0),
-                first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-            )
-            ctx.in_agent_exec = True
-            with builtins.open(delivered, encoding="utf-8") as stream:
-                assert stream.read() == "delivered"
-            with pytest.raises(PermissionError):
-                builtins.open(delivered, "w", encoding="utf-8")
-        finally:
-            ctx.in_agent_exec = False
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    try:
+        install_patches(_patch_config(tmp_path, "run"), ctx)
+        ctx.begin_step_identity(
+            step_id=StepId("step"),
+            step_index=StepSeq(0),
+            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
+        )
+        ctx.in_agent_exec = True
+        with builtins.open(delivered, encoding="utf-8") as stream:
+            assert stream.read() == "delivered"
+        with pytest.raises(PermissionError):
+            builtins.open(delivered, "w", encoding="utf-8")
+    finally:
+        ctx.in_agent_exec = False
+        restore_file_surface(originals)
     assert delivered.read_text(encoding="utf-8") == "delivered"

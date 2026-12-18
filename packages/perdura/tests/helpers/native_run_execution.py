@@ -215,7 +215,6 @@ def build_native_execution_supervisor(
     diagnostics: RuntimeDiagnosticSink | None = None,
     restart_policy: ObserverRestartPolicy = OBSERVER_RESTART_POLICY,
     operation_recovery: InterruptedOperationRecovery | None = None,
-    project_effect_uncertainty: bool = True,
     execute_code: ExecuteCodeRun | None = None,
     execute_inference: ExecuteContextInference | None = None,
     code_runtime_factory: CodeRunRuntimeFactory | None = None,
@@ -303,7 +302,6 @@ def build_native_execution_supervisor(
         ),
         diagnostics=diagnostics,
         restart_policy=restart_policy,
-        project_effect_uncertainty=project_effect_uncertainty,
         code_runtime_factory=(
             callback_runtime if execute_code is not None else code_runtime_factory
         ),

@@ -6,7 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import Protocol, runtime_checkable
 
 from perdura.abi.notice.message_definition_schema import MessageDefinitionSchema
 from perdura.abi.plugin.declaration_document import PluginDeclarationDocument
@@ -19,7 +18,6 @@ from perdura.app.plugin_host.status import (
     PluginDiagnostic,
 )
 from perdura.app.plugin_host.validation.model import Violation
-from perdura.kernel.context.resolution import ResolvedContext
 from perdura.primitive.identities import PluginContentDigest
 
 type PluginShutdownCallback = Callable[[], object]
@@ -91,18 +89,3 @@ class PluginPackageRegistration:
 
     def identity(self) -> tuple[PluginManifest, Path, PluginContentDigest]:
         return (self.manifest, self.root, self.content_digest)
-
-
-@runtime_checkable
-class MessageGuideOwnerExclusion(Protocol):
-    """The one rule a run applies to which guide owners contribute nothing.
-
-    The composition root selects the rule once for a Run. It supplies the
-    existing pipeline exclusion input without changing contributors or records.
-    """
-
-    def __call__(
-        self,
-        *,
-        configuration: ResolvedContext,
-    ) -> frozenset[str]: ...

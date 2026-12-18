@@ -518,7 +518,7 @@ async def test_application_host_reopens_a_recovered_context_after_a_builtin_byte
         assert third_binding is not None
         assert third_binding == second_plugins.binding(PluginName("email"))
         # One record, and exactly one: opening an instance now resolves this
-        # run's ablation policy and records it once, so a third open writes
+        # run's context bounds and records them once, so a third open writes
         # its own manifest and nothing else. Stated as the one record it is
         # rather than as a bare inequality, so a second write here -- a
         # reconciliation this scenario exists to rule out -- still fails.

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import pytest
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.app.ablation_surfaces import WORK_TOOL_MODULE
 from perdura.kernel.execution.agent_projection import (
     load_agent_definition,
     project_agent_definition,
 )
+
+WORK_TOOL_MODULE = "work"
 
 
 @pytest.mark.parametrize(
@@ -16,7 +17,7 @@ from perdura.kernel.execution.agent_projection import (
     [(), ("browser",), (WORK_TOOL_MODULE,), (WORK_TOOL_MODULE, "browser")],
     ids=str,
 )
-def test_every_configuration_names_show_for_viewing(
+def test_every_withdrawal_still_names_show_for_viewing(
     withdrawn: tuple[str, ...],
 ) -> None:
     definition = load_agent_definition(step_compute_seconds=60.0)

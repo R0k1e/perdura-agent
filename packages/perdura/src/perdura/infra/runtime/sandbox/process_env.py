@@ -236,7 +236,6 @@ def build_patch_config(
         "rlimit_nofile": security_config.rlimit_nofile,
         "rlimit_as_mb": compute_ceilings.rlimit_as_mb,
         "rlimit_cpu_seconds": compute_ceilings.rlimit_cpu_seconds,
-        "entropy_pool_bytes": security_config.entropy_pool_bytes,
         "write_capture_threshold_bytes": security_config.write_capture_threshold_bytes,
         "builtin_module_specs": [
             spec.model_dump(mode="json") for spec in builtin_module_specs

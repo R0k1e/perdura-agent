@@ -132,35 +132,9 @@ an OPEN WorkItem cancels it; Host leftover inject of a kernel-open item with
 no Python public binding remains; mint-on-`_`-bind is gone, so `_work` itself
 is the public name.
 
-Its partner behind the `LiveStepExecutionFactory` seam is
-`FreshPerStepLiveExecution`
-(`perdura.infra.runtime.execution.fresh_per_step_execution`), which builds one
-execution residency for each Step and closes it in a `finally`, so a Step that
-raised, timed out or was cancelled leaves none behind either. Discarding the
-residency is chosen over resetting the interpreter inside a kept one: a reset
-is a claim about which names were cleared, while a residency that no longer
-exists carries nothing by construction. The two are selected together by
-`step_namespace_residency` (`perdura.app.ablation_surfaces`), and neither is
-reachable on its own -- `dump_namespace` and `restore_namespace` on the
-fresh-per-Step runtime raise rather than return an empty namespace a publishing
-collaborator would then write.
-
-Holding no persistent namespace is the `minus_n` ablation configuration, and
-its consequences are not configured separately. `[Functions]` and
-`[Variables]` are absent, because `build_data_plane_sections` already emits
-each only when its observation tuple is non-empty and an interpreter created
-for this Step observed nothing carried in -- the renderer, the section kinds
-and the `SectionPlacement` stamps are untouched, so the rendered prompt cannot
-disagree with what the interpreter held. The prompt-cache routing prefix is
-unchanged, because those sections are state sections that already travel
-outside it. The static definition's passages that teach a binding outliving
-its Step name the `runtime.namespace` surface, which this configuration
-withdraws; one of them is replaced by the statement that each Step starts in a
-fresh interpreter.
-
 The work lifecycle does not depend on the namespace. An open WorkItem is
 Context state. Before every Step the Host binds open WorkItems to public
-names in the kernel layer, including under minus_n. The next interpreter can
+names in the kernel layer. The next interpreter can
 start, complete or cancel the item through that binding without enumeration.
 
 The sandbox mode and the approval policy are the one authority.

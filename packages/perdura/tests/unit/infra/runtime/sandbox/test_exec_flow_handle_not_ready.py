@@ -43,15 +43,8 @@ async def run_step(
     ctx.patch.setdefault("max_var_value_len", 1024)
     ctx.runtime_artifacts_root = str(root)
 
-    async def entropy(context: SandboxProcessContext) -> None:
-        context.entropy_pool = bytes(4096)
-
-    with (
-        TemporaryDirectory(prefix="perdura-step-output-") as artifacts,
-        pytest.MonkeyPatch.context() as patch,
-    ):
+    with TemporaryDirectory(prefix="perdura-step-output-") as artifacts:
         ctx.runtime_artifacts_root = artifacts
-        patch.setattr(exec_flow, "refill_entropy_pool", entropy)
         await exec_flow.exec_step_flow(
             {
                 "seq": 0,

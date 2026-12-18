@@ -1,6 +1,6 @@
 """A timed suspend ends at its deadline or an earlier wake, and only its own park.
 
-A real Host in the full and minus_w configurations runs a scripted model. An
+A real Host runs a scripted model. An
 Agent that prints and then suspends with a timeout is resumed by the deadline,
 not by what it printed, and the goal it then returns stays returned. An Agent
 resumed earlier by a person's message returns, and the deadline of the park that
@@ -13,7 +13,6 @@ from pathlib import Path
 
 import anyio
 import pytest
-import yaml
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -24,8 +23,6 @@ from helpers.queued_inference import (
     scripted_inference,
 )
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.infra.config.paths import instance_config_path
-from perdura.kernel.ablation import AblationLevel
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
@@ -38,17 +35,6 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 
 _ANSWER = "the answer"
 _RETURN = execute_python_turn("Returning the answer.", f"return {_ANSWER!r}")
-_LEVELS = pytest.mark.parametrize(
-    "level", [AblationLevel.FULL, AblationLevel.MINUS_W], ids=str
-)
-
-
-def _configure(root: Path, level: AblationLevel) -> None:
-    root.mkdir(parents=True)
-    instance_config_path(root).write_text(
-        yaml.safe_dump({"runtime": {"ablation": {"level": level.value}}}),
-        encoding="utf-8",
-    )
 
 
 async def _create(host: LaneHost, key: str) -> str:
@@ -79,13 +65,12 @@ async def _completion(host: LaneHost, context_id: str, *, wait: bool) -> dict:
     reason="Both fixed provider programs only print or return a literal; neither launches a process nor acquires dependencies.",
 )
 @pytest.mark.anyio
-@_LEVELS
 async def test_a_printing_park_waits_for_its_deadline_and_the_return_stays(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: AblationLevel
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     timeout = 2.0
-    root = tmp_path / level.value
-    _configure(root, level)
+    root = tmp_path / "instance"
+    root.mkdir()
     turns = (
         execute_python_turn(
             "Polling, then waiting.",
@@ -95,7 +80,7 @@ async def test_a_printing_park_waits_for_its_deadline_and_the_return_stays(
     )
     async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
-            context_id = await _create(host, f"printing-park-{level.value}")
+            context_id = await _create(host, "printing-park")
             report = await _completion(host, context_id, wait=True)
             assert (report["status"], report["output"]) == ("returned", _ANSWER)
 
@@ -119,13 +104,12 @@ async def test_a_printing_park_waits_for_its_deadline_and_the_return_stays(
     reason="Both fixed provider programs only suspend or return a literal; neither launches a process nor acquires dependencies.",
 )
 @pytest.mark.anyio
-@_LEVELS
 async def test_a_park_a_message_ended_is_not_woken_again_by_its_deadline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: AblationLevel
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     timeout = 3.0
-    root = tmp_path / level.value
-    _configure(root, level)
+    root = tmp_path / "instance"
+    root.mkdir()
     turns = (
         execute_python_turn(
             "Waiting for the person.", f"await suspend(timeout={timeout})"
@@ -134,7 +118,7 @@ async def test_a_park_a_message_ended_is_not_woken_again_by_its_deadline(
     )
     async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
-            context_id = await _create(host, f"message-ended-park-{level.value}")
+            context_id = await _create(host, "message-ended-park")
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,

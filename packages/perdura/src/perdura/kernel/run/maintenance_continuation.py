@@ -115,7 +115,7 @@ def no_maintenance_continuation(
     enabling_message_id: MessageId,
     occurred_at: OccurredAt,
 ) -> RunContinuation | None:
-    """Issue no maintenance cadence (the ablation opt-out)."""
+    """Issue no maintenance cadence ."""
 
     del state, run, definitions, enabling_message_id, occurred_at
     return None

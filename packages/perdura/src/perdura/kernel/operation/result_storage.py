@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from enum import StrEnum, unique
 from hashlib import sha256
 
@@ -26,7 +25,6 @@ class HistoryBlob(BaseModel):
 
 @unique
 class ResultValueCodec(StrEnum):
-    ENTROPY_BASE64 = "entropy_base64"
     JSON = "json"
     WRAPPED_RESULT_JSON = "wrapped_result_json"
 
@@ -54,8 +52,6 @@ class ResultValueRef(BaseModel):
         return body
 
     def decode(self, body: bytes) -> JsonValue:
-        if self.codec is ResultValueCodec.ENTROPY_BASE64:
-            return {"data_b64": base64.b64encode(body).decode("ascii")}
         value = _JSON_VALUE.validate_json(body)
         if self.codec is ResultValueCodec.WRAPPED_RESULT_JSON:
             return {
@@ -69,7 +65,6 @@ class ResultValueRef(BaseModel):
 
 
 _CODEC_BY_SYSCALL = {
-    "entropy.bytes": ResultValueCodec.ENTROPY_BASE64,
     "web.request": ResultValueCodec.JSON,
     "operation.result.read": ResultValueCodec.WRAPPED_RESULT_JSON,
 }
@@ -101,16 +96,6 @@ def _body(
         return canonical_json(value).encode("utf-8"), ()
     if not isinstance(value, dict):
         return None
-    if codec is ResultValueCodec.ENTROPY_BASE64:
-        if set(value) != {"data_b64"} or not isinstance(data := value["data_b64"], str):
-            return None
-        try:
-            raw = base64.b64decode(data, validate=True)
-        except ValueError:
-            return None
-        if base64.b64encode(raw).decode("ascii") != data:
-            return None
-        return raw, ()
     if set(value) != {"kind", "result"} or value["kind"] != "succeeded":
         return None
     result = value["result"]

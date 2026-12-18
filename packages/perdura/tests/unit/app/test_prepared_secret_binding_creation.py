@@ -138,7 +138,6 @@ from perdura.infra.runtime.inference.registry import selected_provider_model_met
 from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.communication.queries import ChannelHistoryResolution
 from perdura.kernel.context.current_state_contracts import CONTEXT_OPERATION
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.plugin_commands import (
@@ -399,7 +398,6 @@ async def _fixture(
             public_base_url="",
             endpoint_limit=8,
             deliveries_per_minute=60,
-            channel_history=ChannelHistoryResolution.RETRIEVED,
             sandbox_profile=profile,
             configurations=runtime.queries,
         )
@@ -417,7 +415,6 @@ async def _fixture(
             clock=runtime.command_time,
             deadline_factory=actor_test_deadline,
             user_timezone="UTC",
-            past_is_retrievable=True,
             secret_backend=backend,
             services=services,
         )

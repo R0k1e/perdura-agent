@@ -47,7 +47,6 @@ from perdura.infra.runtime.sandbox.bootstrap import (
 )
 from perdura.infra.runtime.sandbox.bootstrap_commands import build_tools
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.ablation import AblationLevel, AblationPolicy
 from perdura.kernel.communication.context_opening import context_endpoint_id
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -103,7 +102,7 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
-LEVELS = tuple(level.value for level in AblationLevel)
+LEVELS = ("default",)
 type Role = Literal["root", "child", "Personal"]
 type Phase = Literal["first", "ordinary", "woken"]
 ROLES: tuple[Role, ...] = ("root", "child", "Personal")
@@ -314,8 +313,7 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
     )
     loaded = load_agent_definition(step_compute_seconds=60)
     for level in LEVELS:
-        policy = AblationPolicy(level=AblationLevel(level))
-        registry = builtin_registry(policy)
+        registry = builtin_registry()
         lineage: list[ContextRecord] = []
         for role, layer, goal in LAYERS:
             context_id = ContextId(f"reference-{role}")
@@ -484,7 +482,7 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                 paths = collect_paths(namespace, module_names)
                 inventory_seconds += time.monotonic() - inventory_started
                 render_started = time.monotonic()
-                if index and policy.namespace_persistence:
+                if index:
                     namespace["reference_probe"] = reference_probe
                     namespace["fixture_value"] = 1
                     namespace["fixture_context"] = namespace["me"].context
@@ -503,7 +501,6 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                     window_policy=AgentPromptWindowPolicy.for_recorded_window(
                         RetainedTurnWindow.unbounded(),
                         replay_retained_calls=True,
-                        transcript_presentation=policy.transcript_presentation,
                     ),
                     namespace=namespace.observe_data_plane(
                         step_id=StepId(f"reference-{index}"),

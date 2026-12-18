@@ -453,8 +453,7 @@ One Command, `event.record_source_failure`
 (`kernel/context/events/source_failure.py`), commits all three facts. They are
 addressed to their Context and wake it the way a directed message does: on an
 idle Context each one admits an execution (`project_conversation_input`), and
-at every ablation level, because whether a source can deliver at all is not an
-event. They hold no Context state. The Dashboard and Public Event reads show an active file
+because whether a source can deliver at all is not an event. They hold no Context state. The Dashboard and Public Event reads show an active file
 subscription's `source_runtime` as `unavailable` while the latest file-events
 fact of its Context is `event.source_unavailable`. Each source decides which
 handling a failure is, because only it knows what its errors mean; the shared

@@ -1,7 +1,7 @@
 """Built-in primitives plugin: the host-authoritative runtime primitive surface.
 
 This plugin owns top-level Python primitives, ``me.packages`` and its package
-operations, communication kernel operations and deterministic clock/entropy
+operations, communication kernel operations and deterministic clock
 boundaries.
 Context tools own configuration statements.
 """
@@ -51,7 +51,6 @@ from perdura.abi.tool.visible_handles import (
 from perdura.abi.tool.visible_handles import (
     SecretRequestHandle as SecretRequestHandle,
 )
-from perdura.plugins.builtin.primitives.determinism import DeterminismKernelOps
 from perdura.plugins.builtin.primitives.execution_provider import (
     PrimitiveExecutionProvider,
 )
@@ -112,12 +111,6 @@ def register(ctx: PluginContext) -> None:
                     module="factories", attribute="build_operation_execution_provider"
                 ),
                 OperationExecutionProvider.operation_declarations(),
-            ),
-            kernel_registrar_document(
-                PluginCallableReference(
-                    module="factories", attribute="build_determinism_kernel_ops"
-                ),
-                DeterminismKernelOps.operation_declarations(),
             ),
         ),
         taught_passages=(

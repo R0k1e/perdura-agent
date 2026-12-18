@@ -425,8 +425,7 @@ predecessor and never scans unreferenced directories.
 The first prompt after a process replacement states that head when the
 presentation projects state: the snapshot
 Step it names, or that no saved user namespace exists when the head is absent.
-That projecting prompt's state segment shows the current bindings. `minus_pi`
-withholds the restored-name inventory. The same prompt still states the
+That projecting prompt's state segment shows the current bindings. The same prompt still states the
 interrupted Step's boundary and any uncertain effect. The generation
 remains, and an explicit read or print is what a later request shows. An ordinary exception
 that publishes its generation is not described as a rolled-back namespace.

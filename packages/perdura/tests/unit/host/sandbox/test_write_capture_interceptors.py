@@ -21,7 +21,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.entropy_surface import preserved_entropy_surface
 from helpers.file_surface import restore_file_surface, snapshot_file_surface
 from perdura.abi.execution.file_write_capture import (
     CAPTURED_FILE_WRITE_OPS,
@@ -94,20 +93,19 @@ def agent_ctx(tmp_path: Path) -> Iterator[SandboxProcessContext]:
         run_id=RunId("w3c"),
         runtime_identity="sandbox-lease",
     )
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        # MANAGED_PROCESS-shaped config (no FILESYSTEM_ISOLATION guarantee) so
-        # the Python confinement -- and therefore write capture -- installs.
-        install_patches(_patch_config(tmp_path, "w3c"), ctx)
-        ctx.begin_step_identity(
-            step_id=StepId("step-1"),
-            step_index=StepSeq(0),
-            first_operation_ordinal=2,
-        )
-        try:
-            yield ctx
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    # MANAGED_PROCESS-shaped config (no FILESYSTEM_ISOLATION guarantee) so
+    # the Python confinement -- and therefore write capture -- installs.
+    install_patches(_patch_config(tmp_path, "w3c"), ctx)
+    ctx.begin_step_identity(
+        step_id=StepId("step-1"),
+        step_index=StepSeq(0),
+        first_operation_ordinal=2,
+    )
+    try:
+        yield ctx
+    finally:
+        restore_file_surface(originals)
 
 
 def _one_write(ctx: SandboxProcessContext) -> dict[str, object]:

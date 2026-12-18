@@ -22,20 +22,12 @@ payload field names. `admit` and a wake condition both answer `bool` over
 frozen inputs and are evaluated only for a pair the audience already selected,
 so neither can widen an audience or produce a projection.
 
-A registration declares its wake; the run decides which declared wakes it
-holds. `EffectiveMessageDefinitionRegistry.resolve_visibility` applies one
-delivery wake rule, composed at the Context artifacts from `event_wake_mode`
-(`perdura.app.ablation_surfaces`). Event wakes belong to the work lifecycle, so
-the rule keeps every declared wake only where the run holds the work
-lifecycle. In the `minus_w` configuration it keeps the
-declared wake of `communication.message_posted`, `context.metadata_changed`,
-`context.changed`, `step.report`, `run.suspend_deadline_reached` and the
-source facts (`event.source_item_refused`, `event.source_unavailable`,
-`event.source_restored`), and resolves every other name, including
-`handle.ready` and `event.fired`, to `WakeNever`. Nothing is hidden: each
-delivery still enters the inbox and is rendered on the next Step.
+A registration declares its wake, and
+`EffectiveMessageDefinitionRegistry.resolve_visibility` returns that declared
+wake unchanged. Nothing is hidden: each delivery still enters the inbox and is
+rendered on the next Step.
 
-Every reader takes the same resolved answer:
+Every reader takes the same answer:
 
 - the recorded `wake_eligible`;
 - whether an `event.fired` or a source fact becomes a Context execution

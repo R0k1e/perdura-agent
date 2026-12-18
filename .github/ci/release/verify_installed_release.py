@@ -206,8 +206,12 @@ def _verify_manifest_only_startup(
         prior = max(manifests, key=_message_position)
         if not isinstance(prior[13], str) or not isinstance(prior[8], str):
             raise ValueError("installed fixture manifest is not typed JSON")
-        if payload != RunManifestRecorded.model_validate_json(prior[13]):
-            raise ValueError("installed Host manifest changed its resolved policy")
+        prior_payload = _OBJECT.validate_json(prior[13])
+        if payload.model_dump(mode="json") != {
+            field: prior_payload.get(field)
+            for field in RunManifestRecorded.model_fields
+        }:
+            raise ValueError("installed Host manifest changed its context bounds")
         if observed.source.model_dump(mode="json") != _OBJECT.validate_json(prior[8]):
             raise ValueError("installed Host manifest has another recorded producer")
         if (

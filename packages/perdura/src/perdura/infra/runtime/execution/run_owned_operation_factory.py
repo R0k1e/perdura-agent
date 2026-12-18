@@ -47,7 +47,6 @@ from perdura.infra.runtime.execution.run_webhook_network import (
 )
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.communication.queries import ChannelHistoryResolution
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.execution.directives import RunActivation
@@ -91,8 +90,6 @@ class NativeRunOwnedOperationBuilderFactory:
     public_base_url: str
     endpoint_limit: int
     deliveries_per_minute: int
-    channel_history: ChannelHistoryResolution
-    past_is_retrievable: bool
 
     def network_admission(
         self,
@@ -121,7 +118,6 @@ class NativeRunOwnedOperationBuilderFactory:
             interaction_support=self.interaction_support,
             im_admission=self.im_admission,
             requester_targets=self.requester_targets,
-            channel_history=self.channel_history,
             live_permissions=self.live_permissions_factory.for_run(activation),
             operation_origin=operation_origin,
             background=ContextNetworkAdmission(
@@ -184,7 +180,6 @@ class NativeRunOwnedOperationBuilderFactory:
                 clock=self.clock,
                 deadline_factory=self.deadline_factory,
                 user_timezone=activation.settings.user_timezone,
-                past_is_retrievable=self.past_is_retrievable,
                 mailbox_handle_bindings=mailbox_handle_bindings,
                 secret_backend=self.secret_backend,
                 services=RunOperationServices(
@@ -221,7 +216,6 @@ class NativeRunOwnedOperationBuilderFactory:
                     public_base_url=self.public_base_url,
                     endpoint_limit=self.endpoint_limit,
                     deliveries_per_minute=self.deliveries_per_minute,
-                    channel_history=self.channel_history,
                     sandbox_profile=sandbox_profile,
                     configurations=self.configurations,
                 ),

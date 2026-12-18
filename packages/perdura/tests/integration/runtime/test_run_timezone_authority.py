@@ -86,8 +86,6 @@ async def test_run_operation_and_prompt_keep_the_admitted_timezone(
             public_base_url="",
             endpoint_limit=8,
             deliveries_per_minute=60,
-            channel_history=services.channel_history,
-            past_is_retrievable=True,
         )
         builder = factory(
             instance_root=tmp_path,

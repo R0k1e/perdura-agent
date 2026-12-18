@@ -381,10 +381,10 @@ any other failure is `trajectory_export_failed` with its cause.
 `manifest.json` `run_manifests` lists, oldest first, every
 `instance.run_manifest_recorded` fact in effect when the Context was created or
 when one of its Steps started: each holds from its record until the next one,
-and carries `recorded_at`, the ablation configuration, every resolved switch,
-the research reason, and the observation window, its ceiling and the default
-model's provider context window in effect when the run started. A manifest recorded after the Context's last Step is not
-listed, so an archive names exactly the configurations its Context ran under.
+and carries `recorded_at` and the observation window, its ceiling and the
+default model's provider context window in effect when the run started. A
+manifest recorded after the Context's last Step is not listed, so an archive
+names exactly the bounds its Context ran under.
 
 `perdura export diagnose` and the authenticated operator Dashboard use the same
 diagnosis builder and ZIP writer. The Dashboard failure card downloads the
