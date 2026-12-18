@@ -222,16 +222,15 @@ async def refused_send(**kwargs):
             f"from pathlib import Path\nmaterials = Path({str(folder / 'supplier.txt')!r}).read_text()\nassert 'net thirty' in materials\nprint(materials)\n"
             + """onboarding = await work.create(goal="Complete vendor onboarding", refs=[me.mailbox[0][0]], done_when=["Supplier correspondence delivered"])
 await onboarding.start()
-connecting = await comms.email.connect("vendor")
+account = await comms.email.connect("vendor")
 """
             + park,
         ),
         execute_python_turn(
             "Read supplier mail and check normalized recipient authority.",
             refused
-            + """account = await connecting
-original = await account.open("INBOX", "7")
-message = await original.get()
+            + """original = await account.open("INBOX", "7")
+message = await original.read()
 assert "return the onboarding" in message["text"]
 first = await refused_send(subject="Onboarding", to="supplier@example.test", body="Ready")
 second = await refused_send(subject="Onboarding", to="SUPPLIER@example.test", body="Ready")
