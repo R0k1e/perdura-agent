@@ -69,9 +69,6 @@ BROWSER_WAIT_HANDLE_TYPE = "BrowserWaitHandle"
 LOCAL_STATE_HANDLE_TYPES = frozenset(
     {
         "ChannelHandle",
-        "ChannelReplyHandle",
-        "UserChannelHandle",
-        "UserChannelReplyHandle",
         "IMConfiguredProfileHandle",
         "IMSessionHandle",
         "PackagesHandle",

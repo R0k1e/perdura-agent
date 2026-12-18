@@ -172,7 +172,10 @@ from perdura.kernel.execution.handle_introspection import (
     handle_lifecycle_kind,
     is_handle_value,
 )
-from perdura.kernel.execution.handle_registry import resolve_declared_handle_class
+from perdura.kernel.execution.handle_registry import (
+    decode_declared_handle,
+    resolve_declared_handle_class,
+)
 from perdura.kernel.execution.namespace_generation import (
     HandleStateAssignment,
     NamespaceHandleBinding,
@@ -183,7 +186,6 @@ from perdura.kernel.execution.namespace_generation import (
 from perdura.kernel.execution.namespace_state import (
     CodeRuntimePreparation,
     MailboxTimeline,
-    RuntimeMailboxHandleType,
     RuntimeMailboxItem,
     RuntimeMailboxReplyHandle,
     RuntimeUserMailboxReplyHandle,
@@ -467,20 +469,16 @@ def _bind_runtime_mailbox_messages(
                 "requires one private canonical binding; "
                 f"message_id={message.meta.message_id!r}"
             )
-        resolved_handle_class = resolve_declared_handle_class(
-            "UserChannelReplyHandle"
-            if binding.handle_type is RuntimeMailboxHandleType.USER_CHANNEL_REPLY
-            else "ChannelReplyHandle"
-        )
-        handle = resolved_handle_class.model_validate(
+        handle = resolve_declared_handle_class("ChannelHandle").model_validate(
             {
                 "channel_id": str(binding.channel_id),
                 "owner_context_id": str(binding.owner_context_id),
                 "reply_to_message_id": str(binding.reply_to_message_id),
+                "person_present": binding.person_present,
             }
         )
         full_text = body_by_message_id.get(message.meta.message_id)
-        if binding.handle_type is RuntimeMailboxHandleType.USER_CHANNEL_REPLY:
+        if binding.person_present:
             if not isinstance(handle, RuntimeUserMailboxReplyHandle):
                 raise TypeError(
                     "bootstrap.py:_bind_runtime_mailbox_messages: resolved handle "
@@ -1181,8 +1179,7 @@ class TaskExecutionNamespace(dict):
 
         built: list[tuple[NamespacePath, BaseHandle]] = []
         for binding in bindings:
-            handle_class = resolve_declared_handle_class(binding.handle_type)
-            handle = handle_class.model_validate(dict(binding.data))
+            handle = decode_declared_handle(binding.handle_type, dict(binding.data))
             if not isinstance(handle, BaseHandle):
                 raise TypeError(
                     "TaskExecutionNamespace.build_restored_handles: resolved type "
@@ -1381,7 +1378,7 @@ class TaskExecutionNamespace(dict):
             bound.append(
                 _BoundHandle(
                     public_path="me.dashboard",
-                    handle_type="UserChannelHandle",
+                    handle_type="ChannelHandle",
                     handle=me.dashboard,
                 )
             )

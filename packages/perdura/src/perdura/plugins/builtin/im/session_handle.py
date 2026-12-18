@@ -28,7 +28,7 @@ from perdura.abi.tool.specification import (
     handle_python_contract,
 )
 from perdura.abi.tool.visible_handles import (
-    UserChannelHandle,
+    ChannelHandle,
     _ChannelSendProjectionOwnerBase,
     channel_endpoint_protocol,
 )
@@ -43,8 +43,8 @@ _ATTACHED_IM_SESSION_STATUSES = frozenset({"attached", "ready"})
 
 
 @builtin_handle
-class IMSessionHandle(UserChannelHandle):
-    """Handle for one concrete IM or dashboard session."""
+class IMSessionHandle(ChannelHandle):
+    """Handle for one concrete IM or dashboard session: a person reads it."""
 
     platform: str = Field(frozen=True)
     name: str = Field(frozen=True)
@@ -54,6 +54,7 @@ class IMSessionHandle(UserChannelHandle):
     host_managed: bool = False
     title: str = ""
     display_name: str = ""
+    person_present: bool = Field(default=True, frozen=True)
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type=IM_SESSION_HANDLE_TYPE,
         tier=HandleDisclosureTier.RESIDENT,
@@ -101,11 +102,11 @@ class IMSessionHandle(UserChannelHandle):
             ),
         ),
         # send/messages/thread and the interaction methods are
-        # byte-identical to UserChannelHandle's;
+        # byte-identical to ChannelHandle's;
         # attach/detach are genuinely new here and still render in full.
         # catalog.py's fold verifies the match method by method rather than
         # trusting this declaration.
-        contract_shared_with="UserChannelHandle",
+        contract_shared_with="ChannelHandle",
     )
 
     async def _addressed_channel_id(self, *, method_name: str) -> str:

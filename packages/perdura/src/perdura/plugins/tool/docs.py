@@ -720,8 +720,8 @@ class ToolDocProvider:
                 "  me.context is your own AgentHandle; its goal is also me.goal, and args and returns are your fixed creation signature.\n"
                 "  me.mailbox: see await man('mailbox'). me.packages: see await man('packages').\n"
                 "  me.detached_handles maps the original path of a Handle whose container was lost to the recovered Handle.\n"
-                "  A ChannelHandle represents one conversation. Use the selected message's reply Handle to answer it; use a destination Handle for a new conversation.\n"
-                "  Human requests belong to a selected UserChannelReplyHandle when supported, or me.dashboard or an available IM session."
+                "  A ChannelHandle represents one conversation. Use the selected message's Handle to reply to it; use send() on a channel Handle for a new message.\n"
+                "  Human requests need a ChannelHandle with person_present: a person's message, me.dashboard or an available IM session."
             )
         if name == "context_args":
             return (

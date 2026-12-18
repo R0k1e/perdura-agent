@@ -16,9 +16,13 @@ def build_dashboard_handle(
 ) -> StepDashboardHandle:
     """``me.dashboard``: the Context's own Channel to the person it serves."""
 
-    handle_class = resolve_declared_handle_class("UserChannelHandle")
+    handle_class = resolve_declared_handle_class("ChannelHandle")
     handle = handle_class.model_validate(
-        {"channel_id": channel_id, "owner_context_id": owner_context_id}
+        {
+            "channel_id": channel_id,
+            "owner_context_id": owner_context_id,
+            "person_present": True,
+        }
     )
     if not isinstance(handle, StepDashboardHandle):
         raise TypeError(

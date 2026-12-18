@@ -46,7 +46,6 @@ from perdura.kernel.execution.committed_step_executor import CommittedStepExecut
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.grounded_write_gate import grounded_write_grants
 from perdura.kernel.execution.namespace_state import (
-    RuntimeMailboxHandleType,
     StepMailboxBodyBinding,
     StepMailboxSnapshotBinding,
     StepRuntimeMailboxHandleBinding,
@@ -406,16 +405,12 @@ def _mailbox_handle_bindings(
                 f"message_id={message_id!r} sender_endpoint_id="
                 f"{posted.sender_endpoint_id!r}"
             )
-        handle_type = (
-            RuntimeMailboxHandleType.USER_CHANNEL_REPLY
-            if parsed_sender.kind is EndpointKind.IM and bool(parsed_sender.session)
-            else RuntimeMailboxHandleType.CHANNEL_REPLY
-        )
         bindings.append(
             StepRuntimeMailboxHandleBinding(
                 step=candidate_step,
                 message_id=message_id,
-                handle_type=handle_type,
+                person_present=parsed_sender.kind is EndpointKind.IM
+                and bool(parsed_sender.session),
                 channel_id=posted.channel_id,
                 owner_context_id=state.record.context_id,
                 reply_to_message_id=posted.message_id,

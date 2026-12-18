@@ -40,8 +40,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.specification import InteractionEndpointProtocol
 from perdura.abi.tool.visible_handles import (
-    UserChannelHandle,
-    UserChannelReplyHandle,
+    ChannelHandle,
 )
 from perdura.primitive.identities import InstanceId
 from pydantic import TypeAdapter, ValidationError
@@ -259,7 +258,7 @@ _SELECTION = st.text(min_size=1, max_size=6)
 
 
 def test_a_choice_takes_its_question_and_options_and_nothing_else() -> None:
-    for handle in (UserChannelHandle, UserChannelReplyHandle):
+    for handle in (ChannelHandle,):
         for method in (handle.request_choice, handle.request_choices):
             parameters = inspect.signature(method.__call__).parameters
             assert tuple(parameters) == ("self", *_CHOICE_ARGUMENTS)
@@ -373,7 +372,7 @@ def test_confirmation_reader_rejects_non_string_cancel_label(label: object) -> N
 
 
 def test_confirmation_tool_keeps_its_existing_parameters() -> None:
-    for handle in (UserChannelHandle, UserChannelReplyHandle):
+    for handle in (ChannelHandle,):
         parameters = inspect.signature(handle.request_confirmation.__call__).parameters
         assert tuple(parameters) == ("self", "title", "body", "comment_placeholder")
         assert parameters["comment_placeholder"].default == ""

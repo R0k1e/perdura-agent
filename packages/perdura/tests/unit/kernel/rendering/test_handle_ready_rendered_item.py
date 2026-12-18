@@ -434,7 +434,7 @@ def test_an_unreachable_handle_is_not_named_and_gets_no_call() -> None:
         update={
             "handle_names": (
                 _handle_name(
-                    handle_type="UserChannelHandle",
+                    handle_type="ChannelHandle",
                     public_path="me",
                     identity=(("context_id", "context-1"),),
                 ),

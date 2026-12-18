@@ -7,7 +7,7 @@ which plugin modules happened to be imported first.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from perdura.abi.execution.python_value import HandleResultRef
 from perdura.abi.plugin.module_reference import (
@@ -17,6 +17,7 @@ from perdura.abi.plugin.module_reference import (
 from perdura.abi.plugin.sandbox_bindings import ClassBindingSpec
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.specification import HandleSpec
+from perdura.abi.tool.visible_handles import RETIRED_CHANNEL_HANDLE_TYPES
 from perdura.primitive.identities import OperationId
 
 
@@ -136,8 +137,14 @@ class HandleClassRegistry:
         )
 
     def resolve(self, handle_type: str) -> type[BaseHandle]:
-        """Return the declared class for ``handle_type``, importing on demand."""
+        """Return the declared class for ``handle_type``, importing on demand.
 
+        A retired channel Handle name stored data may carry resolves to the
+        channel Handle that replaced it.
+        """
+
+        if handle_type in RETIRED_CHANNEL_HANDLE_TYPES:
+            handle_type = "ChannelHandle"
         loaded = self._classes.get(handle_type)
         if loaded is not None:
             return loaded
@@ -174,6 +181,16 @@ class HandleClassRegistry:
         self._classes[handle_type] = resolved
         return resolved
 
+    def decode(self, handle_type: str, data: Mapping[str, object]) -> BaseHandle:
+        """Rebuild one stored Handle from its declared type name and identity.
+
+        A retired channel Handle name contributes the capability flags its
+        type stood for; the stored identity overrides none of them.
+        """
+
+        flags = RETIRED_CHANNEL_HANDLE_TYPES.get(handle_type, {})
+        return self.resolve(handle_type).model_validate({**data, **flags})
+
     def restore_result(
         self,
         reference: HandleResultRef,
@@ -182,8 +199,9 @@ class HandleClassRegistry:
     ) -> BaseHandle:
         """Rebuild one returned Handle through this runtime's admitted class."""
 
-        handle = self.resolve(reference.handle_type).model_validate(
-            {field.name: field.value for field in reference.identity}
+        handle = self.decode(
+            reference.handle_type,
+            {field.name: field.value for field in reference.identity},
         )
         if reference.owner_context_id is not None:
             if not source_operation_id:
@@ -215,6 +233,10 @@ def restore_declared_handle_result(
     )
 
 
+def decode_declared_handle(handle_type: str, data: Mapping[str, object]) -> BaseHandle:
+    return HANDLE_CLASS_REGISTRY.decode(handle_type, data)
+
+
 def handle_spec_for_type_name(handle_type: str) -> HandleSpec:
     return handle_spec_for_class(resolve_declared_handle_class(handle_type))
 
@@ -222,6 +244,7 @@ def handle_spec_for_type_name(handle_type: str) -> HandleSpec:
 __all__ = [
     "HANDLE_CLASS_REGISTRY",
     "HandleClassRegistry",
+    "decode_declared_handle",
     "handle_spec_for_class",
     "handle_spec_for_type_name",
     "resolve_declared_handle_class",

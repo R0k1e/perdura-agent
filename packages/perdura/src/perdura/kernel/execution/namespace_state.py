@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
@@ -250,11 +249,6 @@ class StepMailboxBodyBinding(BaseModel):
     text: str
 
 
-class RuntimeMailboxHandleType(StrEnum):
-    CHANNEL_REPLY = "channel_reply"
-    USER_CHANNEL_REPLY = "user_channel_reply"
-
-
 class StepRuntimeMailboxHandleBinding(BaseModel):
     """Private non-durable capability inputs keyed by canonical MessageId."""
 
@@ -262,7 +256,8 @@ class StepRuntimeMailboxHandleBinding(BaseModel):
 
     step: StepSeq
     message_id: MessageId
-    handle_type: RuntimeMailboxHandleType
+    # A person sent the message, so its reply Handle also asks typed cards.
+    person_present: bool
     channel_id: ChannelId
     owner_context_id: ContextId
     reply_to_message_id: MessageId
@@ -433,7 +428,6 @@ __all__ = [
     "CodeRuntimePreparation",
     "MailboxSnapshotMissingError",
     "MailboxTimeline",
-    "RuntimeMailboxHandleType",
     "RuntimeMailboxItem",
     "RuntimeMailboxMessage",
     "RuntimeMailboxReplyHandle",

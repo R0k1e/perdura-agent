@@ -10,10 +10,10 @@ from perdura.abi.plugin.security import OpaqueSecretRef
 from perdura.abi.tool.async_result import InteractionDeliveryFailed
 from perdura.abi.tool.visible_handles import (
     ApprovalRequestHandle,
+    ChannelHandle,
     ChooseManyRequestHandle,
     ChooseOneRequestHandle,
     InputRequestHandle,
-    UserChannelHandle,
     interaction_request_handle_classes,
     interaction_result_shape_docs,
 )
@@ -47,8 +47,8 @@ async def test_create_returns_message_identity_handle_after_one_syscall(
     monkeypatch.setattr(
         "perdura.abi.tool.visible_handles.get_sandbox_ctx", lambda: context
     )
-    handle = UserChannelHandle(
-        channel_id="channel-1", owner_context_id=context.context_id
+    handle = ChannelHandle(
+        person_present=True, channel_id="channel-1", owner_context_id=context.context_id
     )
 
     request = await handle.request_input(
@@ -165,7 +165,7 @@ _CREATE_METHOD_INTENTS = {
 def test_each_create_contract_returns_the_handle_type_of_its_intent() -> None:
     returned = {
         contract.name: contract.return_handle_type
-        for contract in UserChannelHandle.contract.methods
+        for contract in ChannelHandle.contract.methods
         if contract.name in _CREATE_METHOD_INTENTS
     }
 

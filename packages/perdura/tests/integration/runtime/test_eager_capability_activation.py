@@ -66,7 +66,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import project_local_handle_state
-from perdura.abi.tool.visible_handles import UserChannelHandle
+from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.app.plugin_host.runtime_config_binding import ProjectedRuntimeConfigService
 from perdura.contracts.dashboard.steps import (
     DashboardStepFullContextView,
@@ -430,7 +430,7 @@ async def test_eager_handle_binds_into_namespace_without_tool_name_projection(
 
     handle_classes = HandleClassRegistry()
     handle_classes.register_class(AgentHandle)
-    handle_classes.register_class(UserChannelHandle)
+    handle_classes.register_class(ChannelHandle)
     handle_classes.register_class(PackagesHandle)
     handle_classes.register_class(MCPHandle)
     monkeypatch.setattr(

@@ -321,14 +321,11 @@ def handle_state_definition_lines(
 # the same registry edges as every Tool-returned family.
 _RECEIVER_MODULES = {
     "ChannelHandle": "comms",
-    "ChannelReplyHandle": "comms",
-    "UserChannelHandle": "comms",
-    "UserChannelReplyHandle": "comms",
     "CommunicationMessageHandle": "comms",
     "PackagesHandle": "packages",
 }
 _ME_BINDINGS = {
-    "dashboard": ("comms", "UserChannelHandle"),
+    "dashboard": ("comms", "ChannelHandle"),
     "parent": ("comms", "ChannelHandle"),
     "context": ("agents", "AgentHandle"),
     "packages": ("packages", "PackagesHandle"),

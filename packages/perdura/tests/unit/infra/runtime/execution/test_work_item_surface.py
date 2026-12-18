@@ -53,8 +53,7 @@ from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.handle import project_local_handle_state
 from perdura.abi.tool.handle_ready import ContextGoalIdentity
 from perdura.abi.tool.visible_handles import (
-    ChannelReplyHandle,
-    UserChannelHandle,
+    ChannelHandle,
 )
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
@@ -88,7 +87,6 @@ from perdura.kernel.context.work.models import (
 )
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
 from perdura.kernel.execution.namespace_state import (
-    RuntimeMailboxHandleType,
     RuntimeMailboxItem,
     StepContextBinding,
     StepDashboardBinding,
@@ -870,8 +868,7 @@ async def test_a_null_work_receiver_selects_the_current_context(tmp_path):
 
 def _prepared_mailbox_item(visible: AgentVisibleMessage) -> RuntimeMailboxItem:
     for handle_class in (
-        ChannelReplyHandle,
-        UserChannelHandle,
+        ChannelHandle,
         PackagesHandle,
         AgentHandle,
     ):
@@ -908,7 +905,7 @@ def _prepared_mailbox_item(visible: AgentVisibleMessage) -> RuntimeMailboxItem:
                 StepRuntimeMailboxHandleBinding(
                     step=StepSeq(0),
                     message_id=visible.meta.message_id,
-                    handle_type=RuntimeMailboxHandleType.CHANNEL_REPLY,
+                    person_present=False,
                     channel_id=ChannelId("channel"),
                     owner_context_id=_CONTEXT_ID,
                     reply_to_message_id=visible.meta.message_id,

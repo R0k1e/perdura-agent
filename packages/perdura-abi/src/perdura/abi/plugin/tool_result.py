@@ -50,9 +50,9 @@ from pydantic import (
 # The one name of the call that asks a person for a permission, in the form
 # every guide names a Handle method: its Handle type, then the method. The
 # docs snapshot resolves it to the method's contract, and the Agent calls it on
-# a Handle of that type it holds. `UserChannelReplyHandle` and
-# `IMSessionHandle` share this contract (`contract_shared_with`).
-ESCALATION_CONTRACT = "UserChannelHandle.request_approval"
+# a Handle of that type it holds. `IMSessionHandle` shares this contract
+# (`contract_shared_with`).
+ESCALATION_CONTRACT = "ChannelHandle.request_approval"
 PERMISSION_DENIAL_CONTRIBUTOR_ID = "permission-denial-next-call"
 
 

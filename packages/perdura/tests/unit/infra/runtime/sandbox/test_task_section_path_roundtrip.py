@@ -39,7 +39,7 @@ from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.visible_handles import UserChannelHandle
+from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.context.models import ContextRecord
@@ -143,7 +143,7 @@ def test_every_printed_me_section_path_resolves_on_the_runtime_binding(
 ) -> None:
     handle_classes = HandleClassRegistry()
     handle_classes.register_class(AgentHandle)
-    handle_classes.register_class(UserChannelHandle)
+    handle_classes.register_class(ChannelHandle)
     handle_classes.register_class(PackagesHandle)
     monkeypatch.setattr(
         "perdura.kernel.execution.handle_registry.HANDLE_CLASS_REGISTRY", handle_classes

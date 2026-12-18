@@ -22,7 +22,7 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.abi.tool.visible_handles import ChannelReplyHandle
+from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.kernel.communication.message_posted_visibility import (
     MESSAGE_POSTED_VISIBILITY,
 )
@@ -107,7 +107,7 @@ def _context(
     parent_previews: tuple[CommunicationParentPreview, ...] = (),
     parent_context_id: str | None = None,
 ) -> AgentViewContext:
-    snapshot = ToolDocsSnapshot(handle_specs=(ChannelReplyHandle.contract,))
+    snapshot = ToolDocsSnapshot(handle_specs=(ChannelHandle.contract,))
     return AgentViewContext(
         bounded_parent_previews=parent_previews,
         media_budget=None,

@@ -88,7 +88,7 @@ from perdura.infra.runtime.sandbox.step_verdict import (
     StepVerdictKind,
 )
 from perdura.kernel.execution.handle_registry import (
-    resolve_declared_handle_class,
+    decode_declared_handle,
     restore_declared_handle_result,
 )
 from perdura.kernel.execution.namespace_state import StepRuntimeBinding
@@ -519,9 +519,9 @@ class SandboxCtxBus:
         )
         if isinstance(value, ReturnedHandleTransfer):
             reference = value.reference
-            handle_class = resolve_declared_handle_class(reference.handle_type)
-            handle = handle_class.model_validate(
-                {field.name: field.value for field in reference.identity}
+            handle = decode_declared_handle(
+                reference.handle_type,
+                {field.name: field.value for field in reference.identity},
             )
             if not isinstance(handle, BaseHandle):
                 raise TypeError("Returned Handle type must implement BaseHandle")

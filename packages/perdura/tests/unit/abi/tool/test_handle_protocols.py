@@ -18,8 +18,7 @@ from perdura.abi.tool.specification import (
     ToolGist,
 )
 from perdura.abi.tool.visible_handles import (
-    UserChannelHandle,
-    UserChannelReplyHandle,
+    ChannelHandle,
 )
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 
@@ -127,9 +126,9 @@ def test_every_person_channel_handle_asks_through_the_same_methods() -> None:
 
     asking = {method.name for method in InteractionEndpointProtocol().methods()}
 
-    for handle_type in (UserChannelHandle, UserChannelReplyHandle, IMSessionHandle):
+    for handle_type in (ChannelHandle, IMSessionHandle):
         assert asking <= {method.name for method in handle_type.contract.methods}
-        assert handle_type.request_approval is UserChannelHandle.request_approval
+        assert handle_type.request_approval is ChannelHandle.request_approval
 
 
 def test_serialized_handle_spec_carries_every_callable_method() -> None:

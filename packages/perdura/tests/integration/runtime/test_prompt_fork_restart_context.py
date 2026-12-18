@@ -807,7 +807,7 @@ def test_first_request_carries_creation_signature_and_bound_handles() -> None:
     handles = (
         AgentDataPlaneHandleObservation(
             public_path="me.dashboard",
-            handle_type="UserChannelHandle",
+            handle_type="ChannelHandle",
             lifecycle_kind=HandleLifecycleKind.RESOURCE,
             state=HandleStateResult(
                 kind="dashboard",
@@ -888,7 +888,7 @@ def test_first_request_carries_creation_signature_and_bound_handles() -> None:
             dict(pair.split("=", 1) for pair in state.split()),
         )
     assert declarations["me.dashboard"] == (
-        "UserChannelHandle",
+        "ChannelHandle",
         {"reference": "present"},
     )
     assert declarations["me.next_step"] == (

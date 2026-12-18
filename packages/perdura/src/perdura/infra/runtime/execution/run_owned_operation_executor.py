@@ -254,7 +254,10 @@ from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
-from perdura.kernel.communication.held_reply import require_held_user_reply
+from perdura.kernel.communication.held_reply import (
+    answers_a_person,
+    require_held_user_reply,
+)
 from perdura.kernel.communication.interaction_commands import (
     ADMIT_PERMISSION_APPROVAL,
     AdmitPermissionApproval,
@@ -872,7 +875,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def _require_recorded_user_reply(
         self, state: ContextState, arguments: JsonObject
     ) -> None:
-        if self._source(state).request.tool_name == "user_channel_reply.reply":
+        if self._source(
+            state
+        ).request.tool_name == "channel.reply" and answers_a_person(
+            arguments, state.communication
+        ):
             require_held_user_reply(
                 owner=self.context_id,
                 sender_endpoint_id=state.run(self.run_id).responsible_endpoint_id,

@@ -180,7 +180,7 @@ def _namespace(*, variable_excerpt: str = "{}") -> AgentDataPlaneNamespaceObserv
         handles=(
             AgentDataPlaneHandleObservation(
                 public_path="me.dashboard",
-                handle_type="UserChannelHandle",
+                handle_type="ChannelHandle",
                 lifecycle_kind=HandleLifecycleKind.RESOURCE,
                 state=HandleStateResult(
                     kind="dashboard",
@@ -509,7 +509,7 @@ def test_a_state_section_requires_a_recorded_current_step_index() -> None:
                     AgentDataPlaneSection(
                         kind=AgentDataPlaneSectionKind.HANDLES,
                         title="Handles",
-                        body="me.dashboard: UserChannelHandle",
+                        body="me.dashboard: ChannelHandle",
                         placement=SectionPlacement.STATE,
                     ),
                 ),

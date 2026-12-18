@@ -630,12 +630,13 @@ def test_universal_state_is_supplied_only_by_the_base_handle_root() -> None:
         }
 
 
-def test_message_endpoint_behavior_does_not_depend_on_the_other_capabilities() -> None:
+def test_im_sessions_share_the_channel_endpoint_behavior() -> None:
     endpoint_only = ChannelHandle.contract
     composed = IMSessionHandle.contract
 
     assert {protocol.kind for protocol in endpoint_only.protocols} == {
-        HandleProtocolKind.MESSAGE_ENDPOINT
+        HandleProtocolKind.MESSAGE_ENDPOINT,
+        HandleProtocolKind.INTERACTION_ENDPOINT,
     }
     assert {protocol.kind for protocol in composed.protocols} >= {
         HandleProtocolKind.MESSAGE_ENDPOINT,
@@ -650,8 +651,9 @@ def test_message_endpoint_behavior_does_not_depend_on_the_other_capabilities() -
         # (CAP-008), so the endpoint call and its result shape are now
         # byte-identical across every composing Handle -- there is no
         # per-Handle receiver left to strip before comparing them.
-        assert alone[name].signature == together[name].signature
         assert alone[name].executor_kind is together[name].executor_kind
+    # Only the channel's send takes alert, which needs a person on the channel.
+    assert alone["messages"].signature == together["messages"].signature
 
     bare = HandleSpec(
         handle_type="BareEndpointHandle",

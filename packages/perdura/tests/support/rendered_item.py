@@ -29,7 +29,7 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.notice.message_visibility import MessageVisibility
 from perdura.abi.tool.agent_handle import AgentHandle
-from perdura.abi.tool.visible_handles import UserChannelHandle
+from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.agent.notice.message_transform_pipeline import (
@@ -175,7 +175,7 @@ def prepare_mailbox_binding(
         process, kernel_ns={"__builtins__": __builtins__}
     )
     classes = HandleClassRegistry()
-    for handle in (AgentHandle, UserChannelHandle, PackagesHandle):
+    for handle in (AgentHandle, ChannelHandle, PackagesHandle):
         classes.register_class(handle)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(

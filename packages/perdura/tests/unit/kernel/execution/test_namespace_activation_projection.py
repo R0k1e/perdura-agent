@@ -34,7 +34,7 @@ from perdura.abi.notice.message_transform import (
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle_status import ReferenceState
-from perdura.abi.tool.visible_handles import UserChannelHandle
+from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
@@ -65,7 +65,7 @@ _RUNTIME_HANDLE_PATHS = frozenset({"me.dashboard", "me.context"})
 def _declared_handle_classes() -> None:
     for handle_class in (
         AgentHandle,
-        UserChannelHandle,
+        ChannelHandle,
         IMSessionHandle,
         WorkItemHandle,
         PackagesHandle,
@@ -242,7 +242,7 @@ async def test_fresh_and_resumed_activation_expose_the_same_public_names(
     by_path = {row.public_path: row for row in observed.handles}
     assert by_path["live"].state.reference is ReferenceState.UNKNOWN
     assert by_path["live"].handle_type == "IMSessionHandle"
-    assert by_path["me.dashboard"].handle_type == "UserChannelHandle"
+    assert by_path["me.dashboard"].handle_type == "ChannelHandle"
     assert by_path["me.context"].handle_type == "AgentHandle"
 
 

@@ -81,8 +81,7 @@ PERSON_PRESENT_METHODS = frozenset(
 )
 PERSON_PRESENT_HANDLE_TYPES = frozenset(
     {
-        "UserChannelHandle",
-        "UserChannelReplyHandle",
+        "ChannelHandle",
         "IMSessionHandle",
     }
 )

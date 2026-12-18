@@ -28,9 +28,6 @@ from perdura.abi.tool.visible_handles import (
 )
 from perdura.abi.tool.visible_handles import (
     ChannelHandle,
-    ChannelReplyHandle,
-    UserChannelHandle,
-    UserChannelReplyHandle,
     channel_message_shape_docs,
     interaction_request_handle_classes,
     interaction_request_state_shape_doc,
@@ -87,17 +84,13 @@ def register(ctx: PluginContext) -> None:
             SuspendTool,
         ),
         handles=(
-            ChannelReplyHandle,
             ChannelHandle,
             CommunicationMessageHandle,
-            UserChannelReplyHandle,
-            UserChannelHandle,
         ),
         # ChannelMessageRow/MessagesPage/ThreadPage (CAP-007) are named once
-        # here rather than once per channel-bearing Handle: every one of
-        # ChannelHandle, ChannelReplyHandle, UserChannelHandle and
-        # UserChannelReplyHandle names them by reference in its
-        # messages()/thread() return.
+        # here rather than once per channel-bearing Handle: ChannelHandle and
+        # IMSessionHandle name them by reference in their messages()/thread()
+        # return.
         top_level_shape_docs=(("channel", channel_message_shape_docs()),),
         kernel_op_registrars=(
             kernel_registrar_document(
