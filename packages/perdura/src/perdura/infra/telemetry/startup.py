@@ -125,7 +125,7 @@ class StartupTrace:
             self._host_emitted = True
         if not phases:
             return
-        logger.info(
+        logger.debug(
             "Host startup completed: total_ms={} phases=[{}]",
             round(
                 (

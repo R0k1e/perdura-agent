@@ -321,7 +321,7 @@ async def test_overlapping_tasks_restore_their_own_startup_binding() -> None:
 
 def test_startup_phase_timings_reach_the_host_log_once() -> None:
     lines: list[str] = []
-    sink_id = logger.add(lambda message: lines.append(str(message)), level="INFO")
+    sink_id = logger.add(lambda message: lines.append(str(message)), level="DEBUG")
     try:
         with startup_session() as started:
             with started.phase(RuntimeStartupPhaseName.CONFIG_LOAD):

@@ -196,8 +196,8 @@ so system-clock adjustments cannot reverse intervals or alter their durations:
 config load, plugin declaration, browser probe, process-boundary resolution,
 store open, store recovery, provider composition, and HTTP ready on the HTTP
 path. Debug logging separately reports the duration of Context Builtin
-rebinding and stored permission migration. When startup completes, one Host log line reports the total and every phase
-duration. After capture opens, the existing tracer also emits `host.startup` and
+rebinding and stored permission migration. When startup completes, one debug-level Host log line reports the total and every phase
+duration (a healthy start prints no new info line). After capture opens, the existing tracer also emits `host.startup` and
 its children, with those timestamps, to whatever span exports are configured. A local CLI resident
 open emits `cli.run` from that factory open until the first inference
 `complete()` begins. `RuntimeStatsView.startup` is the live diagnostics projection of the
