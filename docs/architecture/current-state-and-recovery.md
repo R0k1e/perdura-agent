@@ -19,7 +19,8 @@ it is never reduced to reconstruct startup state.
 The native format has one Instance store and one store per Context. Logical
 ancestry lives in the Instance Context directory and Context metadata; it does
 not select nested storage roots. Stores outside the declared format and revision chain are refused without
-modification. The current SQLite revision and admission baseline are both 1, the first release format.
+modification. The current SQLite revision is 3 and the admission baseline is 1, the first release format;
+[Event log and storage](event-log-and-storage.md) owns the adjacent steps.
 A store carrying another revision is refused unchanged; startup does not infer
 missing filesystem identity, Host Handle source provenance, or an older permission policy.
 
@@ -38,7 +39,14 @@ Instance recovery assembles `InstanceState` from bounded current-state records.
 5. starts `ContextActor` on that validated current state.
 
 A Context opens with current state only, so opening costs the same however long
-its history is. Current partitions hold snapshots: each object's current
+its history is. Host start reads only each Context's root and metadata, so its
+cost does not depend on the size of any Context. Startup reconciliation of
+closed Contexts, workspace reclaim and Run filesystem projections decide from
+current state; a Context loads its history only for a Command, an interrupted
+Step to recover, or input whose wake cannot be decided from bounded evidence.
+A loaded history is dropped again once its owner has served nothing for a minute
+and the Context holds no unsettled Run or active Step.
+Current partitions hold snapshots: each object's current
 state, the latest namespace commit, the unclaimed Inbox, subscriptions,
 WorkItems, running CodeRuns and routing counts. A snapshot holds current
 state, not history: a Channel snapshot keeps its cursor, unread count and the

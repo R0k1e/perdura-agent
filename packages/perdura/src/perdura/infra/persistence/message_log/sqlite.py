@@ -183,6 +183,7 @@ from .receipt_work import (
     write_receipt_buckets_on,
     write_receipt_work_on,
 )
+from .record_payload import pack_record_payload, unpack_record_payload
 from .result_blobs import (
     RESULT_BODY_PARTITIONS,
     compacted_result_payload,
@@ -911,10 +912,15 @@ class SQLiteMessageLog:
                 ).fetchone()
                 if count is not None and buckets.settled_count != count[0]:
                     live = connection.execute(
-                        "SELECT 1 FROM actor_state_record WHERE partition = 'context.step' "
-                        "AND ordinal = ? AND json_extract(payload_json, '$.terminal_at') IS NULL",
+                        "SELECT payload_json FROM actor_state_record "
+                        "WHERE partition = 'context.step' AND ordinal = ?",
                         (count[0] - 1,),
                     ).fetchone()
+                    if live is not None and (
+                        json.loads(unpack_record_payload(live[0])).get("terminal_at")
+                        is not None
+                    ):
+                        live = None
                     if live is None or buckets.settled_count != count[0] - 1:
                         return high_water, None, ReceiptBuckets()
                 return high_water, (max(held[0], step_position), held[1]), buckets
@@ -2084,14 +2090,16 @@ class SQLiteMessageLog:
                         partition,
                         str(record.record_key),
                         record.ordinal,
-                        _require_storable_value(
-                            payload_json,
-                            field="actor_state_record.payload_json",
-                            identity=(
-                                f"path={self._path} "
-                                f"partition={partition!r} "
-                                f"record_key={record.record_key!r}"
-                            ),
+                        pack_record_payload(
+                            _require_storable_value(
+                                payload_json,
+                                field="actor_state_record.payload_json",
+                                identity=(
+                                    f"path={self._path} "
+                                    f"partition={partition!r} "
+                                    f"record_key={record.record_key!r}"
+                                ),
+                            )
                         ),
                         payload_digest,
                         resulting_position,

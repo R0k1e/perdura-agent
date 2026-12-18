@@ -99,7 +99,7 @@ class LocalContextMemoryAccess:
     directories: ContextDirectories
 
     async def _caller(self, run: RunRecord) -> ContextState:
-        state = await self.contexts.snapshot(run.invocation.context_id)
+        state = await self.contexts.current(run.invocation.context_id)
         current = state.run(run.invocation.run_id)
         if (
             state.record.permission_goal_epoch != run.permission_goal_epoch
@@ -323,7 +323,7 @@ class LocalContextMemoryAccess:
         source = (
             caller
             if target == caller.record.context_id
-            else await self.contexts.snapshot(target)
+            else await self.contexts.current(target)
         )
         if target != caller.record.context_id:
             await self.configurations.require_context_access_held(target)

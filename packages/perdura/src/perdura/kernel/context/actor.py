@@ -60,6 +60,9 @@ from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.run.change_names import committed_change_names
 from returns.result import Failure
 
+# How long a loaded history stays after the owner last served anything.
+HISTORY_IDLE_SECONDS = 60.0
+
 
 class ContextActor:
     def __init__(
@@ -78,6 +81,7 @@ class ContextActor:
         stop_clock: SharedStopClock | None = None,
         history_loaded: Callable[[ContextState], Awaitable[None]] | None = None,
         history_load_slots: anyio.Semaphore | None = None,
+        history_idle_seconds: float | None = None,
     ) -> None:
         if not commands.is_closed:
             raise ValueError("ContextActor requires a closed Command registry")
@@ -90,6 +94,14 @@ class ContextActor:
             self._prepare_writer_indexes(initial_state)
         self._history_loaded = history_loaded
         self._history_load_slots = history_load_slots or anyio.Semaphore(1)
+        # A loaded history is dropped once the Context has asked nothing of its
+        # owner for this long and holds no unsettled Run or active Step.
+        self._history_idle_seconds = (
+            HISTORY_IDLE_SECONDS
+            if history_idle_seconds is None
+            else history_idle_seconds
+        )
+        self._history_loaded_at: float | None = None
         # Held while history loads and while a Command runs, so a load never
         # installs over a newer committed state.
         self._writer = anyio.Lock()
@@ -149,7 +161,25 @@ class ContextActor:
         if self._history_loaded is not None:
             await self._history_loaded(complete)
         self._state = complete
+        self._history_loaded_at = anyio.current_time()
         return complete
+
+    async def _release_idle_history(self) -> None:
+        """Return to current state when the loaded history has gone unused."""
+
+        async with self._writer:
+            state = self._state
+            loaded_at = self._history_loaded_at
+            if (
+                isinstance(state, CurrentContextState)
+                or loaded_at is None
+                or anyio.current_time() - loaded_at < self._history_idle_seconds
+                or state.open_runs()
+                or state.has_active_step()
+            ):
+                return
+            self._state = state.current_view()
+            self._history_loaded_at = None
 
     @staticmethod
     def _prepare_writer_indexes(state: ContextState) -> None:
@@ -231,11 +261,17 @@ class ContextActor:
         try:
             while True:
                 try:
-                    request = await self._mailbox.receive()
+                    with anyio.move_on_after(self._history_idle_seconds) as idle:
+                        request = await self._mailbox.receive()
                 except (anyio.EndOfStream, anyio.ClosedResourceError):
                     return
+                if idle.cancelled_caught:
+                    await self._release_idle_history()
+                    continue
                 try:
                     await self._process(request)
+                    if self._history_loaded_at is not None:
+                        self._history_loaded_at = anyio.current_time()
                 except (CommandIdReuseDetected, CommandRefusal) as error:
                     # A refusal is raised before anything is appended, so the
                     # owner's state is untouched and only the request fails.
