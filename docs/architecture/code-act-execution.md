@@ -2,52 +2,108 @@
 
 ## Responsibility boundary
 
-This document is the detailed authority for the live committed-Step protocol,
-Sandbox process ownership, Host/Sandbox ZMQ responsibility, and external-effect
+This document is the detailed authority for the CodeRun protocol, the
+Agent's resident process, Host/Sandbox ZMQ responsibility, and external-effect
 idempotency. It does not own syscall operation catalogs, storage generations,
 or provider-specific transport.
 
 ## Public contracts and authoritative state
 
-Code-act execution is one committed-Step protocol owned by a
-`PythonRuntimeActor`.
+A CodeRun is one Python program submitted to the Agent's resident process,
+from submission to settlement. Its `origin` is `inference`, `subscription` or
+`maintenance`; the protocol is the same for every origin.
 
-1. The owning `ContextActor` commits `step.started`, including exact ordered
-   `inbox_message_ids` and admitted `wake_message_ids`.
-2. Canonical Messages are transformed into the agent mailbox through their
-   registered `MessagePresentation`; the projection contributes data only, the
-   common pipeline adds canonical meta and one timestamp conversion, and an
-   owner Guide contributes only a determined next call.
-3. The PythonRuntimeActor invokes the model and executes the selected code in a
-   low-privilege sandbox; Context-owned object requirements authorize the
-   prepared effects dispatched to Host-owned executors.
-   The sandbox reports the LLM Task Step outcome. Task return values cross the
-   boundary as Python values admitted to the Job-owned Python value repository;
-   canonical state retains their references. At the same live-value finish
-   boundary the sandbox also records a validated public JSON projection for
-   external execution output, so the Host never deserializes a Python value graph just
-   to display or serialize it. Communication Handle bindings are
-   private MessageId-keyed runtime records derived from canonical state and are
-   never parsed back from rendered mailbox data.
-4. Every external operation crosses the typed syscall boundary. The ContextActor
+1. The model submits code through the `code` tool. The owning `ContextActor`
+   records the CodeRun before returning its receipt. The receipt names the
+   CodeRun's `r_` id and any top-level names it shares with running CodeRuns.
+2. The resident process compiles the code with top-level `await` against the
+   Agent's one shared namespace and runs it as an asyncio task on its event
+   loop, concurrently with other CodeRuns. A contextvar holds the CodeRun id;
+   child tasks, syscalls and output are attributed to it.
+3. Every external operation crosses the typed syscall boundary. The ContextActor
    first commits `syscall.requested`, records execution start, executes once,
-   and settles the operation with one typed outcome. That outcome always
-   arrives inside the Step that asked for it: a syscall is bounded by
-   `min(its declared ceiling class, what the Step has left minus a reserve)`
-   and is refused before dispatch when that is too little to run and report,
-   so a slow operation raises a typed error the Agent's code can catch rather
-   than ending its Step at the compute deadline.
-5. After execution settles, PythonRuntimeActor samples the injected runtime
-   clock once, freezes it in the prepared exit Command, and the ContextActor commits
-   the terminal Step Message with that occurrence. Parent-write retry reuses the
-   same Command and never resamples.
-6. After a Step settles as completed, failed, or errored, the runtime may
-   publish an immutable namespace generation and commit its reference; a
-   cancelled Step publishes none. An unreferenced directory is an orphan and
-   never a recovery input. A namespace the generation cannot hold whole never
-   ends the execution: a buffer over the sandbox file-size limit or a value that
-   cannot be pickled omits only the names that reach it, and any other
-   value-related failure leaves the generation unavailable with a typed reason.
+   and settles the operation with one typed outcome. A tool call submits its
+   Operation at once and returns a Handle; `await` on the Handle returns the
+   result or raises the business exception. An operation's own timeout raises
+   `TimeoutError` in the awaiting code; an unknown outcome raises
+   `OperationOutcomeUnknown`. Context-owned object requirements authorize the
+   prepared effects dispatched to Host-owned executors.
+4. A CodeRun settles when every task in its scope has ended. Its settlement is
+   one `CodeRunSettled` fact with state `succeeded`, `failed`, `cancelled`,
+   `interrupted` or `needs_decision`, the value summary, the stdout and stderr
+   tails, the traceback on failure, and the Operations it committed with their
+   terminal states, unknown outcomes included. The Host samples the injected
+   runtime clock once for that fact; a parent-write retry reuses the same
+   Command and never resamples. The model reads this fact's rendering; there is
+   no other failure channel.
+5. The resident process commits the namespace at every settlement and before
+   reclaim, and the Context commits the head reference. An unreferenced
+   directory is an orphan and never a recovery input. A namespace a commit
+   cannot hold whole never fails the CodeRun: a buffer over the sandbox
+   file-size limit or a value that cannot be pickled omits only the names that
+   reach it, and any other value-related failure leaves the commit unavailable
+   with a typed reason.
+
+Returned values cross the boundary as Python values admitted to the Context's
+content-addressed value store; canonical state retains their references. At
+the same live-value finish boundary the sandbox records a validated public
+JSON projection, so the Host never deserializes a Python value graph just to
+display or serialize it.
+
+### The `code` tool
+
+The `code` tool behaves like a shell tool: it waits for the CodeRun to settle
+and returns the settlement as the tool result, and the model continues in the
+same inference. Its parameters are `title` (one sentence naming what the code
+does), `notify` (`"always"`, `"on_failure"` or `"never"`), `wait` (the wait
+window, 30 seconds by default), `background` (return at submission) and
+`progress_reminder`. Past the wait window the tool returns "still running" and
+the code continues in the background; it is never interrupted or re-run. A
+settlement returned inline counts as claimed and does not wake the model
+again; a background CodeRun's settlement wakes it according to `notify`. The
+model can cancel a CodeRun by its `r_` id. The CodeRun id is for the model
+side only: Agent Python cannot address a CodeRun.
+
+### Values
+
+Code compiles as a module, like a `.py` file or a notebook cell: top-level
+`return` does not exist. When the last statement is an expression its value is
+the CodeRun's value, written into the settlement and rendered to the model;
+a large value is stored by reference. Without one the value is `None`. A
+`return` inside a function is ordinary Python. The value is shown to the model
+only; no Python caller receives it, and it settles no work. Work results are
+delivered with `item.complete(...)`, and messages are sent by code.
+
+### Timeouts, reminders and cancellation
+
+| Case | Behaviour |
+| --- | --- |
+| One external operation exceeds its timeout | A standard `TimeoutError` is raised in the awaiting code and can be caught. The timeout comes from the tool's `timeout=`, `asyncio.timeout`, or the Agent's `operation_timeout` setting. An unknown result raises `OperationOutcomeUnknown`. Uncaught, the CodeRun fails with its traceback |
+| A CodeRun runs long | There is no absolute deadline. A CodeRun with no progress for an interval (no Operation settled, no output, no await completed) sends the model a long-running reminder with its recent activity. The interval starts at 10 minutes and doubles |
+| A person or Agent cancels a CodeRun | `CancelledError` is raised in its tasks, so cleanup can run. Only past the grace period is it treated as a resource breach |
+| A resource breach (memory, or an event loop blocked past cancellation) | The whole process is killed. Every running CodeRun of the Agent settles `interrupted` with the reason, and the namespace returns to the latest commit |
+
+A killed coroutine cannot report where it stopped, so the Runtime records it.
+A monitor thread in the process periodically records the line each CodeRun's
+coroutine is suspended at and what it awaits (a suspended coroutine's stack is
+static and safe to read). Before a kill the Host triggers `faulthandler` to
+write the stack of the code holding the event loop. Committed and unknown
+Operations come from the ledger, not the process. Each interrupted settlement
+therefore states the last line, the awaited operation, the completed and
+unknown Operations and the time of the latest namespace commit. A Host
+restart is handled the same way.
+
+The `code` tool's `progress_reminder`, a tool's `timeout=` or
+`asyncio.timeout(...)`, and the Agent's `progress_reminder` and
+`operation_timeout` settings change these values. The Runtime sets lower bounds
+only.
+
+### NeedsDecision
+
+`raise NeedsDecision(reason, evidence=...)` settles the CodeRun as
+`needs_decision`, commits the namespace and wakes one inference, once per
+settlement. It wakes only the Agent whose code raised it. In a subscription
+action it hands the triggering message and the reason to the model.
 
 The Host treats execution-subprocess output as untrusted data. Namespace
 handover frames a validated JSON metadata document beside opaque Python graph
@@ -58,12 +114,11 @@ receiving execution subprocess decodes the graph during restore. Shared-memory
 Host consumption admits raw data explicitly and never selects an executable
 decoder from a subprocess-authored encoding label.
 
-Context arguments, return contracts, ordinary returned values and Event action
+WorkItem inputs and results, ordinary returned values and subscription action
 inputs follow the same boundary through persistence and later invocations.
 The Host stores and forwards verified opaque graphs; the receiving subprocess
 materializes and validates them. Returned Handle identities and public result
-projections cross as validated structured data. Compression parses its string
-from the model response without a subprocess or a Python return graph.
+projections cross as validated structured data.
 This boundary applies in every sandbox mode,
 including a degraded or explicitly unisolated process.
 Host-authored Context creation preparation uses validated JSON text in the
@@ -76,92 +131,48 @@ lookup only when no Agent variable of that name exists. An Agent assignment to
 such a name therefore shadows it and `del` of that variable restores it; no
 generation, observation or memory account ever holds a kernel object. Kernel plumbing names beginning with
 an underscore remain kernel-first and unpublished; an Agent top-level binding,
-including a name beginning with `_`, is not plumbing. A Step that leaves a
-runtime name newly shadowed says so in its own text output, one line per name.
+including a name beginning with `_`, is not plumbing. A CodeRun that leaves a
+runtime name newly shadowed says so in its settlement, one line per name.
 
 Agent-authored Python assertions are instrumented before execution. Reaching an
-assertion sets a per-Step flag without evaluating its condition or message;
+assertion sets a per-CodeRun flag without evaluating its condition or message;
 the original Python assertion still runs. The flag crosses the existing
-sandbox result and Step execution record into the Step report, whose guide
-asks the Agent to inspect content against the task's semantic requirements.
-One continuing Step receives one reminder even when it executes many assertions.
-Older execution records and reports without the flag decode as false and add
-no reminder; recovery does not infer assertion execution from historical code.
+sandbox result into the settlement, whose guide asks the Agent to inspect
+content against the task's semantic requirements. One CodeRun receives one
+reminder even when it executes many assertions. Older records without the
+flag decode as false and add no reminder; recovery does not infer assertion execution from historical code.
 This is execution evidence, not evidence of semantic correctness. Assertions in
 subprocesses, imported modules or dynamically compiled strings are outside this
-instrumentation boundary. A finished execution receives no extra Step or wake.
+instrumentation boundary. A settled CodeRun receives no extra wake.
 
-Whether a Task's Steps carry a namespace across one another at all is one
-named configuration with two implementations, not a condition anything
-evaluates. `StepNamespaceGenerations`
-(`perdura.kernel.execution.step_namespace_generations`) owns the whole
-lifecycle `CommittedStepExecutor` used to inline -- restore the newest usable
-generation of the Context's namespace lineage before the residency's first
-Step, dump and write one after each Step that recorded an execution, and diff
-its observation against the predecessor it succeeds. The lineage is the
-Context's, not the execution's: the head a later execution restores may have been written
-by an earlier execution of the same Context. A generation is published into the
-Context's namespace directory, because its commit makes it the head; when the
-head moves, the generation it replaced waits in the Context's Instance cache
-entry and anything older is removed. When no retained generation validates, or
-the sandbox refuses the one that does, the first Step starts with an empty
-namespace. Either way, and whenever the restore fell back to an older
-generation, dropped or degraded a Handle, lost a value graph or found the
-Context environment replaced, the first Step states it with typed values --
-in its `[Namespace Recovery]` section with Step coordinates and, when the
-presentation projects state, the public names that were not restored. An
-ordinary transcript keeps the Step, interruption, environment and handle
-facts and omits that name inventory. A restore that lost nothing carries none. An interrupted Step whose process
-was replaced, and whose generation is not the namespace head, uses that same
-section: the replacement residency's first Step names the snapshot Step whose
-names were restored, or states that no saved user namespace exists when none
-does, and states that the interrupted Step's memory changes were not retained
-while side effects and committed operations may remain. An exact restore of
-an older head carries that fact. An ordinary exception that leaves the
-residency resident publishes its generation and carries none of that notice.
-A fresh first Step of a never-interrupted Context carries none. `PublishedStepNamespaceGenerations` is that behaviour and is what
-the complete runtime holds. `WithdrawnStepNamespaceGenerations` does neither:
-no dump is requested, nothing reaches
-`FilesystemNamespaceGenerationStore`, and the Step's terminal fact carries no
-`namespace_manifest_sha256`, because there is no generation for one to name.
-The executor calls one collaborator either way and compares nothing.
-A carried namespace holds every Agent top-level binding, including names
-beginning with `_`. Function locals are not bindings. Kernel plumbing `_`
-names remain kernel-first and unpublished. Deleting the last public name of
-an OPEN WorkItem cancels it; Host leftover inject of a kernel-open item with
-no Python public binding remains; mint-on-`_`-bind is gone, so `_work` itself
-is the public name.
+The namespace belongs to the Context, not to a CodeRun. Each Agent has one
+resident process whose global namespace every CodeRun reads and writes
+directly. A commit is published into the Context's namespace directory,
+because its commit makes it the head; when the head moves, the generation it
+replaced waits in the Context's Instance cache entry and anything older is
+removed. When no retained generation validates, or the sandbox refuses the one
+that does, the process starts with an empty namespace. Either way, and
+whenever the restore fell back to an older generation, dropped or degraded a
+Handle, lost a value graph or found the Context environment replaced, the
+first inference after the restore reads it with typed values in the variable
+observation. An ordinary exception that leaves the process resident commits
+its namespace and carries none of that notice.
+A namespace holds every Agent top-level binding, including names beginning
+with `_`. Function locals are not bindings. Kernel plumbing `_` names remain
+kernel-first and unpublished.
 
-Its partner behind the `LiveStepExecutionFactory` seam is
-`FreshPerStepLiveExecution`
-(`perdura.infra.runtime.execution.fresh_per_step_execution`), which builds one
-execution residency for each Step and closes it in a `finally`, so a Step that
-raised, timed out or was cancelled leaves none behind either. Discarding the
-residency is chosen over resetting the interpreter inside a kept one: a reset
-is a claim about which names were cleared, while a residency that no longer
-exists carries nothing by construction. The two are selected together by
-`step_namespace_residency` (`perdura.app.ablation_surfaces`), and neither is
-reachable on its own -- `dump_namespace` and `restore_namespace` on the
-fresh-per-Step runtime raise rather than return an empty namespace a publishing
-collaborator would then write.
-
-Holding no persistent namespace is the `minus_n` ablation configuration, and
-its consequences are not configured separately. `[Functions]` and
-`[Variables]` are absent, because `build_data_plane_sections` already emits
-each only when its observation tuple is non-empty and an interpreter created
-for this Step observed nothing carried in -- the renderer, the section kinds
-and the `SectionPlacement` stamps are untouched, so the rendered prompt cannot
-disagree with what the interpreter held. The prompt-cache routing prefix is
-unchanged, because those sections are state sections that already travel
-outside it. The static definition's passages that teach a binding outliving
-its Step name the `runtime.namespace` surface, which this configuration
-withdraws; one of them is replaced by the statement that each Step starts in a
-fresh interpreter.
+Two concurrent CodeRuns share the namespace without isolation: a top-level
+write is visible to the other at once and mutable objects are shared by
+reference. Switching happens only at `await`, so code between two awaits is
+never interleaved. The execution protocol teaches keeping intermediate values
+in functions and assigning only kept results at top level, writing to a local
+and assigning once when a shared variable changes across an `await`, and
+moving CPU-bound or blocking calls to `await asyncio.to_thread(...)`.
 
 The work lifecycle does not depend on the namespace. An open WorkItem is
-Context state. Before every Step the Host binds open WorkItems to public
-names in the kernel layer, including under minus_n. The next interpreter can
-start, complete or cancel the item through that binding without enumeration.
+Context state. Code holds it in a variable or retrieves it with
+`me.get("w_...")`, and can start, update, complete or cancel it through that
+Handle.
 
 The sandbox mode and the approval policy are the one authority.
 `read-only` and `workspace-write` read any file except the
@@ -185,26 +196,17 @@ the Dashboard and any connected IM channel show one card, and the work waits.
 Under `never` that leaving posts one card that does not wait, then is denied.
 The refusal names the boundary, why, and what is still possible. An Always-allow
 entry that covers the leaving permits it under both policies. Allow once
-admits the pending call after its card is answered; the same call continues
-without asking the Agent to retry it while its Step still has compute time. The
-wait ends the syscall reserve before the Step's compute deadline: the call
-settles as cancelled with `authorization_wait_deferred` and did not run, the
-sandbox ends the Step as a suspend whose Run wait reason is `approval_pending`,
-and the Context sleeps with the card pending. A call that asks when the Step
-has no more than the reserve left defers at once, with no minimum wait: a floor
-would run the wait past the point where the Step can still end as waiting, and a
-person's answer does not arrive in that time. The card is still posted, the call
-is not refused before it starts, and the same wake applies. The answer wakes the
-Agent, which is told the grant or denial and that the call did not run; it is never replayed,
-and a grant it can use is already held for the goal or stored as a rule. A
-Host-owned temporary grant holds for
-that Context's current goal, including later calls and timer wakes. A new goal
-retires it. Independent Hosts and child Contexts do not inherit it. No
+admits the pending call after its card is answered; the awaiting code
+continues in the same call without retrying it. The waiting call occupies no
+inference, and other CodeRuns and inferences proceed. A Host-owned temporary
+grant holds for that Context's current instructions revision, including later
+calls and subscription firings. A new instructions revision retires it. Independent Hosts and child Contexts do not inherit it. No
 process-global grant table or persisted leaving rule supplies this authority.
 Deny is not stored as a sandbox grant. A missing account or counterpart uses
 that same card and continuation. An explicit none stays in force until the
 operator changes the rule the card names. A task grant stays on the requesting
-Context and current goal; a continuing object grant inherits through lineage.
+Context and current instructions revision; a continuing object grant inherits
+through lineage.
 
 `PermissionRequirement` still names a typed canonical object and a positive
 level, `READ` or `READ_WRITE`. That object is how a provider names the target
@@ -227,7 +229,7 @@ install or execute the requested effect. Dispatch and live rechecks consume the
 prepared requirements and the executor receives that frozen input, rather than
 reinterpreting raw arguments after approval.
 
-On approval the Host performs the I/O in the same step. The frozen OS profile
+On approval the Host performs the I/O in the same call. The frozen OS profile
 is not mutated. A denial under `never` fails the call and states the boundary.
 `--non-interactive` does not answer a sandbox approval. Ordinary
 non-interactive yes/no confirmation retains its policy auto-answer; it does
@@ -468,13 +470,13 @@ checked: the seed manifest records every distribution directory the build left,
 and the proof of a runtime's on-disk fingerprint, which a change to
 `site-packages` invalidates, confirms that each is present and that every file
 its `RECORD` lists still exists, without reading or hashing content. A damaged
-runtime is never handed to a Step, whose prepared-runtime lookup refuses it with
+runtime is never handed to a process, whose prepared-runtime lookup refuses it with
 `SealedRuntimeDamaged`; the next Context that acquires the runtime discards the
 damaged entry under the build lock and rebuilds it at the same path. A removal
 below a package directory that leaves `site-packages` unchanged is not noticed
 until the next Host starts.
 A child that cannot find its bootstrap on that path exits with a dedicated
-status, and the start fails as `TaskEnvironmentUnavailable` before any Step.
+status, and the start fails as `TaskEnvironmentUnavailable` before any CodeRun.
 
 The sealed runtime is built once per seed identity. The build authority is
 `SharedTaskEnvironmentCache`, which belongs to its instance: every Context of
@@ -541,7 +543,7 @@ constructor directories; they do not attest a Task namespace. The Host checks
 both exact files and their aliases as one READ bundle before reading either,
 including current NONE and structural private-storage exclusions. Missing files
 are frozen absence observations. Changed sources refuse capture. Startup has no
-Step interaction source, so missing authority refuses without creating a card.
+interaction source, so missing authority refuses without creating a card.
 The immutable captured text feeds both Python launch and VFS environment
 composition. Parsing preserves shared-then-working-directory precedence and
 uses only the selected Host snapshot and earlier admitted layers for expansion;
@@ -570,12 +572,12 @@ assessed, with no writable root beyond the venv the install targets. The cache
 leaves with the venv. The runtime package cache holds only the staged copy of
 a local source. An install that names a distribution the sealed runtime holds
 returns a `warning`: the runtime's module stays loaded. A not-yet-imported
-package is importable after `get()` in the same Step. An installer that exits
-non-zero or cannot fetch fails the Operation: `get()` raises `OperationFailed`
+package is importable once its Handle is awaited, in the same CodeRun. An installer that exits
+non-zero or cannot fetch fails the Operation: `await` raises `OperationFailed`
 with the exit status and a bounded tail of its stderr, and a successful command
 returns its output without an exit code. Shell argv containing
 `uv pip install` or `uv pip uninstall` is refused and names `me.packages`.
-Script content is not inspected. The Host does not refresh the tree per Step
+Script content is not inspected. The Host does not refresh the tree per CodeRun
 or replay installation receipts.
 Every uv command that builds the sealed runtime runs on the Host and uses
 `SharedTaskEnvironmentCache.uv_cache`, which is `uv` beside the entries. It
@@ -614,7 +616,7 @@ role alone cannot turn a Host folder into a Task-owned source.
 The child exports its initial filesystem view before loading Task code. The
 Host binds that export to the owned process birth and verifies held source
 descriptors before acknowledging startup. A live view belongs to that exact
-Instance, Context and Run and is withdrawn with its owning process. Placement
+Instance, Context and process and is withdrawn with its owning process. Placement
 metadata alone grants no read or mutation authority. Verified aliases participate
 in explicit refusals through the same permission resolver; they do not provide
 positive authority for the resolved target.
@@ -706,7 +708,7 @@ native same-UID memory isolation when OS isolation is absent.
 ZMQ is stateless and cannot decide recovery, retry, Task lifecycle or
 persistence.
 Every `exec` produces one `exec_result`, including a message that fails
-Step-runtime preparation: that fault is `exit=failure` rather than a missing
+runtime preparation: that fault is `exit=failure` rather than a missing
 result the Host would wait out.
 
 An exited subprocess is a terminal lifecycle state rather than a peer that has
@@ -715,8 +717,8 @@ stopped answering. The exit watcher transitions the process lifecycle to
 command funnels through one send path that refuses a non-`CONNECTED` lifecycle
 before writing to the socket, raising immediately with the subprocess return
 code instead of awaiting a timeout it cannot meet. Because the precondition sits
-on the shared path, every call site inherits it and none repeats it: a Step
-dispatch and a control command against a dead sandbox fail the same way and in
+on the shared path, every call site inherits it and none repeats it: a CodeRun
+submission and a control command against a dead sandbox fail the same way and in
 the same time, and neither outcome depends on how large its own timeout is. The
 two halves cover the whole interval — a request issued before the exit is failed
 by the exit observation, one issued after it is refused by the precondition — so
@@ -775,7 +777,7 @@ channel every sandbox shares.
 Closing a sandbox is one operation with one entry, `SandboxProcess.aclose`, and
 it terminates. It runs shielded, so signalling and reaping the subprocess still
 happen when the owner is being cancelled, and it therefore carries its own
-deadline: a shielded region admits no caller's timeout, and the PythonRuntimeActor
+deadline: a shielded region admits no caller's timeout, and the code host's
 teardown that invokes it is shielded as well. Within that deadline the close
 kills and reaps the child, releases the process home and the egress endpoint,
 and only then drains the work it has already cancelled. Hub unregistration and
@@ -801,99 +803,60 @@ release.
 
 Operation state is atomically materialized with Message history. A repeated
 matching `OperationId` reuses its settled outcome. An operation left executing
-across restart becomes `OUTCOME_UNKNOWN` before its interrupted Step is failed,
-for both values of effect settlement. The off value omits that uncertainty
-from the Agent's handle projection, unknown-outcome guide, and Step
+across restart becomes `OUTCOME_UNKNOWN` before its interrupted CodeRun
+settles, for both values of effect settlement. The off value omits that
+uncertainty from the Agent's Handle state, unknown-outcome guide, and the
 interruption sentence. It does not rewrite a started operation as not
 started. Historical Python and external operations are never executed
 implicitly.
 
-The live Agent, model client, strategy, and sandbox process are volatile
-PythonRuntimeActor-owned resources. Restart creates a fresh attempt at a
-committed Step boundary. This is one of two ways such a residency is replaced:
-restart discards the attempt itself and is the bounded recovery for a
-residency that failed *during* a Step (`max_system_recovery_restarts`,
-`ErrorCategory.SANDBOX_FAILED`); the *same* attempt's idle residency can also
-be unloaded and rebuilt between two Steps without incrementing the attempt --
-see [Runtime model](runtime-model.md)'s `TaskRuntimeResidency` family, which
-never touches an executing Step. A generation value graph is an optional restore input;
-Handle bindings are reconciled on the host by declared lifecycle kind before
-the sandbox installs them: against kernel state for a durable control object,
-against the owning driver's host-resident runtime object for a resource, and
-not restored at all for a derived logical view. The bounded observation is
-an independent recovery surface.
+The resident process is volatile and replaceable; the Context's committed
+state is not. A process is replaced when it dies, is killed for a resource
+breach, is reclaimed while idle, or has its own OS isolation scope tightened.
+A generation value graph is an optional restore input; Handle bindings are
+reconciled on the host by declared lifecycle kind before the sandbox installs
+them: against kernel state for a durable control object, against the owning
+driver's host-resident runtime object for a resource, and not restored at all
+for a derived logical view. The bounded variable observation is an
+independent recovery surface.
 
-What a Step changed is the difference between the observation it was shown and
-the one it published, and `observation_deltas` is the one authority for that
-difference. A Variable carries a `value_fingerprint` of its whole value beside
-its bounded excerpt, so a change past the excerpt is listed and a rebinding to
-an equal value is not. The Step's `namespace_change_counts` are written at
-commit, from the same comparison, as the number of rows the Step lists per
-class: added, changed and removed alike. The fingerprint is a record for this
-comparison and is not rendered into the prompt.
+The variable observation gives each top-level name its type, a short value,
+the CodeRun that last wrote it (id and title), the write time, whether a
+running CodeRun is writing it now, and its source and version when it has
+one. A function gives its signature, docstring and defining CodeRun. A
+Variable carries a `value_fingerprint` of its whole value beside its bounded
+excerpt, so a change past the excerpt is detected and a rebinding to an equal
+value is not; the fingerprint is not rendered into the prompt. The observation
+is produced at every settlement and is part of the namespace snapshot.
 
-An unexpected sandbox exit at the live Step boundary (`start`, `prepare_step`,
-or `execute`) is an Agent-correctable `step.failed` with category
-`SANDBOX_FAILED` and a stable location/summary that carries no returncode,
-pending-future list, or stderr.
-The same attempt continues; the dead process is closed and the idle residency
-is replaced so the next Step does not talk to a dead peer. Repeated deaths
-with one signature from the same attempt are repeated observations, so
-they end the execution at the no-progress limit as `run.failed`, after which Task supervision may still
-emit the bounded `run.restart` continuation until
-`runtime.step_execution.max_system_recovery_restarts` is exhausted. A compute
-deadline kill stays the typed `SandboxExecDeadlineExceeded` path
-(`RESOURCE_EXHAUSTED`). A compute-ceiling crash and any executor exception
-that still escapes the live Step boundary remain uncaught `step.errored`.
-A sandbox exit caused by host shutdown is cleanup, not a request to restart the
-whole backend; the Job owner boundary remains responsible for isolating any
-unexpected owner exception.
-
-Within one Step, Agent code has no concurrency primitive of its own. A Step
-does not wait: importing `asyncio` in Agent code, and `sleep` on the sandbox
-`time` module, raise one `NotAvailableInAStep` refusal that names the member
-and says to end the Step with `await suspend(timeout=N)` and retry in the next.
-Other blocking waits are not intercepted; the compute deadline bounds them.
-A long call returns a Handle at once; a Handle read whose result is not ready
-raises its `HandleNotReady`.
-
-At its compute deadline a block's code is stopped inside the sandbox process,
-not with it. The sandbox arms a real-time interval timer for the block's
-deadline when the code starts and releases its timer when the code ends. A
-nested timer scope restores the previous handler and interval timer, accounting
-for time elapsed inside the nested scope. The Step deadline handler runs on the
-main thread, which runs the code, and raises
-`StepDeadlineExceeded`, a `BaseException`, where the nearest frame that is not
-library code is the Agent's. Where that frame is the runtime's the stop is
-pending, and the runtime delivers it at the line marker before the next
-statement of the block body and by failing every call to the Host that is in
-flight. The Step then fails as for any uncaught exception: its namespace is
-published and the next Step runs in the same process. Code that catches the
-stop has it raised again at every tick. The Host kills the process only when
-no result has arrived `compute_stop_grace_seconds` after the deadline, which
-is what a single call that does not return and code that keeps catching the
-stop come to; that Step's process is replaced and the previous Step's
-namespace restored.
+An unexpected process exit settles every running CodeRun as `interrupted`
+with a stable location and summary that carry no return code,
+pending-future list or stderr. The next CodeRun runs in a fresh process
+restored from the latest commit. Repeated failures with one signature from the
+same source are repeated observations and reach the no-progress ceiling. A
+process exit caused by Host shutdown is cleanup, not a request to restart the
+whole backend.
 
 The Host closes sessions the Context no longer references. Each host-resident
 driver lists its held sessions through `RunResourceAuthority.held_by`, and
-the Handle bindings of the Context namespace last dumped for publication or
-restored name the sessions it references. A held session no binding of its own type and identity names
-is closed: at each publication, at restore, and when a process is killed or
-dies. Restoring a Handle observes the Context's existing held object through
-`HeldObjectAuthority`; it does not reclaim that object for the new execution.
-The sandbox releases nothing itself. A browser page is not listed,
+the Handle bindings of the Context namespace last committed or restored name
+the sessions it references. A held session no binding of its own type and
+identity names is closed: at each commit, at restore, and when a process is
+killed or dies. Restoring a Handle observes the Context's existing held object
+through `HeldObjectAuthority`; it does not reclaim that object for the new
+process. The sandbox releases nothing itself. A browser page is not listed,
 because a session adopts pages no Handle named. An operation is never closed
-this way: one whose Handle has no name runs on and delivers its
-`handle.ready`, whatever became of the Step that started it. Every other member of the sandbox `time` module
-and of `datetime` is the standard library's own, so a Step reads the real clock
-and measures real elapsed time; nothing about a Step is re-executed, so no clock
-value is recorded or replayed. Agent Python already runs inside the
-persistent Perdura event loop: the native `execute_python(code=...)` body uses
-top-level `await`, and Agent code does not call `asyncio.run()`,
-`run_until_complete()`, manage event loops, or create unmanaged tasks. The sandbox keeps visible Tool and WorkItem attribution in
-coroutine-local dynamic context; sibling coroutines do not share a mutable
-stack or scalar, and that context is never persisted, restored, or replayed.
+this way: one whose Handle has no name runs on and settles its Operation
+record.
+
+Agent Python runs inside the resident event loop with native asyncio:
+`await`, `TaskGroup`, `asyncio.timeout`, `asyncio.gather` and `asyncio.wait`.
+Agent code does not call `asyncio.run()` or `run_until_complete()` or manage
+event loops; tasks it creates belong to its CodeRun's scope. The sandbox `time`
+module and `datetime` are the standard library's own, so code reads the real
+clock and nothing is re-executed or replayed. Visible Tool and WorkItem
+attribution is coroutine-local; sibling coroutines do not share a mutable stack
+or scalar, and that context is never persisted, restored, or replayed.
 
 Each sandbox residency owns one shared-memory allocation domain under the
 Instance's `_instance/shared-blob-owners` directory. Both peers record a
@@ -915,27 +878,22 @@ result with `case["expected"]`. One call compares one case. The comparison
 authority is `perdura.abi.execution.verification`, and the call is one
 registered `@builtin_tool(module="")` primitive with `call_kind=LOCAL`
 (`perdura.plugins.builtin.primitives.verify_tools`): it performs no syscall,
-and every call records a Tool call in the Step's audit trail, passing or
-failing. A failure raises `verify.CheckFailed`; the difference
-stays on the report. A pass prints nothing, so a passing check never wakes a
-parked Task; it instead hands the audit a bounded `VerifyPassReceipt`, which
-the Host renders at Step exit into one `step.check_receipt` line delivered to
-that Task's next Step. World calls stay outside `fn`. A WorkItem completion cites shown
-mailbox items, not a complete-time Python runner; `verify`'s
-report is not itself the verdict, and the check receipt is a receipt rather
-than an observation, so citing one does not ground a WorkItem create.
-Waiting or pausing ends the execution while retaining its Step report and
-check receipts for the Context's continuation. A fresh execution's next Step
-reads that evidence through the existing mailbox and conversation lineage.
+and every call records a Tool call in the CodeRun's audit trail, passing or
+failing. A failure raises `verify.CheckFailed`; the difference stays in the
+settlement. A pass prints nothing and wakes nobody; it hands the audit a
+bounded `VerifyPassReceipt`, which the settlement renders as one check-receipt
+line. World calls stay outside `fn`. A WorkItem completion cites shown
+items, not a complete-time Python runner; `verify`'s report is not itself the
+verdict, and the check receipt is a receipt rather than an observation, so
+citing one does not ground a WorkItem create.
 
-The experimental native Runtime exposes the model's `code` submission and
-can run registered timer code in a Context-owned Python process.
-Legacy Step execution starts long-running isolated programs through
-`shell.spawn(...)` (Python via `input=`). Such a process does not
+Long work is a long-running CodeRun on the resident event loop; it does not
+block inference. An isolated program that must run outside the Agent's
+process starts through `shell.spawn(...)` (Python via `input=`). Such a process does not
 see the Task environment; a program that needs packages runs with `uv run` in
 a uv project or environment the Agent keeps in `me.workspace`. That Handle records
 the same Operation request/start/terminal facts used by other asynchronous
-Resources. Ordinary Task suspension does not stop it.
+Resources. Settlement of the CodeRun that started it does not stop it.
 A Shell session runs its invocations one at a time in submission order. An
 external command runs as a process group of its own, so an invocation's
 timeout, which counts from when the command starts running, kills only that
@@ -981,23 +939,22 @@ The setuid system `/bin/ps` is refused at launch. Shell failure reporting
 identifies a Bash execution refusal from the exit status and diagnostic and
 directs callers to the invocation Handle for observation and cancellation.
 
-This lifecycle is not the ordinary information-shaping path. The current
-Step's Python body parses, normalizes, deduplicates, filters, bounds, and
-validates its own mailbox and Tool observations, retaining semantic results in
-its public namespace or externalizing large material behind an Agent-visible
-file, ref, or Handle. A Task selects `shell.spawn(...)` only
-when an isolated program must execute independently of the current Step or
-remain live across owner suspension. A spawned program never becomes a second
-Task namespace or a preprocessing requirement for current-Step input.
+This lifecycle is not the ordinary information-shaping path. Agent code
+parses, normalizes, deduplicates, filters, bounds, and validates its inputs
+and Tool results, retaining semantic results in its namespace or
+externalizing large material behind an Agent-visible file, id or Handle. An
+Agent selects `shell.spawn(...)` only when an isolated program must execute
+outside its process or survive a process replacement. A spawned program never
+becomes a second Agent namespace.
 
 ## Python write grounding
 
-For Agent-authored Python writes, `StepRuntimePreparation` carries a derived
+For Agent-authored Python writes, the resident process's runtime preparation carries a derived
 set of canonical path/raw-byte-digest pairs. The Host/Kernel derives every known
 version from this Context's committed successful Python read, `show()` and
-captured-write Operations across executions; restored residency receives the
-same projection. A successful captured read seeds it immediately in the current
-Step, and resolved writes add their resulting versions. Returning to an earlier
+captured-write Operations across CodeRuns; a restored process receives the
+same projection. A successful captured read seeds it immediately for every
+CodeRun of the process, and resolved writes add their resulting versions. Returning to an earlier
 known version is therefore allowed. Text captured for display and diffs does
 not define byte identity.
 Historical identities retain the canonical path recorded at observation time;
@@ -1031,7 +988,7 @@ on the managed-process degraded lane, and a successful write produces a
 ## A workspace write requires no WorkItem
 
 A Python write into the workspace is checked against content grounding alone
-(above); no WorkItem, active or otherwise, is a precondition of it, and the Step
+(above); no WorkItem, active or otherwise, is a precondition of it, and the
 runtime preparation carries no commitment fact for the interception points to
 ask. A WorkItem is an optional commitment the Agent chooses to track.
 
@@ -1040,65 +997,31 @@ signature error before any Operation exists. The list the caller passes,
 including an empty one, is committed as cited. A create is not refused because
 a ref is the Requester's instruction, a check receipt, or absent.
 `decide_create_work_item` stays pure and does not read a referenced Message.
-`WorkItemOrigin.RUNTIME` names the runtime's own creates -- the greeting
-WorkItem at Job open.
+`WorkItemOrigin.RUNTIME` names the runtime's own creates: the receiver's
+WorkItem that a delegation creates in its receiving transaction.
 
-## Goal return and valueless completion
+## WorkItem settlement
 
-The Context owns the optional Python type or TypeAdapter return contract.
-A typed finishing Step ends with a top-level `return` as its last statement.
-A name may be returned directly, including one bound or changed in the same
-Step, unless this Step took its value directly from an awaited call: a binding
-whose value, after stripping subscripts and attribute accesses, is an `await`
-or an already unseen name (`x = await f()`, `y = x['a']`, `a, b = await f()`,
-an `async for` target). Such a name is unseen and its return is not taken with
-reason `unseen_value`; the Agent returns it in a later Step. A synchronous
-call (`n = len(items)`), a container, f-string, comprehension or arithmetic
-composing values, a `with` target, a call adding to a receiver and an
-augmented assignment leave the name seen. Where flow is ambiguous any unseen
-binding in the body makes the name unseen, and a later seen rebinding does not
-clear it. Composed pure expressions retain their existing held-name rule.
-Calls, awaits, lambdas, comprehensions, yields and assignment expressions in
-that return expression are producing expressions and do not complete the goal.
-Returns inside functions and classes belong to those helpers.
+A Context has no goal, return contract or goal outcome. The WorkItem is the
+only unit of work and of settlement. Work arrives by delegation
+(`item = await agent.delegate(task, done_when=..., returns=..., inputs=...,
+parent=...)`) or is recorded with `work.create(...)`. It settles only through
+`await item.complete(result=..., files=[...])` or `await item.cancel(result=
+"failed" | "abandoned", note=...)`; the delegator's `await item` returns the
+result or raises an exception carrying the `note`.
 
-Canonical-code analysis records each reached return's verdict once. A rejected
-return does not roll back effects that preceded it: the Step fails at that line
-with structured `ReturnNotTaken` evidence and the goal remains pending. The
-sandbox's recorded verdict, rather than a second parse by the Host, supplies
-failure location and cause. Where available its value is shown as a canonical
-observation through the ordinary show syscall. A value that passes shape rules
-is validated against the Context's contract before the current goal outcome
-commits. Repeated reads through `child.result()` observe that same outcome.
+The delegator declares the result shape with `returns=`. `complete` validates
+the result against it in the owner's code; a result that does not conform, or
+a placeholder that only names what is missing, raises there and leaves the
+WorkItem open. A result containing the usable finished parts is a legal
+completion; `cancel(result="failed")` is for a delegator who would have
+nothing usable. Without `returns`, `result` may be omitted or be any
+serializable value. A CodeRun's value, a settlement, a process exit or a
+cancellation settles no WorkItem.
 
-A bare `return` or `return None` as the body's last top-level statement may
-follow any other statements. Without a return shape it commits the goal as
-completed with no value, and a non-None value is refused with its own
-sentence. Under a return contract a `return None` is refused, and the Agent
-reads that the Context returns a JSON value. Each not-taken condition has its
-own developer summary, which names the condition and never a construct or a
-value. Suspension, pause and cancellation do not complete a
-pending goal. New actionable messages and operator goal revisions reopen settled goals to
-pending through one transition. Each completion remains immutable history.
-A reopened typed goal retains its creation return shape and completes by the
-same typed-return rules. Ended executions remain ended.
-
-Every return still waits for local output to be observed. Text written to the
-Step stdout/stderr accumulator or a `file.show`/`observation.show` issued by
-that block makes return not taken, so the next Step can read it. A reply is a
-Channel effect and is not unread stdout/show. Syntax warnings written before
-`begin_block` do not hold return. Unread incoming messages are reservations and
-never hold return; ending releases every unread reservation to the dispatcher.
-Open WorkItems must be completed or cancelled before goal completion; the
-contract itself does not require a completed WorkItem.
-
-A typed return must contain the usable finished value. If some requested parts
-are done, return those parts and describe missing parts as the declared shape
-allows. A schema-valid placeholder naming only what is missing is not a usable
-return. `raise RunFailed('reason')` records goal failure, for when the creator
-would have nothing usable, when it leaves the Step uncaught from any position;
-one the Step's own code catches fails nothing. Tool/helper returns and internal Maintenance/Compression result
-carriers keep their own semantics.
+When an Agent is idle (no running code, no unclaimed input, no declared wait)
+while a WorkItem it owns is open, the Runtime reminds it once and lists those
+WorkItems.
 
 ## Network egress ownership
 
@@ -1144,16 +1067,16 @@ to network off still stops the next hop. A download's read wrapper adds no
 admission of its own; its hop is admitted once by the transport.
 
 A long-lived Host-managed resource's own background activity is not an
-execution's. A Browser page keeps requesting while the Agent is between Steps,
-and a process a Shell session spawned keeps its connections after the Step that
-started it ends. That activity is authorized by the resource still being open
+CodeRun's. A Browser page keeps requesting while no CodeRun uses it, and a
+process a Shell session spawned keeps its connections after the CodeRun that
+started it settles. That activity is authorized by the resource still being open
 and by its owning Context's current permissions, read live: revocation denies
-it and it never asks a person. No Step, Run phase, attempt, pause,
-cancellation, goal outcome or goal epoch gates it, so a paused Context's page
+it and it never asks a person. No CodeRun, inference, pause, cancellation or
+WorkItem state gates it, so a paused Context's page
 keeps its network. The resource ends by its lifecycle: the Agent closes it, it
-is released as unreferenced at publication, its Context is released, or it
-crashes. An Agent action on the resource keeps its own per-Step checks and may
-ask. The Browser proxy uses the Context's authority outside an action and the
+is released as unreferenced at a namespace commit, its Context is released,
+or it crashes. An Agent action on the resource keeps its own per-call checks
+and may ask. The Browser proxy uses the Context's authority outside an action and the
 call's own during one; the Shell session's route answers with the Context's
 authority once its call is not live, for as long as any invocation of the
 session still runs. A Shell session shares one network namespace across its
@@ -1171,16 +1094,16 @@ Ordinary HTTP(S) requests retain their existing proxy route without a new
 Python interception hop. Playwright's existing Plugin UI route already uses
 its Node driver's browser interception; scheme filtering adds no new HTTP hop.
 
-`web.search` is an asynchronous Handle operation: the submitting Step calls
-`web.search_start`, receives a `WebSearchHandle` and ends, while the search runs
+`web.search` is an asynchronous Handle operation: the call submits
+`web.search_start` and returns a `WebSearchHandle` at once, while the search runs
 under the Host driver against its own `timeout` deadline (the default is
 declared by `plugins/builtin/web/driver.py`, covering the one selected route
 including same-provider retries)
 and commits its result
 under the durable operation name `web.search`.
 
-`web.request` is an asynchronous Handle operation: the submitting Step calls
-`web.request_start`, receives a `WebRequestHandle` and ends, while HTTP runs
+`web.request` is an asynchronous Handle operation: the call submits
+`web.request_start` and returns a `WebRequestHandle` at once, while HTTP runs
 under the Host driver against the Agent's `timeout` (whose default is
 declared by `plugins/builtin/web/http_request.py`)
 and commits a snapshot dict under the durable operation name `web.request`.
@@ -1195,7 +1118,7 @@ larger body is streamed to the Task's download directory and named by
 `content_path`. With `markdown=True` and an HTML body of at most
 `MARKDOWN_INPUT_BYTES`, the Host extracts the page's main content once, in a
 worker thread, into `markdown` and `title`; both stay `None` otherwise, and the
-raw body is delivered as above and never cut. The Mailbox row of a response
+raw body is delivered as above and never cut. The rendered result row of a response
 states its status, sizes and names and never its body; a long `markdown` is a
 digest there.
 
@@ -1404,9 +1327,6 @@ its concrete imports.
 
 ## Composition and implementation entrypoints
 
-- [`perdura.infra.runtime.execution.live_step_execution`](../../packages/perdura/src/perdura/infra/runtime/execution/live_step_execution.py)
-  owns one live Step attempt and generation restore, composing sandbox startup,
-  runtime and namespace preparation, decision, parsing, execution and settlement.
 - [`perdura.infra.runtime.execution.recorded_syscall_dispatcher`](../../packages/perdura/src/perdura/infra/runtime/execution/recorded_syscall_dispatcher.py)
   brackets external effects with committed Messages.
 - [`perdura.infra.runtime.sandbox.process`](../../packages/perdura/src/perdura/infra/runtime/sandbox/process.py)
@@ -1433,10 +1353,10 @@ its concrete imports.
 
 ## Dependencies and downstream consumers
 
-Execution consumes Task activation, provider completion, Tool/Handle contracts,
-the VFS dispatcher, MessageLog-backed syscall recording, and confined runtime
-resources. Task state, mailbox projection, diagnostics, and recovery consume the
-committed results.
+Execution consumes CodeRun submissions, Tool/Handle contracts, the VFS
+dispatcher, MessageLog-backed syscall recording, and confined runtime
+resources. Context snapshots, prompt rendering, diagnostics, and recovery
+consume the committed settlements.
 
 ## Decisions, specifications, and active plans
 
@@ -1447,7 +1367,7 @@ delivery.
 
 A Python write is grounded before it mutates, by the bounded mutation check
 described above. No isolated completion check or probe runner exists: a WorkItem
-completion cites shown mailbox items.
+completion cites shown items.
 
 ## Validation entrypoints
 
@@ -1463,7 +1383,7 @@ completion cites shown mailbox items.
 ## Operations
 
 Sandbox startup, execution, cancellation, stderr capture, and shutdown remain
-inside the Task attempt's resource scope. A missing terminal effect result
+inside the resident process's resource scope. A missing terminal effect result
 becomes `OUTCOME_UNKNOWN` state and blocks automatic re-execution; operator
 reconciliation uses committed evidence rather than retrying the effect.
 Effect settlement chooses whether the Agent is shown that uncertainty. It

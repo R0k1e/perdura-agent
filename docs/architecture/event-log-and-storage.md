@@ -16,8 +16,25 @@ Instance and Context actors use the same SQLite adapter:
 <instance>/contexts/<sha256(context_id)>/domain.db
 ```
 
-Physical Context placement is independent of logical ancestry. execution content
+Physical Context placement is independent of logical ancestry. Execution content
 lives beneath its owning Context, not in a separate domain store.
+
+Raw records are queryable; the runtime reads snapshots. The ContextActor is the
+one writer: each commit appends the raw records and updates the snapshot of
+every affected object (Context, Inference, CodeRun, Operation, WorkItem,
+Subscription and the Inbox partition) in the same transaction. Restart, wake,
+routing, prompt rendering, parent views and the Dashboard read only those
+snapshots, never scanning or replaying raw records, and they share one stored
+snapshot rather than keeping writable copies. A snapshot holds current state,
+not history: a Channel's snapshot keeps its cursor, unread count and latest
+few Messages, and message bodies are read from raw records on demand. A
+snapshot missing a field is a defect of its write, never repaired by reading
+records. Raw records are indexed by object id, kind, time and source; every
+query pages and none truncates silently. Runtime hot paths do not import the
+raw-record query interface. A prompt is stored as a revision of section
+references, never as a whole copy. Object ids are a one-letter class prefix
+and 12 random base32 characters, inserted by their single writer, which
+regenerates on a primary-key conflict; older long ids remain valid.
 Each Message payload is stored as a tagged BLOB containing UTF-8 JSON.
 The writer uses an independent zlib frame when it is smaller than the raw
 bytes. Indexed envelope columns and command receipts are directly readable.
@@ -102,7 +119,7 @@ receipts, sealed state, raw-history exports or Actor readiness. Payload damage
 invalidates a projection; it never repairs canonical state.
 
 A Context store keeps disposable Work receipt metadata and sparse UTC
-quarter-hour totals for settled Steps. Each bucket groups counts, measured
+quarter-hour totals for settled Inferences and CodeRuns. Each bucket groups counts, measured
 spans and pricing inputs by recorded Work scope, including unowned and
 shared work. Each bucket also keeps exact running totals through itself for
 the Context, for unowned work and for every Work item present in it. A range
@@ -111,8 +128,8 @@ does not grow with the range or the history. A partial first or last bucket
 uses its exact timestamps and clipped spans, so civil dates use the viewer's
 time zone even when an offset or a clock change moves the boundary. Settlement
 normally changes only the latest buckets; evidence dated before later buckets
-rewrites their running totals. The live Step and its inference Operation
-still come from current state.
+rewrites their running totals. A running Inference or CodeRun still comes
+from current state.
 
 The owning writer upserts changed buckets and Work metadata in the same
 transaction as the log append and the state-root advance. Home and receipt
@@ -120,18 +137,16 @@ lists use those totals and kept Context and Work dates. Opening one receipt can 
 full activity record. Stored pricing inputs retain billed usage and the
 measurements needed to price unbilled usage against current settings.
 Missing or incompatible receipt data is rebuilt on writable opening from
-recorded Work Messages and materialized Step and Operation records. Rebuild
+recorded Work Messages and materialized Inference, CodeRun and Operation records. Rebuild
 does not reconstruct Actor state or change the canonical revision or upgrade
 interface.
 
 A definition is resolved by its exact stored `(name, schema_version)` through
 the current definition registry. Raw history and structural receipts do not
-need that semantic decode. A Step exit carries first-reachable Handle types,
-the report, the write receipt, idle evidence and atomic file captures alongside
-its execution record. The `context.step` partition retains the materialized
-Step. Work lifecycle facts and admitted wait resolutions carry their
-Context-change notices. A same-owner Handle terminal carries its matching
-readiness when both commit together. Typed reads resolve these items from
+need that semantic decode. A CodeRun settlement carries its value summary,
+output tails, traceback, Operations with their terminal states, the variable
+observation and atomic file captures alongside its record. Work lifecycle
+facts carry their Context-change notices. Typed reads resolve these items from
 scoped anchor IDs and validate the requested kind and ordinal. The views use
 the anchor's position, with idle at the command tail. Raw history exposes the
 compound payload and physical position. Command receipts remain physical.
@@ -172,8 +187,8 @@ unknown versions, and root/high-water divergence are readiness failures. There
 is no whole-Actor snapshot fallback.
 
 The Instance directory records Context provisioning and opening acknowledgments.
-Each Context stores its metadata, declarations, execution and Step records, inbox,
-WorkItems, communication, results and resources in the closed
+Each Context stores its metadata, declarations, Inference and CodeRun records, Inbox,
+WorkItems, subscriptions, communication, results and resources in the closed
 `CONTEXT_STATE_PARTITIONS` catalog. Disabled declarations have their own keyed
 records; inheritance does not introduce another store or copy ancestor state
 into live child declarations. An execution retains the configuration admitted for
@@ -183,8 +198,7 @@ history, and the execution partition refer to it by SHA-256 and UTF-8 byte
 length. Body and reference commit together. Typed history resolves exact
 references by key in the same owner, checks the content and the referring
 command's committed range, and restores the admitted configuration. Raw history
-returns the stored reference. A start Message carries the Run identity and
-uses its envelope time to transition the admitted queued execution.
+returns the stored reference.
 
 ## Immutable raw history
 
@@ -271,8 +285,8 @@ format: the current revision and upgrade baseline are both 1, and the adjacent-s
 registry is empty. Revisions 2 to 4 existed only in development, no build shipped
 them and no step reads them, so a store carrying any other revision is refused
 without rewriting its source bytes. A fresh
-store has the current Context goal/outcome, continuation, conversation and
-internal execution shape. A matching revision number does not admit an
+store has the current Context instructions, context sections, Inbox and
+execution shape. A matching revision number does not admit an
 incompatible shape: exact schema/current-state validation refuses it unchanged.
 Each Host-produced asynchronous Handle retains its exact Host invoking operation.
 Agent requests explicitly have no such source fact; public
@@ -319,9 +333,10 @@ state, installs definitions for its current live bindings and nonterminal execut
 then validates history before publishing its Actor. Rows with an installed
 definition receive typed validation; a Plugin row whose package is no longer
 installed receives envelope and JSON validation through the raw-history
-contract. That check does not reduce history into state. `StepExecutionRecord`, including
-`canonical_code`, belongs to `context.step`. Current-state partitions are
-validated as one sealed root.
+contract. That check does not reduce history into state. A CodeRun record,
+including its canonical code, belongs to its CodeRun partition. Current-state
+partitions are validated as one sealed root. Historical Step records remain
+readable raw records.
 
 Every generation stores Work restricted-Python expressions unchanged. Message and
 Webhook CEL conditions remain independently typed values and no persistence
@@ -341,7 +356,7 @@ are non-executable structured documents validated by the Host. Python graph
 lanes and their buffers are opaque bytes: integrity validation, publication,
 copying, retained-reference checks and later-execution preparation never unpickle
 them on the Host. Only a receiving execution subprocess reconstructs these
-objects, including Context arguments, return contracts, Event inputs and returned
+objects, including delegation inputs, `returns` shapes, Event inputs and CodeRun
 values. A checksum establishes byte integrity and does not grant execution
 authority. Namespace transport uses the same split between metadata and graph
 segments as durable storage; executable envelopes have no Host decoding path.

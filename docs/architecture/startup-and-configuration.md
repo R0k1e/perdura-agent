@@ -189,7 +189,7 @@ set one runs in the host's zone. A stored value is the operator's and is left
 untouched. Discovery that finds nothing yields `UTC` rather than absence, so
 startup never fails on it. The host contributes no language, and there is no
 Agent language setting: Agents answer in the person's language, and
-Perdura-generated Run names and Context titles are written in the language of
+Perdura-generated Context titles are written in the language of
 the person's request. A Host's language is the machine's: desktop shells,
 services and test Hosts commonly run in English or the C locale whatever the
 person writes, and an English Host-filled language setting once named
@@ -241,29 +241,32 @@ import files from a prior fixed-scope deployment root.
 The runtime exposes Instance defaults through the pure
 `instance_execution_settings` projection. `kernel/context/resolution.py`
 applies local preference declarations in root-to-leaf order, replacing only the
-fields each Context may state. An execution freezes that coherent result at admission; it does
-not add a Task-local settings scope. Prompt, Data Plane, model/tool and sandbox
+fields each Context may state. An inference or CodeRun claim freezes that
+coherent result; it does not add a per-execution settings scope. Prompt, Data Plane, model/tool and sandbox
 consumers use that admitted value.
 
-One
-field of the projection is not Instance settings state: the compute budget
-(`runtime.step_execution.runtime_operation_timeout_seconds`) is a restart-required
-bootstrap value the composition root passes in, so the effective value names the
-budget the Step is run under. The sandbox mode, approval policy, and network
+No
+field of the projection bounds a whole CodeRun: a CodeRun has no absolute
+deadline. `ExecutionContextSettingsPatch` carries `progress_reminder`, the
+first interval of the long-running reminder (10 minutes by default, doubling),
+and `operation_timeout`, the default timeout of one external operation; both
+resolve nearest-wins like every other field, and the Runtime enforces only a
+lower bound. The sandbox mode, approval policy, and network
 switch are instance settings. A value in the instance's explicit fields wins
 over `config.yml`. A context declaration cannot override the pair. A
 `perdura run` flag or an authenticated public creation request can override
-`sandbox` and `approval` for the first Run only. The operator creation's
-activation proof, initial goal epoch and absence of a prior Run identify that
-admission; merely finding security fields in Context declarations does not.
-The Run freezes the selected values and their recorded source. Explicit system
-recovery carries only the preceding Run's explicit flags while its goal epoch
-is unchanged. A later independent Run, or a goal changed before the first
-admission, uses Instance controls again. No workspace setting or Agent patch can
+`sandbox` and `approval` for the created Context's first admission only. The
+operator creation's activation proof, initial instructions revision and
+absence of a prior admission identify that admission; merely finding security
+fields in Context declarations does not. The admission freezes the selected
+values and their recorded source. Explicit system recovery carries only the
+preceding admission's explicit flags while its instructions revision is
+unchanged. A later independent admission, or instructions revised before the
+first admission, uses Instance controls again. No workspace setting or Agent patch can
 establish or renew these flags. The admitted snapshot records the values and
-sources at admission; only explicit Run flags override current Instance controls
+sources at admission; only explicit creation flags override current Instance controls
 during effect authorization. Instance network changes, grants and revocations
-remain live, including for a browser retained by a live Step. The same explicit
+remain live, including for a browser retained by a live CodeRun. The same explicit
 flags reach native process compilation and typed effect authorization.
 
 `SETTINGS_FIELDS` (`perdura.abi.execution.settings_fields`) is the one list of
@@ -285,20 +288,20 @@ states whether workers see the `agents.create` entrance and its creation teachin
 The Dashboard writes the same value as `execution.subagents_enabled`, on the
 instance execution surface and on a context execution surface. The built-in
 value is true. A context declaration replaces it by ordinary nearest-wins
-resolution and is frozen with the next admission; a running Step keeps its
+resolution and is frozen with the next claim; a running CodeRun keeps its
 committed snapshot, and a child already running is not cancelled. When the
 admitted value is false, the effective catalog and manuals omit `agents.create`,
 its signature and description, and the agents-module creation teaching.
-`AgentHandle` send, result, cancel, pause, resume, close and history stay, as
-does Personal `workspace.open`. `workspace.settings.read()` records the effective
+`AgentHandle` send, delegate, history, cancel and reopen stay, as does
+Personal `workspace.open`. `workspace.settings.read()` records the effective
 value. The preference is not a sandbox, approval, or network control, and an
 Agent patch cannot write it. The sandbox mode, the approval policy and the network switch are instance
 settings. A context declaration and an Agent patch cannot select them. A
-trusted CLI or public creation flag can override the pair for its first Run as
-described above. A committed Instance settings
+trusted CLI or public creation flag can override the pair for its first
+admission as described above. A committed Instance settings
 Message notifies the live native runtime supervisors, which reconcile idle resident
-attempts through their existing unload/queue path; a Job or Task policy Message
-uses the same boundary, and a running Step keeps its committed snapshot.
+attempts through their existing unload/queue path; a workspace or Agent policy Message
+uses the same boundary, and a running CodeRun keeps its committed snapshot.
 
 `perdura.infra.config.host_environment` is the single declaration of every
 environment variable the `perdura` package reads, each named with the boundary that
@@ -371,9 +374,10 @@ model ID.
 projection from canonical Instance settings. Settings, Dashboard scoped
 settings, setup, and CLI provider listing all reuse it.
 The Host's `runtime.step_execution.maintenance_idle_seconds` configuration
-defaults to 1800 seconds. It measures from the latest committed execution
-settlement to the idle Maintenance deadline using the Host wall clock.
-Idle Maintenance preserves the reported execution status of the Context's work.
+defaults to 1800 seconds. It measures from the latest committed inference or
+CodeRun settlement to the idle Maintenance trigger using the Host wall clock.
+Idle Maintenance is a maintenance-mode inference and preserves the reported
+status of the Context's WorkItems.
 
 
 ## Composition and implementation entrypoints
@@ -511,12 +515,13 @@ is reclaimed by the cache's ordinary next open; shutdown does not wait for
 pending deletion and no separate age-based sweep owns it.
 
 Builtin package snapshots and Instance bindings converge before that second
-phase restores resident Jobs. The Host validates every current Builtin package,
+phase restores resident workspaces. The Host validates every current Builtin package,
 commits a changed `(name, version, content_digest)` binding when necessary, and
-only then settles recovered Job Steps. Task admission and Job observers remain
-closed until the binding convergence and all Job runtime artifact provisioning
-have completed; a failed digest transition therefore refuses startup instead of
-running a Job against stale package bytes.
+only then settles recovered CodeRuns as interrupted. Agent admission and
+workspace observers remain closed until the binding convergence and all
+workspace runtime artifact provisioning have completed; a failed digest
+transition therefore refuses startup instead of running a workspace against
+stale package bytes.
 
 Context writer recovery refuses per owner, not per Instance: an unreadable
 Context store is quarantined by `ContextSupervisor` and answered through the

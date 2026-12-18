@@ -3,8 +3,8 @@
 ## Responsibility boundary
 
 This document owns visible callable declaration, permission enforcement,
-operation dispatch, and Tool/Handle execution backing. Sandbox process and Step
-ownership remain in [Code-act execution](code-act-execution.md).
+operation dispatch, and Tool/Handle execution backing. Resident process and
+CodeRun ownership remain in [Code-act execution](code-act-execution.md).
 
 ## Public contracts and authoritative state
 
@@ -18,7 +18,7 @@ checks the execution's responsible endpoint and channel membership when executin
 send or interaction. Sandbox bootstrap resolves that declared Handle through
 the same registry as other native Handles. It does not require an optional IM
 session type or synthesize IM transport metadata for the native channel.
-Recorded Step contexts retain their existing snapshot shape; constructing the
+Recorded execution contexts retain their existing snapshot shape; constructing the
 native Handle consumes only its channel and owner identity. Changing an
 ephemeral bootstrap class parameter does not authorize changing recorded data.
 
@@ -26,8 +26,8 @@ Tool calls cross the sandbox boundary as typed syscall requests. Every Plugin
 contribution — a kernel operation as much as a provider spec — is stored against
 the owner scope that contributed it, so host dispatch resolves the requested
 name along the caller Context lineage, then Instance, and selects the operation
-of the nearest owner that provides it. Inference resolves the same way: a Step
-and a model tool reach the provider package their Context lineage selects, and
+of the nearest owner that provides it. Inference resolves the same way: an
+Inference and a model tool reach the provider package their Context lineage selects, and
 the
 inference service cache is keyed by the registration that answered rather than
 by the model id. Instance configuration surfaces — the Catalog, the options
@@ -40,7 +40,7 @@ JSON object and the preparation produces a `PreparedEffectPort`. Structural
 admission runs before preparation. The prepared effect retains a closed frozen
 provider-input model, its executor, canonical object requirements, target evidence
 and Host-derived ownership defaults. The dispatcher authorizes those requirements
-through `StepKernelCtx.require_permissions` before acquiring the provider limiter
+through the kernel context's `require_permissions` before acquiring the provider limiter
 and invoking the packed effect under its declared deadline. Owned preparation
 resources are released when dispatch ends.
 
@@ -49,7 +49,7 @@ resolves the requirements of an account, counterpart, channel, MCP server or
 browser workspace once through `grant_objects` and returns a `GrantedObject` or a
 closed `Refusal` that carries the original refusal; `grant_with_approval` is the
 single wait loop that ends the hold, waits for a card's decision and grants
-again. `StepKernelCtx.require_permissions`, the Run-owned executor, network
+again. The kernel context's `require_permissions`, the owned-operation executor, network
 admission and the Web transfer operation all return that capability. A driver
 that acts on a connection takes it as a required argument rather than resolving
 again; later checks are named boundaries: delivery execution, setup completion,
@@ -91,16 +91,16 @@ leaving. Agent-selected index and source endpoints still obey the network switch
 Independent role, lifecycle, capability and exact resource-owner checks remain
 structural refusals. Personal opens workspaces; workspace Agents and their
 children create children and register their own subscriptions. A subscription
-can deliver input only to its owner. Its approved deferred Shell action uses
-the registered spawn contract and checks current object authority at the
-effect boundary. The native Operation belongs to the subscription. Creating
+can deliver input only to its owner. Its action runs as a `subscription`
+CodeRun whose calls check current object authority at the effect boundary.
+The native Operations it issues belong to the subscription. Creating
 an object does not grant access to a different object.
 
 Ordinary persistent-session spawn records the invocation request and commits
 the execution-start claim before admitting its argv to the shell queue.
 The shell still measures the command timeout from its Bash start frame.
-The persistent receiver constructor accepts an explicit launch owner. A Step
-uses the held source observation of its admitted Run. A subscription firing
+The persistent receiver constructor accepts an explicit launch owner. A CodeRun
+uses the source observation held at its claim. A subscription firing
 holds Host source descriptors for its Context's workspace and Agent
 directories. Both paths resolve workspace and dotenv access through the same
 current file policy, compile the same native filesystem plan, and use the
@@ -111,7 +111,7 @@ or reuses one pending card, waits outside the coordinator lock, and continues
 the original call after approval. Publishing the card and recording the wait
 are one admission. Recovery resumes that operation only when the note is
 present and the effect has not started. An unlinked request is treated as
-never started. A subscription-owned Spawn has no askable caller. Its ordinary
+never started. A `subscription` CodeRun has no askable caller. Its ordinary
 permission decision settles any uncovered requirement as a typed refusal.
 A later exact requirement replaces the note; a recorded grant
 does not stand in for a different card. Two operations that ask for the same
@@ -122,24 +122,22 @@ refreshes a moved revision, and refuses a conflicting object until the
 operator checks the current rule and decides on the facts it shows then. The wait is
 recorded on that operation before
 its effect starts, so recovery can resume it without repeating an effect that
-already entered its provider. Human waiting does not consume the provider
-deadline, but the Step's compute deadline still bounds the code that waits on
-the call. A call made by a Step waits until the syscall reserve before that
-deadline and then stops, so the Step ends as waiting for approval rather than
-at the deadline. The call settles as cancelled with
-`authorization_wait_deferred` and did not run, its card stays pending, and the
-Context sleeps like any wait. A decision wakes the Agent through the Context
-mailbox; no call is replayed. Host shutdown keeps its separate suspension. A
-decision inside the Step's budget continues the same call and does not first
-fail and require a model retry. Deny, keep-blocked,
-or cancel ends that operation and is not asked again on the same goal. A dead,
-paused, cancelled, closed, or replaced goal is not resumed. An operation already
+already entered its provider. Human waiting consumes neither the provider's
+timeout nor any bound on the CodeRun, which has no absolute deadline: the code
+awaiting the call simply stays at its `await`. A decision continues the same
+call; no call is replayed and no model retry is needed. The operation is
+durable: cancelling or interrupting the code that awaits it stops only the
+waiting, and a later decision continues the operation, whose settlement goes
+to a live awaiter or else becomes an Inbox input. Deny, keep-blocked, or cancel
+ends that operation, raising in any code awaiting it, and it is not asked again
+under the same instructions revision. A paused, cancelled or closed Context,
+or a superseded instructions revision, does not resume it. An operation already
 executing stays unknown. Host shutdown stops the live waiter without
-inventing an answer or settling a pre-effect wait; a still-live goal resumes
-that same operation. Recovery and execution share the Run authorization-source
-predicate. If shutdown also starts a later empty Step, recovery still retains
-the earlier wait in that same live Run; a started or unknown effect in the
-interrupted Step still prevents this continuation. The never policy refuses an uncovered leaving without creating a pending
+inventing an answer or settling a pre-effect wait; the restarted Host resumes
+that same operation while its Context stays open under the same instructions
+revision. Recovery and execution share one authorization-source predicate; a
+started or unknown effect in the interrupted CodeRun prevents this
+continuation. The never policy refuses an uncovered leaving without creating a pending
 approval or waiting. Its blocked card explains the refusal and offers explicit
 operator review for future calls; it is not an automatic approval request. Plain non-interactive confirmation retains its own
 auto-answer policy and grants no effect authority.
@@ -150,19 +148,19 @@ answer or restarting the refused operation. Interaction mode does not prevent
 a real on-request permission decision or hide a non-waiting refusal.
 
 A leaving's item is exact: a path, a `host:port`, a package, or a one-shot
-command's argv in its cwd. Allow once admits that item for the Step that
-takes it: the Step whose call waits on the card, or the next Step that needs
-it after the wait ended. Later calls of that Step read it, since one Python
-action such as a file write reaches the Host as several calls; no other Step
-does. When the card was raised by a subscription's registration, the
+command's argv in its cwd. Allow once admits that item for the CodeRun that
+takes it: the CodeRun whose call waits on the card, or the next CodeRun that
+needs it after the wait ended. Later calls of that CodeRun read it, since one
+Python action such as a file write reaches the Host as several calls; no other
+CodeRun does. When the card was raised by a subscription's registration, the
 subscription holds that Allow once too: its observations and actions read it
-while it is active in the current goal, and a cancelled subscription or a newer
-goal holds nothing. A subscription's observations also read the goal's task
-grants. A
+while it is active under the current instructions revision, and a cancelled
+subscription or a newer instructions revision holds nothing. A subscription's
+observations also read the Context's task grants. A
 task answer records the chosen scope in the Host-owned ephemeral task grant
-store. It covers the same Context goal across calls, Steps, Runs and timer
-wakes, ends when that goal settles or changes, and does not inherit to
-children. It is not a persisted object rule. Always allow updates the
+store. It covers the same instructions revision across calls, inferences,
+CodeRuns and timer wakes, ends when the instructions change, and does not
+inherit to children. It is not a persisted object rule. Always allow updates the
 instance's revocable list of leaving grants and applies under either approval
 policy. Deny stores no grant. The scope is the item or one the Host offered on
 the card: an existing containing folder that is not home, a filesystem root, or
@@ -198,8 +196,8 @@ remaining edits from this active operation's linked cards and decision receipts.
 It neither asks for a second answer nor scans unrelated historical approvals.
 The recovered communication effect retains its original operation provenance;
 its actor admits a business post only after that granted operation has crossed
-the exclusive EXECUTING barrier. Ordinary Step provenance still requires a
-live Step.
+the exclusive EXECUTING barrier. Ordinary CodeRun provenance still requires a
+live CodeRun.
 Task rules do not inherit; continuing rules follow the existing lineage rules.
 Neither sandbox nor object answers silently override an explicit none.
 Changing a block is a version-checked edit of the actual writer;
@@ -220,12 +218,13 @@ catalog, Python environment, secret binding, webhook, runtime resource, and
 service uses inside the sandbox stay allowed. Role, lifecycle, ambiguous
 identity, and a stale or unrelated source stay structural refusals. A durable
 pre-effect operation whose recorded request is a complete Host effect resumes
-while its Context goal and Run remain live, including after its Step has ended.
-A Python file handle does not. Its descriptor lives with the caller, and the
-bytes of a write are a later action, so opening or truncating that path after
-the caller Step has ended is cancelled before any provider entry. A dead
-socket, a cancelled or settled goal, and a closed Context cannot resume
-either. Startup does not invent a Run in order to ask.
+while its Context is open under the same instructions revision, including after
+the CodeRun that issued it has settled. A Python file handle does not. Its
+descriptor lives with the caller, and the bytes of a write are a later action,
+so opening or truncating that path after the caller CodeRun has settled is
+cancelled before any provider entry. A dead socket, a superseded instructions
+revision and a closed Context cannot resume either. Startup does not invent an
+inference or a CodeRun in order to ask.
 
 `web.request` prepares the actual endpoint and declared HTTP access level; its
 redirects and concrete transport connections re-enter endpoint object admission.
@@ -261,8 +260,7 @@ Tool results become agent-visible only when the callable's
 `result_emission=ToolResultEmission.EMIT` permits the registered
 `MessagePresentation` for their Message name to run. `SUPPRESS` removes that
 visible notice without removing the canonical lifecycle fact. Python return
-values remain call-local values and do not bypass the next-Step Message
-pipeline; their JSON shape is produced separately by `project_agent_json`.
+values remain call-local values and do not bypass the Message pipeline; their JSON shape is produced separately by `project_agent_json`.
 
 The static catalog exposes every role-available module callable and Handle
 method with its declared signature. Namespace groups form a folded index.
@@ -278,61 +276,48 @@ the browser route. It binds the page to the owning Context and exact app
 artifact. The route rechecks the binding and current execution authority for
 every permitted app request. The reserved origin has no network service.
 
-How long any one syscall may run inside its Step is stated once, by
-`perdura.abi.execution.syscall_budget`: `allowed = min(the operation's declared
-ceiling class, what the Step has left minus a reserve)`, and a syscall whose
-`allowed` falls below a minimum is refused before its provider is invoked.
-The classes are `LOCAL` (no ceiling of its own: whatever the Step allows, for a
-call that only reads or commits runtime-owned state, spawns a local process and
-returns, or returns a Handle), `INLINE` (one second, the default a registration
-keeps when it declares nothing, and the class of a short call that waits on a
-process, session or provider the runtime does not own, such as closing one),
-`SETTLE` (five), `EXTERNAL` (twenty) and `STEP` (whatever the Step allows), and a
-registration declares the one it needs beside its name. Host event-loop
-scheduling under load is not the operation's work, so local work carries no
-wall clock that would measure it. MCP call admission queues the request and
-returns its Handle under `LOCAL`; the queued remote call retains its own
-completion deadline. A queued MCP call's Operation stays `request_committed`
-(`HandleOperationSubmission.defer_start`) until the session worker takes it off
-the queue and starts sending it; only then does the driver record `executing`
-through `record_handle_operation_started`. A restart therefore reads a call
-that was never sent as not started, which the Agent may issue again, and a call
-that had left as `outcome_unknown`; a queued call cancelled or lost with its
-session settles `cancelled` or `failed`, never `outcome_unknown`. No
-configuration key holds any of these numbers: they are computed from the Step
-deadline `StepKernelCtx.deadline` carries. The guard runs before the rate
-limiter and the provider, so a syscall stopped at its ceiling raises a typed
-error the Agent's own `except` can catch, with the reserve left for the terminal
-commit and the reply — the Step continues instead of being killed at its compute
-deadline. A call stopped in flight is recorded `outcome_unknown`, because a
-cancelled provider has not been shown to have done nothing; a refused one is
-recorded `timed_out`, because nothing ran.
-A ceiling bounds the provider's own work: while a provider waits for runtime
+How long one call may run is its operation's own timeout: the call's
+`timeout=` argument, else the Agent's `operation_timeout` setting (resolved by
+the ordinary nearest-wins settings rule), else the default the tool declares.
+No CodeRun deadline and no uniform syscall ceiling exist. A call that only
+reads or commits runtime-owned state, spawns a local process and returns, or
+returns a Handle carries no wall clock, because Host event-loop scheduling
+under load is not the operation's work and a short number would stop a correct
+commit with an unknown outcome. An expired timeout raises the standard
+`TimeoutError` in the Agent's code, which its own `except` can catch; an
+operation whose result is not known raises `OperationOutcomeUnknown`. A call
+stopped in flight is recorded `outcome_unknown`, because a cancelled provider
+has not been shown to have done nothing; a call refused before its provider
+ran is recorded `timed_out`. Leaving an `await` early, by `asyncio.timeout` or
+by cancelling the awaiting coroutine, stops only that wait; the Operation
+continues until `await h.cancel()` stops it. MCP call admission queues the
+request and returns its Handle with no wall clock; the queued remote call
+retains its own completion timeout. A queued MCP call's Operation stays
+`request_committed` (`HandleOperationSubmission.defer_start`) until the
+session worker takes it off the queue and starts sending it; only then does
+the driver record `executing` through `record_handle_operation_started`. A
+restart therefore reads a call that was never sent as not started, which the
+Agent may issue again, and a call that had left as `outcome_unknown`; a queued
+call cancelled or lost with its session settles `cancelled` or `failed`, never
+`outcome_unknown`.
+A timeout bounds the provider's own work: while a provider waits for runtime
 Command admission or an Actor's reply (a Handle driver recording its Handle
-operation, a local state commit), the guard is bounded by what the Step has
-available instead, and the wait's time is added back to the ceiling afterwards.
-The guard opens a `SyscallCeilingScope`; the shared admission coordinator and
-Actor ask mechanism exclude their waits, so no provider states the exclusion.
+operation, a local state commit), that wait is excluded and its time is added
+back afterwards. The shared admission coordinator and Actor ask mechanism
+exclude their waits, so no provider states the exclusion.
 
 Every Browser call that can wait passes Playwright an explicit timeout, because
 Playwright stops a wait inside its own driver and cancelling the Python
-awaitable does not. The Browser is therefore the one surface registered
-`SyscallEnforcement.PROVIDER`: the kernel still refuses a call the Step has too
-little left for, and otherwise hands the call its `SyscallBudget` and keeps only
-the outer Step-deadline scope. In-Step Browser members share `SETTLE` (five
-seconds) and have no Agent-visible `timeout`: Playwright receives that bound, or
-what the Step has left after the reserve, and a driver that never answers is
-stopped one second later. `operation_budget.member_ceiling` is the one place the
-class is named, read by the kernel registration and by every Host-side bound of
-the call.
-A wait that must last
-longer returns a `BrowserWaitHandle`, which has no default timeout: omitted is
-Playwright's default, and 0 is no-limit; the wait runs until its condition holds
-or its page or owner ends. A durable wait's Agent-facing `timeout` is Playwright's
-milliseconds. An in-Step call Playwright stops at its timeout raises inside the
-Step a refusal that says what did not happen and which durable call to use, with
-Playwright's call log, so it is the Agent's exception to catch rather than the
-Step's compute deadline ending the Step.
+awaitable does not. Browser members read the same operation timeout as every
+other call, in Playwright's milliseconds when given as `timeout=`;
+`operation_budget.member_ceiling` is the one place a browser member's bound is
+resolved, read by the kernel registration and by every Host-side bound of the
+call, so they cannot disagree. A driver that never answers is stopped one
+second after that bound. A call Playwright stops at its timeout raises
+`TimeoutError` in the Agent's code with Playwright's call log. The browser
+waits (`page.wait_for_event()` and the other `wait_for_*` members) return a
+`BrowserWaitHandle`: an omitted `timeout` is Playwright's default and 0 is no
+limit, and the wait runs until its condition holds or its page or owner ends.
 
 Each live Browser resource also owns one loopback streaming proxy lease. Chromium
 uses that proxy for ordinary HTTP and CONNECT traffic, and the proxy forwards
@@ -347,24 +332,25 @@ then kills the Browser's process group and its Playwright driver through the
 process identities the launch recorded, still releases the session, and logs one
 warning naming the step that did not answer.
 
-A session no name reaches when its Step ends is released by the sandbox. It
-keeps the `SessionHandle` objects themselves -- each one a visible call returned,
-and each one the namespace reached when the last Step ended -- and at the Step's
-end issues the Handle's declared close operation for every session whose
-identity no name reaches and whose Handle still says it is live. Liveness is
-read from the Handle then, not from a copy made when it was returned, so a
-session the Agent closed in the Step that opened it, or in a later one, is ended
-once. Ending a session ends the sessions under it in the Handles too: a closed
+A session that nothing in the resident process reaches when a CodeRun settles
+is released by the process. It keeps the `SessionHandle` objects themselves --
+each one a visible call returned -- and at each settlement issues the Handle's
+declared close operation for every session whose identity no namespace name
+and no running CodeRun reaches and whose Handle still says it is live.
+Liveness is read from the Handle then, not from a copy made when it was
+returned, so a session the Agent closed in the CodeRun that opened it, or in a
+later one, is ended once. Ending a session ends the sessions under it in the Handles too: a closed
 `BrowserSession` marks its pages closed, and a closed page leaves its session's
-`pages`. The release is best-effort; releasing a Task's resources when it
-detaches remains the backstop.
+`pages`. The release is best-effort; releasing a Context's resources when its
+process is reclaimed remains the backstop.
 
 The sandbox also records each agent-visible invocation as one frozen
 `ToolCallRecord` with its invocation key, the Agent statement line that issued
-it when the Step had tracked code, JSON arguments and result, duration, error,
-and the optional `work_item_id` active in the Task Work scope. The execution adapter carries the tuple into the canonical
-`StepExecutionRecord`; this record is the authority for Step Detail tool-call
-display and WorkItem execution attribution. A null `work_item_id` is an exact
+it in the CodeRun's code, JSON arguments and result, duration, error,
+and the optional `work_item_id` active in the Work scope. The execution adapter
+carries the tuple into the CodeRun settlement record; that record is the
+authority for CodeRun detail tool-call display and WorkItem execution
+attribution. A null `work_item_id` is an exact
 unattributed call, not an inferred relationship. Internal syscall records remain
 available to syscall and diagnostic projections and must not be used as a
 substitute for visible invocations.
@@ -391,7 +377,7 @@ different sibling scopes remain isolated.
   executes admitted execution operations through the canonical Context writer.
 - [`perdura.infra.runtime.execution.web_transfer_operation`](../../packages/perdura/src/perdura/infra/runtime/execution/web_transfer_operation.py)
   rechecks the current permission lineage for the registered transfer's network and write effects.
-  Run-owned and CodeRun-owned transfers use the same effect admission.
+  Every CodeRun-owned transfer uses the same effect admission.
 - [`perdura.infra.runtime.plugin_ui`](../../packages/perdura/src/perdura/infra/runtime/plugin_ui.py)
   serves the exact app descriptor, assets and declared ports to the browser
   route under the owning Context and current execution.
@@ -401,16 +387,14 @@ different sibling scopes remain isolated.
 Dispatch consumes installed Plugin declarations, prepared frozen effect inputs,
 canonical object requirements, current Context permission lineage, ownership
 defaults and Resource scopes.
-A CodeRun can await a WorkItem in a Context it is authorized to read. The
-recorded Workspace handoff and the WorkItem's citation authorize the sending
-Personal Context to observe that delegated item. This authority is scoped to
-the cited item. Other cross-Context WorkItem reads require a control grant.
-For an anchored Personal request, `AgentHandle.send` posts through the owned
-Workspace's parent channel, publishing any attachments under that Workspace.
-Awaiting the outgoing message Handle in the sending CodeRun
-resolves the WorkItem cited by that request, with its identity and current phase.
-The waiting CodeRun reads the Workspace's committed completion or cancellation
-and rechecks its own and the target's authority when either Context advances.
+A CodeRun can await a WorkItem in a Context it is authorized to read. A
+delegation authorizes the delegator to observe the WorkItem the receiver
+created for it; this authority is scoped to that item. Other cross-Context
+WorkItem reads require a control grant. `agent.delegate` posts through the
+target's parent channel, publishing any attached files under the target. `await item`
+reads the owner's committed completion or cancellation from the WorkItem
+snapshot and rechecks its own and the target's authority when either Context
+advances.
 
 Agent-visible catalogs, Sandbox bindings, and Message presentations consume the
 same contracts without owning execution or minting permission.
@@ -447,7 +431,7 @@ not supply is never registered because its name resembles a credential.
 Startup validation rejects undeclared, duplicate, or unbacked operations before
 Agent execution. Duplication is judged within one owner scope: two packages
 contributing the same operation name at the same scope remain a hard conflict,
-while the same name contributed by an Instance and by a Job is the per-scope
+while the same name contributed by an Instance and by a workspace is the per-scope
 version override the binding model promises. A scope holds one binding per
 Plugin name, so activating that name at a scope first releases every operation
 the slot already holds, and deactivating it releases the same slot. A denied permission fails before
@@ -460,7 +444,7 @@ recovery: when a Python runtime is replaced, a `RESOURCE` Handle resolves to
 the nearest bound owner on the contribution chain whose registrar declares
 its type in `held_handle_types`. That registrar's existing
 `HeldObjectAuthority.holds(identity, context_id=...)` reads whether the Context
-still holds the object. Restore and live-Step observation use that same
+still holds the object. Restore and live observation use that same
 authority; neither transfers ownership to an execution nor calls the external
 process, browser or server. If the selected driver no longer holds the object,
 recovery reads `recorded_end` for its session state; an unrecorded session end

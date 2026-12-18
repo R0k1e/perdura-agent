@@ -60,8 +60,8 @@ afterwards.
 What a callable returns is therefore what the Agent reads of its own effect. A
 callable that changes something returns the state it left as a plain dict --
 never `None` -- and `HandleSpec` and `ToolSpec` refuse to be built otherwise.
-The exemptions are an `OBSERVE` callable and a Tool declaring `SUPPRESS`
-(`suspend`); the browser callables are deferred by name in one list that
+The exemptions are an `OBSERVE` callable and a Tool declaring `SUPPRESS`;
+the browser callables are deferred by name in one list that
 refuses an entry that no longer needs it.
 A page navigation returns what Playwright's navigation returns, a plain dict of
 the response's facts or `None`.
@@ -90,7 +90,7 @@ registry or exposed Playwright target. The Catalog namespace is `workspace.plugi
 Browser input methods use generated device families resolved on the authorized
 page, with the existing page lock, write permission and operation report. A
 property read records no invocation. Device commands without native timeout use
-the shared syscall budget; uncertain completion closes only the owning page
+the Agent's operation timeout; uncertain completion closes only the owning page
 before returning control and records an unknown outcome. No action is replayed.
 
 The durable browser waits are the same Handle-backed Operation path as every
@@ -98,15 +98,15 @@ other asynchronous Handle: `page.wait_for_event()`, `page.wait_for_url()`,
 `page.wait_for_load_state()`, `page.wait_for_function()`, `locator.wait_for()`
 and `locator.wait_for_function()` each submit one `RunOwnedOperationPort`
 operation and return a `BrowserWaitHandle`. The Host owns the Playwright wait
-task, `handle.ready` is the existing readiness notice, and
-`BrowserWaitHandle.get()` reads `operation.result.read`. A pending wait never
+task, the Operation's settlement is the one completion fact, and
+`await` on the `BrowserWaitHandle` reads `operation.result.read`. A pending wait never
 occupies the ordinary page operation lock, so a later browser call can cause
 the event, DOM state, or condition. A wait with no named `timeout` uses the installed Playwright default recorded
 by the surface generator. Explicit no-limit waits end when the condition
 holds, the page or browser closes, or the owning Context is released,
 through the same cleanup brackets. A named `timeout` is Playwright's
 milliseconds and becomes the Operation's deadline in seconds; `timeout=0`, as
-in Playwright, is no limit. How long the Agent stays parked is a WorkItem's own
-`wait(handle, timeout=...)`, in seconds, whose expiry leaves the wait pending. No
-callback, live Playwright object, browser wait store, or second completion
+in Playwright, is no limit. Leaving an `await` on the Handle early, by
+`asyncio.timeout` or cancellation, stops only that wait; the browser wait
+continues until it ends or `await handle.cancel()` stops it. No callback, live Playwright object, browser wait store, or second completion
 authority is added.

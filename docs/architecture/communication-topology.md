@@ -30,7 +30,11 @@ without inheriting destination `send()`.
 
 All IM providers, including Email, Telegram, Feishu, and Weixin, converge on
 this same canonical Message and reply binding. Provider adapters and transport
-topology remain unchanged.
+topology remain unchanged. Which Context an inbound message enters, and which
+consumer inside it takes the message, is decided by the two routing layers
+([Messaging and delivery](messaging-and-delivery.md#routing)); an adapter
+routes by no rule of its own. Agent replies leave only through code, as calls
+on these Handles.
 
 Every inbound IM event carries the provider's own stable identity for it,
 `IMEvent.provider_key`: the event id, else the deduplication key, else the
@@ -168,8 +172,8 @@ from durable Context state as well as live discovery.
 
 Every canonical greeting, including an immediately acknowledged one, is observed
 through its immutable message correlation. Pending delivery cannot settle the
-Handle. The existing observer emits its terminal outcome and `handle.ready`
-together; startup recovery recognizes the same canonical obligation. Provider
+Handle. The existing observer commits its terminal outcome, which code awaiting
+the Handle receives; startup recovery recognizes the same canonical obligation. Provider
 acceptance is not a recipient read receipt. Repeated reads never send again.
 Completion reacquires the existing admission coordinator and rechecks the exact
 operation before committing, so cancellation that already settled it wins
@@ -189,7 +193,7 @@ Credential-only verification cannot renew an earlier account identity proof for
 rewritten credentials; only accepted fresh proof or the verifier's own account
 proof reaches the credential writer. The normal transport owns the receiver.
 Cancellation of a pending setup routes to the registrar already acquired for
-the source Run's frozen contribution chain and joins that provider worker
+the source execution's frozen contribution chain and joins that provider worker
 before teardown. Authentication already saved remains available. When that
 chain cannot identify the acquired owner, a still-pending session stays
 pending and the cancellation is owner-unavailable. A cancellation the owner

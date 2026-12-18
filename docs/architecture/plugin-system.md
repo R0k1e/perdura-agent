@@ -150,8 +150,8 @@ matching Handle name or a copied `context_id` never grants nominal identity.
 
 Reading a package's bytes is the same kind of fact one level down.
 `read_plugin_package_contents` (`infra/plugin/package_archive.py`) is the one
-owner of what an already-claimed digest contains, for the Step that projects an
-execution's capabilities and active Skill bodies and for every cold caller alike. It
+owner of what an already-claimed digest contains, for the Inference that renders an
+Agent's capabilities and active Skill bodies and for every cold caller alike. It
 hashes the bytes it is given against the digest they are presented with on
 every single call, whatever it already holds, and only then derives the archive
 parse, the required members, the canonical-encoding equality and the Skill and
@@ -195,8 +195,8 @@ and dependencies), never the path, and its enablement shares that decision, so o
 call asks once. Always writes the plugin rule, which covers installing and enabling
 every later version of that package in that Context, because the person decides
 about a package in a place, not about one Tool or one build; another Context is
-another object. A one-time approval covers the whole call for the goal it was
-given in. It is
+another object. A one-time approval covers the whole call for the Context's current
+instructions revision it was given in. It is
 available to the Personal and workspace roles. `workspace.plugins.install_remote` is
 gated over its `candidate_id` at both of its kernel operations. The authoring tools
 `workspace.plugins.dev.new`, `checkout` and `pack` are owned effects. The Dashboard upload
@@ -412,7 +412,7 @@ call, in the Host process: a `tool.pre_use` refusal becomes that operation's
 recorded policy failure and the effect never runs, while `tool.post_use`
 observes an outcome it cannot change. A refusal from `tool.post_use` is a
 contract violation: the sandbox still receives the operation's recorded
-terminal outcome, and the Step is then ended naming the offending plugin and
+terminal outcome, and the CodeRun then fails naming the offending plugin and
 hook. A syscall without a Tool name is a Kernel operation and consults no hook.
 A repeated matching settled operation short-circuits before any hook.
 
@@ -421,7 +421,7 @@ by `HOOK_TIMEOUT_SECONDS` in `perdura.abi.execution.syscall_budget`. The bound
 starts when the hook is invoked. Scope exit finishes cancellation before the
 next hook or tool continues. A timeout or exception emits `plugin.hook_error`
 in the existing Host log diagnostic path, naming plugin, hook, phase, failure
-classification and Context/execution/Step/Operation identities; hook inputs and raw
+classification and Context/CodeRun/Operation identities; hook inputs and raw
 exception text are excluded. The remaining hooks and the ordinary tool call
 or reply proceed. Caller cancellation still propagates. Only an explicit
 post-use refusal is a contract violation. Calls without selected hooks create
@@ -646,7 +646,7 @@ one native shell invocation in the using Context's workspace. The Host
 verifies the exact binding and declared port and passes bounded JSON to stdin.
 The shell uses current Context authority. A missing permission returns a
 typed refusal and a later click uses then-current authority. A click has no
-Run or Step. Without the required shell confinement the command is unavailable.
+Inference or CodeRun. Without the required shell confinement the command is unavailable.
 
 App data belongs to the invoking Context at
 `me.agentdir/apps/<plugin name>/`, including for inherited bindings. The
@@ -661,13 +661,13 @@ Messages and projected by the `MessagePresentation` registered for the exact
 Message name.
 
 Resident content is the other case, and the `data_plane` surface is the single
-way a Plugin contributes it: content the Agent Data Plane carries in every Step
+way a Plugin contributes it: content the Agent Data Plane carries in every Inference
 without the Agent asking for it. One declaration names the section kind it
 contributes, a title, and exactly one content source — either declared paths,
 each relative to the declared Context or execution filesystem root and never
 escaping it, or a provider the Host invokes with the admitted execution context.
 Both source kinds are resident and neither is privileged;
-whether the content is a file on disk or computed per Step is an
+whether the content is a file on disk or computed per Inference is an
 implementation detail of one contributor. Each contribution is attributed to
 the owner that declared it. The host declares AGENTS.md and the Memory index
 snapshot through this same surface under its own owner — the Memory runtime
@@ -677,14 +677,12 @@ runtime owns for itself stay a closed enum, and a declaration may contribute a
 kind outside that set, so the Data Plane's section vocabulary as a whole is
 open.
 
-Skill availability comes from effective Plugin bindings. execution-owned Skill state
-has exactly two FSM states, ACTIVE and INACTIVE. An execution's opening message lists
+Skill availability comes from effective Plugin bindings. Context-owned Skill state
+has exactly two FSM states, ACTIVE and INACTIVE. The current-state section lists
 the effective Skills that are not yet active, by name and description, while
-each complete ACTIVE `SKILL.md` body is an attributed entry in
-`[Instructions]`, a state section: a Skill activated on one Step is an added
-entry in the next Step's state segment and part of the full `[Instructions]`
-from the next jump, and a deactivated Skill is a removed
-entry there. `skill.list()` remains the explicit inventory and lifecycle
+each complete ACTIVE `SKILL.md` body is an attributed entry of that section: a
+Skill activated by one CodeRun is an added entry in the next Inference's
+current state, and a deactivated Skill is a removed entry there. `skill.list()` remains the explicit inventory and lifecycle
 surface for both states, and System Capabilities names no Skill and no MCP
 server. An ACTIVE binding pins the exact
 package version, digest, Resource, and member. `skill://` resolves only that
@@ -694,7 +692,7 @@ or Catalog Host paths.
 A caller declaring a Skill directory or package ZIP through `ContextCreateSpec.plugins` is
 the primary provisioning route: the package is admitted and bound at its Context scope
 at Context creation, with no Tool permission and no access request, and its Skills
-are ordinary effective Skills from the first Step — `skill.list()` reports
+are ordinary effective Skills from the first Inference — `skill.list()` reports
 them INACTIVE, and `skill.activate(name)` pins one directly, with no prior
 Agent-driven install.
 
@@ -706,10 +704,11 @@ absent from that list. IM profile configuration belongs to its actual platform
 package, whose normalizer lifts credentials through the canonical secret backend.
 Requested eager Skills are resolved only through `PluginUseCases.effective_skills`
 after package binding, before an execution is admitted or started.
-Eager MCP servers connect and list inside the root execution's first Step. A
-configuration-shape failure fails that Step; a server whose connection or listing
-fails binds no Handle, and the first Step's opening brief names it with its
-reason and states that `mcp.connect(<server>)` tries it again.
+Eager MCP servers connect and list when the Context's resident process
+starts. A configuration-shape failure is stated in the first Inference's
+current state; a server whose connection or listing fails binds no Handle, and
+that state names it with its reason and states that `mcp.connect(<server>)`
+tries it again.
 
 Bootstrap subcommands derive stable keys from the principal, external operation
 key, Context, and substep. An interrupted retry reads the original revision from
