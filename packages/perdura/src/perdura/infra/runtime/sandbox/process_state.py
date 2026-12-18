@@ -277,6 +277,9 @@ class SandboxSubprocessResources:
     pending_syscalls: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
     # The owner of every running CodeRun, created on the first CodeRun.
     code_run_host: object | None = None
+    # The CodeRun that settled last. A namespace commit after a settlement
+    # attributes a new or changed function to it.
+    last_settled_code_run: StepId | None = None
     # One sequence for every message this process sends, across concurrent
     # submissions, so the Host orders a result after the calls before it.
     _execution_message_sequence: int = 0

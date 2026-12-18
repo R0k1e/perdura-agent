@@ -70,10 +70,12 @@ async def await_code_result(
     inline, or a release that already moved the CodeRun to the background.
     """
 
+    if not receipt.awaited_inline:
+        return None
     code_run_id = receipt.code_run_id
     subscription = access.subscribe(context_id)
     try:
-        with anyio.move_on_after(receipt.wait_seconds if receipt.awaited_inline else 0):
+        with anyio.move_on_after(receipt.wait_seconds):
             while True:
                 state = await access.current(context_id)
                 settled = state.code_runs.settlement(code_run_id)

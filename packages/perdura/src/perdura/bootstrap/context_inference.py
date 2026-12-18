@@ -248,6 +248,9 @@ def native_inference_prompt(
             current = {"user_message": original.content.text}
         else:
             current = {"message": _inbox_input(state, origin.input_message_id)}
+    elif state.is_opening_input(origin.input_message_id):
+        # The Context was just opened: its goal, already above, is the input.
+        current = {"opening": {"message_id": str(origin.input_message_id)}}
     elif (
         state.inbox.frame(origin.input_message_id).meta.name == CONTEXT_METADATA_CHANGED
     ):
@@ -487,7 +490,10 @@ class ContextCodeInferenceExecutor:
                 if inference_reply_input(state, origin.input_message_id) is not None
                 else None
             )
-        elif state.inbox.frame(origin.input_message_id).meta.name != CODE_RUN_SETTLED:
+        elif (
+            state.is_opening_input(origin.input_message_id)
+            or state.inbox.frame(origin.input_message_id).meta.name != CODE_RUN_SETTLED
+        ):
             reply_to = None
         else:
             settlement = CodeRunSettlement.model_validate(

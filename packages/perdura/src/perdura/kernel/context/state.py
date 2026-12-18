@@ -148,6 +148,18 @@ class ContextState(BaseModel):
     def run_position(self, run_id: RunId) -> int | None:
         return _INDEXES.of(self, lambda: _index(self)).runs.get(run_id)
 
+    def is_opening_input(self, message_id: MessageId) -> bool:
+        """Whether this message opened the Context: its first Run's input.
+
+        The opening has no Inbox frame; the Context's goal is what the first
+        inference answers.
+        """
+
+        return not self.inbox.has_frame(message_id) and message_id in {
+            self.record.creation_message_id,
+            self.record.opened_message_id,
+        }
+
     def run(self, run_id: RunId) -> RunRecord:
         position = self.run_position(run_id)
         if position is None:

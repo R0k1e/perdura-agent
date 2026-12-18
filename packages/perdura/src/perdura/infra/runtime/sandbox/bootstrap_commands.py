@@ -256,7 +256,7 @@ def _observe_for_generation(
     content_digests: Mapping[str, str] | None = None,
 ) -> AgentDataPlaneNamespaceObservation:
     return namespace.observe_data_plane(
-        step_id=ctx.current_step_id,
+        step_id=ctx.current_step_id or ctx.last_settled_code_run,
         value_limit=int(ctx.patch["max_var_value_len"]),
         hard_limit_bytes=int(ctx.patch["variable_memory_hard_limit_bytes"]),
         top_n=int(ctx.patch["variable_memory_top_n"]),

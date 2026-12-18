@@ -1318,7 +1318,10 @@ class _ResidentCodeRuns:
         async with self._commit:
             if (
                 submission.maintenance_input is None
-                and settlement.outcome is not CodeRunOutcome.INTERRUPTED
+                # A cancelled CodeRun was stopped because its authority, goal or
+                # operator said so; what it bound is not committed.
+                and settlement.outcome
+                not in {CodeRunOutcome.INTERRUPTED, CodeRunOutcome.CANCELLED}
             ):
                 current = await self._contexts.current(self._owner)
                 command_id = code_run_settlement_command_id(claim.claim_id)

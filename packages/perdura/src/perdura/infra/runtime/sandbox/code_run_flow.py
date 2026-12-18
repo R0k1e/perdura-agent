@@ -303,6 +303,9 @@ def start_code_run(
 
     host = _code_run_host(ctx)
     host.install(ns, loop)
+    # Every tool call from a CodeRun runs as managed Code: awaited natively,
+    # with asyncio and the download tools available.
+    ctx.patch["execution_mode"] = "code"
     token = str(msg["submission_token"])
     if token in host.runs:
         raise RuntimeError(f"CodeRun is already running: {token!r}")
@@ -467,6 +470,10 @@ async def _run(
                     compile(expression, run.filename, "eval", flags=_COMPILE_FLAGS),
                     ns,
                 )
+                if isinstance(value, ScopedArguments):
+                    # `args` names this CodeRun's own arguments, which the
+                    # value is: a maintenance pass returns its edited `args`.
+                    value = run.args
             await _await_scope(run)
         except NeedsDecision as decision:
             await _await_scope(run)
@@ -514,6 +521,7 @@ async def _run(
         report["file_writes"] = []
     report["stdout_tail"] = run.stdout.text
     report["stderr_tail"] = run.stderr.text
+    ctx.last_settled_code_run = StepId(run.token)
     write_msg(ctx, report)
 
 

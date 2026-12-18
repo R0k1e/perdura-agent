@@ -970,7 +970,9 @@ class ContextRunLoop:
         if is_idle_maintenance(invocation):
             if prepare_maintenance_history(state) is None:
                 return None
-        elif not state.inbox.has_frame(input_id):
+        elif not state.inbox.has_frame(input_id) and not state.is_opening_input(
+            input_id
+        ):
             return None
         return ContextInferenceOrigin(
             run_id=invocation.run_id,

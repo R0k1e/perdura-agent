@@ -415,6 +415,23 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     )
 
 
+def _inference_still_awaits(
+    state: ContextState, submission: CodeRunSubmission | None
+) -> bool:
+    """Whether the inference that waits for this CodeRun inline is still open."""
+
+    if submission is None or not submission.awaited_inline:
+        return False
+    origin = submission.inference_origin
+    if origin is None or state.run_position(origin.run_id) is None:
+        return False
+    run = state.run(origin.run_id)
+    return (
+        run.phase is RunPhase.QUEUED
+        and run.invocation.operation_id == origin.operation_id
+    )
+
+
 def _require_open_inference(state: ContextState, origin: ContextInferenceOrigin):
     """The queued execution an inference still answers, unchanged since it began."""
 
@@ -434,6 +451,7 @@ def _require_open_inference(state: ContextState, origin: ContextInferenceOrigin)
         or (
             not is_idle_maintenance(invocation)
             and not state.inbox.has_frame(origin.input_message_id)
+            and not state.is_opening_input(origin.input_message_id)
         )
     ):
         raise ContextCommandRefused(
@@ -679,12 +697,18 @@ def _settlement_fact(
         )
     chain, progress = _settled_progress(state, submission, fact, operations)
     limited = progress is not None and progress.streak >= data.progress_limit
+    inline = _inference_still_awaits(state, submission)
+    if submission is not None and submission.awaited_inline and not inline:
+        # The inference that waited ended first (a Host stop, a Context
+        # cancel): nobody reads this result inline, so it wakes as a
+        # background CodeRun would.
+        submission = submission.model_copy(update={"awaited_inline": False})
     fact = fact.model_copy(
         update={
             "progress_chain": chain,
             "progress": progress,
             "progress_limited": limited,
-            "claimed_inline": submission is not None and submission.awaited_inline,
+            "claimed_inline": inline,
         }
     )
     return (
