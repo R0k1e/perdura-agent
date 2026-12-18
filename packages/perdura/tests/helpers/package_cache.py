@@ -36,9 +36,7 @@ def install_wheels_and_wait_turn(wheels: Sequence[Path]) -> ExecutePythonTurn:
 
     *earlier, last = (str(wheel) for wheel in wheels)
     code = "".join(
-        f"earlier = await me.packages.install({wheel!r})\n"
-        "await earlier.get()\n"
-        "del earlier\n"
+        f"earlier = await me.packages.install({wheel!r})\nawait earlier\ndel earlier\n"
         for wheel in earlier
     )
     return execute_python_turn(

@@ -68,7 +68,7 @@ def _configure_program(*, imap_port: int, smtp_port: int):
 _SEND_PROGRAM = execute_python_turn(
     "Sending the status message and waiting for how it ends.",
     f"""connecting = await comms.email.connect(name="default")
-account = await connecting.get()
+account = await connecting
 receipt = await account.send(subject={_SUBJECT!r}, to={_TO!r}, cc={_CC!r}, body="All green.")
 await suspend()""",
 )

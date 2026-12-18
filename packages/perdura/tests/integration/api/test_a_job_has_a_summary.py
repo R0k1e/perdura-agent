@@ -30,7 +30,7 @@ _ASK_TURN = execute_python_turn(
 _READ_TURN = execute_python_turn(
     "Read the answer.",
     "from pathlib import Path\n"
-    "answer = await pending_request.get()\nconfirmed = answer['confirmed']\n"
+    "answer = await pending_request\nconfirmed = answer['confirmed']\n"
     "path = Path(me.workspace) / 'confirmation.txt'\n"
     "path.write_text('Confirmed')",
 )

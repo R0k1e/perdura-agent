@@ -51,7 +51,6 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
-from perdura.abi.tool.async_result import PendingHandleReference
 from perdura.abi.tool.documentation_snapshot import (
     canonical_code_attribute_call_targets,
 )
@@ -1398,7 +1397,6 @@ async def deserialize_result(
                 output=empty_output,
                 reason=RunWaitReason(
                     kind=_suspend_reason_kind(msg),
-                    not_ready_handle=_not_ready_handle(msg.get("not_ready_handle")),
                     timeout_seconds=_suspend_timeout(msg.get("timeout_seconds")),
                 ),
                 resource_usage=resource_usage,
@@ -1556,13 +1554,6 @@ def _suspend_timeout(raw: object) -> float | None:
             f"Sandbox suspend timeout_seconds must be a number; got={raw!r}"
         )
     return float(raw)
-
-
-def _not_ready_handle(raw: object) -> PendingHandleReference | None:
-    """Historical Step-report field. get() never parks; new Steps leave this None."""
-    if raw is None:
-        return None
-    return PendingHandleReference.model_validate(raw)
 
 
 def _invoked_name_at_line(

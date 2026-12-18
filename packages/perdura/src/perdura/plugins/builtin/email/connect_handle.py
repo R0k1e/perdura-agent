@@ -2,7 +2,7 @@
 
 ``comms.email.connect`` starts the attempt and answers an ``EmailConnectHandle``
 before any network exchange; the connected ``EmailHandle`` is read from that
-Handle's ``get()``. A pending or failed ``EmailHandle`` is therefore
+Handle's ``await``. A pending or failed ``EmailHandle`` is therefore
 unrepresentable: every email method on it works because the connection behind
 it is already made.
 """
@@ -22,7 +22,7 @@ from perdura.abi.tool.definition import (
     ToolReturnKind,
     tool_contract,
 )
-from perdura.abi.tool.handle import BaseHandle, CancellableMixin, HandleTool
+from perdura.abi.tool.handle import BaseHandle, CancellableMixin
 from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle, builtin_tool
 from perdura.abi.tool.specification import (
@@ -62,31 +62,17 @@ class EmailConnectHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
         native_identity_kind=HandleIdentityKind.EMAIL_CONNECT,
         handle_type="EmailConnectHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Await or cancel one email connection attempt.",
+        description=(
+            "Await or cancel one email connection attempt: await handle returns "
+            "the connected EmailHandle; a refused login raises OperationFailed."
+        ),
         visible_prefix=f"{EMAIL_TOOL_MODULE}.connect",
         resource_type="email",
         identity_fields=("operation_id", "connect_id", "name"),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the connected EmailHandle. A refused login "
-                        "or an unreachable server raises OperationFailed, an "
-                        "attempt that ran past its 30 second limit raises "
-                        "OperationTimedOut, and a cancelled one raises "
-                        "OperationCancelled, instead of returning."
-                    ),
-                    signature="async def get() -> EmailHandle",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.HANDLE,
-                    gist=ToolGist.VALUE,
-                    return_handle_type="EmailHandle",
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
             ),
             CancellableProtocol(
@@ -115,27 +101,21 @@ class EmailConnectHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
         ),
     )
 
-    class get(HandleTool):
-        async def __call__(self) -> EmailHandle:
-            handle = self._handle
-            if not isinstance(handle, EmailConnectHandle):
-                raise TypeError("EmailConnectHandle.get called on wrong handle type")
-            result = await read_async_result(
-                handle, operation_id=str(handle.operation_id)
+    async def _await_result(self) -> EmailHandle:
+        result = await read_async_result(self, operation_id=str(self.operation_id))
+        if not isinstance(result, dict):
+            raise RuntimeError(
+                "EmailConnectHandle: expected an object result, "
+                f"got {type(result).__name__}"
             )
-            if not isinstance(result, dict):
-                raise RuntimeError(
-                    "EmailConnectHandle.get: expected an object result, "
-                    f"got {type(result).__name__}"
-                )
-            row = {str(key): value for key, value in result.items()}
-            email_address = row.get("email_address")
-            return EmailHandle(
-                name=handle.name,
-                email_address=email_address if isinstance(email_address, str) else "",
-                owner_context_id=get_sandbox_ctx().context_id,
-                connection_id=EmailConnectionId(str(row.get("connection_id") or "")),
-            )
+        row = {str(key): value for key, value in result.items()}
+        email_address = row.get("email_address")
+        return EmailHandle(
+            name=self.name,
+            email_address=email_address if isinstance(email_address, str) else "",
+            owner_context_id=get_sandbox_ctx().context_id,
+            connection_id=EmailConnectionId(str(row.get("connection_id") or "")),
+        )
 
 
 @builtin_tool(module=EMAIL_TOOL_MODULE)
@@ -146,7 +126,7 @@ class ConnectTool(Tool):
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({_CONNECT_OPERATION}),
         ),
-        description="Start connecting a saved account and return EmailConnectHandle at once. Pass only name; repeated connection to that name reuses its saved account. Obtain the EmailHandle with account = await connect_handle.get().",
+        description="Start connecting a saved account and return EmailConnectHandle at once. Pass only name; repeated connection to that name reuses its saved account. Obtain the EmailHandle with account = await connect_handle.",
         signature="await comms.email.connect(name: str) -> EmailConnectHandle",
         tier=ToolTier.NAMED,
         call_kind=ToolCallKind.HANDLE_FACTORY,

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from typing import ClassVar, Literal, NotRequired, TypedDict
 
 from perdura.abi.execution.current_context import get_sandbox_ctx
@@ -27,7 +27,6 @@ from perdura.abi.plugin.security import (
     OpaqueSecretRef,
 )
 from perdura.abi.tool.async_result import (
-    HandleNotReady,
     InteractionDeliveryFailed,
     InteractionHandleError,
 )
@@ -411,7 +410,7 @@ _CHOOSE_MANY_RESULT_SHAPE = shape_doc_from_model(
 def interaction_result_shape_docs() -> tuple[ShapeDoc, ...]:
     """The six named terminal-answer Shapes, one per interaction intent.
 
-    Each per-intent request Handle's ``get()`` names exactly one of them.
+    Awaiting a per-intent request Handle yields exactly one of them.
     """
 
     return (
@@ -1355,51 +1354,49 @@ class _InteractionRequestHandle(ResultCapability, BaseHandle):
     """Recoverable capability for one canonical interaction request Message.
 
     Not itself a Handle type: each interaction intent registers its own
-    subclass, so the type an Agent holds says which answer ``get`` returns.
-    ``get`` reads that typed answer, which is the result capability whether or
-    not the answer travels as an operation result.
+    subclass, so the type an Agent holds says which answer ``await`` returns.
+    Awaiting it waits for that typed answer, which is the result capability
+    whether or not the answer travels as an operation result. The wait is its
+    own read: cancelling the waiter leaves the request open.
     """
 
     interaction_intent: ClassVar[InteractionIntent]
 
     message_id: str = Field(frozen=True)
 
-    class get(HandleTool):
-        async def __call__(self) -> dict[str, object]:
-            handle = _require_interaction_request_handle(self._handle)
-            result = await get_sandbox_ctx().sys_call(
-                "communication.interaction_get",
-                {
-                    "request_message_id": handle.message_id,
-                    "interaction_intent": handle.interaction_intent.value,
-                },
-            )
-            if isinstance(result, dict):
-                state = result.get("state")
-                if state in {"delivery_pending", "awaiting_response"}:
-                    raise HandleNotReady(
-                        "interaction request is not answered; "
-                        f"request_message_id={handle.message_id!r} "
-                        f"state={state!r}"
-                    )
-                if state == "policy_refused":
-                    raise InteractionHandleError(
-                        "host policy refused this request before an operator "
-                        f"decision; request_message_id={handle.message_id!r}"
-                    )
-                if state == "delivery_failed":
-                    raise InteractionDeliveryFailed(
-                        "interaction provider delivery failed; "
-                        f"request_message_id={handle.message_id!r} "
-                        f"delivery_id={result.get('delivery_id')!r} "
-                        f"error={result.get('error')!r}"
-                    )
-            terminal = _interaction_terminal_result(
-                result,
-                intent=handle.interaction_intent,
-            )
-            mark_result(handle, ResultState.COMPLETED)
-            return terminal
+    def __await__(self) -> Generator[object, None, dict[str, object]]:
+        return self._await_answer().__await__()
+
+    async def _await_answer(self) -> dict[str, object]:
+        handle = _require_interaction_request_handle(self)
+        result = await get_sandbox_ctx().sys_call(
+            "communication.interaction_get",
+            {
+                "request_message_id": handle.message_id,
+                "interaction_intent": handle.interaction_intent.value,
+                "settle_seconds": None,
+            },
+        )
+        if isinstance(result, dict):
+            state = result.get("state")
+            if state == "policy_refused":
+                raise InteractionHandleError(
+                    "host policy refused this request before an operator "
+                    f"decision; request_message_id={handle.message_id!r}"
+                )
+            if state == "delivery_failed":
+                raise InteractionDeliveryFailed(
+                    "interaction provider delivery failed; "
+                    f"request_message_id={handle.message_id!r} "
+                    f"delivery_id={result.get('delivery_id')!r} "
+                    f"error={result.get('error')!r}"
+                )
+        terminal = _interaction_terminal_result(
+            result,
+            intent=handle.interaction_intent,
+        )
+        mark_result(handle, ResultState.COMPLETED)
+        return terminal
 
     class state(HandleTool):
         async def __call__(self) -> dict[str, object]:
@@ -1427,31 +1424,22 @@ def _interaction_request_contract(
     visible_prefix: str,
     result_shape: ShapeDoc,
 ) -> HandleSpec:
-    """One intent's request Handle: its get() names only that intent's answer."""
+    """One intent's request Handle: awaiting it yields only that intent's answer."""
 
     return HandleSpec(
         handle_type=INTERACTION_REQUEST_HANDLE_TYPES[intent],
         tier=HandleDisclosureTier.CHAIN,
-        description="Await and inspect one typed human interaction response.",
+        description=(
+            "Await and inspect one typed human interaction response. "
+            f"await handle returns {result_shape.name} once answered and raises "
+            "InteractionDeliveryFailed after terminal delivery failure."
+        ),
         visible_prefix=visible_prefix,
         resource_type="interaction",
         identity_fields=("message_id",),
         protocols=(ReplyAnchorProtocol(),),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         custom_methods=(
-            handle_method_contract(
-                "get",
-                description=(
-                    "Return this interaction's typed answer; raises HandleNotReady "
-                    "while delivery or response is pending and "
-                    "InteractionDeliveryFailed after terminal delivery failure."
-                ),
-                signature=f"async def get() -> {result_shape.name}",
-                executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                return_kind=ToolReturnKind.VALUE,
-                gist=ToolGist.VALUE,
-                result_authority=MessageAuthority.RUNTIME,
-            ),
             handle_method_contract(
                 "state",
                 description=(

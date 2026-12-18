@@ -37,7 +37,7 @@ _READ_AFTER_REOPEN = execute_python_turn(
 held = await (await session.spawn(
     ["bash", "-c", 'printf %s "$HELD"'],
     env={"HELD": stored}, timeout=30,
-)).get()
+))
 report = {"exit_code": held["exit_code"], "stdout": held["stdout"]}""",
 )
 

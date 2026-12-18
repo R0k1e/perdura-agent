@@ -16,7 +16,6 @@ from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.im_setup_state import IMSetupState
-from perdura.abi.tool.async_result import read_async_result
 from perdura.abi.tool.definition import ToolReturnKind
 from perdura.abi.tool.handle import (
     BaseHandle,
@@ -58,24 +57,17 @@ class IMSetupHandle(CancellableMixin, ResultCapability, BaseHandle):
         native_identity_kind=HandleIdentityKind.IM_SETUP,
         handle_type=IM_SETUP_HANDLE_TYPE,
         tier=HandleDisclosureTier.CHAIN,
-        description="Await, settle or cancel one provider onboarding session.",
+        description=(
+            "Await, settle or cancel one provider onboarding session; awaiting "
+            "it returns the challenge or final state."
+        ),
         visible_prefix="comms.setup",
         resource_type="im_setup",
         identity_fields=("operation_id", "session_id", "platform", "name"),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=("Read the challenge or final state."),
-                    signature="async def get() -> IMSetupStateDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
             ),
             CancellableProtocol(
@@ -129,13 +121,6 @@ class IMSetupHandle(CancellableMixin, ResultCapability, BaseHandle):
         return IMSetupState.model_validate(
             validate_json_object_projection(committed, location="IMSetupHandle.get")
         ).model_dump(mode="json")
-
-    class get(HandleTool):
-        async def __call__(self) -> dict[str, object]:
-            handle = _require_setup_handle(self._handle, method="get")
-            return IMSetupHandle.result_value(
-                await read_async_result(handle, operation_id=str(handle.operation_id))
-            )
 
     class settle(HandleTool):
         async def __call__(self) -> IMSetupHandle:

@@ -46,7 +46,7 @@ _READ_ONE_LEAVE_ONE_PROGRAM = execute_python_turn(
     "Start two shell commands and read the quick one now.",
     """session = await shell.new_session()
 quick_job = await session.spawn(["bash", "-c", "printf quick"])
-quick_out = await quick_job.get()
+quick_out = await quick_job
 slow_job = await session.spawn(["bash", "-c", "sleep 2; printf slow"])
 observation_report = {
     "quick_operation_id": str(quick_job.operation_id),
@@ -58,7 +58,7 @@ await suspend()""",
 
 _FINISH_READ_PROGRAM = execute_python_turn(
     "The slow command is ready.",
-    """observation_report["slow_stdout"] = (await slow_job.get())["stdout"]
+    """observation_report["slow_stdout"] = (await slow_job)["stdout"]
 await session.close()
 await scenario_work.cancel()
 """

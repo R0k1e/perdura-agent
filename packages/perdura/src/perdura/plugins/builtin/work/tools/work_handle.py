@@ -280,8 +280,6 @@ class WorkItemHandle(BaseHandle):
     result: JsonObject | None = None
 
     def __await__(self) -> Generator[object, None, JsonObject]:
-        if get_sandbox_ctx().execution_mode != "code":
-            raise TypeError("Direct WorkItem waiting requires a managed Code runtime")
         return self._await_completion().__await__()
 
     async def _await_completion(self) -> JsonObject:

@@ -757,11 +757,6 @@ class ISandboxCtx(Protocol):
         """The configured user timezone for the owning agent scope."""
         ...
 
-    @property
-    def execution_mode(self) -> str:
-        """Whether this context is an Agent Step or a managed Code program."""
-        ...
-
     async def sys_call(
         self, op: str, args: dict[str, Any] | None = None
     ) -> SandboxBoundaryValue:

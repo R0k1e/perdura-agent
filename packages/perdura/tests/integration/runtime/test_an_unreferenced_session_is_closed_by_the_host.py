@@ -66,7 +66,7 @@ _KEEPS_A_SESSION = execute_python_turn(
 )
 _USES_THE_KEPT_SESSION = execute_python_turn(
     "Using the session an earlier Step kept.",
-    'check = await session.spawn(["true"], timeout=30)\nawait check.get()',
+    'check = await session.spawn(["true"], timeout=30)\nawait check',
 )
 _ENDS = execute_python_turn("Returning.", 'return "done"')
 

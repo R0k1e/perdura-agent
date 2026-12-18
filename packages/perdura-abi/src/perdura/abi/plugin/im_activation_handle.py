@@ -14,12 +14,10 @@ from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.gateway import IMActivationResult
 from perdura.abi.plugin.im_operation import IMOperation
-from perdura.abi.tool.async_result import read_async_result
 from perdura.abi.tool.definition import ToolReturnKind
 from perdura.abi.tool.handle import (
     BaseHandle,
     CancellableMixin,
-    HandleTool,
     ResultCapability,
 )
 from perdura.abi.tool.handle_ready import HandleIdentityKind
@@ -35,7 +33,6 @@ from perdura.abi.tool.specification import (
     HandleScalarProjection,
     HandleSpec,
     HandleStateSpec,
-    ToolEffect,
     ToolGist,
     handle_method_contract,
 )
@@ -58,7 +55,11 @@ class IMActivationHandle(CancellableMixin, ResultCapability, BaseHandle):
         tier=HandleDisclosureTier.CHAIN,
         description=(
             "Await or cancel one IM profile activation until its confirmation send "
-            "has a terminal provider outcome. Provider acceptance is not a read receipt."
+            "has a terminal provider outcome. Provider acceptance is not a read receipt. "
+            "Awaiting it returns status 'connected' when the provider acknowledged "
+            "the greeting, or 'attached_by_first_message' when the person's first "
+            "message attached the session and is in your conversation; a "
+            "definitive send failure raises OperationFailed."
         ),
         visible_prefix="comms.activation",
         resource_type="im_activation",
@@ -66,24 +67,7 @@ class IMActivationHandle(CancellableMixin, ResultCapability, BaseHandle):
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the activation result: status 'connected' "
-                        "when the provider acknowledged the greeting, "
-                        "'attached_by_first_message' when the person's first "
-                        "message attached the session and is in your "
-                        "conversation. The Handle remains pending while delivery is unsettled; "
-                        "a definitive send failure is a failed operation."
-                    ),
-                    signature="async def get() -> IMActivationResultDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
             ),
             CancellableProtocol(
@@ -126,18 +110,6 @@ class IMActivationHandle(CancellableMixin, ResultCapability, BaseHandle):
                 committed, location="IMActivationHandle.get"
             )
         ).model_dump(mode="json")
-
-    class get(HandleTool):
-        async def __call__(self) -> dict[str, object]:
-            handle = self._handle
-            if not isinstance(handle, IMActivationHandle):
-                raise TypeError(
-                    "IMActivationHandle.get called on wrong handle type; "
-                    f"handle_type={type(handle).__qualname__!r}"
-                )
-            return IMActivationHandle.result_value(
-                await read_async_result(handle, operation_id=str(handle.operation_id))
-            )
 
 
 def build_activation_handle(result: JsonObject) -> IMActivationHandle:

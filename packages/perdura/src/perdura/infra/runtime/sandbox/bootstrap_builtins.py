@@ -48,7 +48,6 @@ from perdura.abi.execution.tool_outcome import (
 from perdura.abi.execution.verification import CheckFailed
 from perdura.abi.json import JsonValue
 from perdura.abi.plugin.security import secret_parameter_names
-from perdura.abi.tool.async_result import HandleNotReady
 from perdura.abi.tool.catalog import reachable_handle_specs
 from perdura.abi.tool.definition import ToolCallOutcome, ToolGistContractError
 from perdura.abi.tool.handle import BaseHandle
@@ -65,7 +64,6 @@ from perdura.abi.tool.specification import (
     ToolReturnKind,
     ToolSpec,
 )
-from perdura.abi.tool.unawaited_call import UnawaitedCallGuard
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
     call_label_scope,
@@ -544,13 +542,7 @@ def _public_exception(error: Exception) -> Exception:
         return TypeError(sentence)
     if isinstance(error, ValueError):
         return ValueError(sentence.removeprefix("ValueError: "))
-    if expected_failure_sentence(error) is not None and not isinstance(
-        error, HandleNotReady
-    ):
-        return ValueError(sentence)
-    if not isinstance(error, HandleNotReady):
-        return ValueError(sentence)
-    return error
+    return ValueError(sentence)
 
 
 async def invoke_visible_tool_async(
@@ -778,10 +770,7 @@ class BoundToolMethod(KernelBoundIdentity):
             self.CheckFailed = check_failed
 
     def __call__(self, *args: object, **kwargs: object) -> Awaitable[object]:
-        call = self._fn(*args, **kwargs)
-        if self._ctx is not None and self._ctx.execution_mode == "code":
-            return call
-        return UnawaitedCallGuard(call, callee=".".join(self.kernel_binding_path))
+        return self._fn(*args, **kwargs)
 
 
 class BoundSyncToolMethod(KernelBoundIdentity):

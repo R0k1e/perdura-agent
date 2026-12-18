@@ -42,7 +42,7 @@ pytestmark = pytest.mark.contract_family("runtime.gateway")
 
 _REPLACE = execute_python_turn(
     "Replace the account through the same profile's public setup.",
-    """assert (await setup.get())["status"] == "completed"
+    """assert (await setup)["status"] == "completed"
 replacement = await comms.feishu.setup.begin(name="work", scope="context", app_id="cli_replacement", app_secret="test-only")
 await item.wait(replacement)
 await suspend()
@@ -52,7 +52,7 @@ _RECONNECT = execute_python_turn(
     "Reconnect the profile after replacing its authenticated account.",
     "\n".join(
         (
-            'assert (await replacement.get())["status"] == "completed"',
+            'assert (await replacement)["status"] == "completed"',
             'profile = next(p for p in await comms.list_configured() if p.name == "work")',
             "await profile.disconnect()",
         )
@@ -60,7 +60,7 @@ _RECONNECT = execute_python_turn(
 )
 _ACTIVATE = execute_python_turn(
     "Bind only the replacement account's explicitly authorized conversation.",
-    """assert (await replacement.get())["status"] == "completed"
+    """assert (await replacement)["status"] == "completed"
 profile = next(p for p in await comms.list_configured() if p.name == "work")
 activation = await profile.activate_for_context(chat_id="oc_direct", greeting="Connected.")
 await item.wait(activation)
@@ -69,7 +69,7 @@ await suspend()
 )
 _FINISH = execute_python_turn(
     "Finish after the replacement acknowledgement.",
-    """assert (await activation.get())["status"] == "connected"
+    """assert (await activation)["status"] == "connected"
 await item.complete()
 return True
 """,

@@ -58,39 +58,13 @@ def step_failure_guides(
     sentence = error.agent_sentence
     if error.location == "LiveAgentStepExecution.run.parse_completion":
         return (step_sentence(StepSentence.PARSE_GUIDE),)
-    work_available = (
-        context.tool_docs_snapshot is not None
-        and "work" not in context.tool_docs_snapshot.withdrawn_modules
-    )
     if "ModuleNotFoundError" in sentence:
-        waiting = (
-            " With an active WorkItem, register item.wait(install_handle, timeout=...) "
-            "before suspending."
-            if work_available
-            else " Read the install result after a later message wakes you."
-        )
         return (
             "The import failed. "
             'me.packages.install("distribution-name") '
             "installs Python packages; "
-            "the distribution name may differ from the import name. Import once "
-            f"its install Handle is ready.{waiting}",
-        )
-    # The uncaught sentence is the pending Handle's own text. That text does
-    # not carry the class name, because the failure is an expected sentence.
-    # The caught body starts with the same words, so both surfaces match here.
-    if "HandleNotReady" in sentence or sentence.startswith("This Handle is not ready"):
-        return (
-            (
-                "The result is not ready; it arrives as a handle.ready item. "
-                "You can do independent work in this Step, or register "
-                "item.wait(handle, timeout=...) on an active WorkItem and suspend."
-            )
-            if work_available
-            else (
-                "The result is not ready. Completion does not start the next Step. "
-                "Read it again after await suspend(timeout=...) or after a message."
-            ),
+            "the distribution name may differ from the import name. Import "
+            "after awaiting the install Handle it returns.",
         )
     keeps_names = (
         context.tool_docs_snapshot is None

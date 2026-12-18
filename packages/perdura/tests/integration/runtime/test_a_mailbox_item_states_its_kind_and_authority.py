@@ -179,7 +179,7 @@ async def test_a_web_request_result_is_an_external_record_that_cannot_be_answere
             _probing_turns(
                 f"page = await web.request('GET', {origin.url('/page')!r})\n"
                 "await suspend()",
-                "body = await page.get()\n",
+                "body = await page\n",
             )
         )
         result = await host.sdk.contexts.create(
@@ -231,7 +231,7 @@ async def test_shell_output_is_a_runtime_record(
             "session = await shell.new_session()\n"
             "job = await session.spawn(['bash', '-c', 'printf shell-output'])\n"
             "await suspend()",
-            "output = await job.get()\nawait session.close()\n",
+            "output = await job\nawait session.close()\n",
         )
     )
     result = await host.sdk.contexts.create(

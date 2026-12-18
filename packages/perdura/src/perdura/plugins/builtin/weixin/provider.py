@@ -230,7 +230,7 @@ def build_provider_declaration() -> IMProviderSpec:
         agent_actions=(
             "Start the documented weixin setup flow with an explicit profile name and owner scope; attach any challenge image to the message with files=, state the link or user action when required, and keep credentials in the opaque secret mechanism.",
             "After setup, inspect profile.sessions() and identify the intended discovered conversation. Activate it with profile.activate_for_context(chat_id=chosen_session.session_id, greeting=short_localized_confirmation). When setup records a verified person, omit chat_id to try that person first. Keep the greeting short and in the current request language. Never infer a destination from ordering.",
-            "Use activation.get() to inspect attachment and verification delivery. Report the existing runtime failure and guide rather than restarting a completed setup.",
+            "Await activation to inspect attachment and verification delivery. Report the existing runtime failure and guide rather than restarting a completed setup.",
         ),
         post_connect_discovery=(
             "Setup starts the configured backend transport. Discover sessions with profile.sessions(), choose the exact intended session_id, and pass it as chat_id to profile.activate_for_context. No session is selected implicitly. When setup records a verified counterpart, omit chat_id and supply a short localized greeting to try bot-first. Only an explicit provider requirement for inbound permits a first-message fallback."

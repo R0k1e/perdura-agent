@@ -41,7 +41,7 @@ await suspend()""",
 
 _OBSERVE_THE_CHILDREN = execute_python_turn(
     "Import it, start Python children and try to remove a runtime package.",
-    """installed = await installing.get()
+    """installed = await installing
 import os
 import shutil
 import subprocess
@@ -58,7 +58,7 @@ Path("child_script.py").write_text(
     "import os, agent_probe\\nprint(os.environ.get('PYTHONPATH', 'unset'), agent_probe.VERSION)\\n"
 )
 session = await shell.new_session()
-scripted = await (await session.spawn([sys.executable, "child_script.py"])).get()
+scripted = await (await session.spawn([sys.executable, "child_script.py"]))
 
 removal = await (await session.spawn(["rm", "-rf", str(runtime_package)])).get()
 refusals = {}

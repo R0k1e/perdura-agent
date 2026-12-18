@@ -27,7 +27,7 @@ from perdura.plugins.builtin.mcp.driver import (
 def get_module_docs() -> ModuleDocs:
     """Return module-owned MCP documentation."""
     prompt_summary = "mcp connects this Context to configured MCP servers and calls their tools. A change to available tools may end a session; reconnect when it is closed."
-    info_doc = "get() waits up to 5 seconds for a result before raising HandleNotReady. Connecting and calling tools need read-write permission on the server; listing tools needs read. Reconnecting a dropped session needs read-write again. Tool annotations such as readOnlyHint never reduce this requirement."
+    info_doc = "Connecting and calling tools need read-write permission on the server; listing tools needs read. Reconnecting a dropped session needs read-write again. Tool annotations such as readOnlyHint never reduce this requirement."
     return ModuleDocs(prompt_summary=prompt_summary, info_doc=info_doc)
 
 

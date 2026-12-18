@@ -432,11 +432,11 @@ MCPContentBlock = Annotated[
 MCP_CALL_RESULT_BLOCKS: TypeAdapter[list[MCPContentBlock]] = TypeAdapter(
     list[MCPContentBlock]
 )
-"""The one validator of the content blocks ``MCPCallHandle.get()`` returns."""
+"""The one validator of the content blocks ``await MCPCallHandle`` returns."""
 
 
 class MCPCallResult(BaseModel):
-    """What ``MCPCallHandle.get()`` returns: the kept blocks, and how many were dropped."""
+    """What ``await MCPCallHandle`` returns: the kept blocks, and how many were dropped."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -610,7 +610,7 @@ def _agent_content_blocks(
 def _normalize_call_result_payload(
     result: ExternalToolCallResult, *, private_root: Path, server_name: str
 ) -> dict[str, object]:
-    """The value ``get()`` returns: structured data once, first."""
+    """The value awaiting the Handle returns: structured data once, first."""
 
     content, not_listed = _agent_content_blocks(
         result.content, private_root=private_root, server_name=server_name

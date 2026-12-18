@@ -6,28 +6,24 @@ from typing import ClassVar
 
 from perdura.abi.execution.operation_identity import OperationId
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.tool.async_result import AsyncResultMixin, read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.availability import WORKERS_ONLY
-from perdura.abi.tool.definition import ToolCallOutcome, ToolReturnKind
-from perdura.abi.tool.gist import digest_outcome, gist_of, shape_digest
-from perdura.abi.tool.handle import BaseHandle, HandleTool
+from perdura.abi.tool.gist import gist_of, shape_digest
+from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.handle_ready import BrowserWaitKind, HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle
 from perdura.abi.tool.specification import (
     AsyncResultProtocol,
     HandleDisclosureTier,
     HandleLifecycleKind,
-    HandleMethodExecutorKind,
     HandleSpec,
-    ToolEffect,
     ToolGist,
-    handle_method_contract,
 )
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
 class BrowserWaitResult(BaseModel):
-    """What one settled browser wait committed, as ``get()`` returns it.
+    """What one settled browser wait committed, as awaiting its Handle returns it.
 
     ``value`` is always present: the truthy JSON a page condition's expression
     returned, and null for every other wait kind. ``held_at_start`` is always
@@ -72,22 +68,7 @@ class BrowserWaitHandle(AsyncResultMixin, BaseHandle):
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return this browser wait's result once the wait has ended. "
-                        "Its handle.ready states the same result, or the size "
-                        "and shape of a large value; a pending Handle is not "
-                        "polled."
-                    ),
-                    signature="async def get() -> BrowserWaitResultDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.DIGEST,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.EXTERNAL,
-                ),
+                gist=ToolGist.DIGEST,
                 result_authority=MessageAuthority.EXTERNAL,
             ),
         ),
@@ -115,20 +96,6 @@ class BrowserWaitHandle(AsyncResultMixin, BaseHandle):
             "held_at_start": result.held_at_start,
             "value": gist_of(result.value, shape_digest),
         }
-
-    class get(HandleTool):
-        async def __call__(self) -> ToolCallOutcome[dict[str, object]]:
-            handle = self._handle
-            if not isinstance(handle, BrowserWaitHandle):
-                raise TypeError("BrowserWaitHandle.get called on wrong handle type")
-            return digest_outcome(
-                BrowserWaitHandle.result_value(
-                    await read_async_result(
-                        handle, operation_id=str(handle.operation_id)
-                    )
-                ),
-                BrowserWaitHandle.result_digest,
-            )
 
 
 __all__ = ["BrowserWaitHandle", "BrowserWaitResult"]

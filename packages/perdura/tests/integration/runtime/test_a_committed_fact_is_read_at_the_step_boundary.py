@@ -77,7 +77,7 @@ await suspend()""",
 
 _READ_CONFIRMATION = execute_python_turn(
     "Reading the confirmation the previous Step waited on.",
-    """answer = await confirmation.get()
+    """answer = await confirmation
 await scenario_work.complete()
 report = {"confirmed": answer["confirmed"]}
 """
@@ -88,7 +88,7 @@ _WAIT_FOR_FINISHED_COMMAND = execute_python_turn(
     "Reading a finished command, then waiting on it.",
     """session = await shell.new_session()
 finished = await session.spawn(["bash", "-c", "printf ready"])
-before = await finished.get()
+before = await finished
 import json
 from pathlib import Path
 (Path(me.agentdir) / "command-before-wait.json").write_text(
@@ -101,7 +101,7 @@ await suspend()""",
 
 _READ_FINISHED_COMMAND = execute_python_turn(
     "Reading the command the previous Step waited on.",
-    """again = await finished.get()
+    """again = await finished
 await session.close()
 await scenario_work.complete()
 report = {"stdout": again["stdout"]}
@@ -115,7 +115,7 @@ _WAIT_ON_A_DIFFERENT_MESSAGE = execute_python_turn(
     title="Proceed with the booking?",
     body="Book the selected room.",
 )
-answer = await confirmation.get()
+answer = await confirmation
 import json
 from pathlib import Path
 (Path(me.agentdir) / "known-confirmation.json").write_text(
@@ -133,7 +133,7 @@ _WAIT_ON_AN_ANCIENT_CONDITION = execute_python_turn(
     title="Proceed with the booking?",
     body="Book the selected room.",
 )
-answer = await confirmation.get()
+answer = await confirmation
 import json
 from pathlib import Path
 (Path(me.agentdir) / "known-confirmation.json").write_text(
@@ -153,7 +153,7 @@ _REFUSE_AN_UNCONSTRAINED_WAIT = execute_python_turn(
     title="Proceed with the booking?",
     body="Book the selected room.",
 )
-answer = await confirmation.get()
+answer = await confirmation
 try:
     await scenario_work.wait()
     registered = True

@@ -208,8 +208,8 @@ await suspend()""",
 
 _COLLECT_AFTER_SECONDARY_HANDLE_WAKE = execute_python_turn(
     "Reading both terminal Handles and closing their WorkItems.",
-    """mailbox = await connecting_0.get()
-wake_result = await wake_handle.get()
+    """mailbox = await connecting_0
+wake_result = await wake_handle
 await wake_session.close()
 await scenario_work.complete()
 await wake_work.complete()
@@ -839,7 +839,7 @@ _MAILBOX_SIZE = 60
 # KEEP: named_wake — connect wait=True parks; listing is the next Provider turn.
 _LIST_PROGRAM = execute_python_turn(
     "Listing the connected mailbox twice, with different page sizes.",
-    """account = await connecting_0.get()
+    """account = await connecting_0
 short_page = await account.list(limit=5)
 rows = await account.list(limit=20)
 listing_report = [
@@ -1000,7 +1000,7 @@ _DOWNLOAD_PROGRAM = execute_python_turn(
     """import hashlib
 import os
 
-account = await connecting_0.get()
+account = await connecting_0
 (message,) = await account.list(limit=5)
 detail = await message.get()
 first = await message.download_attachment(0)

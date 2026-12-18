@@ -78,7 +78,7 @@ _TAILS = {
     "an awaited call in a loop": (
         "while True:\n"
         "    try:\n"
-        "        await sleep_job.get()\n"
+        "        await sleep_job\n"
         "    except Exception:\n"
         "        kept += 1"
     ),

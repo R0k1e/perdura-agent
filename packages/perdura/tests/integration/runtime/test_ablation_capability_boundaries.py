@@ -140,9 +140,7 @@ def _completion_wake_turns() -> tuple[ExecutePythonTurn, ...]:
         ),
         execute_python_turn(
             "Reading the same command.",
-            "result = await job.get()\n"
-            'observed = result["stdout"]\n'
-            "await session.close()\n",
+            'result = await job\nobserved = result["stdout"]\nawait session.close()\n',
         ),
         execute_python_turn(
             "Returning the command the previous Step read.",
@@ -162,11 +160,11 @@ def _pending_get_turns(*, caught: bool) -> tuple[ExecutePythonTurn, ...]:
     read = (
         "caught = ''\n"
         "try:\n"
-        "    await job.get()\n"
+        "    await job\n"
         "except Exception as error:\n"
         "    caught = str(error)\n"
         if caught
-        else "await job.get()\n"
+        else "await job\n"
     )
     finish = (
         execute_python_turn(

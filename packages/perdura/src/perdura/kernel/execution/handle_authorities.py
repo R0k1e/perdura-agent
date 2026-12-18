@@ -402,7 +402,7 @@ def _interaction_request_result_state(
     """Report whether one interaction request has an answer to read.
 
     An abandoned delivery is an ending the reference reports faithfully through
-    ``get()``, which raises ``InteractionDeliveryFailed`` - a result rather than
+    ``await``, which raises ``InteractionDeliveryFailed`` - a result rather than
     a breakage, and therefore completed rather than cancelled.
     """
 

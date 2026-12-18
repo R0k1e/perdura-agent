@@ -42,7 +42,7 @@ _READ_PROGRAM = execute_python_turn(
     "Read each settled reuse probe and close its session.",
     """reuse_exit_codes = []
 for session, probe in probes:
-    reuse_exit_codes.append((await probe.get())["exit_code"])
+    reuse_exit_codes.append((await probe)["exit_code"])
     await session.state()
     await session.close()""",
 )

@@ -118,7 +118,7 @@ async def test_an_im_message_restores_the_workspace_perdura_reclaimed(
         ),
         execute_python_turn(
             "Read the acknowledged binding and finish its Work.",
-            "await activation.get()\nawait binding_work.complete()\nreturn {}",
+            "await activation\nawait binding_work.complete()\nreturn {}",
         ),
         execute_python_turn("Answer the person.", "return 'answered'"),
     )

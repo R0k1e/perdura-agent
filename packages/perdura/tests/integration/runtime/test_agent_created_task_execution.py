@@ -165,7 +165,7 @@ _HANDLE_RESULT_CHILD_RETURN = execute_python_turn(
 _ROOT_READ_HANDLE = execute_python_turn(
     "Reading through the returned Resource Handle.",
     """returned_handle = await handle_builder.result()
-spawn_result = await returned_handle.get()
+spawn_result = await returned_handle
 await handle_work.complete()
 handle_report = {
     "is_shell_handle": type(returned_handle).__name__ == "ShellInvocationHandle",
@@ -173,7 +173,7 @@ handle_report = {
 }
 local_session = await shell.new_session()
 local_handle = await local_session.spawn(["true"])
-local_result = await local_handle.get()
+local_result = await local_handle
 receiver_type_report = {
     "uses_callers_admitted_class": type(returned_handle) is type(local_handle),
     "local_exit_code": local_result["exit_code"],

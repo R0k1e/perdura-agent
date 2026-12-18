@@ -21,7 +21,7 @@ from perdura.abi.execution.python_value import PythonReturnContract
 from perdura.abi.json import JsonObject, project_boundary_path
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.message_transform import agent_visible_gist
-from perdura.abi.tool.async_result import HandleNotReady, read_async_result
+from perdura.abi.tool.async_result import HandleResultUnavailable, read_async_result
 from perdura.abi.tool.availability import (
     AVAILABLE,
     PERSONAL_ONLY,
@@ -490,7 +490,7 @@ class AgentHandle(ResultCapability, BaseHandle):
         async def __call__(self) -> object:
             handle = self._handle
             if not isinstance(handle, AgentHandle) or handle.operation_id is None:
-                raise HandleNotReady(
+                raise HandleResultUnavailable(
                     "This Context reference has no creator result operation"
                 )
             value = await read_async_result(handle, operation_id=handle.operation_id)

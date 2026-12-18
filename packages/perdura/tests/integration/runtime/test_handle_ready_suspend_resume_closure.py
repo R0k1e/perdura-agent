@@ -130,7 +130,7 @@ def _scaffold_observation_program() -> ExecutePythonTurn:
         "Reviewing the plugin scaffold before authoring it.",
         f"""from pathlib import Path
 
-inspected = await inspection.get()
+inspected = await inspection
 if inspected["exit_code"] != 0:
     raise RuntimeError(f"shell inspection failed: {{inspected!r}}")
 await session.close()
@@ -179,7 +179,7 @@ await suspend()""",
 
 _confirmed_authoring_program = execute_python_turn(
     "Completing the confirmed plugin proposal.",
-    """confirmation = await confirmation_request.get()
+    """confirmation = await confirmation_request
 if confirmation["status"] != "answered" or confirmation["confirmed"] is not True:
     raise RuntimeError(
         f"the confirmed proposal requires an answered confirmation: "
@@ -238,7 +238,7 @@ await suspend()""",
 # ended would park again here and leave `observed_stdout` unbound.
 _READ_PENDING_RESULT_PROGRAM = execute_python_turn(
     "Reading the command result the previous Step waited for.",
-    """pending_result = await pending.get()
+    """pending_result = await pending
 observed_stdout = pending_result["stdout"]
 await pending_work.complete()
 await session.close()
@@ -270,7 +270,7 @@ await suspend()""",
 
 _READ_SPAWN_RESULT_PROGRAM = execute_python_turn(
     "Reading the program result its exit woke.",
-    """pending_result = await pending.get()
+    """pending_result = await pending
 await session.close()
 report = {"stdout": pending_result["stdout"]}
 """

@@ -86,7 +86,7 @@ async def test_a_context_stored_key_reaches_its_selected_search_backend(
         execute_python_turn(
             "Read the selected backend's result.",
             "if search is not None:\n"
-            "    result = await search.get()\n"
+            "    result = await search\n"
             "    report['rows'] = len(result['results'])\n"
             + written_report_return(return_value=None),
         ),

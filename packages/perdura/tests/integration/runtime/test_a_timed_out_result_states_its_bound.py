@@ -40,7 +40,7 @@ await suspend()""",
 _READ_PROGRAM = execute_python_turn(
     "The command settled; read how.",
     """try:
-    await slow_job.get()
+    await slow_job
     observation_report = {"raised": None}
 except Exception as exc:
     observation_report = {

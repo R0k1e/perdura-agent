@@ -214,7 +214,7 @@ _REQUIRED_EXECUTABLES = (
 # status; an outcome keeps both, and whether the Shell called it refused.
 _CORPUS_OUTCOME = """async def corpus_outcome(job):
     try:
-        result = await job.get()
+        result = await job
     except Exception as error:
         return {
             "exit_code": getattr(error, "exit_code", None),
@@ -236,7 +236,7 @@ async def corpus_run(name, timeout=120):
     job = await session.spawn(["bash", f"{inputs}/{name}.sh", inputs], timeout=timeout)
     while True:
         try:
-            await job.get()
+            await job
         except HandleNotReady:
             continue
         except Exception:
@@ -659,7 +659,7 @@ async def test_everyday_programs_run_with_default_paths_in_the_linux_sandbox(
 _REFUSAL_PROGRAM = """inputs = str(me.context.args["corpus-inputs"])
 async def refusal_of(job):
     try:
-        result = await job.get()
+        result = await job
     except Exception as error:
         kind = getattr(error, "refusal_kind", None)
         route = getattr(error, "route", None)

@@ -458,13 +458,6 @@ class SandboxCtxBus:
         return normalized_value or None
 
     @property
-    def execution_mode(self) -> str:
-        raw_value = self._inner.patch.get("execution_mode")
-        if raw_value == "code":
-            return "code"
-        return "agent_step"
-
-    @property
     def current_output_buf(self) -> SyscallBoundaryValue:
         return self._inner.current_output_buf
 

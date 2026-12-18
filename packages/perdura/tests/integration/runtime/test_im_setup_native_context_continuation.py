@@ -143,7 +143,7 @@ _SETUP_SECRET_NAME = "plugin.weixin.context.main.token"  # pragma: allowlist sec
 _BEGIN_SETUP = execute_python_turn(
     "Start Weixin onboarding in this Context and wait for confirmation.",
     """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
-challenge = await setup_handle.get()
+challenge = await setup_handle
 setup_report = {
     "handle_type": type(setup_handle).__name__,
     "session_id": setup_handle.session_id,
@@ -163,7 +163,7 @@ import signal
 from pathlib import Path
 
 setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
-await setup_handle.get()
+await setup_handle
 residency_report = {"session_id": setup_handle.session_id}
 (Path(me.agentdir) / f"step-report-{me.step}.json").write_text(
     json.dumps(residency_report), encoding="utf-8"
@@ -188,7 +188,7 @@ _REFRESH_SETUP = execute_python_turn(
     """refresh_handle = await comms.weixin.setup.refresh(
     session_id=setup_handle.session_id
 )
-refresh_challenge = await refresh_handle.get()
+refresh_challenge = await refresh_handle
 refresh_settlement = await refresh_handle.settle()
 await suspend()""",
 )
@@ -1386,7 +1386,7 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                     inference.enqueue_response(
                         execute_python_turn(
                             "Read the refreshed setup session's final state.",
-                            "refresh_final = await refresh_settlement.get()\n"
+                            "refresh_final = await refresh_settlement\n"
                             "refresh_report = {'status': refresh_final['status']}\n"
                             + written_report_return("refresh_report"),
                         )

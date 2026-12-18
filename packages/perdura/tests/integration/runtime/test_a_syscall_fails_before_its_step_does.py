@@ -136,7 +136,7 @@ def _uncaught_stall_program(port: int) -> ExecutePythonTurn:
     "http://{_ORIGIN_HOST}:{port}/stall",
     timeout=30,
 )
-await handle.get()""",
+await handle""",
     )
 
 

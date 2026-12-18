@@ -136,7 +136,7 @@ class _ByAgentServer(QueuedInferenceServer):
 def _fetch(base_url: str, path: str) -> str:
     """Read once: the same request waits for any necessary approval."""
 
-    return f"""page = await (await web.request("GET", {base_url!r} + {path!r})).get()
+    return f"""page = await (await web.request("GET", {base_url!r} + {path!r}))
 status = page["status_code"]
 assert status == 200, page
 """
@@ -729,7 +729,7 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                 ),
                 _turn(
                     "Read the approved invocation without spawning another command.",
-                    "result = await invocation.get()\n"
+                    "result = await invocation\n"
                     "assert result['exit_code'] == 0, result\n"
                     "await session.close()\nawait scenario_work.complete()",
                 ),

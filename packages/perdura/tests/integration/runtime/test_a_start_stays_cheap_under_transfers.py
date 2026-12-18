@@ -164,7 +164,7 @@ if not {measure!r}:
 
 _VERIFY_ORDERING = execute_python_turn(
     "Verify all streams started before releasing them.",
-    """await ready.get()
+    """await ready
 streams_started = True""",
 )
 _CLOSE_WORK = execute_python_turn(

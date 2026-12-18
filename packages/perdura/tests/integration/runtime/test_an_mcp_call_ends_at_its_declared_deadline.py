@@ -101,7 +101,7 @@ _START_PROGRAM = _build_start_program()
 _READ_PROGRAM = execute_python_turn(
     "Read the call the readiness announced, then call the server again.",
     f"""try:
-    await stalled.get()
+    await stalled
     outcome = {{"raised": None, "category": None, "code": None}}
 except Exception as exc:
     error = getattr(exc, "error", None)
@@ -114,7 +114,7 @@ later = await server.call("echo", message={_ECHOED!r})
 deadline_report = {{
     "operation_id": str(stalled.operation_id),
     "outcome": outcome,
-    "later_call": await later.get(),
+    "later_call": await later,
 }}""",
 )
 

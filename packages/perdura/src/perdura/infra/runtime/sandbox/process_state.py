@@ -36,7 +36,6 @@ from perdura.infra.runtime.sandbox.syscall_bus import (
     send_tool_outcome_report as _dispatch_tool_outcome_report,
 )
 from perdura.infra.runtime.sandbox.syscall_bus import write_msg as _dispatch_write_msg
-from perdura.infra.runtime.sandbox.unawaited_calls import StepUnawaitedCalls
 from perdura.infra.runtime.sandbox.workdir_traversal import (
     WorkdirSnapshot,
     walk_workdir,
@@ -149,7 +148,6 @@ class SubmissionScope:
     # emitted CPU figures are this Step's cost rather than the process total.
     _step_rusage_baseline: tuple[float, float, int] | None = None
     current_line: int = 0
-    _step_unawaited_calls: StepUnawaitedCalls | None = None
     in_agent_exec: bool = False
     """True only while evaluating agent-authored code for the current step.
 
@@ -356,7 +354,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
     _step_variable_touched_names = _Scoped[set[str]]()
     _step_rusage_baseline = _Scoped[tuple[float, float, int] | None]()
     current_line = _Scoped[int]()
-    _step_unawaited_calls = _Scoped[StepUnawaitedCalls | None]()
     in_agent_exec = _Scoped[bool]()
     entropy_pool = _Scoped[bytes]()
     entropy_offset = _Scoped[int]()
@@ -762,24 +759,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         )
         self._advance_grounded_grant(path, after_sha256)
         return operation_id
-
-    def begin_step_unawaited_calls(self) -> None:
-        """Give the new Step an empty pending ledger; the last Step's is dropped."""
-
-        self._step_unawaited_calls = StepUnawaitedCalls(
-            lambda: _tracked_source_line(self.current_line)
-        )
-
-    @property
-    def step_unawaited_calls(self) -> StepUnawaitedCalls:
-        """The running Step's pending ledger of un-awaited visible calls."""
-
-        ledger = self._step_unawaited_calls
-        if ledger is None:
-            raise RuntimeError(
-                "step_unawaited_calls is read before begin_step_unawaited_calls"
-            )
-        return ledger
 
     def begin_step_file_ledger(self) -> None:
         """Empty the write-capture ledger and its indexes for a new Step."""

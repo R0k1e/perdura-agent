@@ -104,7 +104,7 @@ async def attempt(server, tool, *args, **arguments):
     except Exception as exc:
         return {"refused_at_call": True, "is_type_error": type(exc) is TypeError}
     try:
-        blocks = await handle.get()
+        blocks = await handle
     except Exception as exc:
         return {"refused_at_call": False, "get_raised": type(exc).__name__}
     return {"refused_at_call": False, "blocks": blocks}
@@ -391,14 +391,14 @@ await suspend()""",
 )
 _CATALOG_DENIED = execute_python_turn(
     "Observe current server NONE without closing the held session.",
-    """await checkpoint.get()
+    """await checkpoint
 report["blocked_catalog"] = await read_catalog(server)
 checkpoint = await operator_checkpoint()
 await suspend()""",
 )
 _CLOSE_DENIED = execute_python_turn(
     "Read the restored catalog and observe current session NONE.",
-    """await checkpoint.get()
+    """await checkpoint
 report["restored_catalog"] = await read_catalog(server)
 try:
     await server.close()
@@ -415,7 +415,7 @@ await suspend()""",
 )
 _CLOSE_RESTORED = execute_python_turn(
     "Remove session NONE and close the actual held session.",
-    """await checkpoint.get()
+    """await checkpoint
 report["after_close_refusal"] = await read_catalog(server)
 retained = type(server)(server_name=server.server_name, session_id=server.session_id)
 await server.close()

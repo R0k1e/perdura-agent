@@ -61,11 +61,12 @@ async def test_email_connect_dispatches_only_the_committed_connection_name() -> 
 
 
 def test_the_connect_handle_states_how_its_result_is_read() -> None:
-    """``get()`` answers an EmailHandle, so no email method has a pending branch."""
+    """Awaiting the connect Handle answers an EmailHandle."""
 
-    methods = {method.name: method for method in EmailConnectHandle.contract.methods}
-
-    assert methods["get"].return_handle_type == "EmailHandle"
+    assert (
+        "returns the connected EmailHandle" in EmailConnectHandle.contract.description
+    )
+    assert EmailConnectHandle.contract.result_reader() is not None
 
 
 @pytest.mark.asyncio

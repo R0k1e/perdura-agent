@@ -69,7 +69,7 @@ class ResultState(StrEnum):
     """
 
     CANCELLED = "cancelled"
-    """It was stopped and owes nothing -> ``get()`` raises rather than answers."""
+    """It was stopped and owes nothing -> ``await`` raises rather than answers."""
 
 
 class HandleStates(BaseModel):

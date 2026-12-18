@@ -267,7 +267,7 @@ async def test_inline_request_from_settings_responds_to_exact_context_message(
                     inference.enqueue_response(
                         execute_python_turn(
                             "Return the operator's confirmation decision.",
-                            "answer = await pending_request.get()\n"
+                            "answer = await pending_request\n"
                             'if answer["confirmed"] is not False:\n'
                             '    raise RuntimeError(f"Expected cancellation: {answer!r}")',
                         )

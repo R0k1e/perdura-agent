@@ -225,7 +225,7 @@ class TestToolDocProvider:
             if module_name == "shell":
                 assert "ShellSessionHandle.spawn" in method_names
             else:
-                assert any(name.endswith(".get") for name in method_names)
+                assert any(name.endswith(".cancel") for name in method_names)
 
     def test_email_tools_are_registered_only_under_im_email(self):
         modules = {spec.module for spec in _tool_docs_snapshot().tool_specs}

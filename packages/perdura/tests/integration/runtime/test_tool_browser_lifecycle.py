@@ -501,8 +501,8 @@ await suspend()""",
 
 _BROWSER_WAIT_COLLECT_PROGRAM = execute_python_turn(
     "Collecting durable browser wait results.",
-    """event_result = await page_event.get()
-dom_result = await dom_change.get()
+    """event_result = await page_event
+dom_result = await dom_change
 try:
     await page.wait_for_event("load", predicate=lambda value: True)
     callback_refusal = {"rejected": False}
@@ -598,8 +598,8 @@ _CONDITION_FAILURES_PROGRAM = execute_python_turn(
     f"""def failure(exc):
     return {{"rejected": True, "type": type(exc).__name__, "message": str(exc)[:400]}}
 
-items_result = await items_wait.get()
-status_result = await status_wait.get()
+items_result = await items_wait
+status_result = await status_wait
 watch = await session.new_page()
 await watch.goto(page_url)
 reload_wait = await watch.wait_for_function(
@@ -639,7 +639,7 @@ _CONDITION_REPORT_PROGRAM = execute_python_turn(
 
 async def outcome(handle):
     try:
-        return {"rejected": False, "value": await handle.get()}
+        return {"rejected": False, "value": await handle}
     except BaseException as exc:
         return failure(exc)
 
@@ -647,8 +647,8 @@ report = {
     "condition_handle_types": condition_handle_types,
     "items_result": items_result,
     "status_result": status_result,
-    "reload_result": await reload_wait.get(),
-    "raf_result": await raf_wait.get(),
+    "reload_result": await reload_wait,
+    "raf_result": await raf_wait,
     "node_outcome": await outcome(node_wait),
     "oversized_outcome": await outcome(oversized_wait),
     "throwing_outcome": await outcome(throwing_wait),
@@ -817,7 +817,7 @@ await suspend()""",
 # KEEP: unique assertion is the next Step's mailbox after this get().
 _READ_A_DELIVERED_WAIT_PROGRAM = execute_python_turn(
     "Reading one wait whose readiness this Step was given.",
-    """observation_report["load_value"] = await load_wait.get()""",
+    """observation_report["load_value"] = await load_wait""",
 )
 
 # KEEP: next-Step mailbox after the get; prefix cancel then return True is taken.
@@ -1530,7 +1530,7 @@ unbounded_woke_after = time.time() - unbounded_parked_at
 
 async def read_pending(wait):
     try:
-        await wait.get()
+        await wait
         return "ready"
     except BaseException as exc:
         return type(exc).__name__
@@ -1546,8 +1546,8 @@ await suspend()""",
 # KEEP: named_wake — unbounded wait parks; this Step reads the settled Handle.
 _BUDGET_UNBOUNDED_RESULT_PROGRAM = execute_python_turn(
     "Reading the unbounded wait after its button appeared.",
-    """unbounded_result = await unbounded_wait.get()
-zero_result = await zero_wait.get()""",
+    """unbounded_result = await unbounded_wait
+zero_result = await zero_wait""",
 )
 
 # The named wait has its own Step so its bound does not depend on how long
@@ -1564,7 +1564,7 @@ _BUDGET_EXPLICIT_RESULT_PROGRAM = execute_python_turn(
     "Reading the explicit wait failure and building the report.",
     """explicit_wait_error = None
 try:
-    await explicit_wait.get()
+    await explicit_wait
 except BaseException as exc:
     explicit_wait_error = str(exc)
 report = {
@@ -2294,7 +2294,7 @@ await suspend()""",
 _PLAYWRIGHT_WAIT_RESULT_PROGRAM = execute_python_turn(
     "Reading how the millisecond wait ended.",
     """try:
-    short_wait_error = await short_wait.get()
+    short_wait_error = await short_wait
     short_wait_raised = None
 except BaseException as exc:
     short_wait_error = None
@@ -2908,7 +2908,7 @@ await suspend()""",
             ),
             execute_python_turn(
                 "Read the condition's single successful result.",
-                """condition_value = await condition.get()
+                """condition_value = await condition
 report = {"title": page_title, "value": condition_value["value"]}
 """
                 + written_report_return(return_value=True),

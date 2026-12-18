@@ -430,10 +430,10 @@ def _install_handle_ready_presentation(
             contributor=handle_ready_guide,
             injection_rule=(
                 "Runs when a handle.ready Message is projected to the Agent. "
-                "A succeeded Handle is read with get(), named by its bare "
-                "name; a failed, timed-out or outcome-unknown Handle is "
-                "recovered with history() when that method exists, otherwise "
-                "the guide names the typed exception get() would raise. A "
+                "A succeeded Handle is read by awaiting it; a failed, "
+                "timed-out or outcome-unknown Handle is recovered with "
+                "history() when that method exists, otherwise the guide names "
+                "the typed exception awaiting it would raise. A "
                 "cancelled Handle yields nothing."
             ),
         ),

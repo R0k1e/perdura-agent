@@ -40,21 +40,21 @@ _CANCEL_PROGRAM = execute_python_turn(
     "Cancel an external invocation and keep using its own session.",
     """session = await shell.new_session()
 exported = await session.spawn(["export", "KEPT=session-value"])
-await exported.get()
+await exported
 running = await session.spawn(["sleep", "30"], timeout=None)
 queued = await session.spawn(["bash", "-c", "printf '%s' \\"$KEPT\\""])
 cancel_status = await running.cancel()
 try:
-    queued_stdout = (await queued.get())["stdout"]
+    queued_stdout = (await queued)["stdout"]
 except BaseException as exc:
     queued_stdout = f"raised {type(exc).__name__}"
 try:
     after = await session.spawn(["bash", "-c", "printf after"])
-    after_stdout = (await after.get())["stdout"]
+    after_stdout = (await after)["stdout"]
 except BaseException as exc:
     after_stdout = f"raised {type(exc).__name__}"
 try:
-    await running.get()
+    await running
     running_read = "returned"
 except BaseException as exc:
     running_read = type(exc).__name__
@@ -84,10 +84,10 @@ builtin_session = await shell.new_session()
 script = await builtin_session.spawn(
     ["bash", "-c", "mkfifo started-builtin release-builtin; printf 'printf ready > started-builtin\\\\nread -r release < release-builtin\\\\nexport FROM_SCRIPT=kept\\\\n' > slow.sh"]
 )
-await script.get()
+await script
 builtin = await builtin_session.spawn(["source", "slow.sh"], timeout=None)
 started = await clock.spawn(["bash", "-c", "cat started-builtin"])
-await started.get()
+await started
 try:
     builtin_observation = await builtin.observe()
 except BaseException as exc:
@@ -98,16 +98,16 @@ try:
 except BaseException as exc:
     builtin_cancel = type(exc).__name__
 released = await clock.spawn(["bash", "-c", "printf 'release\\\\n' > release-builtin"])
-await released.get()
-await builtin.get()
+await released
+await builtin
 cleared = await builtin_session.spawn(["unset", "FROM_SCRIPT"])
-await cleared.get()
+await cleared
 builtin = await builtin_session.spawn(["source", "slow.sh"], timeout=1)
 started = await clock.spawn(["bash", "-c", "cat started-builtin"])
-await started.get()
+await started
 behind = await builtin_session.spawn(["bash", "-c", "printf '%s' \\"$FROM_SCRIPT\\""])
 try:
-    await builtin.get()
+    await builtin
     builtin_exit = "returned"
     builtin_still_running = None
 except BaseException as exc:
@@ -117,9 +117,9 @@ except BaseException as exc:
         details.get("still_running") if isinstance(details, dict) else None
     )
 released = await clock.spawn(["bash", "-c", "printf 'release\\\\n' > release-builtin"])
-await released.get()
+await released
 try:
-    behind_stdout = (await behind.get())["stdout"]
+    behind_stdout = (await behind)["stdout"]
 except BaseException as exc:
     behind_stdout = f"raised {type(exc).__name__}"
 session_after_builtin = str((await builtin_session.state())["session"])
@@ -148,26 +148,26 @@ _OUTPUT_PROGRAM = execute_python_turn(
     """session = await shell.new_session()
 clock = await shell.new_session()
 prepared = await session.spawn(["mkfifo", "mixed-started", "mixed-release", "external-started", "external-release"])
-await prepared.get()
+await prepared
 mixed = await session.spawn([
     "bash", "-c",
     "echo o1; sleep 0.3; echo e1 >&2; sleep 0.3; echo o2; sleep 0.3; echo e2 >&2; printf ready > mixed-started; read -r release < mixed-release",
 ])
 started = await clock.spawn(["bash", "-c", "cat mixed-started"])
-await started.get()
+await started
 try:
     live = await mixed.observe()
     live_history = await mixed.history()
 finally:
     released = await clock.spawn(["bash", "-c", "printf 'release\\\\n' > mixed-release"])
-    await released.get()
-mixed_result = await mixed.get()
+    await released
+mixed_result = await mixed
 settled = await mixed.observe()
 history = await mixed.history()
 long_line = await session.spawn(
     ["bash", "-c", "head -c 70000 /dev/zero | tr '\\\\0' x; echo; echo tail"]
 )
-long_result = await long_line.get()
+long_result = await long_line
 long_lines = long_result["stdout"].split("\\n")
 external = await shell.external(
     ["bash", "-c", "echo out; echo err >&2; printf ready > external-started; read -r release < external-release"],
@@ -176,7 +176,7 @@ external = await shell.external(
     timeout=None,
 )
 started = await clock.spawn(["bash", "-c", "cat external-started"])
-await started.get()
+await started
 try:
     external_live = await external.observe()
 except BaseException as exc:
@@ -190,7 +190,7 @@ try:
 finally:
     external_cancel = await external.cancel()
 try:
-    await external.get()
+    await external
     external_read = "returned"
 except BaseException as exc:
     external_read = type(exc).__name__
@@ -236,12 +236,12 @@ speaks = await session.spawn([
     "DEBUG",
 ])
 try:
-    await speaks.get()
+    await speaks
 except BaseException:
     pass
 ordinary = await session.spawn(["bash", "-c", "echo out; echo err >&2"])
 try:
-    ordinary_result = await ordinary.get()
+    ordinary_result = await ordinary
     observation_report = {
         "read": "returned",
         "exit_code": ordinary_result["exit_code"],
@@ -252,7 +252,7 @@ except BaseException as exc:
     observation_report = {"read": type(exc).__name__}
 refused = await session.spawn(["cat", "/home/perdura-unreachable/secret"])
 try:
-    await refused.get()
+    await refused
     observation_report["refused_read"] = "returned"
 except BaseException as exc:
     observation_report["refused_read"] = type(exc).__name__
@@ -266,11 +266,11 @@ _OUTCOME_PROGRAM = execute_python_turn(
     "Read a command that exits 1 and one that runs past its timeout.",
     """session = await shell.new_session()
 exits_one = await session.spawn(["bash", "-c", "printf partial; exit 1"])
-exit_result = await exits_one.get()
+exit_result = await exits_one
 exit_observed = await exits_one.observe()
 outlives = await session.spawn(["sleep", "30"], timeout=1)
 try:
-    await outlives.get()
+    await outlives
     outlives_read = "returned"
 except BaseException as exc:
     outlives_read = type(exc).__name__

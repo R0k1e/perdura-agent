@@ -51,7 +51,7 @@ _ACTION_MARKER = "im-required-action.json"
 
 _ACTIVATE = execute_python_turn(
     "Activate the verified setup person and wait for its actual outcome.",
-    """trace.append(["setup", (await settled.get())["status"]])
+    """trace.append(["setup", (await settled)["status"]])
 profile = next(p for p in await comms.list_configured() if p.name == "work")
 activation = await profile.activate_for_context(greeting="会话已就绪。")
 await item.wait(activation)
@@ -65,7 +65,7 @@ _READ_ACTION = execute_python_turn(
 from pathlib import Path
 notice = next(message.gist for message in me.mailbox[me.step] if message.meta["name"] == "communication.delivery_abandoned")
 try:
-    await activation.get()
+    await activation
 except Exception:
     still_pending = True
 else:
@@ -88,8 +88,8 @@ await suspend()
 def _connected_report_program() -> ExecutePythonTurn:
     return execute_python_turn(
         "Read the same activation after the person's first message.",
-        """outcome = await activation.get()
-assert await activation.get() == outcome
+        """outcome = await activation
+assert await activation == outcome
 await item.complete()
 report = {"status": outcome["status"], "session": outcome["attached_session_id"], "verified": outcome["verification_delivered"]}
 """

@@ -7,7 +7,7 @@ from perdura.abi.plugin.interaction_protocol import (
     InteractionIntent,
 )
 from perdura.abi.plugin.security import OpaqueSecretRef
-from perdura.abi.tool.async_result import HandleNotReady, InteractionDeliveryFailed
+from perdura.abi.tool.async_result import InteractionDeliveryFailed
 from perdura.abi.tool.visible_handles import (
     ApprovalRequestHandle,
     ChooseManyRequestHandle,
@@ -63,24 +63,6 @@ async def test_create_returns_message_identity_handle_after_one_syscall(
 
 
 @pytest.mark.anyio
-async def test_pending_get_raises_without_recreating_request(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    context = _SyscallContext(
-        [{"state": "awaiting_response", "request_message_id": "message-request-2"}]
-    )
-    monkeypatch.setattr(
-        "perdura.abi.tool.visible_handles.get_sandbox_ctx", lambda: context
-    )
-    request = ApprovalRequestHandle(
-        message_id="message-request-2",
-    )
-
-    with pytest.raises(HandleNotReady, match="message-request-2"):
-        await request.get()
-
-
-@pytest.mark.anyio
 async def test_terminal_delivery_failure_does_not_remain_pending(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -106,11 +88,11 @@ async def test_terminal_delivery_failure_does_not_remain_pending(
     )
 
     with pytest.raises(InteractionDeliveryFailed, match="delivery-1"):
-        await request.get()
+        await request
 
 
 @pytest.mark.anyio
-async def test_answered_get_and_state_are_read_only_message_queries(
+async def test_answered_await_and_state_are_read_only_message_queries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     answer = {
@@ -136,8 +118,8 @@ async def test_answered_get_and_state_are_read_only_message_queries(
         message_id="message-request-3",
     )
 
-    first = await request.get()
-    second = await request.get()
+    first = await request
+    second = await request
     state = await request.state()
 
     assert first == answer
@@ -193,7 +175,7 @@ def test_each_create_contract_returns_the_handle_type_of_its_intent() -> None:
     }
 
 
-def test_each_request_handle_get_names_only_its_intents_result_shape() -> None:
+def test_each_request_handle_names_only_its_intents_result_shape() -> None:
     shape_by_intent = dict(
         zip(
             InteractionIntent,
@@ -201,19 +183,16 @@ def test_each_request_handle_get_names_only_its_intents_result_shape() -> None:
             strict=True,
         )
     )
-    declared = {
-        handle_class.interaction_intent: next(
-            method.signature
-            for method in handle_class.contract.methods
-            if method.name == "get"
-        )
+    named = {
+        handle_class.interaction_intent: {
+            shape
+            for shape in shape_by_intent.values()
+            if f"returns {shape} " in handle_class.contract.description
+        }
         for handle_class in interaction_request_handle_classes()
     }
 
-    assert declared == {
-        intent: f"async def get() -> {shape}"
-        for intent, shape in shape_by_intent.items()
-    }
+    assert named == {intent: {shape} for intent, shape in shape_by_intent.items()}
 
 
 @pytest.mark.anyio
@@ -263,7 +242,7 @@ def test_each_request_handle_get_names_only_its_intents_result_shape() -> None:
         ),
     ],
 )
-async def test_get_validates_the_exact_terminal_result_for_each_intent(
+async def test_await_validates_the_exact_terminal_result_for_each_intent(
     monkeypatch: pytest.MonkeyPatch,
     intent: InteractionIntent,
     terminal_result: dict[str, object],
@@ -280,7 +259,7 @@ async def test_get_validates_the_exact_terminal_result_for_each_intent(
     )
     request = request_class(message_id="message-request")
 
-    result = await request.get()
+    result = await request
     assert isinstance(result, dict)
     assert {
         key: value for key, value in result.items() if value is not None

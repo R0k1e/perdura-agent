@@ -104,7 +104,7 @@ _PARK_ON_A_PENDING_HANDLE = execute_python_turn(
 
 _READ_THE_RESULT = execute_python_turn(
     "Reading the result the readiness delivered.",
-    """pending_result = await pending.get()
+    """pending_result = await pending
 report = {"stdout": pending_result["stdout"]}
 """
     + written_report_return(),
@@ -118,7 +118,7 @@ _PARK_WORK_IN_PROGRESS_ON_A_PENDING_HANDLE = execute_python_turn(
 
 _READ_THE_RESULT_AND_CLOSE_THE_WORK = execute_python_turn(
     "Reading the result and completing the work.",
-    """pending_result = await pending.get()
+    """pending_result = await pending
 await held_work.complete()
 report = {"stdout": pending_result["stdout"]}
 """

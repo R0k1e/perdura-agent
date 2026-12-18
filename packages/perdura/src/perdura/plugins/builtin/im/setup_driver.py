@@ -14,7 +14,7 @@ A "round" is one wait with one clock. The challenge round -- submitted by
 ``begin`` and ``refresh`` -- completes when the session first needs a person
 or ends. The settlement round -- submitted by ``IMSetupHandle.settle()`` --
 completes when the session needs a follow-up browser confirmation or ends.
-A session ending is a value of ``get()``; only a cancel and a round bound
+A session ending is a value the awaited Handle returns; only a cancel and a round bound
 expiring are non-success outcomes.
 """
 

@@ -90,7 +90,7 @@ await suspend()""",
 _READ_PROGRAM = execute_python_turn(
     "The command settled; read how.",
     """try:
-    await quick_job.get()
+    await quick_job
     observation_report = {"raised": None}
 except Exception as exc:
     observation_report = {
@@ -182,7 +182,7 @@ await suspend()""",
 _READ_CALL_PROGRAM = execute_python_turn(
     "The call settled; read how.",
     """try:
-    await answered_call.get()
+    await answered_call
     observation_report = {"raised": None}
 except Exception as exc:
     observation_report = {

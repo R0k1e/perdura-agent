@@ -107,24 +107,24 @@ _READ_OUTLOOK_CODE = """setup = await comms.email.setup.begin(
     name="outlook", scope="context", email_address="reader" + "@" + "outlook.com",
     imap_host="outlook.office365.com",
 )
-challenge = await setup.get()
+challenge = await setup
 assert challenge["status"] == "waiting_for_user_input", challenge
 assert challenge["artifacts"]["user_code"] == "TEST-1234", challenge
 """
 _READ_SEND_CODE = """sending = await setup.settle()
-send_challenge = await sending.get()
+send_challenge = await sending
 assert send_challenge["status"] == "waiting_for_user_input", send_challenge
 assert send_challenge["recovery_code"] == "microsoft_mail_send_consent", send_challenge
 assert send_challenge["artifacts"]["user_code"] == "SEND-5678", send_challenge
 assert send_challenge["session_id"] == challenge["session_id"], send_challenge
 """
-_READ_SETUP_OUTCOME = """final = await (await sending.settle()).get()
+_READ_SETUP_OUTCOME = """final = await (await sending.settle())
 assert final["session_id"] == challenge["session_id"], final
 """
 _SETUP = execute_python_turn(
     "Complete Microsoft device-code setup.",
     _READ_OUTLOOK_CODE
-    + """final = await (await setup.settle()).get()
+    + """final = await (await setup.settle())
 assert final["status"] == "completed", final
 assert final["name"] == "outlook", final""",
 )
@@ -147,7 +147,7 @@ _CONNECT = execute_python_turn(
     "Connect to the saved Outlook profile, read a message and send an email.",
     """try:
     connecting = await comms.email.connect(name="outlook")
-    account = await connecting.get()
+    account = await connecting
     messages = await account.list()
     message = await messages[0].get()
     from pathlib import Path
@@ -171,7 +171,7 @@ except OperationFailed as failure:
 )
 _SEND_ONE = execute_python_turn(
     "Connect to Outlook and queue one email.",
-    """account = await (await comms.email.connect(name="outlook")).get()
+    """account = await (await comms.email.connect(name="outlook"))
 report = await account.send(
     subject="Microsoft mailbox round trip",
     to=["recipient@example.test"],

@@ -19,7 +19,6 @@ from perdura.plugins.builtin.shell.docs import (
     get_module_shape_docs,
 )
 from perdura.plugins.builtin.shell.driver import (
-    READ_AGAIN_ON_WAKE,
     SPAWN_TIMEOUT_GUIDANCE,
     SPAWN_WORK_ITEM_WAIT,
     ShellDriver,
@@ -50,7 +49,6 @@ def register(ctx: PluginContext) -> None:
                 availability=WORKERS_ONLY,
                 replacement="shell offers the displayed one-shot commands with justification and approval.",
             ),
-            TaughtPassage(module="work", passage=READ_AGAIN_ON_WAKE),
             TaughtPassage(module="work", passage=SPAWN_WORK_ITEM_WAIT),
             TaughtPassage(module="work", passage=SPAWN_TIMEOUT_GUIDANCE),
         ),

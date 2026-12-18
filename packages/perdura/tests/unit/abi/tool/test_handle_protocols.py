@@ -42,12 +42,13 @@ def test_handle_spec_derives_protocol_methods_and_universal_state() -> None:
     )
 
     assert tuple(method.name for method in contract.methods) == (
-        "get",
         "cancel",
         "observe",
         "state",
     )
-    assert contract.methods[0].kernel_ops == frozenset(("operation.result.read",))
+    reader = contract.result_reader()
+    assert reader is not None and reader.name == "__await__"
+    assert reader.kernel_ops == frozenset(("operation.result.read",))
 
 
 def test_session_protocol_declares_the_shared_close_contract() -> None:

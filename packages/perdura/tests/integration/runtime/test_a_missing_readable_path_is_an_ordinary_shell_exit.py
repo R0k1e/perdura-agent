@@ -23,7 +23,7 @@ async def test_a_missing_readable_file_returns_a_nonzero_shell_result(
             """session = await shell.new_session()
 invocation = await session.spawn(["cat", "/usr/bin/perdura-missing-prompt-audit-file"])
 try:
-    answer = await invocation.get()
+    answer = await invocation
 except OperationFailed as failure:
     report = {"refused": True, "code": failure.error.code}
 else:

@@ -106,7 +106,7 @@ def setup_program(*, imap_port: int, smtp_port: int) -> ExecutePythonTurn:
     smtp_security="none",
     username="agent@example.test",
     **{{"pass" + "word": "agent-passphrase"}})
-await setup.get()""",
+await setup""",
     )
 
 

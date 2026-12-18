@@ -132,7 +132,7 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
     )
     finish = execute_python_turn(
         "Read the original confirmation after system recovery.",
-        "answer = await confirmation.get()\n"
+        "answer = await confirmation\n"
         'report = {"confirmed": answer["confirmed"]}\n' + written_report_return(),
     )
     death = execute_python_turn(

@@ -80,7 +80,7 @@ async def run(args):
     session = await shell.new_session()
     try:
         spawned = await session.spawn(list(args))
-        completed = await spawned.get()
+        completed = await spawned
     finally:
         await session.close()
     return completed
@@ -88,7 +88,7 @@ async def run(args):
 wheel = Path(me.workspace) / f"{PACKAGE}-{VERSION}-py3-none-any.whl"
 wheel.write_bytes(wheel_bytes(FIRST))
 installation = await me.packages.install(str(wheel))
-await installation.get()
+await installation
 imported = None
 reloaded = None
 import_error = None
@@ -108,7 +108,7 @@ try:
 except Exception as error:
     import_error = f"{type(error).__name__}: {error}"
 removal = await me.packages.remove(PACKAGE)
-await removal.get()
+await removal
 fresh = await run([sys.executable, "-c", "import taskenvprobe"])
 report = {
     "imported": imported,

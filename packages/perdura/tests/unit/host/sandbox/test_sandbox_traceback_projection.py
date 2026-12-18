@@ -8,15 +8,13 @@ from tempfile import TemporaryDirectory
 
 import pytest
 from loguru import logger
-from perdura.abi.tool.async_result import HandleNotReady
+from perdura.abi.tool.async_result import HandleResultUnavailable
 from perdura.abi.tool.results import strip_implementation_traceback
 from perdura.infra.runtime.sandbox import syscall_refusal
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.primitive.identities import ContextId, RunId
 
-from packages.perdura.tests.unit.infra.runtime.sandbox.test_exec_flow_handle_not_ready import (
-    run_step,
-)
+from packages.perdura.tests.helpers.sandbox_step_flow import run_step
 
 _TIMESTAMP_SYSCALLS = frozenset({"utimensat", "utimes", "utime", "futimesat"})
 # The filter as it stood before the timestamp syscalls were admitted: the
@@ -215,10 +213,10 @@ async def test_an_import_error_that_is_not_a_missing_module_renders_as_before(
 
 def test_strip_implementation_traceback_drops_perdura_src_frames() -> None:
     def _implementation_raise() -> None:
-        raise HandleNotReady("pending")
+        raise HandleResultUnavailable("pending")
 
     try:
         _implementation_raise()
-    except HandleNotReady as error:
+    except HandleResultUnavailable as error:
         strip_implementation_traceback(error)
         assert error.args == ("pending",)

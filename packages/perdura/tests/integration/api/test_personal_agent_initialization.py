@@ -1691,7 +1691,7 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
                 (
                     'pending = await me.dashboard.request_input("Input", "Provide it.", fields=[{"key": "name", "label": "Name"}])',
                     "try:",
-                    "    await pending.get()",
+                    "    await pending",
                     "except HandleNotReady:",
                     '    item = await work.create("Read the person\'s answer", refs=[], done_when=["the person answered"])',
                     "    await item.start()",
@@ -1704,7 +1704,7 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
         ),
         execute_python_turn(
             "Read the human answer.",
-            'answer = await pending.get()\nawait item.complete()\nreport = {"name": answer["values"]["name"]}',
+            'answer = await pending\nawait item.complete()\nreport = {"name": answer["values"]["name"]}',
         ),
         execute_python_turn(
             "Return the held answer.",
@@ -1831,16 +1831,16 @@ async def test_network_task_authority_reuses_actual_objects_and_expires(
         other_url = other.url("/unapproved-effect")
         shell = clients == "python-or-shell"
         shell_code = (
-            f'session = await shell.new_session()\ntry:\n    command = await session.spawn(["curl", "--fail", "--silent", "--show-error", {url!r}])\n    result = await command.get()\n    assert result["exit_code"] == 0\nfinally:\n    await session.close()\n'
+            f'session = await shell.new_session()\ntry:\n    command = await session.spawn(["curl", "--fail", "--silent", "--show-error", {url!r}])\n    result = await command\n    assert result["exit_code"] == 0\nfinally:\n    await session.close()\n'
             if shell
             else ""
         )
         effect = (
             shell_code
-            + f'handle = await web.request("GET", {url!r})\nresult = await handle.get()\nassert result["status_code"] == 200\n'
+            + f'handle = await web.request("GET", {url!r})\nresult = await handle\nassert result["status_code"] == 200\n'
         )
-        check_other = f'try:\n    await (await web.request("GET", {other_url!r})).get()\nexcept OperationFailed:\n    other_refused = True\nelse:\n    other_refused = False\nassert other_refused\n'
-        expired = f'try:\n    await (await web.request("GET", {url!r})).get()\nexcept OperationFailed:\n    refused = True\nelse:\n    refused = False\nassert refused\nawait me.dashboard.send("answer-report: " + repr({{"refused": refused}}))\nreturn {{}}'
+        check_other = f'try:\n    await (await web.request("GET", {other_url!r}))\nexcept OperationFailed:\n    other_refused = True\nelse:\n    other_refused = False\nassert other_refused\n'
+        expired = f'try:\n    await (await web.request("GET", {url!r}))\nexcept OperationFailed:\n    refused = True\nelse:\n    refused = False\nassert refused\nawait me.dashboard.send("answer-report: " + repr({{"refused": refused}}))\nreturn {{}}'
         turns = (
             execute_python_turn(
                 "Continue the original request and reuse its exact Goal authority.",

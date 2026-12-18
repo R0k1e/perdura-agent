@@ -42,10 +42,8 @@ from perdura.abi.execution.value_preview import (
 )
 from perdura.abi.json import validate_json_value
 from perdura.abi.tool.agent_handle import AgentHandle
-from perdura.abi.tool.async_result import PendingHandleReference
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import failure_was_reported
-from perdura.abi.tool.unawaited_call import recording_unawaited_calls
 from perdura.infra.runtime.sandbox.bootstrap_builtins import ToolArgumentBindingError
 from perdura.infra.runtime.sandbox.code_task_scope import managed_code_tasks
 from perdura.infra.runtime.sandbox.deadline_stop import (
@@ -88,10 +86,6 @@ from perdura.infra.runtime.sandbox.syscall_refusal import (
     explain_syscall_refusal,
     operation_at_raise_site,
     operation_named_in,
-)
-from perdura.infra.runtime.sandbox.unawaited_calls import (
-    UNAWAITED_CALL_SUMMARY,
-    unawaited_calls_sentence,
 )
 from perdura.kernel.context.code_run_state import (
     CodeDecisionRequest,
@@ -756,15 +750,8 @@ async def _agent_exec_scope(ctx: SandboxProcessContext):
     previous = ctx.in_agent_exec
     ctx.in_agent_exec = True
     try:
-        with (
-            armed_deadline_stop(ctx),
-            recording_unawaited_calls(ctx.step_unawaited_calls),
-        ):
-            if ctx.patch.get("execution_mode") == "code":
-                task_scope = managed_code_tasks()
-                async with task_scope:
-                    yield
-            else:
+        with armed_deadline_stop(ctx):
+            async with managed_code_tasks():
                 yield
     finally:
         ctx.in_agent_exec = previous
@@ -984,13 +971,8 @@ def _emit_suspend(
     ],  # Type-boundary rationale: JSON-serialisable ToolCallRecord payloads crossing ZMQ
     *,
     swallowed: bool,
-    not_ready_handle: PendingHandleReference | None = None,
 ) -> None:
-    """Write suspend-exit exec_result — locals changes before suspend() are kept.
-
-    ``not_ready_handle`` is unused: get() never parks. The field stays on the
-    exec_result payload so historical Step reports remain readable.
-    """
+    """Write suspend-exit exec_result — locals changes before suspend() are kept."""
     sync_fn_registrations(ns, ctx, tool_maps)
     if isinstance(ns, _SandboxNS):
         ns.drain_module_changes()
@@ -1027,11 +1009,6 @@ def _emit_suspend(
             ),
             "timeout_seconds": (
                 None if ctx.step_verdict is None else ctx.step_verdict.timeout_seconds
-            ),
-            "not_ready_handle": (
-                None
-                if not_ready_handle is None
-                else not_ready_handle.model_dump(mode="json")
             ),
             "tool_calls": tool_calls,
             "file_writes": ctx.resolved_step_file_writes(),
@@ -1473,7 +1450,6 @@ async def _flush_then_emit_suspend(
     tool_maps: ToolMaps,
     tool_calls: list[dict[str, Any]],
     swallowed: bool,
-    not_ready_handle: PendingHandleReference | None = None,
 ) -> bool:
     if not await _flush_pending_vfs_writes_or_emit_failure(
         ctx,
@@ -1491,7 +1467,6 @@ async def _flush_then_emit_suspend(
         tool_maps,
         tool_calls,
         swallowed=swallowed,
-        not_ready_handle=not_ready_handle,
     )
     return True
 
@@ -1521,7 +1496,6 @@ def _prepare_step_runtime(
     ctx.step_assert_executed = False
     ctx._step_tool_calls = []
     ctx.begin_step_file_ledger()
-    ctx.begin_step_unawaited_calls()
     ctx._step_file_reads = []
     ctx._step_workdir_delta = None
     ctx._step_variable_set_count = 0
@@ -1693,44 +1667,6 @@ def _install_step_instrumentation(
     ns["__track_line__"] = make_track_line(ctx)
 
 
-async def _emit_unawaited_calls_failure(
-    ctx: SandboxProcessContext,
-    *,
-    seq: int,
-    ns: dict[str, Any],
-    max_var_value_len: int,
-    failed_code: str,
-) -> bool:
-    """Fail a block that ended without an error while a call it made is pending.
-
-    Returns whether the Step's result was written. The call performed
-    nothing, so how the block ended -- normally, by return or by suspend --
-    is not what happened.
-    """
-    pending = ctx.step_unawaited_calls.pending()
-    if not pending:
-        return False
-    if await _flush_pending_vfs_writes_or_emit_failure(
-        ctx,
-        seq=seq,
-        ns=ns,
-        max_var_value_len=max_var_value_len,
-        failed_code=failed_code,
-    ):
-        _emit_failure_result(
-            ctx,
-            seq=seq,
-            ns=ns,
-            max_var_value_len=max_var_value_len,
-            failed_code=failed_code,
-            reason=UNAWAITED_CALL_SUMMARY,
-            failed_line=None,
-            tool_calls=list(ctx._step_tool_calls),
-            failure_sentence=unawaited_calls_sentence(pending),
-        )
-    return True
-
-
 async def _emit_step_end_verdict(
     ctx: SandboxProcessContext,
     *,
@@ -1747,14 +1683,6 @@ async def _emit_step_end_verdict(
     verdict was recorded as it was expressed, so it still holds;
     only the delivery was lost, and that is reported.
     """
-    if await _emit_unawaited_calls_failure(
-        ctx,
-        seq=seq,
-        ns=ns,
-        max_var_value_len=max_var_value_len,
-        failed_code=failed_code,
-    ):
-        return False
     verdict = ctx.step_verdict
     if verdict is None:
         return await _flush_then_emit_normal(
@@ -1911,14 +1839,6 @@ async def _handle_uncaught_exception(
     if _is_runtime_requested_cancellation(exc):
         raise
     if _is_suspend_signal(exc):
-        if await _emit_unawaited_calls_failure(
-            ctx,
-            seq=step_ctx.seq,
-            ns=ns,
-            max_var_value_len=step_ctx.max_var_value_len,
-            failed_code=step_ctx.dedented_code,
-        ):
-            return
         await _flush_then_emit_suspend(
             ctx,
             seq=step_ctx.seq,
@@ -2069,14 +1989,6 @@ async def _execute_with_compiled_exec(
                         f"value_type={type(coro).__name__}"
                     )
     except _FinishSignal as sig:
-        if await _emit_unawaited_calls_failure(
-            ctx,
-            seq=step_ctx.seq,
-            ns=ns,
-            max_var_value_len=step_ctx.max_var_value_len,
-            failed_code=step_ctx.dedented_code,
-        ):
-            return
         await _emit_validated_finish(
             ctx,
             seq=step_ctx.seq,
@@ -2135,14 +2047,6 @@ async def _execute_with_ast(
         )
         return
     except _FinishSignal as sig:
-        if await _emit_unawaited_calls_failure(
-            ctx,
-            seq=step_ctx.seq,
-            ns=ns,
-            max_var_value_len=step_ctx.max_var_value_len,
-            failed_code=step_ctx.dedented_code,
-        ):
-            return
         await _emit_validated_finish(
             ctx,
             seq=step_ctx.seq,
@@ -2347,14 +2251,14 @@ async def exec_step_flow(
                 ctx, seq=raw_seq if type(raw_seq) is int else 0, error=exc
             )
     finally:
-        if ctx.patch.get("execution_mode") == "code":
-            ctx.patch.pop("execution_mode")
-            if isinstance(ns, _SandboxNS):
-                ns.delete_kernel("args")
-                ns.delete_kernel("NeedsDecision")
-                ns.delete_kernel("handoff")
-                ns.delete_kernel("me")
-                if original_events is None:
-                    ns.delete_kernel("events")
-                else:
-                    ns.update_kernel("events", original_events)
+        # A Code Resource program binds its own names; a later Step does not
+        # inherit them.
+        if msg.get(
+            "submission_kind"
+        ) == SandboxSubmissionKind.CODE_RESOURCE.value and isinstance(ns, _SandboxNS):
+            ns.delete_kernel("args")
+            ns.delete_kernel("NeedsDecision")
+            if original_events is None:
+                ns.delete_kernel("events")
+            else:
+                ns.update_kernel("events", original_events)

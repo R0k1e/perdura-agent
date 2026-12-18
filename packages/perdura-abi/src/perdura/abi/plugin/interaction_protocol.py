@@ -44,7 +44,7 @@ def require_context_scope(scope: OwnerScopeKind) -> OwnerScopeKind:
 
 
 # The Handle type each interaction request returns. One type per intent, so the
-# type an Agent holds already says which answer its get() returns.
+# type an Agent holds already says which answer awaiting it returns.
 INTERACTION_REQUEST_HANDLE_TYPES: Mapping[InteractionIntent, str] = MappingProxyType(
     {
         InteractionIntent.APPROVAL: "ApprovalRequestHandle",
@@ -483,7 +483,7 @@ InteractionResponse = Annotated[
 
 @unique
 class InteractionAnswerStatus(StrEnum):
-    """What the person did with an interaction card, as ``get()`` states it.
+    """What the person did with an interaction card, as awaiting its Handle states it.
 
     ``answered`` is an explicit submit or yes. ``declined`` is the card's
     decline action: a declined form returns no values, and a confirmation
@@ -516,9 +516,9 @@ def interaction_answer(
     response_message_id: str,
     response: InteractionResponse,
 ) -> JsonObject:
-    """The value an answered interaction request Handle's ``get()`` returns.
+    """The value an answered interaction request Handle awaits to.
 
-    The one projection of an answer: the request Handle's ``get()`` reads it,
+    The one projection of an answer: awaiting the request Handle reads it,
     and the delivered reply states the answer in exactly this shape, once
     (INTERACTION-ANSWER-IS-ITS-RESULT). The reducer admits only a response whose intent
     matches its request's, so the response alone decides the shape.

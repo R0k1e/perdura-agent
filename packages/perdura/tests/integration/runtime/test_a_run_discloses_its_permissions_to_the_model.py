@@ -65,7 +65,7 @@ async def test_configured_model_search_uses_no_object_approval_card(
         "Search with the configured provider and report its public result.",
         "import json\n"
         'handle = await web.search("permission disclosure probe", timeout=10)\n'
-        "result = await handle.get()\n"
+        "result = await handle\n"
         f"await me.dashboard.send({_REPORT!r} + json.dumps(result))\n"
         "return True",
     )
@@ -170,7 +170,7 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
     collect = execute_python_turn(
         "Read the actual failed Handle and report its public failure.",
         "import json\n"
-        "try:\n    await search_handle.get()\n"
+        "try:\n    await search_handle\n"
         "except OperationFailed as error:\n"
         '    report = {"wire": error.error.model_dump(mode="json"), '
         '"text": str(error), "representation": repr(error)}\n'

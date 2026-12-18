@@ -310,7 +310,7 @@ def _once_script():
         ),
         execute_python_turn(
             "Send after the recipient card.",
-            "account = await connecting.get()\n" + _send("First") + _PARK,
+            "account = await connecting\n" + _send("First") + _PARK,
         ),
         execute_python_turn("Send again in the same goal.", _send("Second") + _PARK),
         execute_python_turn("Send under a revised goal.", _send("Revised") + _PARK),
@@ -413,9 +413,9 @@ def _revocation_script(attempts: str):
             "Connect and send once.",
             _START + 'connecting = await comms.email.connect("vendor")\n'
             "await ledger.wait(connecting)\n"
-            "account = await connecting.get()\n"
+            "account = await connecting\n"
             "original = await account.open('INBOX', '7')\n"
-            "await original.get()\n" + _send("Granted") + _PARK,
+            "await original\n" + _send("Granted") + _PARK,
         ),
         execute_python_turn("Use the revoked object.", _REFUSED + attempts + _PARK),
         execute_python_turn("Finish.", "await ledger.cancel()\nreturn"),

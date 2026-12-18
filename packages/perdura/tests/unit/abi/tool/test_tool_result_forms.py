@@ -115,11 +115,13 @@ def test_a_handle_that_keeps_a_protocol_default_states_its_form(
             protocols=(declared,),
         )
 
-    with pytest.raises(ValueError, match=r"get|observe|history"):
+    with pytest.raises(ValueError, match=r"__await__|observe|history"):
         spec(protocol)
 
     declared = spec(protocol.model_copy(update={"gist": ToolGist.DIGEST}))
-    assert {method.gist for method in declared.methods if method.name != "state"} == {
+    reader = declared.result_reader()
+    methods = (*declared.methods, *(() if reader is None else (reader,)))
+    assert {method.gist for method in methods if method.name != "state"} == {
         ToolGist.DIGEST
     }
 

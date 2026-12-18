@@ -78,7 +78,7 @@ await suspend()""",
 _PARENT_READ_PROGRAM = execute_python_turn(
     "Reading the child Context result after its completion wakes the parent.",
     """search_handle = await child.result()
-results = await search_handle.get()""",
+results = await search_handle""",
 )
 _PARENT_RETURN_PROGRAM = execute_python_turn(
     "Returning the search results.",

@@ -115,7 +115,7 @@ class WorkItemGoalBinding(BaseModel):
 
 
 class DeliveredHandleResult(BaseModel):
-    """The value an asynchronous Handle's ``get()`` returns, delivered unread.
+    """The value an asynchronous Handle awaits to, delivered unread.
 
     A wrapper rather than a bare value so that a result which is JSON ``null``
     stays distinct from no delivered result at all.

@@ -13,14 +13,14 @@
 #   session.spawn(cmd) → ShellInvocationHandle
 #     Background command; inherits session's current cwd via /proc/{pid}/cwd.
 #
-#   invocation.get() → plain dict with {'exit_code', 'stdout', 'stderr', ...}
+#   await invocation → plain dict with {'exit_code', 'stdout', 'stderr', ...}
 #     Read the mapping result after the matching handle.ready mailbox notice;
 #     use keys, not object attributes.
 #     invocation.done / invocation.status for non-blocking status introspection.
 #
 # Recorded-operation idempotency:
 #   spawn():            1 named kernel operation (validation only).
-#   invocation.get():   1 named kernel operation (get_record + result).
+#   await invocation:   1 named kernel operation (get_record + result).
 # Handle design:
 #   ShellSessionHandle and ShellInvocationHandle are pure Pydantic value objects (BaseHandle subclasses).
 #   No _ctx / _fd / _proc / _shell_ref fields.  Context is obtained at call time
@@ -277,7 +277,6 @@ _HISTORY_DEFAULT_LIMIT = 50
 # for the three Shell entries that take a timeout.
 # The clause of a result read that promises its readiness wakes the Task,
 # which only the work lifecycle's event wakes keep.
-READ_AGAIN_ON_WAKE = "; read it again on the Step its handle.ready item wakes"
 SPAWN_TIMEOUT_GUIDANCE = (
     "Give the command a finite timeout when you can estimate how long it takes; "
     "when you cannot, wait with await item.wait(handle, timeout=seconds) and, "
@@ -570,7 +569,7 @@ class ShellOutputOrderNotRecorded(KernelError):
     def agent_sentence(self) -> str:
         return (
             "This invocation's result was recorded without the order its "
-            "output lines arrived in. Read its stdout and stderr with await invocation.get()."
+            "output lines arrived in. Read its stdout and stderr with await invocation."
         )
 
 
@@ -724,9 +723,9 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     process is managed by ShellDriver.  Context is obtained at call time via
     get_sandbox_ctx(); the handle carries the live session fd.
 
-    Call shell_invocation.get() only after the matching handle.ready mailbox
-    notice; use shell_invocation.observe() for non-blocking status checks while
-    the invocation is running.
+    ``await shell_invocation`` waits for the terminal result; use
+    shell_invocation.observe() for non-blocking status checks while the
+    invocation is running.
     """
 
     operation_id: OperationId = Field(frozen=True)
@@ -739,9 +738,16 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         native_identity_kind=HandleIdentityKind.SHELL_INVOCATION,
         handle_type="ShellInvocationHandle",
-        catalog_signed_methods=("get",),
         tier=HandleDisclosureTier.CHAIN,
-        description="Observe, cancel, and await one shell invocation.",
+        description=(
+            "Observe, cancel, and await one shell invocation. await invocation "
+            "returns a dict: result['exit_code'], result['stdout'], "
+            "result['stderr']; read exit_code and stderr before interpreting "
+            "empty stdout. When the sandbox refused something along the way, "
+            "result['refusals'] lists what. A command that met a permission "
+            "refusal and exited non-zero raises ShellBoundaryDenied, an "
+            "OperationFailed that keeps its output and permission_refusals."
+        ),
         visible_prefix="shell.invocation",
         resource_type="shell",
         identity_fields=(
@@ -753,23 +759,7 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
         ),
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Read the settled command result as a dict: result['exit_code'], result['stdout'], result['stderr']; it has no returncode attribute. Read exit_code and stderr before interpreting empty stdout. get() waits up to 5 seconds, then raises HandleNotReady; it never polls.\n\nThe exit status decides the outcome. A command that exits 0 returns normally; when the sandbox refused something along the way, result['refusals'] lists what, one sentence each. A command that exits non-zero also returns normally, unless the sandbox refused it a permission: then get() raises ShellBoundaryDenied, an OperationFailed that keeps its output and permission_refusals."
-                        + f" Read the result when it is delivered{READ_AGAIN_ON_WAKE}."
-                    ),
-                    signature=(
-                        'async def get() -> {"exit_code": int | None, '
-                        '"stdout": str, "stderr": str, "refusals"?: list[str]}'
-                    ),
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
             ),
             CancellableProtocol(
@@ -805,7 +795,7 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
                         "and stderr both and the line still being written "
                         "included; running_as says whether it has started and "
                         "whether it can be ended alone. Observing never consumes "
-                        "the terminal result, which is still read with await invocation.get(). "
+                        "the terminal result, which is still read with await invocation. "
                         "stdout_tail and stderr_tail are the end of each stream; "
                         "a longer stream begins with the line that counts what "
                         "came before it."
@@ -864,43 +854,38 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
                 f"mapping; value_type={type(committed).__qualname__!r}"
             )
         # The arrival order and boundary evidence a result keeps are what
-        # history() and a subscription's card read; get() returns the
+        # history() and a subscription's card read; await returns the
         # command's outcome and what was refused along the way.
         outcome = {str(key): value for key, value in committed.items()}
         return shell_command_result(outcome).model_dump(
             mode="json", exclude_defaults=True
         )
 
-    class get(HandleTool):
-        """Return the terminal command result, or raise the boundary's refusal.
+    async def _await_result(self) -> dict[str, object]:
+        """The terminal command result, or the boundary's refusal raised.
 
         A command that exited 0 returns, with what the boundary refused along
         the way in ``refusals``. One that met a refusal and exited otherwise
         raises ``ShellBoundaryDenied``, whose fields retain its output and
-        canonical permission refusals. This read creates no approval request.
+        canonical permission refusals.
         """
 
-        async def __call__(self) -> dict[str, object]:
-            invocation = self._handle
-            if not isinstance(invocation, ShellInvocationHandle):
-                raise TypeError("ShellInvocationHandle.get called on wrong handle type")
-            try:
-                committed = await read_async_result(
-                    invocation,
-                    operation_id=str(invocation.operation_id),
-                )
-            except OperationFailed as failure:
-                if failure.error.code == SHELL_BOUNDARY_DENIED:
-                    raise ShellBoundaryDenied(failure.error) from failure
-                raise
-            return ShellInvocationHandle.result_value(committed)
+        try:
+            committed = await read_async_result(
+                self, operation_id=str(self.operation_id)
+            )
+        except OperationFailed as failure:
+            if failure.error.code == SHELL_BOUNDARY_DENIED:
+                raise ShellBoundaryDenied(failure.error) from failure
+            raise
+        return ShellInvocationHandle.result_value(committed)
 
     class observe(HandleTool):
         """Observe the running command's partial stdout/stderr stream.
 
         Thin shell over the ``shell.invocation_observe`` kernel op: non-blocking and
         non-consuming, so it can be called repeatedly while the command runs.
-        The terminal result is still read with get().
+        The terminal result is still read by awaiting the invocation.
         """
 
         async def __call__(self) -> ToolCallOutcome[dict[str, object]]:
@@ -4091,7 +4076,7 @@ class ShellDriver(ResourceDriver):
             output = value if isinstance(value, dict) else {}
             exit_code = output.get("exit_code")
             # The recorded outcome is the one authority: the same mapping the
-            # [Handles] row and get() use states this snapshot.
+            # [Handles] row and await use states this snapshot.
             return {
                 "status": result_state_for_operation_outcome(record.outcome).value,
                 "outcome": None if record.outcome is None else record.outcome.value,
@@ -4142,7 +4127,7 @@ class ShellDriver(ResourceDriver):
             **tails,
             "note": (
                 "the command has ended and its outcome is being recorded; "
-                "await invocation.get() reads it"
+                "await invocation reads it"
             ),
         }
 

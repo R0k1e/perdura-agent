@@ -1026,9 +1026,12 @@ def _reply_program(channel_id: str, text: str) -> str:
     """Answer the input this inference took, from code."""
 
     return (
-        "from perdura.abi.tool.communication_message import send_to_channel\n"
+        "from perdura.abi.tool.communication_message import (\n"
+        "    CommunicationMessageHandle,\n"
+        "    send_to_channel,\n"
+        ")\n"
         f"await send_to_channel({channel_id!r}, {text!r}, "
-        "reply_to=args['input_message_id'])\n"
+        "reply_to=CommunicationMessageHandle(message_id=args['input_message_id']))\n"
     )
 
 

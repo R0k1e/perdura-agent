@@ -90,7 +90,7 @@ try:
         name="main", scope="context", account_id="operator-configured-bot",
         token="isolated-manual-weixin-token", base_url="https://weixin.example.test/api/"
     )
-    report["status"] = await handle.get()
+    report["status"] = await handle
 except Exception as error:
     report["refused"] = True
     report["error_type"] = type(error).__name__

@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 
 from perdura.abi.execution.agent_failure import agent_error_text
+from perdura.abi.execution.run_wait_reason import PendingHandleReference
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_transform import (
     AgentViewContext,
@@ -19,7 +20,6 @@ from perdura.abi.notice.message_transform import (
     MessageGuideContribution,
     normalize_agent_visible_data,
 )
-from perdura.abi.tool.async_result import PendingHandleReference
 from perdura.abi.tool.documentation_snapshot import render_next_calls_guide
 from perdura.kernel.execution.handle_reachability import handle_type_contract_guides
 from perdura.kernel.execution.models import (

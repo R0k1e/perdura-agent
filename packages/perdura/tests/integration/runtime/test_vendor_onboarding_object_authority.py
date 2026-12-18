@@ -229,9 +229,9 @@ await onboarding.wait(connecting)"""
         execute_python_turn(
             "Read supplier mail and check normalized recipient authority.",
             refused
-            + """account = await connecting.get()
+            + """account = await connecting
 original = await account.open("INBOX", "7")
-message = await original.get()
+message = await original
 assert "return the onboarding" in message["text"]
 first = await refused_send(subject="Onboarding", to="supplier@example.test", body="Ready")
 second = await refused_send(subject="Onboarding", to="SUPPLIER@example.test", body="Ready")

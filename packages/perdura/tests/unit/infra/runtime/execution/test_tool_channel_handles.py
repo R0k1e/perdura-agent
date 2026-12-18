@@ -876,7 +876,7 @@ async def test_secret_answer_is_normalized_to_an_opaque_reference(
     )
     _post_secret_reference_response(access, request.message_id)
 
-    answer = await request.get()
+    answer = await request
 
     assert answer["secret_refs"] == {"api_token": OpaqueSecretRef(name="task-secret")}
 

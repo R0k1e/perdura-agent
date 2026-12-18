@@ -34,13 +34,9 @@ class ProviderSessionOwnership(Protocol):
 
 
 _PROVIDER_SYSCALLS = {
-    "shell.invocation.get": frozenset({"operation.result.read"}),
     "shell.invocation.observe": frozenset({"shell.invocation_observe"}),
     "shell.invocation.history": frozenset({"shell.invocation_history"}),
     "shell.invocation.cancel": frozenset({"shell.invocation_cancel"}),
-    "mcp.call.get": frozenset({"operation.result.read"}),
-    "package.get": frozenset({"operation.result.read"}),
-    "comms.email.connect.get": frozenset({"operation.result.read"}),
     "comms.email.connect.cancel": frozenset({"email.connect_cancel"}),
     "shell.session.close": frozenset({"shell.close"}),
     "shell.session.history": frozenset({"shell.session_history"}),

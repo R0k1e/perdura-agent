@@ -13,9 +13,7 @@ from hypothesis import strategies as st
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.primitive.identities import ContextId, RunId
 
-from packages.perdura.tests.unit.infra.runtime.sandbox.test_exec_flow_handle_not_ready import (
-    run_step,
-)
+from packages.perdura.tests.helpers.sandbox_step_flow import run_step
 
 
 @pytest.mark.anyio

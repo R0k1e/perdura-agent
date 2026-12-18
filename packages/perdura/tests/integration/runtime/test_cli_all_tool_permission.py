@@ -123,7 +123,7 @@ def _request_program(url: str) -> ExecutePythonTurn:
 
 _READ_RESPONSE = execute_python_turn(
     "Read the completed response.",
-    "response = await requested.get()\n"
+    "response = await requested\n"
     "response_report = {'provider_reached': True, 'status_code': response['status_code']}\n"
     "return response_report",
 )

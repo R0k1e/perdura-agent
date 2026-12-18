@@ -72,7 +72,7 @@ async def test_get_reaches_an_authorized_origin_without_tool_approval(
                 _get_turn(origin),
                 execute_python_turn(
                     "Read the owned result.",
-                    'response = await got.get()\nassert response["status_code"] == 200\nreturn True',
+                    'response = await got\nassert response["status_code"] == 200\nreturn True',
                 ),
             )
         )
@@ -125,12 +125,12 @@ def _collect_turn():
         f"""report = {{}}
 for name, handle in zip({_HANDLES!r}, (got, page, headed, deleted, posted_json, posted_empty)):
     try:
-        snapshot = await handle.get()
+        snapshot = await handle
         report[name] = {{"raised": None, "status_code": snapshot["status_code"]}}
     except BaseException as exc:
         report[name] = {{"raised": type(exc).__name__, "status_code": None}}
 try:
-    await download.get()
+    await download
     report["download"] = {{"raised": None}}
 except BaseException as exc:
     report["download"] = {{"raised": type(exc).__name__}}

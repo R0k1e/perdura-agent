@@ -109,10 +109,11 @@ def test_mcp_builtin_contracts_declare_tool_effects() -> None:
 
     mcp_call_handle = handle_specs["MCPCallHandle"]
     call_handle_methods = {method.name: method for method in mcp_call_handle.methods}
-    assert set(call_handle_methods) == {"get", "state"}
-    # get() only reads an already-committed terminal result; it performs no
-    # new remote call and mutates nothing.
-    assert call_handle_methods["get"].effect is ToolEffect.OBSERVE
+    assert set(call_handle_methods) == {"state"}
+    # Awaiting the call only reads its committed terminal result; it performs
+    # no new remote call and mutates nothing.
+    reader = mcp_call_handle.result_reader()
+    assert reader is not None and reader.effect is ToolEffect.OBSERVE
 
 
 def test_im_builtin_contracts_declare_tool_effects() -> None:

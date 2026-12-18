@@ -87,7 +87,7 @@ await suspend()""",
 
 _OBSERVE_WEIXIN_SETUP_PROGRAM = execute_python_turn(
     "Reading the state the Weixin setup Handle reached.",
-    """setup = await setup_handle.get()
+    """setup = await setup_handle
 weixin_setup_report = {
     "setup": setup,
 }
@@ -149,7 +149,7 @@ _EMAIL_GMAIL_SERVERS = {
 
 _OBSERVE_EMAIL_SETUP_PROGRAM = execute_python_turn(
     "Reading the completed Email setup.",
-    """setup = await setup_handle.get()
+    """setup = await setup_handle
 email_setup_report = {
     "platform": setup["platform"],
     "name": setup["name"],
@@ -168,7 +168,7 @@ await suspend()""",
 
 _OBSERVE_WIRE_PROGRAM = execute_python_turn(
     "Reading the state the Weixin setup Handle reached.",
-    """setup = await setup_handle.get()
+    """setup = await setup_handle
 wire_report = {"setup": setup}
 """
     + written_report_return("wire_report"),
@@ -1041,12 +1041,12 @@ await suspend()""",
     )
     settle = execute_python_turn(
         "Reading the browser challenge and waiting for sign-in.",
-        """challenge = await setup_handle.get()
+        """challenge = await setup_handle
 settling = await setup_handle.settle()
 await suspend()""",
     )
     read_connection_failure = """try:
-    await connecting.get()
+    await connecting
 except Exception as error:
     outcome = {
         "code": str(error.error.code), "expected": error.error.expected,
@@ -1060,13 +1060,13 @@ else:
         read_connection_failure
         + 'report = {"challenge": challenge, "setup": setup, "connection": outcome}\n'
         if terminal == "invalid_grant" or refused or graph_denied
-        else """account = await connecting.get()
+        else """account = await connecting
 report = {"challenge": challenge, "setup": setup, "folders": await account.list_folders()}
 """
     )
     if terminal == "invalid_grant":
         connected_program += """try:
-    await (await comms.email.connect(name="default")).get()
+    await (await comms.email.connect(name="default"))
 except OperationFailed as failure:
     report["unavailable_sign_in"] = {
         "code": str(failure.error.code),
@@ -1078,7 +1078,7 @@ except OperationFailed as failure:
         (
             execute_python_turn(
                 "Connecting the configured mailbox.",
-                """setup = await settling.get()
+                """setup = await settling
 connecting = await comms.email.connect(name="default")
 await suspend()""",
             ),
@@ -1091,7 +1091,7 @@ await suspend()""",
         else (
             execute_python_turn(
                 "Reading the sign-in outcome.",
-                'report = {"challenge": challenge, "setup": await settling.get()}\n'
+                'report = {"challenge": challenge, "setup": await settling}\n'
                 + written_report_return("report"),
             ),
         )
@@ -1110,7 +1110,7 @@ await suspend()""",
             settle,
             execute_python_turn(
                 "Refreshing the expired sign-in for the same mailbox.",
-                """expired_setup = await settling.get()
+                """expired_setup = await settling
 setup_handle = await comms.email.setup.refresh(setup_handle.session_id)
 await suspend()""",
             ),

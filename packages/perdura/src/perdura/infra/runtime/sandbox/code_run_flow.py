@@ -303,9 +303,6 @@ def start_code_run(
 
     host = _code_run_host(ctx)
     host.install(ns, loop)
-    # Every tool call from a CodeRun runs as managed Code: awaited natively,
-    # with asyncio and the download tools available.
-    ctx.patch["execution_mode"] = "code"
     token = str(msg["submission_token"])
     if token in host.runs:
         raise RuntimeError(f"CodeRun is already running: {token!r}")
@@ -452,7 +449,6 @@ async def _run(
     }
     ctx.in_agent_exec = True
     ctx.begin_step_file_ledger()
-    ctx.begin_step_unawaited_calls()
     try:
         try:
             await refill_entropy_pool(ctx)

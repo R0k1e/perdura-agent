@@ -32,7 +32,7 @@ _OPENS = execute_python_turn(
     "Open a session, use it once and finish.",
     "session = await shell.new_session()\n"
     'first = await session.spawn(["true"], timeout=30)\n'
-    "await first.get()\n"
+    "await first\n"
     'return "opened"',
 )
 _AFTER_REOPEN = execute_python_turn(
@@ -46,7 +46,7 @@ else:
     outcome = "served"
 fresh = await shell.new_session()
 check = await fresh.spawn(["true"], timeout=30)
-await check.get()
+await check
 return outcome""",
 )
 

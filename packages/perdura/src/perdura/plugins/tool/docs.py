@@ -754,9 +754,11 @@ class ToolDocProvider:
         if protocol is None:
             return None
         lines = [f"Handle Protocol '{name}'"]
-        if name == "ReplyAnchor" and "work" not in self._withdrawn_modules():
+        if name == "AsyncResult":
             lines.append(
-                "  A sent message Handle or a communication Mailbox item can anchor a reply wait: pass it to item.wait(target) on an active WorkItem before suspend()."
+                "  await handle waits for the terminal result and returns it or raises "
+                "the typed operation failure. Cancelling the wait, or an "
+                "asyncio.timeout around it, leaves the operation running."
             )
         for method in protocol.methods():
             lines.append(

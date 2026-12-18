@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,7 +20,10 @@ from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
-from perdura.abi.notice.agent_context import TranscriptPresentation
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneNamespaceObservation,
+    TranscriptPresentation,
+)
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
@@ -279,7 +282,15 @@ class _RunningCode:
             self.cancel_requested.set()
 
 
-SettleCodeRunCallback = Callable[[CodeRunSettlement], Awaitable[None]]
+class SettleCodeRunCallback(Protocol):
+    """Commit one settlement, with the namespace it left when it committed one."""
+
+    async def __call__(
+        self,
+        settlement: CodeRunSettlement,
+        *,
+        namespace: AgentDataPlaneNamespaceObservation | None = None,
+    ) -> None: ...
 
 
 class ExecuteCodeRun(Protocol):
@@ -1541,7 +1552,12 @@ class ContextRunLoop:
                 if decision.command is not None:
                     await self._submit_retry(decision.command)
 
-    async def _settle_code_run(self, settlement: CodeRunSettlement) -> None:
+    async def _settle_code_run(
+        self,
+        settlement: CodeRunSettlement,
+        *,
+        namespace: AgentDataPlaneNamespaceObservation | None = None,
+    ) -> None:
         command_id = code_run_settlement_command_id(settlement.claim.claim_id)
         message_id = derive_message_id(command_id, 0)
         await self._submit_retry(
@@ -1554,6 +1570,9 @@ class ContextRunLoop:
                     source=_SOURCE,
                     settlement=settlement,
                     progress_limit=self._execution.max_steps_without_progress,
+                    namespace=None
+                    if namespace is None
+                    else namespace.model_dump(mode="json"),
                 ),
             ),
             required_message_id=message_id,
@@ -1832,7 +1851,11 @@ class ContextRunLoop:
         claim = active.claim
         settled = False
 
-        async def settle(settlement: CodeRunSettlement) -> None:
+        async def settle(
+            settlement: CodeRunSettlement,
+            *,
+            namespace: AgentDataPlaneNamespaceObservation | None = None,
+        ) -> None:
             nonlocal settled
             if settlement.claim != claim:
                 raise ValueError("Code executor returned another claim")
@@ -1852,7 +1875,7 @@ class ContextRunLoop:
                     await self._reconcile_code_effects(
                         await self._contexts.current(self.context_id), claim
                     )
-                await self._settle_code_run(settlement)
+                await self._settle_code_run(settlement, namespace=namespace)
             settled = True
 
         try:

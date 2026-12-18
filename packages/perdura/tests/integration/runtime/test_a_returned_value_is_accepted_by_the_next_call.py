@@ -176,7 +176,7 @@ _RETURN_REPORT_PROGRAM = execute_python_turn(
     "Returning what the previous Step recorded.",
     """later = await (await session.spawn(
     ["bash", "-c", 'printf %s "$HELD"'], env={"HELD": stored}, timeout=30
-)).get()
+))
 report["later_secret_read"] = [later["exit_code"], later["stdout"]]
 return report""",
 )

@@ -4,12 +4,12 @@ Usage::
 
     brave_mcp = await mcp.connect('brave')
     brave_search_call = await brave_mcp.call('brave_web_search', query='perdura asyncio')
-    brave_search_blocks = await brave_search_call.get()
+    brave_search_blocks = await brave_search_call
     await brave_mcp.close()
 
     async with await mcp.connect('github') as github_mcp:
         github_issue_call = await github_mcp.call('create_issue', title='Bug', body='Issue body')
-        github_issue_blocks = await github_issue_call.get()
+        github_issue_blocks = await github_issue_call
 
 Handle contract: MCPHandle represents an open stateful session with named
 operations exposed as HandleTool inner classes. The MCP runtime owns the live
@@ -32,7 +32,7 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.mcp_tool_row import mcp_call_arguments
 from perdura.abi.plugin.runtime_settings import McpServerRegistration, McpUrlUserinfo
 from perdura.abi.plugin.security import OpaqueSecretRef, SensitiveText
-from perdura.abi.tool.async_result import AsyncResultMixin, read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.availability import OWN_SPACE
 from perdura.abi.tool.definition import (
     Tool,
@@ -376,7 +376,7 @@ class MCPCallHandle(AsyncResultMixin, BaseHandle):
     """Handle for one submitted MCP tool call.
 
     The server session owns execution.  The call handle is the explicit result
-    boundary: server.call(tool_name, **arguments) submits work, and call.get() retrieves the result.
+    boundary: server.call(tool_name, **arguments) submits work, and awaiting the call retrieves the result.
     """
 
     operation_id: OperationId = Field(frozen=True)
@@ -388,46 +388,25 @@ class MCPCallHandle(AsyncResultMixin, BaseHandle):
         native_identity_kind=HandleIdentityKind.MCP_CALL,
         handle_type="MCPCallHandle",
         tier=HandleDisclosureTier.RESIDENT,
-        catalog_signed_methods=("get",),
-        description="Await the result of one asynchronous MCP tool call.",
+        description=(
+            "Await the result of one asynchronous MCP tool call. The result "
+            "holds content blocks under 'content'; branch on block['type']. "
+            "A JSON object or array result is one 'structured' block, first; "
+            "other text is 'text' blocks. Images, audio and embedded blobs are "
+            "saved under me.agentdir/mcp/<server_name>/ and named by a "
+            "'resource_link' block; a file is seen only through show(path=...). "
+            "blocks_not_listed counts blocks of an unknown type or media with "
+            "no data. A tool error raises. A call not answered within "
+            f"{MCP_CALL_TIMEOUT_SECONDS:.0f} seconds of being submitted raises "
+            "OperationTimedOut; calls on one connection run one at a time, "
+            "and its tool may still run on the server."
+        ),
         visible_prefix=f"{MCP_TOOL_MODULE}.call",
         resource_type="mcp",
         identity_fields=("operation_id", "server_name", "session_id", "call_id"),
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "The call's result as content blocks under 'content'; "
-                        "branch on block['type']. A JSON "
-                        "object or array result, as structuredContent or JSON "
-                        "text, is one 'structured' block, first, and its "
-                        "JSON text is not repeated; other text, a JSON scalar "
-                        "and invalid JSON are 'text' blocks. Images, audio and "
-                        "embedded blobs are saved under "
-                        "me.agentdir/mcp/<server_name>/ and named by a "
-                        "'resource_link' block (a server's own link keeps its "
-                        "uri); no block carries base64, and a file is seen "
-                        "only through show(path=...). blocks_not_listed counts "
-                        "blocks of an unknown type or media with no data. "
-                        "An unready result raises HandleNotReady. "
-                        "A tool error raises. A call "
-                        "not answered "
-                        f"within {MCP_CALL_TIMEOUT_SECONDS:.0f} seconds of being "
-                        "submitted raises OperationTimedOut: calls on one "
-                        "connection run one at a time, so that time includes "
-                        "waiting behind an earlier call; its tool may still "
-                        "run on the server, and the connection stays open for "
-                        "later calls."
-                    ),
-                    signature="async def get() -> MCPCallResultDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.EXTERNAL,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.EXTERNAL,
             ),
         ),
@@ -466,15 +445,6 @@ class MCPCallHandle(AsyncResultMixin, BaseHandle):
         if not_listed:
             payload["blocks_not_listed"] = not_listed
         return payload
-
-    class get(HandleTool):
-        async def __call__(self) -> dict[str, object]:
-            handle = self._handle
-            if not isinstance(handle, MCPCallHandle):
-                raise TypeError("MCPCallHandle.get called on wrong handle type")
-            return MCPCallHandle.result_value(
-                await read_async_result(handle, operation_id=str(handle.operation_id))
-            )
 
 
 @builtin_handle
@@ -523,10 +493,9 @@ class MCPHandle(SessionHandle):
                 "parameters in schema order, keyword args pass through. "
                 "A name the server does not list is not sent: the call method raises "
                 "TypeError naming the closest listed tools and their call "
-                "forms. Returns an MCPCallHandle at once; bind it as call_handle and call "
-                "await call_handle.get() in the same block, without checking handle.ready "
-                "first. The tool's output schema describes the get method's structured "
-                "block, not the call method's return.",
+                "forms. Returns an MCPCallHandle at once; bind it as call_handle and "
+                "await call_handle for the result. The tool's output schema describes "
+                "the awaited result's structured block, not the call method's return.",
                 signature=(
                     "async def call(tool: str, *args: object, **arguments: object) "
                     "-> MCPCallHandle"
@@ -753,12 +722,12 @@ class MCPTool(Tool):
 
         brave_mcp = await mcp.connect('brave')
         brave_search_call = await brave_mcp.call('brave_web_search', query='perdura asyncio')
-        brave_search_blocks = await brave_search_call.get()
+        brave_search_blocks = await brave_search_call
         await brave_mcp.close()
 
         async with await mcp.connect('github') as github_mcp:
             github_issues_call = await github_mcp.call('list_issues', owner='octocat', repo='hello-world')
-            github_issue_blocks = await github_issues_call.get()
+            github_issue_blocks = await github_issues_call
     """
 
     contract = tool_contract(

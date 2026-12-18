@@ -35,7 +35,7 @@ pytestmark = pytest.mark.contract_family("runtime.work")
 
 _COLLECT = execute_python_turn(
     "Collecting the finished command.",
-    """result = await invocation.get()
+    """result = await invocation
 assert result["exit_code"] == 0, result
 await session.close()
 await scenario_work.complete()

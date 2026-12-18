@@ -215,10 +215,10 @@ bounce_handle = await web.request(
 
 _COLLECT_TURN = execute_python_turn(
     "Reading the responses and the saved file.",
-    """response = await report_handle.get()
-echo = await echo_handle.get()
-redirected = await redirect_handle.get()
-bounced = await bounce_handle.get()
+    """response = await report_handle
+echo = await echo_handle
+redirected = await redirect_handle
+bounced = await bounce_handle
 with open(response["content_path"], "rb") as stream:
     saved = stream.read()
 report = {

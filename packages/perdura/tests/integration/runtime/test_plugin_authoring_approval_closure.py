@@ -248,7 +248,7 @@ def _authoring_program() -> ExecutePythonTurn:
         f"""import time
 from pathlib import Path
 
-confirmation = await confirmation_request.get()
+confirmation = await confirmation_request
 await confirmation_work.complete()
 confirmed = confirmation["status"] == "answered" and confirmation["confirmed"] is True
 if not confirmed:
@@ -280,7 +280,7 @@ def _scaffold_and_observe_program() -> ExecutePythonTurn:
         "Scaffolding the confirmed draft and observing its default files.",
         f"""from pathlib import Path
 
-confirmation = await confirmation_request.get()
+confirmation = await confirmation_request
 await confirmation_work.complete()
 confirmed = confirmation["status"] == "answered" and confirmation["confirmed"] is True
 if not confirmed:

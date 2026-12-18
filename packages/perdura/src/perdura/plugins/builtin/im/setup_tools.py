@@ -8,7 +8,7 @@ runs before ``telegram`` and ``weixin`` and cannot see their declarations, and a
 plugin outside this package is never visible to it at all.
 
 ``begin`` and ``refresh`` each start a session and hand back the Handle that
-owns it; each round's state arrives through that Handle's ``get()``.
+owns it; each round's state arrives by awaiting that Handle.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ def setup_begin_contract(platform: str, *, secret_fields: tuple[str, ...]) -> To
         ),
         description=(
             "Start onboarding for an explicit profile name and return its setup "
-            "handle at once; await setup_handle.get() on that Handle returns the state that needs the user (a QR "
+            "handle at once; await setup_handle on that Handle returns the state that needs the user (a QR "
             "or a link) or the final state."
         ),
         signature=(

@@ -32,7 +32,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             ShellCommandResult,
             name="ShellCommandResultDict",
             summary=(
-                "Terminal command result returned by await shell_invocation.get(); read it "
+                "Terminal command result returned by await shell_invocation; read it "
                 'with result["exit_code"], '
                 'result["stdout"], and result["stderr"].'
             ),

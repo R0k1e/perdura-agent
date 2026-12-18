@@ -78,7 +78,7 @@ def _rows_statement(handle: BoundMcpHandle) -> RunOpeningBriefStatement:
         statement=(
             f"{name} is a connected MCPHandle for server "
             f"{handle.server_name!r}. Rows describe tool names and parameter types, not Python expressions. "
-            f"For a row named 'tool', bind arguments = {{}} with its required values, then call await {name}.call('tool', **arguments) and read the returned Handle with get(). "
+            f"For a row named 'tool', bind arguments = {{}} with its required values, then call await {name}.call('tool', **arguments) and await the returned Handle for its result. "
             f"{name}.list() returns any row counted in "
             "subjects_not_listed."
         ),

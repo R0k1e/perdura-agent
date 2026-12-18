@@ -22581,7 +22581,7 @@
       },
       "PendingHandleReference": {
         "additionalProperties": false,
-        "description": "The one structured name of a Handle whose result was not ready.\n\nCarried by the ``HandleNotReady`` a read raised, so the exception names\nthe same Handle the ``[Handles]`` row and its later ``handle.ready`` do.",
+        "description": "A Handle a historical Step report named as not ready; never written now.",
         "properties": {
           "handle_type": {
             "minLength": 1,

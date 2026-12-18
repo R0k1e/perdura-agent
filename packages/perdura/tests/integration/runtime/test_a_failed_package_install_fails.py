@@ -28,7 +28,7 @@ _INSTALL = execute_python_turn(
     "Install pypdf and read the install.",
     """installing = await me.packages.install("pypdf")
 try:
-    value = await installing.get()
+    value = await installing
     report = {"raised": None, "keys": sorted(value)}
 except OperationFailed as failure:
     report = {

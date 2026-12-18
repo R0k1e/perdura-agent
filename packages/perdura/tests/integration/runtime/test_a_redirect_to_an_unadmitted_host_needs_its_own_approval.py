@@ -83,7 +83,7 @@ def _start_transfer(kind: str, url: str):
 _COLLECT = execute_python_turn(
     "Collect the transfer's outcome.",
     """try:
-    await transfer.get()
+    await transfer
     outcome = "reached"
 except BaseException as error:
     outcome = type(error).__name__

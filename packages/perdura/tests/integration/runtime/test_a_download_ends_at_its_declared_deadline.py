@@ -134,7 +134,7 @@ _READ_PROGRAM = execute_python_turn(
     """import os
 
 try:
-    await slow.get()
+    await slow
     outcome = {"raised": None, "category": None, "code": None}
 except Exception as exc:
     error = getattr(exc, "error", None)

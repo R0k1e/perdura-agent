@@ -2007,14 +2007,9 @@ async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
             reads.append(request)
             if len(reads) == 3:
                 release.set()
-            window = request.arguments["settle_seconds"]
-            if window is None:
-                await release.wait()
-            value = (
-                None
-                if window == 0
-                else {"kind": "succeeded", "result": {"value": result}}
-            )
+            assert request.arguments["settle_seconds"] is None
+            await release.wait()
+            value = {"kind": "succeeded", "result": {"value": result}}
             return SandboxSyscallReply(
                 operation_id=request.operation_id,
                 outcome=RecordedSyscallSuccess(result=SyscallResult(value=value)),
@@ -2032,7 +2027,6 @@ async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
             ),
             canonical_code=f"""\
 import asyncio
-from perdura.abi.tool.async_result import HandleNotReady
 {handle_source}
 
 async def wait(started):
@@ -2053,13 +2047,11 @@ except asyncio.CancelledError:
 else:
     raise AssertionError("The first wait was not cancelled")
 
-try:
-    await handle.get()
-except HandleNotReady:
-    pass
-else:
-    raise AssertionError("An immediate read should report pending")
-return await second
+# A third waiter starts after the cancellation; its read releases the result.
+third = asyncio.create_task(wait(asyncio.Event()))
+value = await second
+assert await third == value
+return value
 """,
             first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
             deadline_at=deadline,
@@ -2068,7 +2060,7 @@ return await second
         )
         assert isinstance(outcome, SandboxFinishOutcome), str(outcome)
         assert materialize_python_value(outcome.return_value) == result
-        assert [read.arguments["settle_seconds"] for read in reads] == [None, None, 0]
+        assert all(read.arguments["settle_seconds"] is None for read in reads)
         assert {read.arguments["operation_id"] for read in reads} == {
             "shared-operation"
         }

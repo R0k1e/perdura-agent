@@ -99,7 +99,7 @@ def _download_program(url: str) -> ExecutePythonTurn:
         "Starting one transfer.",
         f"""transfer = await web.download({url!r}, filename={_FILENAME!r})
 report = {{"download_id": transfer.download_id}}
-await transfer.get()
+await transfer
 """
         + written_report_return(),
     )

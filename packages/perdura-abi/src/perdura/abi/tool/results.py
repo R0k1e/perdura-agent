@@ -138,13 +138,13 @@ class ShellExecutionInterval(BaseModel):
 
 
 class ShellCommandResult(BaseModel):
-    """Terminal result of one shell invocation, as returned by ``get()``.
+    """Terminal result of one shell invocation, as returned by ``await``.
 
     The process outcome. Whether that result has arrived is the invocation
     Handle's own result capability. The exit status decides the outcome: a
     command that exited 0 has this result, and ``refusals`` states what the
     sandbox refused it along the way, one sentence each. A command that met a
-    refusal and exited otherwise has no result: it is a failure, and ``get()``
+    refusal and exited otherwise has no result: it is a failure, and ``await``
     raises ``ShellBoundaryDenied``.
     """
 

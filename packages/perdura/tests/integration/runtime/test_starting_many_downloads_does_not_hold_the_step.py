@@ -114,7 +114,7 @@ def _start_program(origin: _Origin, measure: bool):
 import time
 
 measure = {measure!r}
-quick_size = os.path.getsize(await quick.get())
+quick_size = os.path.getsize(await quick)
 started_at = time.monotonic() if measure else None
 slow = []
 for index, url in enumerate({slow_urls!r}):
@@ -125,7 +125,7 @@ read_at = time.monotonic() if measure else None
 refusals = []
 for download in slow:
     try:
-        await download.get()
+        await download
         refusals.append(None)
     except Exception as exc:
         refusals.append(type(exc).__name__)
@@ -146,7 +146,7 @@ report = {
     "handles": len({str(download.operation_id) for download in slow}),
     "quick_size": quick_size,
     "refusals": refusals,
-    "sizes": [os.path.getsize(await download.get()) for download in slow],
+    "sizes": [os.path.getsize(await download) for download in slow],
 }""",
 )
 

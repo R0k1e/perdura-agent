@@ -197,7 +197,7 @@ await suspend()
 )
 _STAGE = execute_python_turn(
     "Park before choosing the operator-authorized conversation.",
-    """assert (await setup.get())["status"] == "completed"
+    """assert (await setup)["status"] == "completed"
 await item.complete()
 await suspend()
 """,
@@ -219,8 +219,8 @@ _RETAINED_INPUT = execute_python_turn(
 _REPORT = execute_python_turn(
     "Read the recovered activation outcome without sending again.",
     """try:
-    result = await activation.get()
-    assert await activation.get() == result
+    result = await activation
+    assert await activation == result
     report = {"status": result["status"], "verified": result["verification_delivered"]}
 except Exception:
     report = {"failed": True}
@@ -233,7 +233,7 @@ _CANCEL = execute_python_turn(
     """await activation.cancel()
 await item.withdraw()
 try:
-    await activation.get()
+    await activation
 except Exception:
     report = {"cancelled_get_failed": True}
 else:

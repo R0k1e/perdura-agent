@@ -165,7 +165,7 @@ def handle_ready_guide(
 ) -> tuple[str, ...]:
     """Describe exceptional outcomes, or name an unread result's reader.
 
-    AgentHandle reads through result(); other Handle readers use get(). A
+    AgentHandle reads through result(); every other Handle is awaited. A
     delivered value needs no second read, and a cancelled result owes none.
     """
 
@@ -193,19 +193,19 @@ def handle_ready_guide(
     if payload.status is OperationOutcome.SUCCEEDED:
         if not reachable:
             return ()
+        if handle_type != "AgentHandle":
+            return ("Await the Handle to read its committed result.",)
         # The Handle type's methods and signatures were taught when it first
-        # reached the Task, and get() takes no argument, so the guide names
-        # the call and not its contract (GTE-READY-001).
+        # reached the Task, so the guide names the call and not its contract
+        # (GTE-READY-001).
         return render_next_call_guide(
             snapshot,
-            f"{handle_type}.result"
-            if handle_type == "AgentHandle"
-            else f"{handle_type}.get",
+            f"{handle_type}.result",
             "Read its committed result.",
             name_only=True,
         )
     if payload.status is OperationOutcome.CANCELLED:
-        # It was stopped and owes nothing: get() would raise, and there is no
+        # It was stopped and owes nothing: awaiting would raise, and there is no
         # call this outcome obliges.
         return ()
     if payload.status is OperationOutcome.OUTCOME_UNKNOWN and not (

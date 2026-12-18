@@ -39,7 +39,7 @@ _MISSING_BOT_PERSON_PRESENT = (
     "hold, request = await session.request_secret(title='Collect Telegram bot token', "
     "body='Provide the Telegram bot token from BotFather.', "
     "fields=['telegram_bot_token'], scope='context'), preserve the returned handle, "
-    "and read await request.get() on the held request Handle after the person answers. Bind ref = (await request.get())['secret_refs']['telegram_bot_token'], then pass token=ref to comms.telegram.setup.begin(name='main', scope='context', token=ref)."
+    "and read await request on the held request Handle after the person answers. Bind ref = (await request)['secret_refs']['telegram_bot_token'], then pass token=ref to comms.telegram.setup.begin(name='main', scope='context', token=ref)."
 )
 
 
@@ -73,7 +73,7 @@ def register(ctx: PluginContext) -> None:
         prompt_summary="Set up Telegram profiles and discover conversations.",
         info_doc="\n".join(
             (
-                "If you hold the bot token, pass it as token= to setup.begin(name='main', scope='context', token=token). Otherwise request it as described below. Read setup_handle.get() for setup state; then setup_handle.settle() returns the final-state Handle and wait on that Handle to be woken once when the session ends.",
+                "If you hold the bot token, pass it as token= to setup.begin(name='main', scope='context', token=token). Otherwise request it as described below. Await setup_handle for setup state; then setup_handle.settle() returns the final-state Handle and wait on that Handle to be woken once when the session ends.",
                 _MISSING_BOT_PERSON_PRESENT,
                 "Use the configured-profile flow in await man('comms') after setup.",
                 render_im_provider_spec(spec),

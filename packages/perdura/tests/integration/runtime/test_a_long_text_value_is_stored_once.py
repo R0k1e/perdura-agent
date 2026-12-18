@@ -40,7 +40,7 @@ _RUN_LONG_STDOUT = execute_python_turn(
 spawned = await session.spawn(
     ["python", "-c", "import sys; sys.stdout.write('x' * 33001)"]
 )
-completed = await spawned.get()
+completed = await spawned
 stdout = completed["stdout"]
 await session.close()
 report = {

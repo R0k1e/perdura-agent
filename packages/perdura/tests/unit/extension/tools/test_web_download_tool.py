@@ -471,10 +471,8 @@ async def test_web_download_sends_a_referenced_secret_and_masks_its_echo(
 def test_web_download_handle_is_async_and_cancellable_not_a_session() -> None:
     assert WebDownloadTool.contract.return_kind.value == "async_handle"
     assert not issubclass(WebDownloadHandle, SessionHandle)
-    assert {method.name for method in WebDownloadHandle.contract.methods} >= {
-        "get",
-        "cancel",
-    }
+    assert "cancel" in {method.name for method in WebDownloadHandle.contract.methods}
+    assert WebDownloadHandle.contract.result_reader() is not None
 
 
 async def _cancel_download(

@@ -149,7 +149,7 @@ async def test_a_read_handle_notification_does_not_wake_a_settled_context(
         "Read the shell result and end this work.",
         "session = await shell.new_session()\n"
         'job = await session.spawn(["true"])\n'
-        "value = await job.get()\n"
+        "value = await job\n"
         "await session.close()\nreturn",
     )
     async with scripted_inference(root, monkeypatch, (turn,)) as inference:

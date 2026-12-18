@@ -80,7 +80,7 @@ await suspend()""",
 
 _COLLECT_PROGRAM = execute_python_turn(
     "Collecting the search results, closing the work and reporting them.",
-    """envelope = await search_handle.get()
+    """envelope = await search_handle
 await scenario_work.cancel()
 report = {
     "submitted_type": submitted_type,
@@ -320,7 +320,7 @@ _FAILED_ROUTE_PROGRAM = execute_python_turn(
     f"""try:
     search_handle = await web.search("{_QUERY}", num_results=2, timeout=30)
     await scenario_work.wait(search_handle)
-    envelope = await search_handle.get()
+    envelope = await search_handle
     report = {{"got": True, "query": envelope["query"]}}
 except BaseException as exc:
     report = {{

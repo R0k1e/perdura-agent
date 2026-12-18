@@ -1,4 +1,4 @@
-"""Mailbox next-action guide for the row of a web request's ``get()``.
+"""Mailbox next-action guide for the row of an awaited web request.
 
 Bound to ``plugin.tool-web.tool_result``. ``web.search`` / ``web.download``
 share that Message name; this contributor fires only on the row that carries

@@ -128,7 +128,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
             ),
             execute_python_turn(
                 "Read the acknowledged binding and finish its Work.",
-                "await activation.get()\nawait binding_work.complete()\nreturn {}",
+                "await activation\nawait binding_work.complete()\nreturn {}",
             ),
             execute_python_turn(
                 "Attempt the outside write and continue the same call after its answer.",

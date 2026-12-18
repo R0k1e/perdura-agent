@@ -21,11 +21,8 @@ from functools import cache
 
 from helpers.agent_context import empty_agent_data_plane
 from helpers.builtin_plugins import register_standard_plugins
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     SyscallError,
-    SyscallErrorCategory,
-    SyscallErrorCode,
     SyscallResult,
 )
 from perdura.abi.json import JsonValue
@@ -361,10 +358,6 @@ def _rendered_recorded_call(
     )
 
 
-def _without_tool_line(text: str) -> list[str]:
-    return [line for line in text.splitlines() if not line.startswith("# tool=")]
-
-
 def test_a_short_observe_renders_every_field_whole() -> None:
     observation = ShellInvocationObservation(
         status="pending", stdout_tail="building\n", stderr_tail="", note="running"
@@ -378,18 +371,6 @@ def test_a_short_observe_renders_every_field_whole() -> None:
     assert '"note": "running"' in rendered
 
 
-def test_a_download_path_renders_whole_through_the_real_pipeline() -> None:
-    """ASYNCROW-003: a real path is verbatim and carries no footnote."""
-
-    path = "/tmp/private/downloads/" + "a" * 200 + ".pdf"
-
-    rendered = _rendered_recorded_call("tool-web", "web.download.get", value=path)
-
-    lines = rendered.splitlines()
-    assert f'gist = "{path}"' in lines
-    assert "# tool=WebDownloadHandle.get" in lines
-
-
 def test_a_download_path_renders_whole_in_a_crowded_step() -> None:
     path = "/tmp/private/downloads/report.pdf"
     message = _tool_result("m-1", tool="WebDownloadHandle.get", gist=path)
@@ -397,27 +378,6 @@ def test_a_download_path_renders_whole_in_a_crowded_step() -> None:
     rendered = _rendered(message, padding=60)
 
     assert f'gist = "{path}"' in rendered
-
-
-def test_a_failed_terminal_read_renders_as_an_unclassified_failure_does() -> None:
-    """ASYNCROW-004(a): classification adds nothing to a failure row."""
-
-    error = SyscallError(
-        category=SyscallErrorCategory.EXTERNAL,
-        code=SyscallErrorCode("web_download_failed"),
-        developer=DeveloperDiagnostic(
-            summary="Web download 'abc' failed: HTTPStatusError"
-        ),
-        agent_sentence="The download failed with HTTP 404.",
-        details={},
-    )
-
-    classified = _rendered_recorded_call("tool-web", "web.download.get", error=error)
-    unclassified = _rendered_recorded_call("tool-web", "web.request", error=error)
-
-    assert "# tool=WebDownloadHandle.get" in classified
-    assert _without_tool_line(classified) == _without_tool_line(unclassified)
-    assert "# error=The download failed with HTTP 404." in classified
 
 
 def test_the_mcp_submission_acknowledgement_row_stays() -> None:

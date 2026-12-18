@@ -718,20 +718,17 @@ def test_observation_and_history_are_never_inferred_from_async_result() -> None:
             ),
         ),
     )
-    assert tuple(method.name for method in async_result_only.methods) == (
-        "get",
-        "state",
-    )
+    assert tuple(method.name for method in async_result_only.methods) == ("state",)
+    assert async_result_only.result_reader() is not None
 
     for handle_class in (MCPCallHandle, WebDownloadHandle):
-        methods = _methods_by_name(handle_class.contract)
-        assert "get" in methods
+        assert handle_class.contract.result_reader() is not None
 
     session_history = _methods_by_name(ShellSessionHandle.contract)
     assert "history" in session_history
 
     both = _methods_by_name(ShellInvocationHandle.contract)
-    assert {"get", "observe", "history"} <= both.keys()
+    assert {"observe", "history"} <= both.keys()
     assert both["observe"].kernel_ops != both["history"].kernel_ops
 
 
@@ -879,7 +876,7 @@ async def test_async_result_factory_returns_a_running_handle_without_waiting(
 
 
 @pytest.mark.anyio
-async def test_async_result_get_reads_the_ready_record_and_types_each_outcome(
+async def test_awaiting_an_async_result_reads_the_ready_record_and_types_each_outcome(
     tmp_path: Path,
 ) -> None:
     succeeded = await _spawn_never_finishing_invocation(tmp_path / "succeeded")
@@ -904,7 +901,7 @@ async def test_async_result_get_reads_the_ready_record_and_types_each_outcome(
     assert committed is not None
     assert committed.outcome is OperationOutcome.SUCCEEDED
     assert committed.result is not None
-    result = await succeeded.handle.get()
+    result = await succeeded.handle
     assert isinstance(result, dict)
     assert {key: value for key, value in result.items() if value is not None} == (
         committed.result.value
@@ -936,11 +933,11 @@ async def test_async_result_get_reads_the_ready_record_and_types_each_outcome(
         assert record.outcome is status
 
         with pytest.raises(KernelError) as raised:
-            await pending.handle.get()
+            await pending.handle
         raised_types[status] = type(raised.value).__name__
 
     assert len(set(raised_types.values())) == len(terminal_outcomes), (
-        "get() must report a distinct typed error for each terminal outcome so "
+        "awaiting must report a distinct typed error for each terminal outcome so "
         "the Agent can tell an uncertain effect from a refused one; "
         f"raised={ {status.value: name for status, name in raised_types.items()}!r}"
     )
@@ -1341,10 +1338,10 @@ async def test_settling_an_invocation_releases_its_live_resource_but_keeps_the_r
     )
     await asyncio.wait_for(completed.wait(), RUNTIME_OBSERVATION_BUDGET_SECONDS)
     try:
-        result = await pending.handle.get()
+        result = await pending.handle
         assert result["exit_code"] == 0
         await pending.driver.release_context(pending.operations.context_id)
-        assert await pending.handle.get() == result
+        assert await pending.handle == result
         assert not pending.driver.holds(
             pending.handle.identity_data(), context_id=pending.operations.context_id
         )

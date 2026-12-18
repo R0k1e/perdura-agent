@@ -58,7 +58,7 @@ confirmation = await me.dashboard.request_confirmation(
     title="Proceed with the booking?",
     body="Book the selected room.",
 )
-answer = await confirmation.get()
+answer = await confirmation
 settings = await workspace.settings.read()
 schema = await workspace.settings.schema()
 from perdura.abi.execution.context import ExecutionContextSettingsPatch

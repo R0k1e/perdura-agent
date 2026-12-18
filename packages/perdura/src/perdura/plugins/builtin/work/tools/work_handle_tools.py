@@ -430,11 +430,7 @@ class complete(HandleTool):
     ) -> JsonObject:
         handle = _handle(self)
         ctx = get_sandbox_ctx()
-        sources = (
-            [os.path.abspath(path) for path in files]
-            if ctx.execution_mode == "code"
-            else files
-        )
+        sources = [os.path.abspath(path) for path in files]
         result = await ctx.sys_call(
             "work.complete", handle._command_payload(files=sources, title=title)
         )

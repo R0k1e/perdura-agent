@@ -1121,7 +1121,7 @@ async def test_mcp_call_handle_get_returns_result(
     )
     set_sandbox_ctx(ctx)
     try:
-        result = await call_handle.get()
+        result = await call_handle
     finally:
         set_sandbox_ctx(None)
     assert result == {"content": [{"type": "text", "text": case_value_2}]}
@@ -1150,7 +1150,7 @@ async def test_mcp_call_handle_get_preserves_structured_mapping_result() -> None
 
     set_sandbox_ctx(ctx)
     try:
-        result = await call_handle.get()
+        result = await call_handle
     finally:
         set_sandbox_ctx(None)
 
@@ -1185,7 +1185,7 @@ async def test_mcp_call_handle_get_raises_outcome_unknown_after_restart() -> Non
         with pytest.raises(
             OperationOutcomeUnknown, match="lost after a runtime restart"
         ):
-            await call_handle.get()
+            await call_handle
     finally:
         set_sandbox_ctx(None)
 

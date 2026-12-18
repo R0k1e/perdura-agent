@@ -96,7 +96,7 @@ await suspend()""",
 _READ_THE_BUILD = execute_python_turn(
     "Reading the build and ending this residency.",
     """import signal
-build = await built.get()
+build = await built
 print(build["exit_code"], build["stderr"][-400:])
 os.kill(os.getpid(), signal.SIGKILL)""",
 )
@@ -117,7 +117,7 @@ _READ_THE_PROJECT = execute_python_turn(
     """import json
 from pathlib import Path
 
-prefix = await prefix_job.get()
+prefix = await prefix_job
 project_report = {
     "venv_present": venv_present,
     "exit_code": prefix["exit_code"],
@@ -197,7 +197,7 @@ _READ_THE_UV_VERSION = execute_python_turn(
     """import json
 from pathlib import Path
 
-version = await version_job.get()
+version = await version_job
 version_report = {
     "exit_code": version["exit_code"],
     "stdout": version["stdout"].strip(),
@@ -285,12 +285,12 @@ _READ_THE_INSTALL = execute_python_turn(
     "Reading the install and the home write.",
     """async def refused_exit_code(invocation):
     try:
-        return (await invocation.get())["exit_code"]
+        return (await invocation)["exit_code"]
     except OperationFailed as exc:
         return exc.exit_code
 
 
-sync_result = await synced.get()
+sync_result = await synced
 install_report = {
     "library_exit_code": await refused_exit_code(library_write),
     "sync_exit_code": sync_result["exit_code"],

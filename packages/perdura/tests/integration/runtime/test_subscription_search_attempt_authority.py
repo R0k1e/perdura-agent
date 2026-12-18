@@ -160,7 +160,7 @@ def _programs() -> tuple[ExecutePythonTurn, ...]:
             "Record the canonical result classification.",
             "from perdura.abi.execution.syscall import OperationFailure\n"
             "try:\n"
-            "    answer = await search.get()\n"
+            "    answer = await search\n"
             "    report = {'ok': True, 'answer': answer}\n"
             "except OperationFailure as failure:\n"
             "    report = {'ok': False, 'code': str(failure.error.code)}\n"

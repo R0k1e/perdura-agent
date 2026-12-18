@@ -105,7 +105,7 @@ def _boundary_notices(data: Mapping[str, object]) -> tuple[str, ...]:
 
 
 def shell_command_result(data: Mapping[str, object]) -> ShellCommandResult:
-    """The result ``get()`` returns for an invocation that was not refused."""
+    """The result awaiting the Handle returns for an invocation that was not refused."""
 
     return ShellCommandResult.model_validate(
         {

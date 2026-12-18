@@ -27,7 +27,7 @@ await suspend()""",
 
 _USE_THEM = execute_python_turn(
     "Import both and build a frame.",
-    """installed = await installing.get()
+    """installed = await installing
 import numpy
 import pandas
 frame = pandas.DataFrame({"a": numpy.arange(3)})
@@ -38,7 +38,7 @@ values = frame["a"].tolist()""",
 # inode has: one name more than the venv's own is the uv cache's.
 _READ_NATIVE_LINKS = execute_python_turn(
     "Count the links of numpy's native libraries.",
-    """installed = await installing.get()
+    """installed = await installing
 import importlib.util
 import os
 from pathlib import Path
@@ -100,7 +100,7 @@ await suspend()""",
             ),
             execute_python_turn(
                 "Import six.",
-                """installed = await installing.get()
+                """installed = await installing
 import six
 version = six.__version__""",
             ),

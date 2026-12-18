@@ -93,7 +93,7 @@ from perdura.abi.plugin.sandbox_bindings import (
     parse_tool_class_specs,
 )
 from perdura.abi.temporal import render_iso_timestamp
-from perdura.abi.tool.async_result import HandleNotReady, InteractionDeliveryFailed
+from perdura.abi.tool.async_result import InteractionDeliveryFailed
 from perdura.abi.tool.handle import (
     BaseHandle,
     project_local_handle_state,
@@ -1392,8 +1392,6 @@ class TaskExecutionNamespace(dict):
         """Install only initial args for one isolated Code Resource."""
 
         self._clear_context_handles()
-        if "me" in self._kernel_ns:
-            self.delete_kernel("me")
         self.update_kernel("args", materialize_python_arguments(preparation.args))
         self.update_kernel("_return_contract", None)
         self.update_kernel("_return_contract_excerpt", None)
@@ -2209,14 +2207,6 @@ def _build_runtime_bridge_builtins(
         fromlist: SandboxNamespaceValue = (),
         level: int = 0,
     ) -> SandboxNamespaceValue:
-        if (
-            level == 0
-            and ctx.patch.get("execution_mode") != "code"
-            and (name == "asyncio" or name.startswith("asyncio.") or name == "_asyncio")
-        ):
-            # Legacy Agent Steps keep their waiting contract. Managed Code
-            # uses the native loop, as imported libraries already do.
-            raise NotAvailableInAStep("asyncio", "import")
         runtime_bindings = (
             system_ns if ctx.namespace_ref is None else ctx.namespace_ref._kernel_ns
         )
@@ -2302,14 +2292,13 @@ def build_system_namespace(
     # A tool failure interrupts the Agent as an exception; deciding what to do
     # next is a type decision, so the exception set has to be nameable in
     # Agent-authored `except` clauses without importing a runtime module path.
-    # HandleNotReady / InteractionDeliveryFailed are raised into the step from
-    # Handle.get(); CheckFailed stays verify.CheckFailed; KernelError is not
+    # InteractionDeliveryFailed is raised by awaiting an interaction Handle;
+    # CheckFailed stays verify.CheckFailed; KernelError is not
     # a catch-all. RunFailed is the one type the Agent raises rather than
     # catches: as a Step's last top-level statement it ends the Task as
     # failed, and raised anywhere else it is a correctable Step failure.
     for failure_type in (
         *AGENT_OPERATION_FAILURES,
-        HandleNotReady,
         InteractionDeliveryFailed,
         RunFailed,
     ):

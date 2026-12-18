@@ -307,7 +307,7 @@ def _park_turns() -> tuple[ExecutePythonTurn, ...]:
             "Reading history and the command, then printing the held value.",
             "history = await me.context.history(limit=5)\n"
             'phase = (await item.state())["phase"]\n'
-            "result = await job.get()\n"
+            "result = await job\n"
             'observed = result["stdout"]\n'
             'note = "seen-history" in str(history)\n'
             + _REUSE

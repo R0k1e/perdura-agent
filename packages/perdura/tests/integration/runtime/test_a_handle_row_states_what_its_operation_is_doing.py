@@ -133,7 +133,7 @@ await suspend()""",
 
 _READ_QUICK_PROGRAM = execute_python_turn(
     "Read the quick command's result and keep its name.",
-    """probes["quick_value"] = await quick_job.get()""",
+    """probes["quick_value"] = await quick_job""",
 )
 
 _UNBIND_QUICK_PROGRAM = execute_python_turn(
@@ -154,7 +154,7 @@ settle_job = await session.spawn(["bash", "-c", "sleep 0.5"])
 probes["list_operation_ids"] = [
     str(job.operation_id) for job in (*batch, settle_job)
 ]
-await settle_job.get()""",
+await settle_job""",
 )
 
 _FINISH_PROGRAM = execute_python_turn(

@@ -55,7 +55,7 @@ _REFUSALS_PROGRAM = execute_python_turn(
     f"""async def read(argv):
     invocation = await session.spawn(argv)
     try:
-        result = await invocation.get()
+        result = await invocation
         return {{
             "read": "returned",
             "exit_code": result["exit_code"],

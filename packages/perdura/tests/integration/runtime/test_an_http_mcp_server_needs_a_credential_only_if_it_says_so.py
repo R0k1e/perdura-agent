@@ -65,7 +65,7 @@ except OperationFailed as error:
     }}
 else:
     handle = await server.call("add_one", value=41)
-    report["blocks"] = await handle.get()
+    report["blocks"] = await handle
 """
 
 _RETURN_REPORT = execute_python_turn("Returning what happened.", "return report")

@@ -147,7 +147,7 @@ def test_the_rendering_defects_are_fixed() -> None:
     confirmation = render_info(
         "UserChannelHandle.request_confirmation", tool_docs_snapshot=snapshot
     )
-    activation = render_info("IMActivationHandle.get", tool_docs_snapshot=snapshot)
+    activation = render_info("IMActivationHandle", tool_docs_snapshot=snapshot)
 
     approval_signature = approval.text.splitlines()[0]
     assert "requirements" in approval_signature and "level" in approval_signature
@@ -156,7 +156,7 @@ def test_the_rendering_defects_are_fixed() -> None:
     assert confirmation_signature.startswith("async def request_confirmation(")
     assert "title: str" in confirmation_signature
     assert "body: str" in confirmation_signature
-    assert '"setup_person_conversation"?: bool' in activation.text.splitlines()[0]
+    assert "attached_by_first_message" in activation.text
 
     catalog = [line.strip() for line in _catalog_lines(snapshot)]
     for method in (
