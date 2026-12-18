@@ -174,8 +174,8 @@ communication and resources. There is no display-order partition or
 per-execution state container. Browser pins are not Actor state.
 
 `context.permission_rule` stores the Context's ordered object rules by their
-stable rule IDs. Each record retains its actual owner, level, lifetime,
-instructions revision and provenance. Recovery restores those rules without deriving grants
+stable rule IDs. Each record retains its actual owner, level, lifetime and
+provenance. Recovery restores those rules without deriving grants
 from history or loading separate File, Tool, Network or unmatched-policy records.
 The current lineage resolver still decides their applicability when used.
 

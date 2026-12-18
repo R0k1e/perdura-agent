@@ -947,10 +947,10 @@ The card names the one action and its exact object: a `shell.external` or
 its justification and the script it pipes on standard input or passes as an
 interpreter's inline program (a secret on standard input is named, not shown),
 a web request its method and URL, and a file watch its
-folder. Allow once admits only the item shown, for the CodeRun that takes it; a
-watch keeps it for its observations until it is cancelled or the instructions
-change. A task answer covers the chosen scope for the requesting Context's
-current instructions revision and is not stored.
+folder. Allow once admits only the item shown, for the one Operation that
+takes it. Allow for this workspace records the chosen scope on the requesting
+Context, where it covers every later call, CodeRun and subscription firing of
+that Context; a child Agent's answers are recorded on that child.
 The original call continues after the answer; the Agent does not retry it. Always allow is
 stored on the instance. A scope is the item itself or one the Host offered: a
 containing folder matched by whole path components, never home, a root or
@@ -958,14 +958,14 @@ protected storage; a host for every port; or a leading argv of at least two
 arguments matched by whole arguments in the same directory. A command item
 includes the digest of its standard input, so a grant of one piped script does
 not cover another. A program that runs any code it is given is allowed once or
-for that exact command and input within the task. A command run as root is
+for that exact command and input within the workspace. A command run as root is
 allowed only once.
 Requests that arrive while a card of the same CodeRun is unanswered join it as a
 checklist. Deny is not stored as a sandbox grant. Under
 `never` the same leaving shows one card that does not wait, then is refused.
-A domain grant is an object rule on the requesting Context. A task rule ends
-when the Context's instructions change. A continuing rule inherits through lineage and is not copied
-into a child. An explicit none remains until the operator changes it.
+A domain grant is an object rule on the requesting Context. A workspace rule
+stays on that Context and is not copied into a child. A continuing rule
+inherits through lineage and is not copied into a child. An explicit none remains until the operator changes it.
 
 `UserChannelHandle.request_approval(permissions)` remains an explicit typed
 request on a Channel the caller belongs to. The same interaction protocol serves
@@ -975,11 +975,9 @@ The returned `ApprovalRequestHandle` exposes that request's recorded decision.
 Reasons explain canonical requirements; command output and private boundary
 facts remain execution evidence rather than a second approval authority.
 
-A task answer is held by that Host for the requesting Context's current
-instructions revision. Later calls and wakes under that revision retain it; a
-revised instructions text does not. An Allow once answer is held until one
-CodeRun takes it. Independent Hosts and child
-Contexts share neither. Always allow is the instance list.
+A workspace answer is held on the requesting Context for its later calls and
+wakes, whatever its instructions say. An Allow once answer is held until one
+Operation takes it. Child Contexts share neither. Always allow is the instance list.
 An Agent cannot edit the sandbox mode, the approval
 policy, the network switch, or an always-allow entry, and a textual reply is
 not authorization.

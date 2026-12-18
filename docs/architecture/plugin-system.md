@@ -195,8 +195,7 @@ and dependencies), never the path, and its enablement shares that decision, so o
 call asks once. Always writes the plugin rule, which covers installing and enabling
 every later version of that package in that Context, because the person decides
 about a package in a place, not about one Tool or one build; another Context is
-another object. A one-time approval covers the whole call for the Context's current
-instructions revision it was given in. It is
+another object. A one-time approval covers that one call's Operation. It is
 available to the Personal and workspace roles. `workspace.plugins.install_remote` is
 gated over its `candidate_id` at both of its kernel operations. The authoring tools
 `workspace.plugins.dev.new`, `checkout` and `pack` are owned effects. The Dashboard upload

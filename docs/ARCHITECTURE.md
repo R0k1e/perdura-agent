@@ -182,8 +182,10 @@ facts it shows then. Authenticated ownership
 is the selected enabled profile, the admitted credential mapping, and the
 current revisions of this Context. A sandbox mode,
 an always-allow entry, and an all-objects grant do not authorize an account.
-Continuing grants inherit through lineage; task grants stay on their requesting
-Context and its current instructions revision. A leaving under on-request records or reuses one
+A grant answered on a card is either once, for one Operation, or for the
+workspace, recorded on the requesting Context; a child Agent's grants are
+recorded on that child. Neither depends on the instructions. Continuing
+object rules inherit through lineage. A leaving under on-request records or reuses one
 approval and the work waits. A call made by a CodeRun waits inside that
 running code while the card is pending; the inference lane stays free, and the
 answer resumes the call without replaying it. Never posts one card that does not wait, then

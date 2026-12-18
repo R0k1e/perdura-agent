@@ -46,7 +46,7 @@ content-addressed value store.
 Claims and every controlled effect recheck the current authorization and the
 Context's instructions revision. A revision of the instructions by the
 creator is an Inbox input that wakes the Agent; it does not cancel running
-code, and effects after it are authorized against the new revision.
+code and does not end any grant.
 
 Model text is recorded only in the Agent's own context and is sent to nobody.
 Every outbound message is sent by code, for example

@@ -191,8 +191,8 @@ namespace, owner, requested identity and verified aliases. The subscription stor
 that source evidence. Registration requires READ on the actual watched directory
 and READ_WRITE on the owning Context before starting a watcher. Each observation
 and firing resolves current authority again, including NONE. An Allow once
-that the registration took holds for that subscription's observations while it
-is active in the current instructions revision, beside that revision's task grants. Replacing a source
+that the registration took covers that registration's one Operation; later
+observations read the Context's workspace grants. Replacing a source
 does not redirect a watch. Recovery must reacquire that same source identity;
 missing or changed evidence provides no authority. A firing's path is relative
 to the retained directory. Reading file bytes and writing action outputs still
@@ -324,9 +324,10 @@ runs from the committed firing without a waiting Python coroutine.
 A program an action runs through `shell` uses current Context authority. A
 permission refusal raises one card for the subscription naming it, its command
 and the exact path, host or command refused; no second card is raised while one
-waits or after a denial in the current instructions revision. Allow once on
-that card covers the subscription's later firings in that revision, and a
-granted path outside the writable roots becomes writable to them. The
+waits or after a denial for that subscription. Allow once on that card
+covers the one refused Operation; allow for this workspace covers the
+subscription's later firings, and a granted path outside the writable roots
+becomes writable to them. The
 consecutive no-progress ceiling, counted per subscription, pauses a
 subscription whose action keeps settling without progress and tells the person
 the source, the count and the latest error. One occurrence can wait while an

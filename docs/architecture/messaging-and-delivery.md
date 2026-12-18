@@ -180,13 +180,13 @@ title; it reads instructions and directed messages.
 
 An APPROVE answer emits the existing one-time grants atomically with the claim
 of its actual receiver. An answer is granted once, to the consumer that claims
-it; its grants hold for the Context's current instructions revision and end
-with it, and a later claim of the same answer is not granted again.
+it: Allow once to the one Operation that takes it, a workspace answer to the
+requesting Context; a later claim of the same answer is not granted again.
 Reading an answer and holding a grant are separate facts. File selection stays
 on the canonical response. Live Tool/File and Python/Shell Network authorities
-read the grants the Context holds for its current instructions revision, then
-use the live recheck of current rules; nothing spends a grant, and revising the
-instructions ends them. ALWAYS and opaque secret binding keep their existing
+read the workspace grants the Context holds and any Allow once its
+Operation took, then use the live recheck of current rules; nothing spends a
+workspace grant, and revising the instructions does not end it. ALWAYS and opaque secret binding keep their existing
 authorities.
 
 A `request_choice` or `request_choices` request always admits a free-text answer: its

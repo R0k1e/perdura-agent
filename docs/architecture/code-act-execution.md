@@ -198,15 +198,15 @@ The refusal names the boundary, why, and what is still possible. An Always-allow
 entry that covers the leaving permits it under both policies. Allow once
 admits the pending call after its card is answered; the awaiting code
 continues in the same call without retrying it. The waiting call occupies no
-inference, and other CodeRuns and inferences proceed. A Host-owned temporary
-grant holds for that Context's current instructions revision, including later
-calls and subscription firings. A new instructions revision retires it. Independent Hosts and child Contexts do not inherit it. No
-process-global grant table or persisted leaving rule supplies this authority.
+inference, and other CodeRuns and inferences proceed. Allow once covers that
+one Operation. A workspace grant is recorded on the requesting Context and
+covers its later calls, CodeRuns and subscription firings; child Contexts do
+not inherit it, and a child Agent's grants are recorded on that child. No
+process-global grant table supplies this authority.
 Deny is not stored as a sandbox grant. A missing account or counterpart uses
 that same card and continuation. An explicit none stays in force until the
-operator changes the rule the card names. A task grant stays on the requesting
-Context and current instructions revision; a continuing object grant inherits
-through lineage.
+operator changes the rule the card names. A workspace grant stays on the
+requesting Context; a continuing object grant inherits through lineage.
 
 `PermissionRequirement` still names a typed canonical object and a positive
 level, `READ` or `READ_WRITE`. That object is how a provider names the target

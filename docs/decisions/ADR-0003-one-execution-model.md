@@ -112,6 +112,13 @@ Patching both paths makes each harder to delete. This decision keeps one.
     revision and published atomically when the inference ends. The Runtime
     writes no summary. Over budget after Maintenance, rendering omits the
     oldest tail entries by id and requests Maintenance again.
+13. **Grants are once or for the workspace.** Without a goal, no grant is
+    scoped to a goal or to an instructions revision. A grant answered on a card
+    covers one Operation (Allow once) or the workspace: it is recorded on the
+    requesting Context and covers its later calls, CodeRuns and subscription
+    firings; a child Agent's grants are recorded on that child. The former task
+    grant is the workspace grant. Always-allow entries and continuing object
+    rules are unchanged.
 
 ## Partial supersession of ADR-0002
 
@@ -171,6 +178,7 @@ at `b916ad6`, with why its `because` no longer holds.
 | Reclaim a workspace by a timer or an elapsed-time grace | Workspaces are no longer reclaimed; the rule now governs closing idle child Agents | Rewritten |
 | Give an Event action its own effect contract | Its because described an action binding one tool's arguments; an action is now Agent code (rule 10) | Reworded; rule kept |
 | Record WorkItem fulfilment outside its `complete`… | The Context result store retires; WorkItem is the only result | Rewritten |
+| Copy an Allow once grant into a child Context | Its because said task grants remain on their requesting Context and current goal; there is no goal, and grants are once or for the workspace (rule 13) | Rewritten |
 | Return a response body as inline base64…; Give a Step a stored secret's plaintext…; Admit a second automatic execution from the same Channel and input Message | Rule holds; Step wording only | Reworded |
 
 ## Rejected alternatives

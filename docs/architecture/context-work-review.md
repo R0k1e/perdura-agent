@@ -625,7 +625,7 @@ the workspace that asked, and how long a grant lasts. A sandbox leaving card is
 titled with the one action and shows its exact object: a command with its
 directory, identity and reason, a file with its path and access, a web
 request with its method and URL, or a file watch with its folder and what
-Allow once covers for it. It offers Allow once, allow for this task,
+Allow once covers for it. It offers Allow once, allow for this workspace,
 allow and never ask again, and deny with a message to the Agent; the two
 lasting choices carry a scope picker, and a command run as root offers only
 Allow once and deny. Unanswered leavings of one CodeRun gather on the first card as
@@ -635,7 +635,7 @@ keeps an account, conversation, or other workspace object with the workspace
 that asked. A recorded refusal
 appears on the same card with the workspace that recorded it. Allowing replaces
 that refusal. A wider rule says so before it can change. Keep blocked stops the
-attempt and does not ask again for this task. A sandbox leaving that is not
+attempt and does not ask again for that operation. A sandbox leaving that is not
 asked automatically says the attempt already stopped; a choice then applies to
 a later attempt. A waiting grant continues the original work. After a denial,
 that history offers a review of the recorded rule. The review does not restart

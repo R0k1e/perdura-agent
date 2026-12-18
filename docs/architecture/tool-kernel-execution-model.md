@@ -129,13 +129,11 @@ call; no call is replayed and no model retry is needed. The operation is
 durable: cancelling or interrupting the code that awaits it stops only the
 waiting, and a later decision continues the operation, whose settlement goes
 to a live awaiter or else becomes an Inbox input. Deny, keep-blocked, or cancel
-ends that operation, raising in any code awaiting it, and it is not asked again
-under the same instructions revision. A paused, cancelled or closed Context,
-or a superseded instructions revision, does not resume it. An operation already
+ends that operation, raising in any code awaiting it, and that operation is
+not asked again. A paused, cancelled or closed Context does not resume it. An operation already
 executing stays unknown. Host shutdown stops the live waiter without
 inventing an answer or settling a pre-effect wait; the restarted Host resumes
-that same operation while its Context stays open under the same instructions
-revision. Recovery and execution share one authorization-source predicate; a
+that same operation while its Context stays open. Recovery and execution share one authorization-source predicate; a
 started or unknown effect in the interrupted CodeRun prevents this
 continuation. The never policy refuses an uncovered leaving without creating a pending
 approval or waiting. Its blocked card explains the refusal and offers explicit
@@ -148,19 +146,13 @@ answer or restarting the refused operation. Interaction mode does not prevent
 a real on-request permission decision or hide a non-waiting refusal.
 
 A leaving's item is exact: a path, a `host:port`, a package, or a one-shot
-command's argv in its cwd. Allow once admits that item for the CodeRun that
-takes it: the CodeRun whose call waits on the card, or the next CodeRun that
-needs it after the wait ended. Later calls of that CodeRun read it, since one
-Python action such as a file write reaches the Host as several calls; no other
-CodeRun does. When the card was raised by a subscription's registration, the
-subscription holds that Allow once too: its observations and actions read it
-while it is active under the current instructions revision, and a cancelled
-subscription or a newer instructions revision holds nothing. A subscription's
-observations also read the Context's task grants. A
-task answer records the chosen scope in the Host-owned ephemeral task grant
-store. It covers the same instructions revision across calls, inferences,
-CodeRuns and timer wakes, ends when the instructions change, and does not
-inherit to children. It is not a persisted object rule. Always allow updates the
+command's argv in its cwd. Allow once admits that item for the one
+Operation whose call waits on the card, and for no other Operation. A
+subscription's observations and actions read the Context's workspace grants.
+A workspace answer records the chosen scope on the requesting Context. It
+covers that Context's later calls, inferences, CodeRuns and subscription
+firings, whatever its instructions say, and does not inherit to children; a
+child Agent's answers are recorded on that child. Always allow updates the
 instance's revocable list of leaving grants and applies under either approval
 policy. Deny stores no grant. The scope is the item or one the Host offered on
 the card: an existing containing folder that is not home, a filesystem root, or
@@ -173,10 +165,10 @@ command run as root is offered only Allow once. The answer can
 select only a scope shown on that card. The pending operation retains its
 original target for rechecking and execution.
 Object answers update the existing object-rule authority on the requesting
-Context: task lifetime for Allow once and a task answer, continuing lifetime
-for Always allow.
+Context: once for Allow once, workspace lifetime for a workspace answer,
+continuing lifetime for Always allow.
 Changing a recorded NONE is a separate, explicit continuing operator edit of
-the rule on its actual writer. That card does not offer a task replacement:
+the rule on its actual writer. That card does not offer a workspace replacement:
 expiry must not accidentally remove the original refusal. Wider rule scope
 requires an explicit acknowledgment. Rule identity includes its writer Context.
 Native approval buttons preserve those facts: a shown-rule review action derives
@@ -198,7 +190,7 @@ The recovered communication effect retains its original operation provenance;
 its actor admits a business post only after that granted operation has crossed
 the exclusive EXECUTING barrier. Ordinary CodeRun provenance still requires a
 live CodeRun.
-Task rules do not inherit; continuing rules follow the existing lineage rules.
+Once and workspace grants do not inherit; continuing rules follow the existing lineage rules.
 Neither sandbox nor object answers silently override an explicit none.
 Changing a block is a version-checked edit of the actual writer;
 an ancestor or blanket rule says that its effect is broader.
@@ -218,7 +210,7 @@ catalog, Python environment, secret binding, webhook, runtime resource, and
 service uses inside the sandbox stay allowed. Role, lifecycle, ambiguous
 identity, and a stale or unrelated source stay structural refusals. A durable
 pre-effect operation whose recorded request is a complete Host effect resumes
-while its Context is open under the same instructions revision, including after
+while its Context is open, including after
 the CodeRun that issued it has settled. A Python file handle does not. Its
 descriptor lives with the caller, and the bytes of a write are a later action,
 so opening or truncating that path after the caller CodeRun has settled is
