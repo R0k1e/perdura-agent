@@ -164,7 +164,7 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
     monkeypatch.setenv("HOME", str(home))
     retry = execute_python_turn(
         "Start the configured search and wait for its actual result.",
-        'search_handle = web.search("approved private failure", timeout=30)\n'
+        'search_handle = await web.search("approved private failure", timeout=30).handle()\n'
         "await suspend()",
     )
     collect = execute_python_turn(
