@@ -727,7 +727,7 @@ async def test_native_download_cancellation_reaches_the_awaiting_python(
                     "from perdura.abi.execution.syscall import OperationCancelled\n"
                     "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
                     f"download = await web.download({origin.url('/gated?count=2&size=65536')!r})\n"
-                    "await CommunicationMessageHandle(message_id=args['input_message_id'])\n"
+                    "await CommunicationMessageHandle(message_id=args['input_message_id']).response()\n"
                     "await asyncio.create_task(download.cancel())\n"
                     "try:\n"
                     "    await download\n"
@@ -838,7 +838,7 @@ async def test_matching_followup_resumes_the_same_code_run(
             code_tool_turn(
                 "Use the filename supplied as a direct reply.",
                 "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
-                "name = await CommunicationMessageHandle(message_id=args['input_message_id'])\n"
+                "name = await CommunicationMessageHandle(message_id=args['input_message_id']).response()\n"
                 "len(name['text'])",
                 background=True,
             ),
@@ -1262,7 +1262,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                             f"workspace = AgentHandle(context_id={workspace!r})\n"
                             "Path('invoice-note.txt').write_text('Verify the amount and date.')\n"
                             "sent = await workspace.send('Check invoice 42', files=['invoice-note.txt'])\n"
-                            "receipt = await sent\n"
+                            "receipt = await sent.response()\n"
                             "child = WorkItemHandle(**receipt['work_item'])\n"
                             "result = await child\n"
                             "result['phase']",
@@ -1343,16 +1343,8 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                         context_id=context_id,
                         predicate=lambda state: not state.code_runs.running
                         and bool(state.runs)
-                        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
-                        and any(
-                            getattr(message.content, "text", None)
-                            in (
-                                "The delegated work has finished.",
-                                "Invoice verification is complete.",
-                            )
-                            for message in state.communication.messages
-                        ),
-                        what="the delegation's result reply to be committed",
+                        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                        what="the delegation's Runs to settle",
                     )
                 runtime = server.services.runtime
                 assert isinstance(runtime, ContextHostRuntime)

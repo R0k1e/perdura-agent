@@ -6,8 +6,7 @@ The Plugin declares this contribution against that name; the guide reads the
 tool call itself, never the publisher.
 
 The wait for an outstanding challenge is the session's own Handle: ``settle()`` returns the
-Handle whose completion is the session ending, and one ``WorkItemHandle.wait`` over it
-wakes the Run once.
+Handle whose completion is the session ending, and its readiness wakes the Run once.
 
 The status strings are compared as strings on purpose. A setup result reports
 members of ``IMSetupSessionState`` while an activation reports members of

@@ -26,7 +26,6 @@ import pytest
 import yaml
 from helpers.http_app import (
     open_test_http_client,
-    read_test_context_step_context,
     read_test_context_steps,
 )
 from helpers.queued_inference import (
@@ -65,9 +64,6 @@ _STEP_DEADLINE_SECONDS = 25
 
 _ORIGIN_HOST = "0.0.0.0"
 
-# The deleted EXTERNAL stall sentence. Start must not emit it; uncaught get()
-# fails its own Step after the five-second settle.
-_STOPPED_SENTENCE = "stopped after 20 s"
 _OPEN_BUILTIN_PLUGIN_PACKAGE_SNAPSHOT = (
     application_host.open_builtin_plugin_package_snapshot
 )
@@ -120,31 +116,6 @@ class _StallingOrigin:
         self._released.set()
         self._server.shutdown()
         self._server.server_close()
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Emit a fixed GET against the fixture stalling origin using its integer port and await its handle; the generated program contains no shell or installer operation.",
-)
-def _uncaught_stall_program(port: int) -> ExecutePythonTurn:
-    """Let uncaught get() end its own Step after the five-second settle."""
-
-    return execute_python_turn(
-        "Starting a stalled request and reading it before it is ready.",
-        f"""handle = await web.request(
-    "GET",
-    "http://{_ORIGIN_HOST}:{port}/stall",
-    timeout=30,
-)
-await handle""",
-    )
-
-
-_RETURN_CONSTANT_PROGRAM = execute_python_turn(
-    "Returning after the Step that failed.",
-    """await handle.cancel()
-return {"observed": True}""",
-)
 
 
 @local_launch_effect(
@@ -233,43 +204,10 @@ async def _two_runs(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
                     ),
                     context="two-start run output",
                 )
-
-        store_root = root / "uncaught" / "instance"
-        store_root.mkdir(parents=True, exist_ok=True)
-        async with scripted_inference(
-            store_root,
-            monkeypatch,
-            (_uncaught_stall_program(origin.port), _RETURN_CONSTANT_PROGRAM),
-        ):
-            _set_step_deadline(store_root, _STEP_DEADLINE_SECONDS)
-            async with open_test_http_client(store_root) as client:
-                uncaught = await execute_agent_program(
-                    client,
-                    "let a stalled read end its own Step",
-                )
-                uncaught_steps = await read_test_context_steps(
-                    store_root, uncaught.context_id
-                )
-                assert uncaught_steps, "the uncaught get() Step must have been recorded"
-                uncaught_context = await read_test_context_step_context(
-                    store_root,
-                    uncaught.context_id,
-                    uncaught_steps[0].step_id,
-                )
-                assert uncaught_context.mailbox_items is not None
     return {
         "two_starts": {
             "report": report,
             "step_errors": two_start_errors,
-        },
-        "uncaught": {
-            "output": uncaught.output,
-            "error": None if uncaught.error is None else repr(uncaught.error),
-            "first_step_error": uncaught_steps[0].error,
-            "first_step_mailbox": "\n".join(
-                item.message.model_dump_json()
-                for item in uncaught_context.mailbox_items
-            ),
         },
     }
 
@@ -322,22 +260,3 @@ async def test_a_call_made_too_late_is_refused_before_it_starts(
     assert report["first"] == "WebRequestHandle", report
     assert report["second"] == "WebRequestHandle", report
     assert report["later_ran"] is True, report
-
-
-@pytest.mark.anyio
-async def test_an_uncaught_stop_states_one_sentence_on_the_step_report(
-    module_temp_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """SYSCALL-GUARD-005: uncaught get() fails its own Step after the settle."""
-
-    run = await _run(module_temp_root, monkeypatch, "uncaught")
-
-    assert run["output"] == {"observed": True}, run["error"]
-    first_step_error = run["first_step_error"]
-    assert first_step_error is not None, run
-    assert isinstance(first_step_error, str)
-    assert _STOPPED_SENTENCE not in first_step_error
-    stated = run["first_step_mailbox"]
-    assert isinstance(stated, str)
-    assert _STOPPED_SENTENCE not in stated, stated

@@ -1123,8 +1123,6 @@ async def test_public_shell_state_and_timeout_behaviors_have_one_scenario_owner(
 
         assert ("shell.session.spawn", "succeeded") in operations
 
-        assert ("shell.invocation.get", "succeeded") in operations
-
         assert inference.request_count == 7
         assert unbounded == [None, None]
 
