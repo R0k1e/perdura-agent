@@ -40,7 +40,7 @@ from perdura.app.code_run_submission import (
     CodeSubmissionReceipt,
     CodeSubmissionWriter,
     read_model_inference,
-    record_model_reply,
+    record_inference_end,
     submit_model_code,
 )
 from perdura.app.code_tool_loop import (
@@ -294,10 +294,10 @@ class CodeInferenceCompletion:
 
 @dataclass(frozen=True)
 class RegistryCodeInference:
-    """One Context-bound inference: a tool loop that ends with the model's reply.
+    """One Context-bound inference: a tool loop that ends on a turn without a call.
 
-    Each turn either replies, which ends the inference, or calls the code
-    tool. A code call commits a CodeRun and waits for it inside the call's
+    Each turn either calls the code tool or, calling none, ends the
+    inference; the text of that turn is the model's own and reaches nobody. A code call commits a CodeRun and waits for it inside the call's
     window; the result, or the note that it runs on in the background, is the
     tool result of the next turn. Every turn is committed under its own
     identity, so a Host that restarts the inference replays the turns it
@@ -325,7 +325,7 @@ class RegistryCodeInference:
         goal_revision: int,
         deadline: Callable[[], LocalDeadline],
         admission_deadline: Callable[[], LocalDeadline],
-        reply_to: MessageId | None = None,
+        conversation_anchor: MessageId | None = None,
         inference_origin: ContextInferenceOrigin | None = None,
         maintenance_input: MaintainedContextHistory | None = None,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
@@ -384,13 +384,13 @@ class RegistryCodeInference:
                         completion=completion,
                         inference_origin=inference_origin,
                         maintenance_input=maintenance_input,
-                        reply_to=reply_to,
+                        conversation_anchor=conversation_anchor,
                         occurred_at=self.clock(),
                         admission_deadline=admission_deadline(),
                         turn=turn_key,
                     )
                 else:
-                    await record_model_reply(
+                    await record_inference_end(
                         self.writer,
                         context_id=self.context_id,
                         inference_id=inference_id,
@@ -399,7 +399,6 @@ class RegistryCodeInference:
                         inference_origin=inference_origin,
                         occurred_at=self.clock(),
                         admission_deadline=admission_deadline(),
-                        reply_to=reply_to,
                         turn=turn_key,
                     )
             if receipt is None or not looping or self.state_access is None:

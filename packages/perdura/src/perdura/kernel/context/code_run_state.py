@@ -29,6 +29,7 @@ from perdura.primitive.identities import (
     CommandName,
     ContextId,
     MessageId,
+    OccurredAt,
     OperationId,
     RunId,
     SubscriptionId,
@@ -71,6 +72,9 @@ MIN_PROGRESS_REMINDER_SECONDS = 60.0
 OUTPUT_TAIL_CHARS = 4000
 TRACEBACK_CHARS = 8000
 CODE_RUN_TITLE_CHARS = 200
+# The model's own text an inference ended with, as later prompts show it.
+INFERENCE_NOTE_CHARS = 8000
+INFERENCE_NOTE_LIMIT = 32
 
 
 def event_code_command_id(fired_message_id: MessageId) -> CommandId:
@@ -319,6 +323,17 @@ class CodeRunSettlement(BaseModel):
         return self
 
 
+class InferenceNote(BaseModel):
+    """The text one inference ended with: the model's own, sent to nobody."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    inference_id: OperationId
+    input_message_id: MessageId | None = None
+    text: str = Field(min_length=1, max_length=INFERENCE_NOTE_CHARS)
+    at: OccurredAt
+
+
 class CodeGoalRevision(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -335,6 +350,8 @@ class CodeRunState(BaseModel):
     # Claims of the CodeRuns a resident process is running now.
     running: tuple[CodeRunClaim, ...] = ()
     settled: tuple[CodeRunSettlement, ...] = ()
+    # The latest inference notes, oldest first.
+    notes: tuple[InferenceNote, ...] = ()
 
     def submission(self, code_run_id: CodeRunId) -> CodeRunSubmission | None:
         return next(

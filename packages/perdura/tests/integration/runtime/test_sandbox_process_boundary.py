@@ -75,9 +75,8 @@ from perdura.abi.plugin.sandbox_bindings import (
     CallableBindingSpec,
 )
 from perdura.app.code_run_submission import (
-    read_code_reply_anchor,
     read_model_inference,
-    record_model_reply,
+    record_inference_end,
     submit_model_code,
 )
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
@@ -1505,7 +1504,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                         admission_deadline=create_local_deadline(
                             RUNTIME_OBSERVATION_BUDGET_SECONDS
                         ),
-                        reply_to=origin.input_message_id,
+                        conversation_anchor=origin.input_message_id,
                     )
                     route_inferences.append(origin.operation_id)
                     code_submitted.set()
@@ -1518,7 +1517,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 assert prompt.current_inbox_message_ids == (origin.input_message_id,)
                 inference_ids.append(run.invocation.operation_id)
                 for _ in range(2):
-                    await record_model_reply(
+                    await record_inference_end(
                         opened.commands,
                         context_id=owner,
                         inference_id=run.invocation.operation_id,
@@ -1532,7 +1531,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                         admission_deadline=create_local_deadline(
                             RUNTIME_OBSERVATION_BUDGET_SECONDS
                         ),
-                        reply_to=origin.input_message_id,
                         inference_origin=origin,
                     )
                 committed_reply.set()
@@ -1677,13 +1675,11 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert reply is not None
             assert reply.receipt is None
             assert reply.completion.content == "Still working"
-            (posted_reply,) = tuple(
-                item for item in state.communication.messages if item.reply_to == anchor
+            # The model's text is its own: nothing answers the request.
+            assert not any(
+                item.reply_to == anchor for item in state.communication.messages
             )
-            assert posted_reply.sender_endpoint_id == context_endpoint_id(owner)
-            assert posted_reply.content == TextMessageContent(
-                kind=MessageContentKind.TEXT, text="Still working"
-            )
+            assert [note.text for note in state.code_runs.notes] == ["Still working"]
             settlement, judgment, maintenance = state.code_runs.settled
             assert maintenance.outcome is CodeRunOutcome.SUCCEEDED
             assert state.maintained_history is not None
@@ -1729,14 +1725,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 kind=MessageContentKind.TEXT, text="Check the invoice"
             )
             assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
-            assert (
-                await read_code_reply_anchor(
-                    recovered.contexts,
-                    context_id=owner,
-                    code_run_id=judgment.claim.code_run_id,
-                )
-                == route_anchor
-            )
+            assert judgment.conversation_reply_to == route_anchor
             assert settlement.claim.code_run_id == receipt.code_run_id
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED
             assert isinstance(settlement.result, PythonValueRef)

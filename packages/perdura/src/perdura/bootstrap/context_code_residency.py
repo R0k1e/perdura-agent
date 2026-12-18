@@ -36,6 +36,8 @@ from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.execution.workdir import PRIVATE_DOWNLOADS_ROOT_RELATIVE, FileAccess
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
+from perdura.abi.plugin.channel import ChannelOperation, ChannelSendIntent
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     REGISTER_EVENT_SUBSCRIPTION,
     CodeActionSpec,
@@ -49,6 +51,7 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.permission import (
+    ChannelPermissionObject,
     ContextPermissionObject,
     PermissionDeniedError,
     PermissionLevel,
@@ -115,7 +118,15 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
 from perdura.kernel.communication.context_opening import parent_context_channel_id
-from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    PostCommunicationMessage,
+)
+from perdura.kernel.communication.models import (
+    MessageContentKind,
+    TextMessageContent,
+)
+from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
     inference_reply_input,
@@ -272,6 +283,29 @@ class ContextCodeEffects:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
                         refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name == ChannelOperation.SEND.value:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A message requires its current CodeRun")
+                intent = ChannelSendIntent.model_validate(request.arguments)
+                value = await self._send_channel(intent, origin, operation_id, deadline)
+            except (PermissionDeniedError, ValidationError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            except PermissionError as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("channel_send_refused"),
+                        summary=str(refusal),
+                        details={},
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
@@ -439,6 +473,89 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=intent.host_result())
             )
+
+    async def _send_channel(
+        self,
+        intent: ChannelSendIntent,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> JsonObject:
+        """Post one text message from this Context on a Channel it belongs to.
+
+        This is the only way code speaks: the model's own text reaches nobody.
+        """
+
+        if not isinstance(intent.text, str) or intent.files or intent.alert:
+            raise ValueError("A message from code carries plain text only")
+        runtime = self.runtime
+        sender = context_endpoint_id(self.context_id)
+        command_id = CommandId(
+            derive_intent_digest("native-code.channel-send", str(operation_id))
+        )
+        message_id = derive_message_id(command_id, 0)
+        async with runtime.coordinator.hold():
+            await runtime.configurations.require_context_access_held(self.context_id)
+            state = await runtime.contexts.current(self.context_id)
+            if state.code_runs.running_claim(origin.claim_message_id) is None:
+                raise PermissionError("A message requires its current CodeRun")
+            communication = state.communication
+            channel_id = intent.channel_id
+            if not communication.is_member(channel_id, sender):
+                raise PermissionError("This Agent is not a member of the Channel")
+            reply_to = (
+                MessageId(intent.reply_to_message_id)
+                if intent.reply_to_message_id
+                else None
+            )
+            if reply_to is not None:
+                original = message_by_id(communication, reply_to)
+                if original is None or original.channel_id != channel_id:
+                    raise PermissionError(
+                        "A reply must answer a message of the same Channel"
+                    )
+            if message_by_id(communication, message_id) is None:
+                policy = await runtime.configurations.runtime_file_policy(state)
+                channel = PermissionRequirement(
+                    object=ChannelPermissionObject(
+                        instance_id=policy.instance_id,
+                        context_id=self.context_id,
+                        channel_id=channel_id,
+                    ),
+                    level=PermissionLevel.READ_WRITE,
+                )
+                decision = policy.resolve((channel,), ownership=(channel,))
+                if not decision.permits_effect:
+                    raise PermissionDeniedError(
+                        tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                        refusal=decision.refusal,
+                    )
+                await runtime.contexts.submit(
+                    self.context_id,
+                    Command(
+                        command_id=command_id,
+                        name=POST_MESSAGE,
+                        data=PostCommunicationMessage(
+                            channel_id=channel_id,
+                            sender_endpoint_id=sender,
+                            content=TextMessageContent(
+                                kind=MessageContentKind.TEXT, text=intent.text
+                            ),
+                            attachments=(),
+                            message_id=message_id,
+                            occurred_at=runtime.clock(),
+                            reply_to=reply_to,
+                            origin=None,
+                        ),
+                    ),
+                    deadline=deadline,
+                )
+        return {
+            "channel_id": str(channel_id),
+            "message_id": str(message_id),
+            "text": intent.text,
+            "reply_to_message_id": intent.reply_to_message_id,
+        }
 
     async def _send_workspace(
         self,

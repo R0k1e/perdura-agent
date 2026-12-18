@@ -3,10 +3,8 @@
 from typing import Annotated
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
-    OperationOutcome,
     OperationRecord,
     operation_outcome_certainty,
 )
@@ -19,7 +17,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
 from perdura.abi.plugin.events import SpawnHoldReason
 from perdura.abi.plugin.provider import ModelCompletion
@@ -28,24 +25,14 @@ from perdura.kernel.communication.context_opening import (
     operator_channel_id,
     parent_context_channel_id,
 )
-from perdura.kernel.communication.message_commands import (
-    PostCommunicationMessage,
-    decide_post_message,
-)
 from perdura.kernel.communication.models import (
-    MessageContentKind,
     PostedCommunicationMessage,
     TextMessageContent,
 )
-from perdura.kernel.communication.policy import (
-    validate_registered_context_resources,
-)
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
-    SUBMIT_CODE_RUN as SUBMIT_CODE_RUN,
-)
-from perdura.kernel.context.code_run_state import (
-    WORKSPACE_HANDOFF_SYSCALL,
+    INFERENCE_NOTE_CHARS,
+    INFERENCE_NOTE_LIMIT,
     CodeRunClaim,
     CodeRunId,
     CodeRunNameCollision,
@@ -56,6 +43,10 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStillRunning,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    InferenceNote,
+)
+from perdura.kernel.context.code_run_state import (
+    SUBMIT_CODE_RUN as SUBMIT_CODE_RUN,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.maintenance_history import (
@@ -98,7 +89,10 @@ SETTLE_CODE_RUN = CommandName("code_run.settle")
 RELEASE_CODE_RUN = CommandName("code_run.release")
 REMIND_CODE_RUN = CommandName("code_run.remind")
 CANCEL_CODE_RUN = CommandName("code_run.cancel")
-RECORD_INFERENCE_REPLY = CommandName("inference.record_reply")
+# The wire names predate private model text and stay as the retained log
+# records them.
+END_INFERENCE = CommandName("inference.record_reply")
+INFERENCE_ENDED = "inference.reply_recorded"
 
 
 def code_run_settlement_command_id(claim_id: MessageId) -> CommandId:
@@ -119,7 +113,12 @@ class CodeRunSubmitted(CodeRunSubmission):
     ] = None
 
 
-class InferenceReplyRecorded(BaseModel):
+class InferenceEnded(BaseModel):
+    """An inference whose last turn called no tool, with that turn's text.
+
+    The text is the model's own and is sent to nobody.
+    """
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
@@ -131,16 +130,8 @@ class InferenceReplyRecorded(BaseModel):
     ]
 
 
-class InferenceReplyAnchor(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    input_message_id: MessageId
-    reply_message_id: MessageId
-
-
-class RecordInferenceReply(RecordCodeRunTransition):
-    reply: InferenceReplyRecorded
-    anchor: InferenceReplyAnchor | None = None
+class EndInference(RecordCodeRunTransition):
+    ended: InferenceEnded
 
 
 class SubmitCodeRun(RecordCodeRunTransition):
@@ -239,14 +230,14 @@ def _replace_submission(
 
 def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
     queue = state.code_runs
-    if isinstance(fact, InferenceReplyRecorded):
+    if isinstance(fact, InferenceEnded):
         if (
             fact.context_id != state.record.context_id
             or state.record.lifecycle is not ContextLifecycle.OPEN
             or fact.goal_revision != queue.goal_revision.value
         ):
             raise ContextCommandRefused(
-                "Inference reply requires its current open Context and goal"
+                "Inference end requires its current open Context and goal"
             )
         return queue
     if isinstance(fact, CodeRunSubmitted):
@@ -377,6 +368,8 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
                 ),
             }
         )
+    if isinstance(data, InferenceEnded):
+        queue = _with_note(queue, data, message)
     state = state.model_copy(update={"code_runs": queue})
     if isinstance(data, CodeRunSubmitted):
         origin = data.inference_origin
@@ -389,7 +382,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             return state
         # A submission without a turn ended its inference: maintenance, and
         # every submission committed before inferences ran a tool loop.
-    elif isinstance(data, InferenceReplyRecorded):
+    elif isinstance(data, InferenceEnded):
         origin = data.inference_origin
         if origin is None:
             return state
@@ -412,6 +405,27 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         update={
             "inbox": consume_message_deliveries(state.inbox, origin.input_message_id)
         }
+    )
+
+
+def _with_note(
+    queue: CodeRunState, ended: InferenceEnded, message: Message
+) -> CodeRunState:
+    """Keep the inference's own closing text for the prompts after it."""
+
+    text = ModelCompletion.model_validate(ended.provider_completion).content.strip()
+    if not text:
+        return queue
+    note = InferenceNote(
+        inference_id=ended.inference_id,
+        input_message_id=None
+        if ended.inference_origin is None
+        else ended.inference_origin.input_message_id,
+        text=text[:INFERENCE_NOTE_CHARS],
+        at=message.meta.at,
+    )
+    return queue.model_copy(
+        update={"notes": (*queue.notes, note)[-INFERENCE_NOTE_LIMIT:]}
     )
 
 
@@ -492,12 +506,7 @@ def _hold_stalled_subscription(
 
 _SPECS = (
     (SUBMIT_CODE_RUN, SubmitCodeRun, "code_run.submitted", CodeRunSubmitted),
-    (
-        RECORD_INFERENCE_REPLY,
-        RecordInferenceReply,
-        "inference.reply_recorded",
-        InferenceReplyRecorded,
-    ),
+    (END_INFERENCE, EndInference, INFERENCE_ENDED, InferenceEnded),
     (CLAIM_CODE_RUN, ClaimCodeRun, "code_run.claimed", CodeRunClaim),
     (RELEASE_CODE_RUN, ReleaseCodeRun, "code_run.released", CodeRunReleased),
     (
@@ -531,40 +540,6 @@ def code_run_message_definitions() -> tuple[MessageDefinition, ...]:
 
 def _authorize(data: BaseModel, state: BaseModel) -> bool:
     return isinstance(data, RecordCodeRunTransition) and isinstance(state, ContextState)
-
-
-def _operator_reply(
-    state: ContextState, command: RecordInferenceReply, anchor: InferenceReplyAnchor
-) -> tuple[Message, ...]:
-    owner = state.record.context_id
-    original = _require_reply_input(state, anchor.input_message_id)
-    completion = ModelCompletion.model_validate(command.reply.provider_completion)
-    text = completion.content.strip()
-    if (
-        not text
-        or completion.finish_reason in {"length", "content_filter", "max_messages"}
-        or completion.tool_calls
-        or completion.additional_calls
-        or completion.malformed_call is not None
-    ):
-        raise ContextCommandRefused("Inference has no complete text reply to publish")
-    return decide_post_message(
-        PostCommunicationMessage(
-            channel_id=original.channel_id,
-            sender_endpoint_id=context_endpoint_id(owner),
-            content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
-            attachments=(),
-            message_id=anchor.reply_message_id,
-            occurred_at=command.occurred_at,
-            reply_to=anchor.input_message_id,
-            caused_by=command.message_id,
-            origin=None,
-        ),
-        state.communication,
-        resources=state.resources,
-        resource_validator=validate_registered_context_resources,
-        delivery_planner=lambda command, state: (),
-    )
 
 
 def _name_collisions(
@@ -651,23 +626,6 @@ def _settlement_fact(
         for operation in state.operations.of_code_run(claim.claim_id)
         if operation.request.name != TOOL_OUTCOME_SYSCALL
     )
-    if (
-        anchor is not None
-        and data.settlement.outcome is CodeRunOutcome.SUCCEEDED
-        and data.settlement.result is None
-        and data.settlement.value_excerpt is None
-        and state.record.layer is AgentRole.PERSONAL
-    ):
-        latest = operations[-1] if operations else None
-        if (
-            latest is not None
-            and latest.request.name
-            in {WORKSPACE_HANDOFF_SYSCALL, ContextHostOperation.SEND}
-            and latest.outcome is OperationOutcome.SUCCEEDED
-        ):
-            # The target Workspace will reply on the durable handoff.
-            # Its dispatch receipt is not an answer to the user.
-            anchor = None
     fact = data.settlement.model_copy(
         update={
             "conversation_reply_to": anchor,
@@ -746,9 +704,9 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             **submission.model_dump(),
             provider_completion=data.provider_completion,
         )
-    elif isinstance(data, RecordInferenceReply):
-        name = "inference.reply_recorded"
-        fact = data.reply
+    elif isinstance(data, EndInference):
+        name = INFERENCE_ENDED
+        fact = data.ended
     elif isinstance(data, ClaimCodeRun):
         name = "code_run.claimed"
         fact = data.claim
@@ -804,11 +762,6 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
                 )
     else:
         raise ValueError("Unknown code run command")
-    replies = (
-        _operator_reply(state, data, data.anchor)
-        if isinstance(data, RecordInferenceReply) and data.anchor is not None
-        else ()
-    )
     message = Message(
         meta=MessageMeta(
             id=data.message_id,
@@ -819,7 +772,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         data=fact,
     )
     _reduce(state, message)
-    return (message, *replies, *edits)
+    return (message, *edits)
 
 
 def code_run_command_definitions() -> tuple[CommandDefinition, ...]:
@@ -832,9 +785,7 @@ def code_run_command_definitions() -> tuple[CommandDefinition, ...]:
             authorizer=_authorize,
             decision=_decide,
             emitted_message_names=(
-                (parse_message_name(name), MESSAGE_POSTED)
-                if command == RECORD_INFERENCE_REPLY
-                else (parse_message_name(name), MAINTAINED_HISTORY_COMMITTED)
+                (parse_message_name(name), MAINTAINED_HISTORY_COMMITTED)
                 if command == SETTLE_CODE_RUN
                 else (parse_message_name(name),)
             ),

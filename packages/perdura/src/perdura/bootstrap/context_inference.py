@@ -20,7 +20,6 @@ from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_submission import (
     CodeSubmissionReader,
     CodeSubmissionWriter,
-    read_code_reply_anchor,
 )
 from perdura.app.code_tool_loop import CodeRunStateAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
@@ -182,15 +181,15 @@ def native_inference_prompt(
     origin: ContextInferenceOrigin,
     *,
     history_limit: int,
-    reply_to: MessageId | None = None,
+    conversation_anchor: MessageId | None = None,
     maintenance_input: MaintainedContextHistory | None = None,
     workspaces: tuple[dict[str, str], ...] = (),
 ) -> AgentPromptSnapshot:
     """Assemble the Context-owned input and visible Dashboard history."""
     owner = state.record.context_id
     original = (
-        inference_reply_input(state, reply_to)
-        if reply_to is not None
+        inference_reply_input(state, conversation_anchor)
+        if conversation_anchor is not None
         else inference_reply_input(state, origin.input_message_id)
     )
     channel = operator_channel_id(owner) if original is None else original.channel_id
@@ -245,7 +244,11 @@ def native_inference_prompt(
         }
     elif run.invocation.communication_origin is not None:
         if original is not None and isinstance(original.content, TextMessageContent):
-            current = {"user_message": original.content.text}
+            current = {
+                "user_message": original.content.text,
+                "message_id": str(original.message_id),
+                "channel_id": str(original.channel_id),
+            }
         else:
             current = {"message": _inbox_input(state, origin.input_message_id)}
     elif state.is_opening_input(origin.input_message_id):
@@ -358,8 +361,10 @@ def native_inference_prompt(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
         static_prompt_content=(
             "You are the agent responsible for this Context. Answer in the user's language. "
-            "Reply with text when you can answer directly. Use the code tool to queue "
-            "Python work. A submission receipt confirms admission only; report a result "
+            "Your own text is private: nobody else reads it. To speak to anyone, "
+            "send from code: from perdura.abi.tool.communication_message import "
+            "send_to_channel, then await send_to_channel(channel_id, text, "
+            "reply_to=message_id). Use the code tool to run Python work. A submission receipt confirms admission only; report a result "
             "only after it is available. Where download is available, use "
             "path = await web.download_file(url). Use await web.download(url) for "
             "a cancellable transfer Handle. "
@@ -481,11 +486,11 @@ class ContextCodeInferenceExecutor:
             else None
         )
         if maintenance_input is not None:
-            reply_to = None
+            anchor = None
         elif run.invocation.communication_origin is not None:
-            # Only the owner's Dashboard and a parent handoff are answered in
-            # their own conversation; any other message is an input like the rest.
-            reply_to = (
+            # Only the owner's Dashboard and a parent handoff anchor the code
+            # this inference submits; any other message is an input like the rest.
+            anchor = (
                 origin.input_message_id
                 if inference_reply_input(state, origin.input_message_id) is not None
                 else None
@@ -494,18 +499,14 @@ class ContextCodeInferenceExecutor:
             state.is_opening_input(origin.input_message_id)
             or state.inbox.frame(origin.input_message_id).meta.name != CODE_RUN_SETTLED
         ):
-            reply_to = None
+            anchor = None
         else:
             settlement = CodeRunSettlement.model_validate(
                 state.inbox.frame(origin.input_message_id).payload
             )
             if settlement.claim.goal_revision != goal_revision:
                 raise ValueError("Code outcome belongs to a superseded goal")
-            reply_to = settlement.conversation_reply_to or await read_code_reply_anchor(
-                self.reader,
-                context_id=state.record.context_id,
-                code_run_id=settlement.claim.code_run_id,
-            )
+            anchor = settlement.conversation_reply_to
         workspaces = (
             await self.workspace_routes(state.record.context_id)
             if state.record.layer is AgentRole.PERSONAL and maintenance_input is None
@@ -518,7 +519,7 @@ class ContextCodeInferenceExecutor:
                 run,
                 origin,
                 history_limit=configured.code_context_keep_steps,
-                reply_to=reply_to,
+                conversation_anchor=anchor,
                 maintenance_input=maintenance_input,
                 workspaces=workspaces,
             ),
@@ -528,7 +529,7 @@ class ContextCodeInferenceExecutor:
                 self.execution.decision_phase_timeout_seconds
             ),
             admission_deadline=self.admission_deadline,
-            reply_to=reply_to,
+            conversation_anchor=anchor,
             inference_origin=origin,
             maintenance_input=maintenance_input,
         )
