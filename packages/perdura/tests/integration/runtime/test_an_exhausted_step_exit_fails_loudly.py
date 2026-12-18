@@ -106,7 +106,8 @@ except OperationFailed as failed:
 else:
     raise RuntimeError("The failed child had a result")
 await child.send("Finish the goal after the failed execution.")
-await suspend(timeout=3600)""",
+await events.subscribe(source=events.source.timer.after(3600.0), action=events.action.msg("Continue."))
+await suspend()""",
 )
 
 _CHILD_RETURNS = execute_python_turn(

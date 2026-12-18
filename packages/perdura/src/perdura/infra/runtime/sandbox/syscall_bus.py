@@ -536,10 +536,8 @@ class SandboxCtxBus:
             return handle
         return value
 
-    def record_suspend_request(self, *, timeout_seconds: float | None = None) -> None:
-        self._inner.step_verdict = RecordedStepVerdict(
-            kind=StepVerdictKind.SUSPEND, timeout_seconds=timeout_seconds
-        )
+    def record_suspend_request(self) -> None:
+        self._inner.step_verdict = RecordedStepVerdict(kind=StepVerdictKind.SUSPEND)
 
     def mark_work_item_started(self, item_id: str) -> None:
         self._inner.mark_work_item_started(item_id)

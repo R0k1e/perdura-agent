@@ -167,7 +167,7 @@ def get_module_docs() -> ModuleDocs:
     info_doc = (
         "await me.context.capabilities() shows effective Plugin bindings, their configuration and each Plugin UI. "
         + _PLUGIN_UI_URL_SENTENCE
-        + ' Installation and binding changes apply when you continue after suspend; end this execution with await suspend(timeout=1). For App page kinds, read await man("workspace.plugins.dev"). For a Skill directory, installation also enables the package: after continuing, call skill.list(), activate its exact name, then read [Instructions] the following Step. A child asks the Agent managing its workspace to install it.'
+        + ' Installation and binding changes apply from your next execution, which starts when something wakes you after this one ends. For App page kinds, read await man("workspace.plugins.dev"). For a Skill directory, installation also enables the package: in your next execution, call skill.list(), activate its exact name, then read [Instructions] the following Step. A child asks the Agent managing its workspace to install it.'
     )
     return ModuleDocs(
         prompt_summary=prompt_summary,

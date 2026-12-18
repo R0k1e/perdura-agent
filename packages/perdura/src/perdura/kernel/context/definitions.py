@@ -220,10 +220,6 @@ from perdura.kernel.run.special_requests import (
     special_run_command_definitions,
     special_run_message_definitions,
 )
-from perdura.kernel.run.suspend_deadline import (
-    suspend_deadline_command_definition,
-    suspend_deadline_message_definition,
-)
 from perdura.kernel.syscall.definitions import (
     SyscallCommandDependencies,
     syscall_command_definitions,
@@ -959,7 +955,6 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *context_budget_unrelievable_message_definitions(),
         run_opening_brief_message_definition(reduce_context_observation),
         step_report_message_definition(reduce_context_observation),
-        suspend_deadline_message_definition(reduce_context_observation),
         step_write_receipt_message_definition(reduce_context_observation),
         step_check_receipt_message_definition(reduce_context_observation),
         *syscall_message_definitions(reduce_context_operations),
@@ -1032,7 +1027,6 @@ def context_command_definitions(
     )
     return (
         assign_input,
-        suspend_deadline_command_definition(),
         *received_message_commands(),
         *settings_command_definitions(),
         *metadata_command_definitions(),

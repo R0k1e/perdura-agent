@@ -675,7 +675,7 @@ class MCPRegisterTool(Tool):
             "query_credentials={} declares all values public; map credential parameter "
             "names to stored OpaqueSecretRefs to substitute them only after approval. "
             "userinfo explicitly distinguishes public text from stored credential refs. "
-            "Keep passwords and tokens in those refs. For example query_credentials={'key': access_ref} replaces each occurrence of key; leave its URL value empty. Public userinfo is {'kind': 'text', 'value': 'public-name'}. To use the new server, end this execution with await suspend(timeout=1), then connect after continuing."
+            "Keep passwords and tokens in those refs. For example query_credentials={'key': access_ref} replaces each occurrence of key; leave its URL value empty. Public userinfo is {'kind': 'text', 'value': 'public-name'}. Connect it in your next execution, which starts when something wakes you after this one ends."
         ),
         signature=(
             "await mcp.register(name: str, url: str, *, query_credentials: dict[str, OpaqueSecretRef] | None = None, userinfo: MCPUrlUserinfoDict | None = None) -> "

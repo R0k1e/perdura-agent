@@ -75,23 +75,11 @@ class TestSuspendToolBehavior:
         assert observed == ["run.suspend"]
 
     @pytest.mark.asyncio
-    async def test_a_timeout_crosses_the_kernel_with_the_park(self) -> None:
+    async def test_the_park_crosses_the_kernel_without_arguments(self) -> None:
         ctx, calls = _make_ctx()
         tool = SuspendTool()
         tool.setup(ctx)
         with pytest.raises(SuspendSignal):
-            await tool(timeout=1)
-        assert calls == [("run.suspend", {"timeout_seconds": 1.0})]
-        ctx.record_suspend_request.assert_called_once_with(timeout_seconds=1.0)
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("timeout", [0, -1, float("inf"), True, "1"])
-    async def test_a_timeout_that_is_not_a_positive_number_is_refused(
-        self, timeout: object
-    ) -> None:
-        ctx, calls = _make_ctx()
-        tool = SuspendTool()
-        tool.setup(ctx)
-        with pytest.raises(ValueError):
-            await tool(timeout=timeout)
-        assert calls == []
+            await tool()
+        assert calls == [("run.suspend", {})]
+        ctx.record_suspend_request.assert_called_once_with()

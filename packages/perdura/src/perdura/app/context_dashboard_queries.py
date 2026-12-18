@@ -170,7 +170,6 @@ from perdura.kernel.context.goal_status import (
     run_needing_attention,
 )
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
-from perdura.kernel.context.scheduling.models import SchedulePhase, SchedulePurpose
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import event_firings_held
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
@@ -212,9 +211,6 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 from perdura.primitive.text import clip_cell
-
-_DEADLINE_PURPOSES = frozenset({SchedulePurpose.SUSPEND_DEADLINE})
-
 
 _ACTIVE_OR_PAUSED_PHASES = frozenset(
     {
@@ -289,12 +285,6 @@ def _waits_only_for_reply(state: ContextState) -> bool:
         record.status is EventSubscriptionStatus.ACTIVE
         and record.subscription.origin is EventSubscriptionOrigin.AGENT
         for record in state.events.subscriptions
-    ):
-        return False
-    if any(
-        schedule.phase is SchedulePhase.PENDING
-        and schedule.purpose in _DEADLINE_PURPOSES
-        for schedule in state.schedules.schedules
     ):
         return False
     # Every unsettled Operation is current state, so a Context whose history

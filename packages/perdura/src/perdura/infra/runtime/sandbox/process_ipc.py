@@ -1395,10 +1395,7 @@ async def deserialize_result(
         case "suspend":
             return SandboxWaitOutcome(
                 output=empty_output,
-                reason=RunWaitReason(
-                    kind=_suspend_reason_kind(msg),
-                    timeout_seconds=_suspend_timeout(msg.get("timeout_seconds")),
-                ),
+                reason=RunWaitReason(kind=_suspend_reason_kind(msg)),
                 resource_usage=resource_usage,
                 text_output=text_output,
                 assert_executed=assert_executed,
@@ -1543,17 +1540,6 @@ def _suspend_reason_kind(
     if msg.get("suspend_signal_swallowed") is not True:
         return RunWaitReasonKind.REQUESTED
     return RunWaitReasonKind.REQUESTED_SIGNAL_SWALLOWED
-
-
-def _suspend_timeout(raw: object) -> float | None:
-    """The seconds a suspend may park before its deadline, when it named one."""
-    if raw is None:
-        return None
-    if isinstance(raw, bool) or not isinstance(raw, int | float):
-        raise ValueError(
-            f"Sandbox suspend timeout_seconds must be a number; got={raw!r}"
-        )
-    return float(raw)
 
 
 def _invoked_name_at_line(

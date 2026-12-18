@@ -17,9 +17,6 @@ from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.attention_queries import pending_owned_interaction
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.execution_input import pending_context_event_origins
-from perdura.kernel.context.scheduling.models import (
-    SuspendDeadlineTarget,
-)
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -59,7 +56,7 @@ def holds_a_declared_waker(
     operation_results_wake: bool,
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> bool:
-    """Read pending event origins, deliveries, waits, timers and Operations."""
+    """Read pending interactions, event origins, deliveries, timers and Operations."""
     run = state.run(run_id)
 
     def eligible_interaction(content: InteractionRequestContent) -> bool:
@@ -87,12 +84,6 @@ def holds_a_declared_waker(
         return True
     if next_step_wake_message_ids(state, run, pending_lane, definitions):
         return True
-    for schedule in state.schedules.pending():
-        if (
-            isinstance(schedule.target, SuspendDeadlineTarget)
-            and schedule.target.run_id == run_id
-        ):
-            return True
     for record in state.events.subscriptions:
         subscription = record.subscription
         if (
@@ -111,17 +102,6 @@ def holds_a_declared_waker(
     return False
 
 
-def parks_until_a_deadline(command: RecordStepExit) -> bool:
-    """Whether this exit parks under a timed suspend, which its deadline wakes."""
-
-    transition = command.transition
-    return (
-        isinstance(transition, RunWait)
-        and transition.reason is not None
-        and transition.reason.timeout_seconds is not None
-    )
-
-
 def unread_at_park(
     command: RecordStepExit,
     state: ContextState,
@@ -131,8 +111,6 @@ def unread_at_park(
     definitions: EffectiveMessageDefinitionRegistry,
 ) -> int:
     if not isinstance(command.transition, RunWait):
-        return 0
-    if parks_until_a_deadline(command):
         return 0
     if holds_a_declared_waker(
         state,

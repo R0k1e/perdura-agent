@@ -14,9 +14,7 @@ from perdura.primitive.identities import (
     DeliveryId,
     MessageId,
     OccurredAt,
-    RunId,
     ScheduleId,
-    StepId,
 )
 from pydantic import (
     BaseModel,
@@ -30,7 +28,6 @@ from pydantic import (
 class SchedulePurpose(StrEnum):
     EVENT_TIMER = "event_timer"
     DELIVERY_RETRY = "delivery_retry"
-    SUSPEND_DEADLINE = "suspend_deadline"
 
 
 class SchedulePhase(StrEnum):
@@ -72,21 +69,8 @@ class DeliveryRetryTarget(BaseModel):
         return DeliveryId(normalized)
 
 
-class SuspendDeadlineTarget(BaseModel):
-    """The Step whose timed suspend this deadline ends."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    purpose: Literal[SchedulePurpose.SUSPEND_DEADLINE] = (
-        SchedulePurpose.SUSPEND_DEADLINE
-    )
-    run_id: RunId
-    step_id: StepId
-    timeout_seconds: float = Field(gt=0)
-
-
 ScheduleTarget = Annotated[
-    EventTimerTarget | DeliveryRetryTarget | SuspendDeadlineTarget,
+    EventTimerTarget | DeliveryRetryTarget,
     Field(discriminator="purpose"),
 ]
 
@@ -279,5 +263,4 @@ __all__ = [
     "ScheduleState",
     "ScheduleTarget",
     "SubscriptionId",
-    "SuspendDeadlineTarget",
 ]

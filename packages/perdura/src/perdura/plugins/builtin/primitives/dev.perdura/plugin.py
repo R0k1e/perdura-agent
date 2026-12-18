@@ -64,7 +64,6 @@ from perdura.plugins.builtin.primitives.package import (
 )
 from perdura.plugins.builtin.primitives.package_provider import PackageExecutionProvider
 from perdura.plugins.builtin.primitives.primitives import (
-    SUSPEND_WORK_ITEM_CLAUSE,
     InfoTool,
     SuspendTool,
 )
@@ -119,9 +118,6 @@ def register(ctx: PluginContext) -> None:
                 ),
                 DeterminismKernelOps.operation_declarations(),
             ),
-        ),
-        taught_passages=(
-            TaughtPassage(module="work", passage=SUSPEND_WORK_ITEM_CLAUSE),
         ),
     )
     register_builtin_tool_module(

@@ -342,10 +342,6 @@
 "packages/perdura/tests/integration/runtime/test_a_spawned_process_keeps_its_network_between_steps.py::test_a_spawned_command_keeps_polling_while_the_agent_is_parked[asyncio]" = 12
 "packages/perdura/tests/integration/runtime/test_a_task_keeps_recent_generations.py::test_a_failed_run_keeps_the_configured_newest_generations[asyncio]" = 12
 "packages/perdura/tests/integration/runtime/test_a_timed_out_result_states_its_bound.py::test_a_timed_out_shell_invocation_states_its_bound_and_output[asyncio]" = 12
-"packages/perdura/tests/integration/runtime/test_a_timed_suspend_ends_only_its_own_park.py::test_a_park_a_message_ended_is_not_woken_again_by_its_deadline[asyncio-full]" = 12
-"packages/perdura/tests/integration/runtime/test_a_timed_suspend_ends_only_its_own_park.py::test_a_park_a_message_ended_is_not_woken_again_by_its_deadline[asyncio-minus_w]" = 12
-"packages/perdura/tests/integration/runtime/test_a_timed_suspend_ends_only_its_own_park.py::test_a_printing_park_waits_for_its_deadline_and_the_return_stays[asyncio-full]" = 12
-"packages/perdura/tests/integration/runtime/test_a_timed_suspend_ends_only_its_own_park.py::test_a_printing_park_waits_for_its_deadline_and_the_return_stays[asyncio-minus_w]" = 12
 "packages/perdura/tests/integration/runtime/test_a_webhook_credential_is_never_shown.py::test_ingress_limits_failed_auth_and_preserves_delivery_receipt_idempotency[asyncio]" = 12
 "packages/perdura/tests/integration/runtime/test_a_worker_writes_its_workspace_memory.py::test_a_worker_writes_workspace_memory_its_workspace_reads[asyncio]" = 12
 "packages/perdura/tests/integration/runtime/test_ablation_capability_boundaries.py::test_exact_history_follows_the_recorded_window[asyncio-full]" = 12

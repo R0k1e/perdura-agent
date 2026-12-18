@@ -790,7 +790,7 @@ class ISandboxCtx(Protocol):
         """Bind a Host-returned local identity to the sandbox's declared Handle."""
         ...
 
-    def record_suspend_request(self, *, timeout_seconds: float | None = None) -> None:
+    def record_suspend_request(self) -> None:
         """Record that this step asked to park, before the signal is raised.
 
         SuspendSignal is a BaseException travelling through the Agent's own

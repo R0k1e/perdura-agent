@@ -71,7 +71,6 @@ from perdura.kernel.run.parked_waker import (
 from perdura.kernel.run.projections import StepProjection
 from perdura.kernel.run.reducer import project_step_exit_phase
 from perdura.kernel.run.step_storage import encode_step_observations
-from perdura.kernel.run.suspend_deadline import suspend_deadline_registration
 from perdura.kernel.run.work_attribution import step_work_scope
 from perdura.primitive.identities import StepSeq
 
@@ -253,7 +252,6 @@ def step_exit_messages(
     timed = (
         anchor,
         *(step_check_receipt_messages(data) if continues_context else ()),
-        *suspend_deadline_registration(data, context.schedules),
     )
     if exited.phase not in {RunPhase.WAITING, RunPhase.SUCCEEDED, RunPhase.PAUSED}:
         return timed

@@ -105,32 +105,3 @@ async def test_a_park_awaiting_nothing_reads_idle(
                 what="the parent to park after closing its helper",
             )
             await _settles_to(host, context_id, (True, True))
-
-
-async def test_a_park_with_a_pending_deadline_still_reads_waiting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "instance"
-    async with scripted_inference(
-        root,
-        monkeypatch,
-        (execute_python_turn("Park for an hour.", "await suspend(timeout=3600)"),),
-    ):
-        async with open_lane_host(root) as host:
-            created = await host.sdk.contexts.create(
-                ContextCreateRequest(
-                    goal="Wait for an hour",
-                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
-                ),
-                idempotency_key=IdempotencyKey("a-park-with-a-deadline"),
-            )
-            assert isinstance(created, Success), created
-            context_id = str(created.unwrap().context_id)
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda state: bool(state.runs)
-                and state.runs[-1].phase is RunPhase.WAITING,
-                what="the Agent to park with a deadline",
-            )
-            assert await _states(host, context_id) == (False, False)

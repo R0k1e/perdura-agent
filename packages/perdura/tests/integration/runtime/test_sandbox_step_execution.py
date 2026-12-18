@@ -1550,25 +1550,6 @@ def _probe_module(context: SandboxProcessContext) -> Module:
     )
 
 
-async def test_a_timed_suspend_carries_its_timeout_to_the_exit(tmp_path: Path) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    namespace.update_kernel(
-        "suspend", bind_top_level_tool(_primitive_tool_spec("suspend"), context)
-    )
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="await suspend(timeout=1)\n",
-        step_id="step-timed-suspend",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "suspend"
-    assert exec_result["timeout_seconds"] == 1.0
-
-
 async def test_an_uncaught_typed_operation_failure_crosses_with_its_code(
     tmp_path: Path,
 ) -> None:

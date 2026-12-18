@@ -110,11 +110,6 @@ from perdura.kernel.operation.handle_ready import (
 from perdura.kernel.run.special_request_transform import (
     install_special_run_presentations,
 )
-from perdura.kernel.run.suspend_deadline import (
-    SUSPEND_DEADLINE_REACHED,
-    SUSPEND_DEADLINE_REACHED_VISIBILITY,
-    SuspendDeadlineReachedPresentation,
-)
 from perdura.kernel.syscall.messages import (
     SYSCALL_FAILED,
     SYSCALL_OUTCOME_UNKNOWN,
@@ -252,7 +247,6 @@ def install_context_message_presentations(
     _install_source_failure_presentation(registry)
     _install_handle_ready_presentation(registry, guide_registry)
     _install_result_delivered_presentation(registry, guide_registry)
-    _install_suspend_deadline_presentation(registry)
     install_step_scope_presentations(registry, guide_registry)
     install_special_run_presentations(registry, guide_registry)
 
@@ -455,17 +449,6 @@ def _install_result_delivered_presentation(
             ),
         ),
         owner="core.context-result",
-    )
-
-
-def _install_suspend_deadline_presentation(
-    registry: MessageDefinitionRegistry,
-) -> None:
-    registry.register_presentation(
-        SUSPEND_DEADLINE_REACHED,
-        MessagePresentation(projector=SuspendDeadlineReachedPresentation()),
-        owner="core.run",
-        visibility=SUSPEND_DEADLINE_REACHED_VISIBILITY,
     )
 
 

@@ -31,10 +31,6 @@ from perdura.kernel.operation.handle_ready import (
     decode_handle_ready,
     restates_a_settlement,
 )
-from perdura.kernel.run.suspend_deadline import (
-    SUSPEND_DEADLINE_REACHED,
-    SuspendDeadlineReached,
-)
 from perdura.primitive.identities import MessageId, RunId
 
 _REOPENS_A_SETTLED_GOAL = frozenset(
@@ -118,17 +114,6 @@ def context_input_wakes(
         return state.communication.posted_message(
             received.source_message_id
         ).sender_endpoint_id != context_endpoint_id(state.record.context_id)
-    if name == SUSPEND_DEADLINE_REACHED:
-        deadline = SuspendDeadlineReached.model_validate(frame.payload)
-        current = state.runs[-1] if state.runs else None
-        if not (
-            current is not None
-            and current.invocation.run_id == deadline.run_id
-            and current.phase is RunPhase.WAITING
-            and current.step_ids
-            and current.step_ids[-1] == deadline.step_id
-        ):
-            return False
     if (
         name == HANDLE_READY
         and state.record.layer is not AgentRole.PERSONAL

@@ -7,7 +7,6 @@ that were previously inline closures in the sandbox bootstrap runtime.
 from __future__ import annotations
 
 import inspect
-import math
 import sys
 from collections.abc import Mapping
 
@@ -38,9 +37,6 @@ from pydantic import TypeAdapter
 
 _SETTINGS_READING = TypeAdapter(dict[str, SettingReading])
 
-# The clause of suspend's description that names a WorkItem.
-SUSPEND_WORK_ITEM_CLAUSE = "; an open WorkItem with no wait is not a reason to park"
-
 
 @builtin_tool(module="")
 class SuspendTool(Tool):
@@ -52,11 +48,10 @@ class SuspendTool(Tool):
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({"run.suspend"}),
         ),
-        description="Park until a wake; timeout= wakes you after that many seconds. "
-        "With nothing pending and no timeout, a new message wakes it, and where no "
-        "one is answering, the work stops there. Code after it does not run"
-        f"{SUSPEND_WORK_ITEM_CLAUSE}.",
-        signature="await suspend(timeout: float | None = None) -> None",
+        description="Park until a wake. With nothing pending, a new message wakes "
+        "it, and where no one is answering, the work stops there. Code after it "
+        "does not run.",
+        signature="await suspend() -> None",
         tier=ToolTier.SIGNED,
         call_kind=ToolCallKind.LOCAL,
         return_kind=ToolReturnKind.NONE,
@@ -73,32 +68,17 @@ class SuspendTool(Tool):
     def setup(self, ctx: ISandboxCtx) -> None:
         self._ctx = ctx
 
-    async def __call__(self, timeout: float | None = None) -> None:
+    async def __call__(self) -> None:
         # The reply is discarded: parking is decided by the Step's own exit, not
         # by this op. The crossing is what matters — it puts the request through
         # the capability chokepoint every syscall passes, so parking stays a
         # permission an Agent can be denied, and it leaves the request in the
         # operation ledger where the Step's history is read.
-        arguments: dict[str, object] = {}
-        if timeout is not None:
-            if (
-                isinstance(timeout, bool)
-                or not isinstance(timeout, int | float)
-                or not math.isfinite(timeout)
-                or timeout <= 0
-            ):
-                raise ValueError(
-                    "suspend: timeout is a positive number of seconds; "
-                    f"got timeout={timeout!r}"
-                )
-            arguments["timeout_seconds"] = float(timeout)
-        await self._ctx.sys_call("run.suspend", arguments)
+        await self._ctx.sys_call("run.suspend", {})
         # The verdict is recorded before the raise so that catching the signal
         # cannot un-park the task: it unwinds through the Agent's own frames,
         # where `except BaseException` is legal code.
-        self._ctx.record_suspend_request(
-            timeout_seconds=None if timeout is None else float(timeout)
-        )
+        self._ctx.record_suspend_request()
         raise SuspendSignal()
 
 

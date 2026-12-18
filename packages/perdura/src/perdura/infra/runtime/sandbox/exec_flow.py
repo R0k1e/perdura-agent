@@ -1007,9 +1007,6 @@ def _emit_suspend(
             "awaiting_approval": (
                 ctx.step_verdict is not None and ctx.step_verdict.awaiting_approval
             ),
-            "timeout_seconds": (
-                None if ctx.step_verdict is None else ctx.step_verdict.timeout_seconds
-            ),
             "tool_calls": tool_calls,
             "file_writes": ctx.resolved_step_file_writes(),
             "file_reads": ctx.resolved_step_file_reads(),

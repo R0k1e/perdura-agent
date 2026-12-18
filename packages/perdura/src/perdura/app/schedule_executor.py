@@ -39,10 +39,6 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.run.suspend_deadline import (
-    FIRE_SUSPEND_DEADLINE,
-    FireSuspendDeadline,
-)
 from perdura.primitive.identities import CommandId, ContextId, OccurredAt
 
 # Same instrumentation scope name `perdura.infra.telemetry.otel.get_tracer()` uses:
@@ -212,22 +208,6 @@ class DurableScheduleExecutor:
             await self._runtime.submit(
                 context_id,
                 _event_timer_command(state, schedule, command_id, fired_at),
-                deadline=self._runtime.new_deadline(),
-            )
-            return
-        if schedule.purpose is SchedulePurpose.SUSPEND_DEADLINE:
-            await self._runtime.submit(
-                context_id,
-                Command(
-                    command_id=command_id,
-                    name=FIRE_SUSPEND_DEADLINE,
-                    data=FireSuspendDeadline(
-                        schedule_id=schedule.schedule_id,
-                        fired_at=fired_at,
-                        schedule_message_id=derive_message_id(command_id, 0),
-                        reached_message_id=derive_message_id(command_id, 1),
-                    ),
-                ),
                 deadline=self._runtime.new_deadline(),
             )
             return

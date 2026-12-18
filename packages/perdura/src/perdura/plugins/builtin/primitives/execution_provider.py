@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 
 from perdura.abi.execution.context import (
@@ -32,7 +31,7 @@ from perdura.abi.plugin.permission import (
     PermissionRequirement,
     RuntimeResourcePermissionObject,
 )
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict
 
 _MODELS_FIELD = "models"
 
@@ -46,24 +45,9 @@ _INTERACTION_SCOPE_ARGUMENTS: dict[InteractionOperation, ScopeArgument] = {
 
 
 class SuspendIntent(BaseModel):
+    """``run.suspend`` takes no arguments."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
-
-    timeout_seconds: float | None = None
-
-    @field_validator("timeout_seconds", mode="before")
-    @classmethod
-    def _positive_finite_seconds(cls, timeout: object) -> object:
-        if timeout is not None and (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, int | float)
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            raise ValueError(
-                "run.suspend: timeout_seconds is a positive number of seconds; "
-                f"got={timeout!r}"
-            )
-        return timeout
 
 
 class PrimitiveExecutionProvider:

@@ -36,9 +36,6 @@ class RunWaitReason(BaseModel):
     kind: RunWaitReasonKind
     # Historical Step-report field. get() never parks; new Steps leave this None.
     not_ready_handle: PendingHandleReference | None = None
-    # The seconds after which the park's deadline wakes the Task; None for a
-    # park that waits for a wake alone.
-    timeout_seconds: float | None = Field(default=None, gt=0)
 
 
 __all__ = ["PendingHandleReference", "RunWaitReason", "RunWaitReasonKind"]

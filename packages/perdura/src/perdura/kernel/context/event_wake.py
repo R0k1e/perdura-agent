@@ -25,7 +25,6 @@ from perdura.kernel.messaging.delivery_wake import (
     DeliveryWakeRule,
     keep_declared_wake,
 )
-from perdura.kernel.run.suspend_deadline import SUSPEND_DEADLINE_REACHED
 
 
 @unique
@@ -38,9 +37,9 @@ class EventWakeMode(StrEnum):
 
 # The deliveries whose declared wake is not an event's: a directed message,
 # the Requester's goal revision, a change line (its Work lines exist only
-# where the work lifecycle does), the Task's own Step report, its timed
-# suspend's deadline, which is time, and a source's refused, unavailable or
-# restored fact, which says whether messages can reach it at all.
+# where the work lifecycle does), the Task's own Step report, and a source's
+# refused, unavailable or restored fact, which says whether messages can reach
+# it at all.
 _NOT_AN_EVENT: frozenset[MessageName] = frozenset(
     {
         MESSAGE_POSTED,
@@ -48,7 +47,6 @@ _NOT_AN_EVENT: frozenset[MessageName] = frozenset(
         CONTEXT_METADATA_CHANGED,
         CONTEXT_CHANGED,
         STEP_REPORT,
-        SUSPEND_DEADLINE_REACHED,
         *SOURCE_FAILURE_MESSAGE_NAMES,
     }
 )

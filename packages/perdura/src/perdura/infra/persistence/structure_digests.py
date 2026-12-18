@@ -126,7 +126,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="237ba0d942e65fd41fc55a8fbfbe2744c2f85d17ecf983a862f13f53f3204eb3"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_RUN: PersistedStructure(
-        digest="6ee7a731e25776d7d24f9d6c0cffca4a4f55d02d2f9b30c27db402e2d59b2461"  # pragma: allowlist secret
+        digest="083aaa7d8cacaf5d2a0736e4a809b619151224612136fb77c926ea014016f44c"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_PERMISSION_RULE: PersistedStructure(
         digest="58bbe8c40a107903634af22391197d03bf50acbb68bd7ae54c64ac86b42035ba"
@@ -180,7 +180,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="3fe86eef004e722a82af125333d8b5029e125fc856a28b471c5dfca5fbb4c760"
     ),
     ActorStatePartition.CONTEXT_SCHEDULE: PersistedStructure(
-        digest="602284adab3148fe84dcc54eebf34b0c26c12c769b90779722db03ab1c7ea989"
+        digest="e5d4667269dca54ad35e0c5529bbfcfa375872168afcd4be019b5afadb160aa5"
     ),
     ActorStatePartition.CONTEXT_SECRET_BINDING: PersistedStructure(
         digest="1adc0b53545b3b4c6b6d73f8d25796291c07977e28c3bb1b45a265f64d6216a7"
@@ -519,10 +519,10 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="4ac7f1f2f2aab49b95d05f852b44d1810e47df57709da9bab5fd5b535db002b9"
     ),
     MessageName("run.admitted"): PersistedStructure(
-        digest="78c495c28f74f7d0fa7a9cb1fef81ac95e4399caac2b8e3507f30648ce844b76"  # pragma: allowlist secret
+        digest="f1848e11e2c702b6961ba26d62bf47ef5e03a3fe4cc704380e72cea44ddf1772"  # pragma: allowlist secret
     ),
     MessageName("run.cancel_requested"): PersistedStructure(
-        digest="78c495c28f74f7d0fa7a9cb1fef81ac95e4399caac2b8e3507f30648ce844b76"  # pragma: allowlist secret
+        digest="f1848e11e2c702b6961ba26d62bf47ef5e03a3fe4cc704380e72cea44ddf1772"  # pragma: allowlist secret
     ),
     MessageName("run.compression_requested"): PersistedStructure(
         digest="c44d7df56dea774e0c97c1b7f2a7831e4a9219509db64d447ab7c2304efba32f"
@@ -531,7 +531,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="5d2aaa4ea4d3225040a13c6fa484067a7f810d153696607ae19f0d235d86b006"
     ),
     MessageName("run.failed"): PersistedStructure(
-        digest="78c495c28f74f7d0fa7a9cb1fef81ac95e4399caac2b8e3507f30648ce844b76"  # pragma: allowlist secret
+        digest="f1848e11e2c702b6961ba26d62bf47ef5e03a3fe4cc704380e72cea44ddf1772"  # pragma: allowlist secret
     ),
     MessageName("run.maintenance_requested"): PersistedStructure(
         digest="2d4c86c1fdc9d44cfd13e715023e8ae64d62ba9ddb18eaecd19aea8abf9ed8f6"
@@ -543,7 +543,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="bac19f63af0efaf5314f8ab583c13bdb4020199be05b6396dc33f9c88d4c2333"
     ),
     MessageName("run.pause_requested"): PersistedStructure(
-        digest="78c495c28f74f7d0fa7a9cb1fef81ac95e4399caac2b8e3507f30648ce844b76"  # pragma: allowlist secret
+        digest="f1848e11e2c702b6961ba26d62bf47ef5e03a3fe4cc704380e72cea44ddf1772"  # pragma: allowlist secret
     ),
     MessageName("run.skill_activated"): PersistedStructure(
         digest="b7019d8872c2b5b53f6449a9be6575f67d01901e5d4186cca57ccc467ce3eae4"
@@ -553,9 +553,6 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
     ),
     MessageName("run.started"): PersistedStructure(
         digest="85fe4c72bbedd972c195d8b2ddc8601d68e7a8ec1793343a65963fb448d02378"  # pragma: allowlist secret
-    ),
-    MessageName("run.suspend_deadline_reached"): PersistedStructure(
-        digest="e5fc666a9b6e781de493506e0c98a60a7424367f328f2aedadcd3952896ecd89"
     ),
     MessageName("runtime.gateway_connection.failed"): PersistedStructure(
         digest="1d5a6baf125798bc8d896db4bd1c426c0fb135112acd8f66881fef3d11f1fa83"
@@ -573,13 +570,13 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="ac97ae0371a5952cd45bf77d4b96186c6c888dc00b234173b4f5a2540bcc81fd"
     ),
     MessageName("schedule.registered"): PersistedStructure(
-        digest="80e6b80b3c9326466a3e445f0837b42254eccca09a3a3de1f3fca263d6fe7400"
+        digest="8c2fa9c9a20dcf66ef020a80765937c7b861684eaa100231a577590308d5876a"
     ),
     MessageName("step.check_receipt"): PersistedStructure(
         digest="23fb351f9a9b0f1f91fabe535d131f32730c1ce7e37bdaa68e552ff2ce32a3f3"
     ),
     MessageName("step.exit_recorded"): PersistedStructure(
-        digest="338333bffef87990c2092b1f7c0b3c939459931fc3705cd609ac89864238f696"  # pragma: allowlist secret
+        digest="5a28a3e2965b98ddb420002f40090bc69c2f8efeb9beb89f419be10e70a25096"  # pragma: allowlist secret
     ),
     MessageName("step.started"): PersistedStructure(
         digest="60b164b6724b6e7e781fe7e1d0fd2693e50c662f8dbf7783f7db4d34a83b474d"  # pragma: allowlist secret

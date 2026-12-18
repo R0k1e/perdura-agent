@@ -24547,18 +24547,6 @@
                 "type": "null"
               }
             ]
-          },
-          "timeout_seconds": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Timeout Seconds"
           }
         },
         "required": [

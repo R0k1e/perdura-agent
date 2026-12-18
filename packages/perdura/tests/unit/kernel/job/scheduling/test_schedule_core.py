@@ -18,7 +18,6 @@ from perdura.kernel.context.scheduling.models import (
     SchedulePurpose,
     ScheduleState,
     SubscriptionId,
-    SuspendDeadlineTarget,
 )
 from perdura.kernel.context.scheduling.reducer import (
     ScheduleTransitionError,
@@ -35,8 +34,6 @@ from perdura.kernel.execution.models import (
 from perdura.primitive.identities import (
     DeliveryId,
     MessageId,
-    RunId,
-    StepId,
 )
 from transitions import MachineError
 
@@ -76,14 +73,6 @@ def test_all_schedule_purposes_have_closed_typed_targets() -> None:
             target=DeliveryRetryTarget(
                 delivery_id=DeliveryId("delivery-1"),
                 next_attempt=AttemptOrdinal(4),
-            ),
-        ),
-        RegisterSchedule(
-            schedule_id=ScheduleId("suspend"),
-            purpose=SchedulePurpose.SUSPEND_DEADLINE,
-            due_at=5.0,
-            target=SuspendDeadlineTarget(
-                run_id=RunId("run-1"), step_id=StepId("step-1"), timeout_seconds=1.0
             ),
         ),
     )
