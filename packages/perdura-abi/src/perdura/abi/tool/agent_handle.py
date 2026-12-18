@@ -317,8 +317,7 @@ class AgentHandle(ResultCapability, BaseHandle):
                 "reopen",
                 ContextHostOperation.REOPEN,
                 'async def reopen() -> {"context_id": str, "lifecycle": str, "revision": int}',
-                "Reopen a closed workspace, whoever opened it, with the agents its close stopped; an open one reads unchanged.",
-                availability=PERSONAL_ONLY,
+                "Reopen this closed Agent below your own with the agents its close stopped; Personal also reopens any of its workspaces, whoever opened it. An open one reads unchanged.",
             ),
             context_control_method_contract(
                 "rename",

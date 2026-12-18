@@ -1,4 +1,4 @@
-"""An Agent closes a Context below its own and Personal reopens any of its workspaces."""
+"""An Agent closes or reopens a Context below its own; Personal reopens any workspace."""
 
 from collections.abc import Callable
 
@@ -141,7 +141,7 @@ class ContextAgentLifecycle:
     async def reopen(
         self, caller: ContextCaller, *, context_id: ContextId
     ) -> JsonObject:
-        """Restore a closed workspace of Personal, whoever opened it, at its observed revision."""
+        """Restore a closed Context below the caller, or any workspace for Personal."""
 
         async with self._coordinator.hold():
             source = await self._access.validate_call(
@@ -150,11 +150,15 @@ class ContextAgentLifecycle:
             directory = self._directory()
             if directory.tombstone(context_id) is not None:
                 raise ContextDeletedError(context_id)
-            if _layer(
+            personal_workspace = _layer(
                 directory, caller.context_id
-            ) is not AgentRole.PERSONAL or not _is_workspace(directory, context_id):
+            ) is AgentRole.PERSONAL and _is_workspace(directory, context_id)
+            if not personal_workspace and context_id not in (
+                directory.descendant_context_ids(caller.context_id)
+            ):
                 raise ContextAccessDenied(
-                    "Agent reopen requires a workspace of the Personal Agent"
+                    "Agent reopen requires a Context below the caller's own "
+                    "or a workspace of the Personal Agent"
                 )
             observed, _ = await self._access.lifecycle_target(
                 caller, context_id, context_id
