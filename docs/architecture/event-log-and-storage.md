@@ -33,8 +33,8 @@ records. Raw records are indexed by object id, kind, time and source; every
 query pages and none truncates silently. Runtime hot paths do not import the
 raw-record query interface. A prompt is stored as a revision of section
 references, never as a whole copy. Object ids are a one-letter class prefix
-and 12 random base32 characters, inserted by their single writer, which
-regenerates on a primary-key conflict; older long ids remain valid.
+and 12 base32 characters of the intent digest that already makes their
+creation idempotent, so a retry yields the same id; older long ids remain valid.
 Each Message payload is stored as a tagged BLOB containing UTF-8 JSON.
 The writer uses an independent zlib frame when it is smaller than the raw
 bytes. Indexed envelope columns and command receipts are directly readable.

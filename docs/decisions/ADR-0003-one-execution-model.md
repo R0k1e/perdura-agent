@@ -99,8 +99,9 @@ Patching both paths makes each harder to delete. This decision keeps one.
     or wakes the model when the action is None. Received messages are a source;
     Personal subscribes only to its own messages.
 11. **Short prefixed ids.** New object ids are a one-letter class prefix and 12
-    random base32 characters, inserted by their single writer, which
-    regenerates on a key conflict. `me.get(id)` returns a Handle for every
+    base32 characters of the intent digest that makes creation idempotent, so a
+    retry yields the same id. A Context id that collides with another intent
+    extends one character at a time. `me.get(id)` returns a Handle for every
     class except CodeRun, whose `r_` id is for the model side only.
 12. **Agent-edited context; Maintenance is an inference.** The prompt has
     five sections: the Runtime-owned system section, standing context, work
