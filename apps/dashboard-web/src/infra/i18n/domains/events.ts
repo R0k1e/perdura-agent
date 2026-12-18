@@ -19,10 +19,10 @@ export const events = {
     outcomeFailed: "Failed",
     outcomeRejected: "Skipped",
     outcomeUnsettled: "Outcome unsettled",
-    msgDelivered: "Message delivered to the mailbox",
-    codeSettled: "Program completed",
-    codeFailed: "Program failed: {error}",
-    codeRunning: "Program running",
+    agentWoken: "Woke the Agent with the event",
+    codeSettled: "Function completed",
+    codeFailed: "Function failed: {error}",
+    codeRunning: "Function running",
     // What arrived, in one line and without rendering any of it. The webhook
     // line deliberately states the body's size instead of its content: the
     // content is external input and is read one click away, by a reader who
@@ -69,11 +69,16 @@ export const events = {
     conditionLabel: "Only when",
   },
   action: {
-    messageHeadline: "“{text}”",
-    textLabel: "Message text",
-    resourceNameLabel: "Resource name",
-    programLabel: "Program",
-    argumentsLabel: "Arguments",
+    wakeHeadline: "Wakes the Agent with the event",
+    functionLabel: "Function",
+    codeLabel: "Code",
+    notifyLabel: "Notify the Agent",
+  },
+  // `CodeRunNotify`: which settlements of a function run wake the Agent.
+  notify: {
+    always: "After every run",
+    on_failure: "When a run fails",
+    never: "Never",
   },
   sourceKind: {
     timer: "Timer",
@@ -82,9 +87,8 @@ export const events = {
     workItem: "Work item",
   },
   actionKind: {
-    msg: "Mailbox",
-    code: "Code",
-    spawn: "Shell command",
+    wake: "Wake",
+    code: "Function",
   },
   // `EventSubscriptionStatus`'s own public lifecycle, read by the events
   // browser panel's detail head (`EventsBrowserPanel.tsx`) — distinct from
@@ -96,21 +100,7 @@ export const events = {
     oneShotFired: "Fired",
     cancelled: "Stopped",
   },
-  lastRun: {
-    running: "Running since {at}",
-    exited: "Last run {at} exited {code}",
-    ended: "Last run {at} {outcome}",
-    outcome: {
-      succeeded: "succeeded",
-      failed: "failed",
-      timed_out: "timed out",
-      cancelled: "was cancelled",
-      outcome_unknown: "has an unknown outcome",
-    },
-  },
   pauseReason: {
-    consecutive_failures: "Paused after 3 failed runs in a row",
-    outcome_unknown: "Paused because a run's outcome is unknown",
     no_progress: "Paused because its runs stopped making progress",
   },
   timeline: {
@@ -119,7 +109,6 @@ export const events = {
   recentRuns: {
     title: "Recent runs",
     empty: "No runs yet.",
-    exited: "Exited {code}",
   },
   overview: {
     nextFireAt: "Next {at}",

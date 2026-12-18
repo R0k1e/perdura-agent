@@ -54,43 +54,6 @@ it("bounds today at the local start of the day and leaves all time unbounded", (
   expect(rangeSince("all", noon)).toBeNull();
 });
 
-it("replaces a scheduled shell row when a live refresh moves it ahead of a frozen page", async () => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const associations = { plans: { availability: "available", references: [] }, results: { availability: "available", references: [] } };
-  const head = {
-    kind: "creation", context_id: "owner", message_id: "created", recorded_at: 10, source_seq: 1,
-    category: "progress", associations, detail: { kind: "raw_message", context_id: "owner", message_id: "created" },
-  };
-  const scheduled = (count: number, recorded_at: number) => ({
-    kind: "event_fired", context_id: "owner", event_id: "timer", message_id: `firing-${count}`,
-    recorded_at, source_kind: "timer", action_kind: "spawn", source_seq: count, source: null,
-    category: "progress", associations, detail: { kind: "event_activity", context_id: "owner", event_id: "timer", activity_id: `firing-${count}` },
-    spawn: { occurrence_count: count, attempted_count: count, coalesced_count: 0, latest_status: "completed", executing_seconds: count, model_calls: 0 },
-  });
-  let refreshed = false;
-  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
-    const cursor = new URL(String(input)).searchParams.get("cursor");
-    if (cursor === "older") return Response.json({ ...page(null), items: [scheduled(2, 9)] });
-    if (refreshed) return Response.json({ ...page(null), items: [scheduled(4, 11), head] });
-    return Response.json({ ...page("older"), items: [head] });
-  });
-  vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const reader: { current: ReturnType<typeof useContextActivity> | null } = { current: null };
-  function Reader() { reader.current = useContextActivity(createApiClient("https://owner.example"), { connectionId: "remote", contextId: "owner", runId: null }, { filter: "all", range: "all", workItemId: null, eventId: null }); return null; }
-  const root = createRoot(document.createElement("div"));
-  const visible = () => reader.current?.data?.pages.flatMap(entry => entry.items).map(item => item.message_id);
-  try {
-    await act(async () => root.render(<QueryClientProvider client={client}><Reader /></QueryClientProvider>));
-    await vi.waitFor(async () => { await act(async () => {}); expect(reader.current?.hasNextPage).toBe(true); }, untilObserved);
-    await act(async () => { await reader.current?.fetchNextPage(); });
-    await vi.waitFor(async () => { await act(async () => {}); expect(visible()).toEqual(["created", "firing-2"]); }, untilObserved);
-    refreshed = true;
-    await act(async () => { await reader.current?.refetch(); });
-    await vi.waitFor(async () => { await act(async () => {}); expect(visible()).toEqual(["firing-4", "created"]); }, untilObserved);
-  } finally { await act(async () => root.unmount()); client.clear(); vi.restoreAllMocks(); }
-});
-
 it("applies picked dates before exact-owner paging and retains both bounds", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const { briefingWindow, useContextActivity } = await import("./activityQueries");

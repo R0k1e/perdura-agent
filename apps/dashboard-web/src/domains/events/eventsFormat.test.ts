@@ -23,7 +23,7 @@ import type { EventActivity } from "./eventsFormat";
 type EventOverrides = Partial<DashboardContextEventOutput> & {
   context_id?: string;
   sourceKind?: "timer" | "webhook" | "file";
-  actionKind?: "msg" | "code";
+  actionKind?: "wake" | "code";
   // "after" is not a wire schedule value: a one-shot relative timer is
   // `every` with `max_fires: 1`.
   schedule?: "at" | "every" | "cron" | null;
@@ -48,16 +48,16 @@ it("uses stop wording while explaining that cancellation is permanent", () => {
 
 function event(overrides: EventOverrides): DashboardContextEventOutput {
   const sourceKind = overrides.sourceKind ?? overrides.source?.kind ?? "timer";
-  const actionKind = overrides.actionKind ?? overrides.action?.kind ?? "msg";
+  const actionKind = overrides.actionKind ?? (overrides.action == null ? "wake" : "code");
   const schedule = overrides.schedule ?? "at";
   const source = overrides.source ?? (sourceKind === "timer"
     ? schedule === "every" ? { kind: "timer", schedule: "every", seconds: overrides.interval_s ?? 60, max_fires: overrides.max_fires ?? 3 } : schedule === "cron" ? { kind: "timer", schedule: "cron", cron_expr: overrides.cron_expr ?? "0 * * * *", max_fires: overrides.max_fires ?? 3 } : { kind: "timer", schedule: "at", fire_at: overrides.fire_at ?? 0 }
     : sourceKind === "webhook"
       ? { kind: "webhook", endpoint_id: "hook", condition: null, ingress_url: "https://perdura.local:8443/ingress/v1/webhooks/hook" }
       : { kind: "file", root: "run_workdir", paths: ["**/*"], changes: ["modified"], recursive: true });
-  const action = overrides.action ?? (actionKind === "msg"
-    ? { kind: "msg", text: "wake" }
-    : { kind: "code", name: "code", program: "return None", arguments_ref: { python_value_id: "0".repeat(64) } });
+  const action = overrides.action !== undefined ? overrides.action : actionKind === "wake"
+    ? null
+    : { name: "on_event", code: "async def on_event(event):\n    return None" };
   const { context_id: _taskId, sourceKind: _sourceKind, actionKind: _actionKind, schedule: _schedule, fire_at: _fireAt, interval_s: _interval, max_fires: _maxFires, cron_expr: _cron, fired_at: _firedAt, ...rest } = overrides;
   return {
     event_id: "e1",
@@ -65,6 +65,7 @@ function event(overrides: EventOverrides): DashboardContextEventOutput {
     owner_context_id: _taskId ?? "context-a",
     source,
     action,
+    notify: "on_failure",
     status: "active",
     fire_count: 0,
     source_runtime: "ready",
@@ -161,25 +162,18 @@ describe("trigger presentation", () => {
     expect(triggerExecutionSummary(event({ source_runtime: "starting", status: "active" }), { source: false })).not.toContain(t("personal.sourceRuntime.starting"));
   });
 
-  it("keeps one original action body and the code action's arguments", () => {
-    const full = `Review the report\n${"x".repeat(200)}`;
-    const presented = actionBody({ kind: "msg", text: full });
-    expect(presented.collapses).toBe(true);
-    expect(presented.code).toBe(false);
-    expect(presented.text).toBe(full);
-    expect(presented.facts).toEqual([]);
-    expect(actionBody({ kind: "msg", text: "Review the report" }).collapses).toBe(false);
-    const program = `import os\n${"print(path)\n".repeat(8)}`;
-    const code = actionBody({
-      kind: "code",
-      name: "analyse",
-      program,
-      arguments_ref: { python_value_id: "0".repeat(64) },
-      arguments_excerpt: "{\"limit\": 3}",
-    });
+  it("states a wake action plainly and keeps a function's whole source with its name and notify setting", () => {
+    const wake = actionBody({ action: null, notify: "on_failure" });
+    expect(wake.code).toBe(false);
+    expect(wake.collapses).toBe(false);
+    expect(wake.text).toBe(t("events.action.wakeHeadline"));
+    expect(wake.facts).toEqual([]);
+    const source = `async def analyse(event):\n${"    print(event)\n".repeat(8)}`;
+    const code = actionBody({ action: { name: "analyse", code: source }, notify: "always" });
     expect(code.code).toBe(true);
-    expect(code.text).toBe(program);
-    expect(code.facts.map((field) => field.value)).toEqual(["analyse", "{\"limit\": 3}"]);
+    expect(code.collapses).toBe(true);
+    expect(code.text).toBe(source);
+    expect(code.facts.map((field) => field.value)).toEqual(["analyse", t("events.notify.always")]);
   });
 });
 
@@ -311,54 +305,25 @@ describe("describeSource", () => {
 });
 
 describe("describeAction", () => {
-  // "Deliver a mailbox message to Ops" is true of every message rule ever
-  // written. What the message says is what distinguishes this one.
-  it("leads a message action with the text it delivers", () => {
-    const action = describeAction(
-      event({ action: { kind: "msg", text: "deploy finished, verify staging" } }),
-    );
+  it("states that a rule with no action wakes the Agent", () => {
+    const action = describeAction(event({ action: null }));
 
-    expect(action.headline).toContain("deploy finished, verify staging");
-    expect(detailValue(action, action.detail[0]?.label ?? "")).toContain(
-      "deploy finished, verify staging",
-    );
+    expect(action.headline).toBe(t("events.action.wakeHeadline"));
+    expect(action.detail).toEqual([]);
   });
 
-  // A body far longer than a row shows a readable prefix, and the expansion
-  // holds every character of it.
-  it("truncates a long message text visibly and keeps it whole in detail", () => {
-    const body = "x".repeat(4096);
-    const action = describeAction(event({ action: { kind: "msg", text: body } }));
+  // A function is recognised by its name; its source belongs in the expansion,
+  // unaltered.
+  it("leads a function action with its name and keeps the whole source", () => {
+    const code = "async def analyse(event):\n    print(event)";
+    const action = describeAction(event({ action: { name: "analyse", code } }));
 
-    expect(action.headline.length).toBeLessThan(200);
-    expect(action.headline).toContain("…");
-    expect(action.detail.some((field) => field.value === body)).toBe(true);
-  });
-
-
-
-  // A program's first line is what a reader recognises it by; the rest belongs
-  // in the expansion, unaltered.
-  it("leads a code action with its program's opening line and keeps the whole program", () => {
-    const program = "import os\nfor path in os.listdir('.'):\n    print(path)";
-    const action = describeAction(
-      event({
-        action: {
-          kind: "code",
-          name: "analyse",
-          program,
-          arguments_ref: { python_value_id: "0".repeat(64) },
-        },
-      }),
-    );
-
-    expect(action.headline).toContain("import os");
-    expect(action.headline).not.toContain("print(path)");
-    expect(action.detail.some((field) => field.value === program)).toBe(true);
+    expect(action.headline).toBe("analyse");
+    expect(detailValue(action, t("events.action.codeLabel"))).toBe(code);
   });
 
   it("names the kind of every action it describes", () => {
-    const kinds = (["msg", "code"] as const).map(
+    const kinds = (["wake", "code"] as const).map(
       (actionKind) => describeAction(event({ actionKind })).kind,
     );
 
@@ -374,15 +339,12 @@ describe("describeRule", () => {
         schedule: "cron",
         cron_expr: "0 20 * * *",
         fire_at: 1_786_363_200,
-        action: {
-          kind: "msg",
-          text: "每日发送 hi",
-        },
+        action: { name: "send_daily_hi", code: "async def send_daily_hi(event):\n    pass" },
       }),
     );
 
     expect(rule).toContain("Scheduled");
-    expect(rule).toContain("每日发送 hi");
+    expect(rule).toContain("send_daily_hi");
     expect(rule).not.toBe("0 20 * * *");
   });
 });
@@ -407,21 +369,12 @@ describe("detail is not a second statement of the headline", () => {
   });
 
 
-  it("keeps a field the row could only abridge", () => {
-    const program = "import os\nfor path in os.listdir('.'):\n    print(path)";
-    const action = describeAction(
-      event({
-        action: {
-          kind: "code",
-          name: "analyse",
-          program,
-          arguments_ref: { python_value_id: "0".repeat(64) },
-        },
-      }),
-    );
+  it("keeps a field the row did not state", () => {
+    const code = "async def analyse(event):\n    print(event)";
+    const action = describeAction(event({ action: { name: "analyse", code } }));
 
-    expect(action.headline).not.toBe(program);
-    expect(action.detail.map((field) => field.value)).toContain(program);
+    expect(action.headline).not.toBe(code);
+    expect(action.detail.map((field) => field.value)).toEqual([code]);
   });
 
   it("keeps a field the row only embedded in a sentence", () => {
@@ -439,8 +392,7 @@ describe("detail is not a second statement of the headline", () => {
       event({ schedule: "at", fire_at: 1_800_000_000 }),
       event({ sourceKind: "webhook", schedule: null }),
       event({ sourceKind: "file", schedule: null }),
-      event({ actionKind: "msg" }),
-      event({ actionKind: "msg" }),
+      event({ actionKind: "wake" }),
       event({ actionKind: "code" }),
     ];
 
@@ -465,7 +417,7 @@ describe("outcomeClassOf", () => {
         fire_ordinal: 1,
         fired_at: 1_786_000_000,
       },
-      execution: { kind: "msg", owner_context_id: "context-1" },
+      execution: { kind: "wake", owner_context_id: "context-1" },
       outcome,
     };
   }

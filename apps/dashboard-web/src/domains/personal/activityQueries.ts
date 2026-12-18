@@ -42,10 +42,7 @@ function useActivityPages<Cursor extends string | DashboardGlobalActivityCursorO
       const pages = [newest];
       let page = newest;
       // A reconnect can span several pages. Read only as far as the previous head.
-      // A scheduled shell row can move. Keep reading to its previous position.
-      const reached = (item: Item, anchor: Item) => anchor.kind === "event_fired" && anchor.spawn != null
-        ? item.recorded_at < anchor.recorded_at || item.message_id === anchor.message_id && item.context_id === anchor.context_id
-        : activityIdentity(item) === activityIdentity(anchor);
+      const reached = (item: Item, anchor: Item) => activityIdentity(item) === activityIdentity(anchor);
       while (boundary !== undefined && page.next_cursor != null && !page.items.some((item) => reached(item, boundary))) {
         page = await read(page.next_cursor, since, signal);
         pages.push(page);
@@ -72,18 +69,7 @@ function useActivityPages<Cursor extends string | DashboardGlobalActivityCursorO
   });
   const data = useMemo(() => {
     if (head.data === undefined) return undefined;
-    const seen = new Set<string>();
-    const pages = [head.data, ...archive.data, ...(history.data?.pages.slice(1) ?? [])].map(page => ({
-      ...page,
-      items: page.items.filter(item => {
-        if (item.kind !== "event_fired" || item.spawn == null) return true;
-        const id = activityIdentity(item);
-        if (seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      }),
-    }));
-    return { pages };
+    return { pages: [head.data, ...archive.data, ...(history.data?.pages.slice(1) ?? [])] };
   }, [head.data, archive.data, history.data]);
   return {
     ...history,

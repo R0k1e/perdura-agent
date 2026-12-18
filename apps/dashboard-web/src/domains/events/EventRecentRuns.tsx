@@ -16,23 +16,12 @@ function firstLine(text: string | null | undefined): string | null {
 }
 
 /**
- * One fire that started a program, as a run: when, how it ended, and the first
- * line of what went wrong. A command that ran to an end with a non-zero exit
- * status failed, whatever its Operation records; the line is then the first
- * line it wrote to standard error.
+ * One fire that ran the rule's function, as a run: when, how it ended, and the
+ * first line of what went wrong.
  */
 function recentRun(item: EventActivity): RecentRun | null {
-  if ("rejection" in item || item.execution.kind === "msg") return null;
-  const execution = item.execution;
-  const base = { id: item.activity_id, at: item.occurred_at };
-  if (execution.kind === "spawn") {
-    if (!execution.selected) return null;
-    if (item.outcome === "succeeded" && execution.exit_code != null && execution.exit_code !== 0) {
-      return { ...base, outcome: OutcomeClass.FAILED, label: t("events.recentRuns.exited", { code: execution.exit_code }), line: execution.stderr_line ?? null };
-    }
-    return { ...base, outcome: outcomeClassOf(item), label: outcomeLabel(item), line: firstLine(execution.error) };
-  }
-  return { ...base, outcome: outcomeClassOf(item), label: outcomeLabel(item), line: firstLine(execution.error) };
+  if ("rejection" in item || item.execution.kind !== "code") return null;
+  return { id: item.activity_id, at: item.occurred_at, outcome: outcomeClassOf(item), label: outcomeLabel(item), line: firstLine(item.execution.error) };
 }
 
 export function recentRuns(records: readonly EventActivity[]): RecentRun[] {
@@ -43,7 +32,7 @@ export function recentRuns(records: readonly EventActivity[]): RecentRun[] {
     .slice(0, RECENT_RUN_LIMIT);
 }
 
-/** The latest runs of a rule whose action runs a program, newest first. */
+/** The latest runs of a rule whose action runs a function, newest first. */
 export function EventRecentRuns({ target, eventId }: { target: ContextTarget; eventId: string }) {
   const { api } = useConnectionApi(target.connectionId);
   const activity = useContextEventActivity(api, target, eventId);

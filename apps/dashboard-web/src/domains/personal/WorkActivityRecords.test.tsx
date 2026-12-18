@@ -32,7 +32,7 @@ const result = (id: string, at: number) => ({
   title: "Release notes", version: 2, work_item_id: "result-work", source_context_id: "owner", source_run_id: "survey",
   detail: { kind: "result", context_id: "owner", result_id: id, observation: "current" },
 }) satisfies Item;
-const fired = { associations, kind: "event_fired", category: "progress", context_id: "owner", message_id: "fired", source_seq: 50, recorded_at: 10 * DAY + 50, event_id: "daily", source_kind: "file", source: { kind: "file", root: "run_workdir", paths: ["inbox/notes.md"], changes: ["created"], recursive: true }, action_kind: "msg", detail: { kind: "event_activity", context_id: "owner", event_id: "daily", activity_id: "a1", observation: "current" } } satisfies Item;
+const fired = { associations, kind: "event_fired", category: "progress", context_id: "owner", message_id: "fired", source_seq: 50, recorded_at: 10 * DAY + 50, event_id: "daily", source_kind: "file", source: { kind: "file", root: "run_workdir", paths: ["inbox/notes.md"], changes: ["created"], recursive: true }, action_kind: "wake", detail: { kind: "event_activity", context_id: "owner", event_id: "daily", activity_id: "a1", observation: "current" } } satisfies Item;
 const run = (id: string, name: string, at: number, phase: "succeeded" | "failed", failure: string | null = null) => ({ context_id: "owner", run_id: id, name, phase, admitted_at: at, started_at: at, settled_at: at + 60, wait_reason: null, failure });
 
 const nextPage = vi.fn();

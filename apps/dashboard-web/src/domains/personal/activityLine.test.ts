@@ -27,7 +27,7 @@ const RECORDED: ReadonlyArray<readonly [string, object, string | null]> = [
   ["interaction_response choices", { ...base, kind: "interaction_response", request_title: "Which files?", request_permissions: [], summary: { intent: "choose_many", selected_labels: ["Report", "Summary"], custom_text: "and the notes" } }, "Summary"],
   ["interaction_response typed choice", { ...base, kind: "interaction_response", request_title: "Which format?", request_permissions: [], summary: { intent: "choose_one", selected_label: null, custom_text: "Markdown" } }, "Markdown"],
   ["interaction_response secret", { ...base, kind: "interaction_response", request_title: "Mail password", request_permissions: [], summary: { intent: "collect_secret", rejected: false } }, "Mail password"],
-  ["event_fired", { ...base, kind: "event_fired", event_id: "e", source_kind: "file", action_kind: "msg", source: { kind: "file", root: "run_workdir", paths: ["a/app.log"], changes: ["created"] } }, "app.log"],
+  ["event_fired", { ...base, kind: "event_fired", event_id: "e", source_kind: "file", action_kind: "wake", source: { kind: "file", root: "run_workdir", paths: ["a/app.log"], changes: ["created"] } }, "app.log"],
   ["event_source_rejected", { ...base, kind: "event_source_rejected", event_id: "e", source_kind: "webhook", source: null }, null],
 ];
 const NAMED = RECORDED.map(([name, item, subject]) => [name, item as Item, subject] as const);

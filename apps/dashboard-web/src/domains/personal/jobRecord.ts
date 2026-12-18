@@ -1,6 +1,5 @@
 import type { DashboardContextDirectoryItemViewOutput, DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
 import type { ActivityItem, ActivityLineParts } from "./activityLine";
-import { activityIdentity } from "./activityLine";
 import { formatSpan } from "@/primitives/span";
 import { formatTimes } from "./figures";
 import { t } from "@/infra/i18n/t";
@@ -82,11 +81,6 @@ export function jobRecord(items: readonly ActivityItem[], stoppedRunOf: (context
       continue;
     }
     if (item.kind === "event_fired") {
-      if (item.spawn != null) {
-        settleSteps();
-        rows.push({ kind: "fact", key: activityIdentity(item), at: item.recorded_at, item, stop: false });
-        continue;
-      }
       const previous = rows.at(-1);
       if (previous?.kind === "fired" && previous.item.context_id === item.context_id && previous.item.event_id === item.event_id
         && (pending === null || pending.wake === previous.last.message_id)) {

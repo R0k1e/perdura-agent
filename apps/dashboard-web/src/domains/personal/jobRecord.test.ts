@@ -6,7 +6,7 @@ import { jobRecord, recordRowParts, shortRecord, RECORD_ROWS } from "./jobRecord
 let seq = 0;
 const fact = (kind: string, extra: Record<string, unknown> = {}) => ({ kind, context_id: "w", message_id: `m${++seq}`, source_seq: seq, recorded_at: 1000 + seq, ...extra }) as unknown as ActivityItem;
 const step = (id: string) => fact("step", { run_id: "run", step_id: id });
-const fired = (event: string) => fact("event_fired", { event_id: event, source_kind: "file", source: null, action_kind: "msg" });
+const fired = (event: string) => fact("event_fired", { event_id: event, source_kind: "file", source: null, action_kind: "wake" });
 const asked = () => fact("interaction_request", { title: "Q", permissions: [] });
 const never = () => null;
 const kinds = (items: ActivityItem[], stopped: () => string | null = never) => jobRecord(items, stopped).map(row => row.kind === "fact" ? `${row.item.kind}${row.stop ? ":stop" : ""}` : row.kind === "steps" || row.kind === "fired" ? `${row.kind}:${row.count}` : row.kind);

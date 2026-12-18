@@ -11,9 +11,7 @@ import { stepNumber } from "@/infra/stepNumber";
 export type ActivityItem = DashboardWorkActivityPageOutput["items"][number];
 
 export function activityIdentity(item: ActivityItem): string {
-  return item.kind === "event_fired" && item.spawn != null
-    ? JSON.stringify([item.context_id, "subscription", item.event_id])
-    : JSON.stringify([item.context_id, item.message_id]);
+  return JSON.stringify([item.context_id, item.message_id]);
 }
 
 type WorkChange = Extract<ActivityItem, { kind: "work_change" }>;
@@ -172,26 +170,6 @@ export function activityLine(item: ActivityItem): ActivityLineParts {
     }
     case "interaction_response": return responseLine(item);
     case "event_fired": {
-      const spawn = item.spawn;
-      if (spawn != null) {
-        const detail = [
-          t("personal.scheduledShell.attempted", { count: spawn.attempted_count }),
-          t("personal.scheduledShell.executing", { duration: formatSpan(spawn.executing_seconds) }),
-          t("personal.scheduledShell.modelCalls", { count: spawn.model_calls }),
-        ];
-        if (spawn.coalesced_count > 0) detail.push(t("personal.scheduledShell.coalesced", { count: spawn.coalesced_count }));
-        if (spawn.pause_reason != null) detail.push(t(`personal.scheduledShell.hold.${spawn.pause_reason}`));
-        const status = t(`personal.scheduledShell.status.${spawn.latest_status}`);
-        return {
-          lead: t("personal.scheduledShell.title"),
-          ...(spawn.subscription_name == null ? {} : { subject: spawn.subscription_name }),
-          after: ` · ${t("personal.scheduledShell.firings", { count: spawn.occurrence_count })} · ${status}`,
-          meta: detail.join(" · "),
-        };
-      }
-      if (item.action_kind === "spawn") {
-        return { ...eventSubject(item.source, item.source_kind), after: t("personal.scheduledShell.firing") };
-      }
       return { ...eventSubject(item.source, item.source_kind), after: t(item.action_kind === "code" ? "personal.activityLine.eventRanCode" : "personal.activityLine.eventWoke") };
     }
     case "event_source_rejected": return { ...eventSubject(item.source, item.source_kind), after: t("personal.activityLine.eventRefused") };

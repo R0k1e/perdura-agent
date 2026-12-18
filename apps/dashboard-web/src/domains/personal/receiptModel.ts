@@ -107,8 +107,7 @@ function receiptRecord(rows: readonly RecordRow[]): ReceiptRow[] {
       if (version === previousVersion) continue;
       previousVersion = version;
     } else {
-      if (!row.stop && item.kind !== "interaction_request" && item.kind !== "interaction_response"
-        && !(item.kind === "event_fired" && item.spawn != null)) continue;
+      if (!row.stop && item.kind !== "interaction_request" && item.kind !== "interaction_response") continue;
       if (item.kind === "interaction_response" && item.answered_by_policy === true) continue;
       previousVersion = null;
     }

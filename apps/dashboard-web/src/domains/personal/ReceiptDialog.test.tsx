@@ -13,8 +13,6 @@ import { ReceiptDialog } from "./ReceiptDialog";
 import { arrivals } from "./ReceiptHost";
 import { layoutReceipt } from "./receiptImage";
 import { buildReceipt, receiptLines, receiptText } from "./receiptModel";
-import type { ActivityItem } from "./activityLine";
-import { jobRecord } from "./jobRecord";
 import { formatSpan } from "@/primitives/span";
 import { formatTimes } from "./figures";
 
@@ -115,7 +113,7 @@ it("starts with requests, answers, unique consecutive deliveries and the final s
   const answer = item("interaction_response", { request_title: "Skip rows?", request_permissions: [], summary: { intent: "choose_one", selected_label: "Skip", custom_text: "" } });
   const rows = [request, ...Array.from({ length: 15 }, (_, index) => [
     item("step", { run_id: "run", step_id: `s-${index}` }),
-    item("event_fired", { event_id: `timer-${index}`, source_kind: "timer", action_kind: "msg" }),
+    item("event_fired", { event_id: `timer-${index}`, source_kind: "timer", action_kind: "wake" }),
   ]).flat(), answer, delivery(result),
   delivery(result), item("step_outcome", { run_id: "run", step_id: "stop", terminal: { kind: "failed" } })];
   const failed = { ...run, phase: "failed" as const, failure: "x", failure_cause: "environment_failed" as const };
@@ -158,7 +156,7 @@ it("shows ten scheduled wakes and their span in one row before delivery", async 
   const rows = Array.from({ length: 10 }, (_, index) => {
     const runId = `timer-${index}`;
     const at = 1000 + index * 60;
-    const firing = item("event_fired", { recorded_at: at, event_id: "minute", source_kind: "timer", action_kind: "msg" });
+    const firing = item("event_fired", { recorded_at: at, event_id: "minute", source_kind: "timer", action_kind: "wake" });
     const step = item("step", { recorded_at: at + 1, run_id: runId, step_id: runId, run_wake_message_id: firing.message_id });
     return [firing, step];
   }).flat();
@@ -173,39 +171,13 @@ it("shows ten scheduled wakes and their span in one row before delivery", async 
   await view.done();
 });
 
-it("keeps the backend's scheduled shell aggregate in the visible and exported receipt", async () => {
-  const firing = item("event_fired", {
-    event_id: "timer", source_kind: "timer", action_kind: "spawn",
-    detail: { kind: "event_activity", context_id: "w", event_id: "timer", activity_id: "latest" },
-    spawn: {
-      subscription_name: "Check the export", occurrence_count: 10, attempted_count: 8,
-      coalesced_count: 2, latest_status: "failed", pause_reason: "consecutive_failures",
-      executing_seconds: 12, model_calls: 0,
-    },
-  });
-  const view = await open({ rows: [firing], results: [] });
-  const rendered = [...view.container.querySelectorAll<HTMLButtonElement>("button.receipt-row")];
-  expect(rendered).toHaveLength(1);
-  const model = buildReceipt({ workspace: "W", goal: "Check the export", summary: summary(), record: jobRecord([firing as unknown as ActivityItem], () => null), stopCause: null, results: [], outcome: { kind: "delivered", why: null } });
-  for (const text of [rendered[0]?.textContent, receiptText(model)]) {
-    expect(text).toContain("10 firings");
-    expect(text).toContain("Failed");
-    expect(text).toContain(t("personal.scheduledShell.executing", { duration: formatSpan(12) }));
-    expect(text).toContain("0 model calls");
-    expect(text).toContain("Paused after three failures");
-  }
-  await act(async () => rendered[0]?.click());
-  expect(view.onNavigate).toHaveBeenCalledWith(target, "records", expect.objectContaining({ kind: "history", workItemId: "work", recordKey: expect.any(String) }));
-  await view.done();
-});
-
 /** A timer that fires `count` times, each firing waking one Step. */
 function timerWakes(count: number, { start = 1000, every = 60 } = {}) {
   seq = 0;
   const rows: ReturnType<typeof item>[] = [];
   for (let index = 0; index < count; index++) {
     const at = start + index * every;
-    const firing = item("event_fired", { recorded_at: at, event_id: "minute", source_kind: "timer", action_kind: "msg" });
+    const firing = item("event_fired", { recorded_at: at, event_id: "minute", source_kind: "timer", action_kind: "wake" });
     rows.push(firing, item("step", { recorded_at: at + 1, run_id: `r${index}`, step_id: `s${index}`, run_wake_message_id: firing.message_id }));
   }
   return rows;
