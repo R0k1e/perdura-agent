@@ -13,7 +13,7 @@ from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
 from opentelemetry.trace import ProxyTracerProvider, Tracer
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from perdura.infra.telemetry.sqlite_span_exporter import SQLiteSpanExporter
+from perdura.infra.telemetry.span_file import SPAN_FILE_MAX_BYTES, JsonlSpanExporter
 from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 
 _PROVIDER_LOCK = Lock()
@@ -52,16 +52,16 @@ class LocalTraceCapture:
     posture for every other capture it governs.
     """
 
-    db_path: Path
-    retention_max_traces: int
+    span_path: Path
+    max_bytes: int = SPAN_FILE_MAX_BYTES
     capture_completion_content: bool = False
     completion_content_char_limit: int = 8000
 
     @staticmethod
     def evaluation_preset(
-        db_path: Path,
-        retention_max_traces: int,
+        span_path: Path,
         *,
+        max_bytes: int = SPAN_FILE_MAX_BYTES,
         completion_content_char_limit: int = 8000,
     ) -> LocalTraceCapture:
         """Named "evaluation mode" preset: capture completion content.
@@ -74,8 +74,8 @@ class LocalTraceCapture:
         ``completion_content_char_limit``).
         """
         return LocalTraceCapture(
-            db_path=db_path,
-            retention_max_traces=retention_max_traces,
+            span_path=span_path,
+            max_bytes=max_bytes,
             capture_completion_content=True,
             completion_content_char_limit=completion_content_char_limit,
         )
@@ -170,10 +170,7 @@ def build_tracer_provider(
     if capture is not None:
         processors.append(
             BatchSpanProcessor(
-                SQLiteSpanExporter(
-                    capture.db_path,
-                    retention_max_traces=capture.retention_max_traces,
-                )
+                JsonlSpanExporter(capture.span_path, max_bytes=capture.max_bytes)
             )
         )
     if not processors:

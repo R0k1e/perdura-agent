@@ -240,10 +240,10 @@ async def test_open_configures_wal_journal_mode_and_normal_synchronous(
     tmp_path: Path,
     sqlite_connections: dict[Path, aiosqlite.Connection],
 ) -> None:
-    """domain.db must use the same durability tradeoff as traces.db.
+    """domain.db must use the same durability tradeoff as the runtime diagnostics database.
 
-    `sqlite_span_exporter.py` already sets `journal_mode=WAL` and
-    `synchronous=NORMAL` for traces.db; the Job MessageLog authority is the
+    The diagnostics store already sets `journal_mode=WAL` and
+    `synchronous=NORMAL`; the Job MessageLog authority is the
     write path a recorded syscall commits through several times per call, so
     it must not be left on SQLite's default rollback-journal/FULL pairing,
     which fsyncs twice per commit.

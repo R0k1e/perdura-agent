@@ -26,8 +26,7 @@ from perdura.infra.setup.playwright_runtime_probe import (
     PlaywrightProbeStatus,
     SubprocessPlaywrightRuntimeProbe,
 )
-from perdura.infra.telemetry.capture import resolve_trace_database_path
-from perdura.infra.telemetry.sqlite_span_exporter import SQLiteSpanExporter
+from perdura.infra.telemetry.span_file import JsonlSpanExporter, resolve_span_file_path
 from perdura.primitive.identities import ContextId, RunId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -38,14 +37,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 
 def test_global_diagnose_retains_host_and_context_spans(tmp_path, capsys):
     instance = tmp_path / "instance"
-    instance.mkdir()
+    (instance / "_instance").mkdir(parents=True)
     provider = TracerProvider()
     provider.add_span_processor(
-        SimpleSpanProcessor(
-            SQLiteSpanExporter(
-                resolve_trace_database_path(instance), retention_max_traces=10
-            )
-        )
+        SimpleSpanProcessor(JsonlSpanExporter(resolve_span_file_path(instance)))
     )
     tracer = provider.get_tracer("walkthrough")
     for name, attributes in (

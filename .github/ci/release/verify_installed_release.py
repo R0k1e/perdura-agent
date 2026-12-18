@@ -569,7 +569,8 @@ def _require_capture_policy(values: dict[str, JsonValue], location: str) -> None
 def _observation_snapshot(proof_root: Path) -> dict[str, str]:
     return {
         path.name: sha256(path.read_bytes()).hexdigest()
-        for path in (proof_root / "instance").glob("traces.db*")
+        for pattern in ("runtime-diagnostics.db*", "traces.db*")
+        for path in (proof_root / "instance").glob(pattern)
     }
 
 

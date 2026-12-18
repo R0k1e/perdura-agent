@@ -35,8 +35,8 @@ from perdura.infra.diagnostics.runtime_stats import build_runtime_stats_view
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.runtime.config.model_price import read_configured_model_prices
 from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
+from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.infra.telemetry.startup import StartupTrace
-from perdura.infra.telemetry.trace_store import KernelTraceStore
 from perdura.kernel.context.change_coverage import (
     ContextChangeCursor,
     ContextReadSnapshot,
@@ -63,7 +63,7 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
     runtime: ObservabilityRuntime
     settings: SettingsUseCases
     process_boundary: ResolvedProcessBoundary
-    trace_store: KernelTraceStore | None
+    span_reader: SpanFileReader | None
     runtime_diagnostic_store: SQLiteRuntimeDiagnosticStore
     store_usage: StoreUsageReader
     startup: StartupTrace
@@ -158,7 +158,7 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
         run_id: RunId | None,
         limit: int,
     ) -> tuple[TraceSummary, ...]:
-        store = self.trace_store
+        store = self.span_reader
         if store is None:
             return ()
         return tuple(
@@ -170,7 +170,7 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
         )
 
     async def trace_detail(self, trace_id: str) -> tuple[SpanRecord, ...]:
-        store = self.trace_store
+        store = self.span_reader
         if store is None:
             return ()
         return tuple(await store.get_trace_spans(trace_id))
@@ -181,7 +181,7 @@ class LocalObservabilityReadAdapter(ObservabilityReadPort):
         context_id: ContextId,
         run_id: RunId,
     ) -> tuple[SpanRecord, ...]:
-        store = self.trace_store
+        store = self.span_reader
         if store is None:
             return ()
         return tuple(await store.list_run_spans(context_id=context_id, run_id=run_id))

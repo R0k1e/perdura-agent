@@ -9,7 +9,6 @@ instead of bringing the root back.
 from __future__ import annotations
 
 import shutil
-import sqlite3
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -50,10 +49,10 @@ from perdura.infra.runtime.shutdown_debt import (
     ShutdownDebtRecord,
     reclaim_shutdown_debt,
 )
-from perdura.infra.telemetry.capture import resolve_trace_database_path
-from perdura.infra.telemetry.sqlite_span_exporter import SQLiteSpanExporter
-from perdura.infra.telemetry.trace_store import KernelTraceStore
+from perdura.infra.telemetry.otel import LocalTraceCapture, build_tracer_provider
+from perdura.infra.telemetry.span_file import resolve_span_file_path
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.execution.profile_config import OTelConfig, OTelExporterType
 from perdura.kernel.instance.definitions import build_instance_message_definitions
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.definition_installation import (
@@ -77,28 +76,6 @@ def _instance_message_log(root: Path) -> Write:
         )
         await log.close()
         return log
-
-    return write
-
-
-def _trace_store(root: Path) -> Write:
-    store = KernelTraceStore(resolve_trace_database_path(root))
-
-    async def write() -> object:
-        try:
-            await store.open()
-        finally:
-            await store.close()
-        return store
-
-    return write
-
-
-def _span_exporter(root: Path) -> Write:
-    async def write() -> object:
-        return SQLiteSpanExporter(
-            resolve_trace_database_path(root), retention_max_traces=1
-        )
 
     return write
 
@@ -207,8 +184,6 @@ def _shared_blob_owners(root: Path) -> Write:
     ("open_store", "failure"),
     (
         (_instance_message_log, OSError),
-        (_trace_store, RuntimeError),
-        (_span_exporter, sqlite3.Error),
         (_api_token, OSError),
         (_mcp_oauth_state, OSError),
         (_secrets, OSError),
@@ -233,5 +208,25 @@ async def test_a_store_write_after_the_root_is_removed_fails_and_keeps_it_remove
 
         with pytest.raises(failure):
             await write()
+
+    assert not root.exists(), tuple(tmp_path.rglob("*"))
+
+
+async def test_a_span_export_after_the_root_is_removed_fails_and_keeps_it_removed(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "instance"
+    create_instance_layout(root)
+    with InstanceRootLease(root):
+        provider = build_tracer_provider(
+            OTelConfig(exporter_type=OTelExporterType.NONE),
+            LocalTraceCapture(span_path=resolve_span_file_path(root)),
+        )
+        assert provider is not None
+        shutil.rmtree(root)
+
+        with provider.get_tracer("removed-instance").start_as_current_span("step"):
+            pass
+        provider.shutdown()
 
     assert not root.exists(), tuple(tmp_path.rglob("*"))

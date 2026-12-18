@@ -253,7 +253,7 @@ async def native_external_runs(
         else build_empty_instance_state()
     )
     diagnostics = SQLiteRuntimeDiagnosticStore(
-        root / "traces.db", retention_max_records=100
+        root / "runtime-diagnostics.db", retention_max_records=100
     )
     try:
         async with InstanceActor.running(

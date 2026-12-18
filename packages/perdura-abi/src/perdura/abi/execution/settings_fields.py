@@ -84,7 +84,7 @@ SETTINGS_FIELDS: tuple[SettingsField, ...] = (
     SettingsField(
         "retention_max_traces",
         "int",
-        "Maximum whole traces retained by the Host.",
+        "Retention budget for the Host's recorded runtime diagnostics, twenty records per unit.",
         _INSTANCE,
         restart_required=True,
         depends_on="trace_enabled",

@@ -14,9 +14,11 @@ from perdura.infra.runtime.execution.task_environment_cache import (
     shared_task_environment_cache,
 )
 from perdura.infra.runtime.instance_lock import InstanceLock, instance_lock_path
-from perdura.infra.telemetry.capture import resolve_trace_database_path
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
-from perdura.infra.telemetry.trace_store import KernelTraceStore
+from perdura.infra.telemetry.runtime_diagnostics import (
+    SQLiteRuntimeDiagnosticStore,
+    resolve_runtime_diagnostic_database_path,
+)
+from perdura.infra.telemetry.span_file import SpanFileReader, resolve_span_file_path
 
 
 @dataclass(frozen=True)
@@ -29,15 +31,13 @@ async def open_recorded_diagnostics(
     store_root: Path,
 ) -> AsyncIterator[RecordedDiagnosticServices]:
     instance = await read_committed_instance_state(store_root)
-    database = resolve_trace_database_path(store_root)
+    database = resolve_runtime_diagnostic_database_path(store_root)
+    span_path = resolve_span_file_path(store_root)
     holder = InstanceLock.read_live_holder(instance_lock_path(store_root))
     async with AsyncExitStack() as resources:
-        trace_store: KernelTraceStore | None = None
+        span_reader = SpanFileReader(span_path)
         diagnostic_store: SQLiteRuntimeDiagnosticStore | None = None
         if database.is_file():
-            trace_store = KernelTraceStore(database, read_only=True)
-            await trace_store.open()
-            resources.push_async_callback(trace_store.close)
             diagnostic_store = SQLiteRuntimeDiagnosticStore(
                 database, retention_max_records=1, read_only=True
             )
@@ -45,7 +45,7 @@ async def open_recorded_diagnostics(
         reads = RecordedObservabilityReads(
             instance_root=store_root,
             instance=instance,
-            trace_store=trace_store,
+            span_reader=span_reader,
             diagnostic_store=diagnostic_store,
             host_runtime_id=None if holder is None else holder.runtime_id,
             store_usage=StoreUsageReader(

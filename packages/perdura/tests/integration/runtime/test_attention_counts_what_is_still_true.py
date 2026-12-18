@@ -27,12 +27,12 @@ from perdura.abi.runtime_diagnostics import (
 )
 from perdura.infra.runtime.context_observer_supervisor import ObserverRestartPolicy
 from perdura.infra.runtime.event_source_binding import EventSourceBindingRuntime
-from perdura.infra.telemetry.capture import resolve_trace_database_path
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
     RuntimeDiagnosticReads,
     RuntimeDiagnosticSink,
     SQLiteRuntimeDiagnosticStore,
+    resolve_runtime_diagnostic_database_path,
 )
 from perdura.primitive.identities import ContextId
 
@@ -75,7 +75,9 @@ async def _until_groups(
 
 def _stored(root: Path, code: RuntimeDiagnosticCode) -> int:
     store = SQLiteRuntimeDiagnosticStore(
-        resolve_trace_database_path(root), retention_max_records=1, read_only=True
+        resolve_runtime_diagnostic_database_path(root),
+        retention_max_records=1,
+        read_only=True,
     )
     try:
         return sum(record.code is code for record in store.list_records())

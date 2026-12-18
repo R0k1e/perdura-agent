@@ -39,9 +39,11 @@ from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     namespace_generation_path,
 )
-from perdura.infra.telemetry.capture import resolve_trace_database_path
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
-from perdura.infra.telemetry.sqlite_span_exporter import SQLiteSpanExporter
+from perdura.infra.telemetry.runtime_diagnostics import (
+    SQLiteRuntimeDiagnosticStore,
+    resolve_runtime_diagnostic_database_path,
+)
+from perdura.infra.telemetry.span_file import JsonlSpanExporter, resolve_span_file_path
 from perdura.primitive.identities import ContextId, RunId
 from unit.host.diagnostics.diagnostic_bundle_fixtures import (
     seed_canonical_context_tree,
@@ -105,7 +107,7 @@ def _seed_runtime_diagnostic(
 ) -> None:
     """Persist one retry/degradation record through the real store writer."""
 
-    database_path = resolve_trace_database_path(store_root)
+    database_path = resolve_runtime_diagnostic_database_path(store_root)
     with closing(
         SQLiteRuntimeDiagnosticStore(database_path, retention_max_records=500)
     ) as store:
@@ -129,7 +131,7 @@ def _seed_spans(
     context_id: str,
     run_id: str,
     span_names: tuple[str, ...],
-    retention_max_traces: int = 500,
+    max_bytes: int = 1_000_000,
     child_contexts: tuple[tuple[str, str, str], ...] = (),
 ) -> None:
     """Emit retained spans through the real OTel capture exporter.
@@ -141,9 +143,9 @@ def _seed_spans(
     child span, so one trace can cross two Contexts.
     """
 
-    database_path = resolve_trace_database_path(store_root)
-    exporter = SQLiteSpanExporter(
-        database_path, retention_max_traces=retention_max_traces
+    (store_root / "_instance").mkdir(parents=True, exist_ok=True)
+    exporter = JsonlSpanExporter(
+        resolve_span_file_path(store_root), max_bytes=max_bytes
     )
     provider = TracerProvider(resource=Resource.create({SERVICE_NAME: "perdura"}))
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -467,7 +469,7 @@ def test_run_diagnosis_scopes_retry_and_span_evidence_to_the_selected_run(
     assert recorded == archived - {"manifest.json"}
 
 
-def test_run_diagnosis_reports_trace_retention_pruning_in_manifest(
+def test_run_diagnosis_reports_span_file_rotation_in_manifest(
     tmp_path: Path,
 ) -> None:
     store_root = tmp_path / "instance"
@@ -478,7 +480,7 @@ def test_run_diagnosis_reports_trace_retention_pruning_in_manifest(
             context_id=CONTEXT_ID,
             run_id=RUN_ID,
             span_names=(f"step-{index}",),
-            retention_max_traces=2,
+            max_bytes=1,
         )
     output = tmp_path / "diagnosis.zip"
 
