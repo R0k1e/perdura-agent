@@ -1695,7 +1695,6 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
                     "except HandleNotReady:",
                     '    item = await work.create("Read the person\'s answer", refs=[], done_when=["the person answered"])',
                     "    await item.start()",
-                    "    await item.wait(pending)",
                     "    await suspend()",
                     "else:",
                     '    raise RuntimeError("an unanswered input returned a value")',

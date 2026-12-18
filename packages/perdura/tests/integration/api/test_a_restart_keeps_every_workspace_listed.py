@@ -37,7 +37,6 @@ _WAIT_FOR_COMMAND = execute_python_turn(
 await item.start()
 session = await shell.new_session()
 job = await session.spawn(["bash", "-lc", "sleep 0.3; printf reading-list"], timeout=None)
-await item.wait(job)
 await suspend()""",
 )
 
@@ -52,7 +51,6 @@ await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=2),
     action=events.action.spawn(["true"]),
 )
-await item.wait(hourly)
 await suspend()""",
 )
 

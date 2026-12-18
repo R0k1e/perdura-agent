@@ -5,7 +5,6 @@ from helpers.long_context_history import LONG_CONTEXT_ID, LongContext, long_cont
 from helpers.long_context_reads import LongContextStepReads, call_context
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
@@ -19,32 +18,20 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.tool.handle_ready import CodeHandleIdentity, ContextGoalIdentity
 from perdura.abi.tool.results import ToolCallRecord
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
-from perdura.contracts.dashboard.contexts import DashboardMessageWorkWaitView
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.work.models import (
     WorkItemRecord,
     WorkPhase,
     WorkRef,
     WorkState,
-    WorkWaitRegistration,
-)
-from perdura.kernel.context.work.wait import (
-    DeadlineWorkWait,
-    MessageMatch,
-    MessageWorkWait,
-    OperationWorkWait,
-    WorkWait,
-    awaited_handle_wait,
 )
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.execution.step_prompt_state import StepPromptState
 from perdura.primitive.identities import (
     ChannelId,
-    ContextId,
     MessageId,
     OccurredAt,
     OperationId,
@@ -303,67 +290,6 @@ async def test_work_detail_resolves_evidence_and_bounds_only_unresolved_display(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("kind", ["none", "deadline", "message", "operation"])
-async def test_work_detail_keeps_exact_wait_registration_and_all_targets(
-    kind: str,
-) -> None:
-    fixture = _history()
-    wait: WorkWait
-    if kind == "deadline":
-        wait = DeadlineWorkWait(due_at=OccurredAt(500))
-    elif kind == "message":
-        wait = MessageWorkWait(
-            matches=(
-                MessageMatch(
-                    reply_to=MessageId("reply-one"),
-                    awaited_identity=ContextGoalIdentity(
-                        context_id=LONG_CONTEXT_ID,
-                    ),
-                ),
-                MessageMatch(
-                    cel_condition=CelCondition(expression="message.data.ready == true"),
-                    awaited_identity=ContextGoalIdentity(
-                        context_id=ContextId("other-context"),
-                    ),
-                ),
-            ),
-            deadline_at=OccurredAt(400),
-        )
-    else:
-        wait = OperationWorkWait(
-            operation_ids=(OperationId("op-one"), OperationId("op-two")),
-            deadline_at=OccurredAt(350),
-        )
-    registration = (
-        None
-        if kind == "none"
-        else WorkWaitRegistration(
-            run_id=RunId("run-1"),
-            registration_id=MessageId("registered-wait"),
-            wait=wait,
-            condition_failure_reported=True,
-        )
-    )
-    item = fixture.state.work.items[0].model_copy(update={"active_wait": registration})
-    state = fixture.state.model_copy(
-        update={"work": WorkState(items=(item, fixture.state.work.items[1]))}
-    )
-    detail = await _queries(LongContext(state=state, log=fixture.log)).work_item(
-        call_context(), LONG_CONTEXT_ID, WORK_ID
-    )
-    if registration is None:
-        assert detail.wait is None
-    else:
-        assert detail.wait is not None
-        assert detail.wait.run_id == registration.run_id
-        assert detail.wait.registration_id == registration.registration_id
-        assert detail.wait.condition_failure_reported
-        assert detail.wait.wait.model_dump(mode="json") == registration.wait.model_dump(
-            mode="json"
-        )
-
-
-@pytest.mark.anyio
 async def test_work_detail_refuses_a_ref_that_names_another_channel() -> None:
     fixture = _history()
     item = fixture.state.work.items[0]
@@ -446,50 +372,6 @@ async def test_failed_unsettled_and_foreign_run_operations_do_not_claim_activity
         StepId("z-creator"),
         StepId("a-reviser"),
     ]
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    "identity",
-    (
-        pytest.param(None, id="no-named-handle"),
-        pytest.param(
-            CodeHandleIdentity(code_id="code-7", name="build"), id="code-handle"
-        ),
-    ),
-)
-async def test_registered_wait_without_a_run_preserves_its_actual_target(
-    identity: CodeHandleIdentity | None,
-) -> None:
-    fixture = _history()
-    operation_id = OperationId("code:build:operation-7")
-    wait = awaited_handle_wait(((operation_id, identity),))
-    registration = WorkWaitRegistration(
-        run_id=RunId("run-1"),
-        registration_id=MessageId("work:review:wait"),
-        wait=wait,
-    )
-    item = fixture.state.work.items[0].model_copy(update={"active_wait": registration})
-    state = fixture.state.model_copy(
-        update={"work": WorkState(items=(item, fixture.state.work.items[1]))}
-    )
-    registered = await _queries(LongContext(state=state, log=fixture.log)).work_item(
-        call_context(), LONG_CONTEXT_ID, WORK_ID
-    )
-    absent = await _queries(fixture).work_item(call_context(), LONG_CONTEXT_ID, WORK_ID)
-    assert absent.wait is None
-    assert registered.wait is not None
-    assert registered.wait.run_id == registration.run_id
-    assert registered.wait.registration_id == registration.registration_id
-    projected = registered.wait.wait
-    assert isinstance(projected, DashboardMessageWorkWaitView)
-    assert len(projected.matches) == 1
-    match = projected.matches[0]
-    assert match.awaited_identity == identity
-    assert not isinstance(match.awaited_identity, ContextGoalIdentity)
-    assert match.cel_condition == wait.matches[0].cel_condition
-    assert match.cel_condition is not None
-    assert str(operation_id) in match.cel_condition.expression
 
 
 @pytest.mark.anyio

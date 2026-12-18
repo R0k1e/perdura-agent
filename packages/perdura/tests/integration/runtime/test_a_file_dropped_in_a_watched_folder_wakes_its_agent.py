@@ -63,7 +63,6 @@ def _watch_and_park(pattern: str, change: str) -> tuple[object, ...]:
             f"    source=events.source.file.watch([{pattern!r}], changes=[{change!r}]),\n"
             "    action=events.action.msg(text='a table changed'),\n"
             ")\n"
-            "await scenario_work.wait(tables)\n"
             "await suspend()",
         ),
         execute_python_turn(
@@ -89,9 +88,7 @@ def _watch(snapshot: ContextState) -> tuple[FileEventSource, int] | None:
 
 
 def _parked(snapshot: ContextState) -> bool:
-    return any(run.phase is RunPhase.WAITING for run in snapshot.runs) and any(
-        item.active_wait is not None for item in snapshot.work.items
-    )
+    return any(run.phase is RunPhase.WAITING for run in snapshot.runs)
 
 
 async def _until_quiet(state: HostServerState, context_id: str) -> None:

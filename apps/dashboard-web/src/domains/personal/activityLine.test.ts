@@ -12,24 +12,11 @@ const network = {
   boundaries: [], reason: "Check the service",
   requirements: [{ level: "read", object: { kind: "network_endpoint", instance_id: "local", host: "example.com", port: 443, namespace: "host" } }],
 } satisfies PermissionRequestOutput;
-const work = (message_name: string, extra: object = {}) => ({ ...base, kind: "work_change", message_name, goal: "Write the report", work_item_ids: ["w"], prerequisite_goal: "Collect logs", wait: null, ...extra });
-const wait = (subject: object, extra: object = {}) => ({ subjects: [subject], registered_at: 40, deadline_at: null, ...extra });
-const SUBJECTS = {
-  time: { kind: "time", at: 500 },
-  approval: { kind: "answer", request_kind: "approval", title: null, permissions: [network] },
-  answer: { kind: "answer", request_kind: "confirmation", title: "Ship it?", permissions: [] },
-  reply: { kind: "reply" },
-  file: { kind: "event", event_id: "e", source_kind: "file", source: { kind: "file", root: "run_workdir", paths: ["logs/app.log"], changes: ["created"] } },
-  webhook: { kind: "event", event_id: "e", source_kind: "webhook", source: null },
-  handle: { kind: "handle", handle_kind: "web_search", label: "perdura release" },
-  operation: { kind: "operation", tool_names: ["web.request"], count: 1 },
-  message: { kind: "message" },
-};
+const work = (message_name: string, extra: object = {}) => ({ ...base, kind: "work_change", message_name, goal: "Write the report", work_item_ids: ["w"], prerequisite_goal: "Collect logs", ...extra });
 // Each object the line must name, keyed by what the fact records.
 const RECORDED: ReadonlyArray<readonly [string, object, string | null]> = [
   ["creation", { ...base, kind: "creation" }, null],
   ...["work.created", "work.started", "work.updated", "work.completed", "work.cancelled", "work.ref.added", "work.ref.removed", "work.dependency.added"].map(name => [name, work(name), "Write the report"] as const),
-  ...Object.entries(SUBJECTS).flatMap(([kind, subject]) => ["work.wait.registered", "work.wait.resolved", "work.wait.withdrawn", "work.wait.deadline_noticed", "work.wait.condition_failed"].map(name => [`${name} ${kind}`, work(name, { wait: wait(subject) }), kind === "time" || kind === "reply" || kind === "webhook" || kind === "message" ? null : { approval: "example.com", answer: "Ship it?", file: "app.log", handle: "perdura release", operation: "web.request" }[kind] ?? null] as const)),
   ["step", { ...base, kind: "step", step_seq: 2, intent_summary: "Read the logs", terminal: { kind: "completed", recorded_at: 112 } }, "Read the logs"],
   ["step_outcome", { ...base, kind: "step_outcome", step_seq: 2, intent_summary: null, terminal: { kind: "failed" } }, null],
   ["result_submission", { ...base, kind: "result_submission", title: "Report", version: 1 }, "Report"],
@@ -60,15 +47,10 @@ it.each([Locale.EN, Locale.ZH_CN])("states every recorded fact with its object i
   }
 });
 
-it("separates what a fact is about from the reason and the wait it explains", () => {
+it("separates what a fact is about from the reason it explains", () => {
   const allowed = activityLine(NAMED.find(([name]) => name === "interaction_response approve")![1]);
   expect(allowed.details?.map(detail => detail.value)).toContain("Check the service");
   expect(allowed.meta).toBeUndefined();
-  const resumed = activityLine(NAMED.find(([name]) => name === "work.wait.resolved file")![1]);
-  expect(resumed.meta).toContain("1m");
-  const several = activityLine(work("work.wait.registered", { wait: wait(SUBJECTS.file, { subjects: [SUBJECTS.file, SUBJECTS.time] }) }) as unknown as Item);
-  expect(several.subject).toBe("app.log");
-  expect(several.after).toBeDefined();
 });
 
 const CONTEXT = "c".repeat(64);

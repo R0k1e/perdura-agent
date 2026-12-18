@@ -145,7 +145,6 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
         "sent_id = sent.message_id\n"
         'waiting = await work.create(goal="Read the child reply", refs=[me.context], done_when=["pong received"])\n'
         "await waiting.start()\n"
-        "await waiting.wait(sent)\n"
         "await suspend()",
     )
     reply = execute_python_turn(

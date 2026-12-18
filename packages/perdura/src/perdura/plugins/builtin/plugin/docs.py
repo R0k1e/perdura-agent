@@ -42,10 +42,7 @@ from perdura.plugins.builtin.plugin.plugin_tools import (
 _AUTHORING_SKILL_WORK_PASSAGES = (
     "Select the currently visible authoring `WorkItemHandle` and keep it in\n"
     "`authoring_work`; do not infer a WorkItem from the Channel or silently choose\n"
-    "among several open WorkItems. Every request below registers that exact\n"
-    "request as `authoring_work`'s wait before suspension. ",
-    "await authoring_work.wait(intake_request)\n",
-    "await authoring_work.wait(refinement_request)\n",
+    "among several open WorkItems. ",
     "    await authoring_work.cancel()\n",
     "await authoring_work.complete()\n",
 )
@@ -59,6 +56,7 @@ _AUTHORING_SKILL_BROWSER_PASSAGE = (
     "theme and the owning Context's authority for the declared ports.\n"
     "\n"
     "```python\n"
+    "import asyncio\n"
     "from urllib.parse import quote\n"
     "\n"
     "session = await browser.create()\n"
@@ -85,11 +83,11 @@ _AUTHORING_SKILL_BROWSER_PASSAGE = (
     'await plugin_ui.get_by_label("<request-specific input label>").fill("<reviewed test input>")\n'
     'await plugin_ui.get_by_role("button", name="<request-specific action label>").click()\n'
     'shown = await plugin_ui.get_by_test_id("<request-specific result id>").wait_for()\n'
-    "await authoring_work.wait(shown, timeout=30)\n"
-    "await suspend()\n"
+    "async with asyncio.timeout(30):\n"
+    "    await shown\n"
     "```\n"
     "\n"
-    "When the wait wakes the execution, compare the visible result with the agreed\n"
+    "Once the result control is shown, compare the visible result with the agreed\n"
     "acceptance criteria. Read console errors and uncaught page errors after exercising the\n"
     "actions, then close the browser session when the checks are done.\n"
     "\n"
@@ -112,11 +110,6 @@ _AUTHORING_SKILL_BROWSER_PASSAGE = (
     "`app_link`, unchanged, as the link that opens the app. Attach one verified\n"
     "screenshot using `files=[screenshots[1440]]` on the matching reply or Dashboard\n"
     "send operation.\n"
-)
-
-# The line of that passage that parks on a WorkItem.
-_AUTHORING_SKILL_BROWSER_WORK_PASSAGES = (
-    "await authoring_work.wait(shown, timeout=30)\n",
 )
 
 # The sentence of the module docs that sends an Agent to a Plugin UI's URL.
@@ -149,8 +142,6 @@ def get_skill_taught_passages() -> tuple[SkillTaughtPassages, ...]:
     return (
         SkillTaughtPassages(
             skill="plugin-authoring",
-            # The browser passage comes first so a Host that withdrew both removes
-            # it whole, before the work lines inside it are taken out of it.
             passages=(
                 TaughtPassage(
                     module="workspace.plugins",
@@ -164,10 +155,7 @@ def get_skill_taught_passages() -> tuple[SkillTaughtPassages, ...]:
                 ),
                 *(
                     TaughtPassage(module="work", passage=passage)
-                    for passage in (
-                        *_AUTHORING_SKILL_WORK_PASSAGES,
-                        *_AUTHORING_SKILL_BROWSER_WORK_PASSAGES,
-                    )
+                    for passage in _AUTHORING_SKILL_WORK_PASSAGES
                 ),
             ),
         ),

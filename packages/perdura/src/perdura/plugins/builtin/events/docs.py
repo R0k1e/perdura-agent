@@ -21,7 +21,6 @@ from perdura.abi.tool.module_documentation import ItemDoc, ModuleDocs
 from perdura.abi.tool.shape_documentation import ShapeDoc, shape_doc_from_model
 from perdura.abi.tool.taught_passage import TaughtPassage
 from perdura.plugins.builtin.events.events import (
-    SUBSCRIBE_WORK_ITEM_WAIT,
     EventSubscriptionView,
     SubscriptionResumedView,
     WebhookEndpointView,
@@ -52,7 +51,6 @@ EVENTS_TAUGHT_PASSAGES = (
             "which you read when a message wakes you"
         ),
     ),
-    TaughtPassage(module="work", passage=SUBSCRIBE_WORK_ITEM_WAIT),
 )
 
 

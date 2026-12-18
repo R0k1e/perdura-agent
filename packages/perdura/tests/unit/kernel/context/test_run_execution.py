@@ -58,7 +58,6 @@ from perdura.kernel.context.skill.commands import (
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import (
     CreateWorkItem,
-    StartWorkItem,
     WorkItemOrigin,
     WorkPhase,
 )
@@ -532,58 +531,6 @@ def test_carrying_pending_input_does_not_advance_control_revision() -> None:
     opened = _running()
     carried = carry_pending_input(opened, RunId("first"))
     assert carried.record.control_revision == opened.record.control_revision
-
-
-def test_wait_with_active_context_work_requires_a_real_waker() -> None:
-    opened = _step(_running())
-    created = _apply(
-        opened,
-        "work.create",
-        CreateWorkItem(
-            context_id=ContextId("research"),
-            work_item_id=WorkItemId("active-plan"),
-            goal="Collect evidence",
-            done_when=("Evidence is recorded",),
-            initial_refs=(),
-            origin=WorkItemOrigin.AGENT,
-            message_id=MessageId("plan-created"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
-    active = _apply(
-        created,
-        "work.start",
-        StartWorkItem(
-            work_item_id=WorkItemId("active-plan"),
-            message_id=MessageId("plan-started"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
-    settled = _apply(
-        active,
-        "run.record_step_exit",
-        RecordStepExit(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=StepId("step"),
-            attempt=1,
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=None),
-                error=None,
-            ),
-            transition=RunWait(message_ids=()),
-            message_id=MessageId("park-refused"),
-            occurred_at=OccurredAt(3),
-            source=SOURCE,
-        ),
-    )
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
-    terminal = settled.step(StepId("step")).terminal
-    assert terminal is not None and terminal.error is not None
-    assert terminal.error.boundary_refusal.held_by[0].work_item_id == WorkItemId(
-        "active-plan"
-    )
 
 
 def test_runtime_replacement_requires_closed_step_and_commits_a_new_attempt() -> None:

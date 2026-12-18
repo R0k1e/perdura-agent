@@ -150,8 +150,6 @@ def test_command_definitions_close_and_emit_one_exact_fact_each() -> None:
             active_origin_validator=_active_step,
             visible_plugin_validator=lambda name, run_id, state: True,
             message_definitions=_message_definitions(),
-            terminal_settlement_planner=lambda state, batch: (),
-            terminal_settlement_message_names=frozenset(),
         )
     )
     registry = CommandDefinitionRegistry()
@@ -190,8 +188,6 @@ def test_terminal_command_atomically_emits_internal_and_registered_visible() -> 
         active_origin_validator=_active_step,
         visible_plugin_validator=lambda name, run_id, state: True,
         message_definitions=_message_definitions(),
-        terminal_settlement_planner=lambda state, batch: (),
-        terminal_settlement_message_names=frozenset(),
     )
     registry = CommandDefinitionRegistry()
     for definition in syscall_command_definitions(dependencies):
@@ -328,8 +324,6 @@ def test_every_non_success_terminal_atomically_emits_matching_handle_ready(
         active_origin_validator=_active_step,
         visible_plugin_validator=lambda name, run_id, state: True,
         message_definitions=_message_definitions(),
-        terminal_settlement_planner=lambda state, batch: (),
-        terminal_settlement_message_names=frozenset(),
     )
     registry = CommandDefinitionRegistry()
     for definition in syscall_command_definitions(dependencies):
@@ -409,8 +403,6 @@ def test_context_goal_readiness_carries_the_identity_created_by_admission() -> N
         active_origin_validator=_active_step,
         visible_plugin_validator=lambda name, run_id, state: True,
         message_definitions=_message_definitions(),
-        terminal_settlement_planner=lambda state, batch: (),
-        terminal_settlement_message_names=frozenset(),
     )
     registry = CommandDefinitionRegistry()
     for definition in syscall_command_definitions(dependencies):

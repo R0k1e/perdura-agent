@@ -34,7 +34,6 @@ for index in range(4):
     cancelled = await running.cancel()
     assert cancelled["status"] == "cancelled"
     probes.append((session, await session.spawn(["bash", "-c", "ps -p $$"])))
-await scenario_work.wait([probe for _, probe in probes])
 await suspend()""",
 )
 

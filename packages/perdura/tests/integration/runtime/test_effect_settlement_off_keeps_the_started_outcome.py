@@ -82,7 +82,7 @@ from perdura.infra.transport.remote_access.backend_state import (
 )
 from perdura.kernel.ablation import AblationPolicy, ResearchSubAblation
 from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.handle_ready_wake import HANDLE_READY_VISIBILITY
+from perdura.kernel.context.presentation_catalog import HANDLE_READY_VISIBILITY
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_observation_rendering import (
     CallResult,

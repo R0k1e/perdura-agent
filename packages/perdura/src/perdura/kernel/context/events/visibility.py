@@ -30,7 +30,7 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibilityCondition,
     MessageVisibilityContext,
     OwnerContextAudience,
-    WakeWhen,
+    WakeAlways,
 )
 from perdura.abi.plugin.events import (
     EventSourceValue,
@@ -40,7 +40,6 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.temporal import render_iso_timestamp
 from perdura.kernel.context.events.models import EventFired, EventTimerMissed
-from perdura.kernel.context.handle_ready_wake import input_wakes_owner
 from perdura.kernel.context.message_visibility_state import context_visibility_state
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -95,12 +94,7 @@ EVENT_FIRED_VISIBILITY = MessageVisibility(
             "executed code dispatch) and never admit here."
         ),
     ),
-    wake=WakeWhen(
-        condition=MessageVisibilityCondition(
-            predicate=input_wakes_owner,
-            rule="A subscribed firing covered by an active wait wakes when every awaited input is ready.",
-        )
-    ),
+    wake=WakeAlways(),
 )
 
 
@@ -177,12 +171,7 @@ class EventFiredNoticePresentation:
 # because no firing ran to report anything, and wakes it the way a firing does.
 EVENT_TIMER_MISSED_VISIBILITY = MessageVisibility(
     audience=OwnerContextAudience(field="owner_context_id"),
-    wake=WakeWhen(
-        condition=MessageVisibilityCondition(
-            predicate=input_wakes_owner,
-            rule="Missed timer firings covered by an active wait wake when every awaited input is ready.",
-        )
-    ),
+    wake=WakeAlways(),
 )
 
 

@@ -1,16 +1,11 @@
-import type {
-  DashboardContextWorkItemDetailView,
-  DashboardWorkTransitionKind,
-} from "@/generated/ui/schemas";
+import type { DashboardWorkTransitionKind } from "@/generated/ui/schemas";
 import type { TranslationKey } from "@/infra/i18n";
 import { t } from "@/infra/i18n/t";
 import { titleCase } from "./format";
 
 /**
  * The kernel's `WorkPhase`, which is the single vocabulary every Work Item
- * surface groups by. A phase carries no waiting reason and no availability:
- * those refine the phase's wording (see `workItemPhaseLabel`) rather than
- * adding a second classification.
+ * surface groups by.
  */
 export enum WorkItemBucket {
   Ready = "ready",
@@ -46,30 +41,15 @@ export const WORK_ITEM_BUCKET_LABEL_KEYS: Readonly<Record<WorkItemBucket, Transl
   [WorkItemBucket.Cancelled]: "workbench.taskCanvas.workPhaseCancelled",
 };
 
-// `WorkWaitKind` refines a waiting item: what it is waiting on.
-const WAIT_KIND_KEYS: Readonly<Record<string, TranslationKey>> = {
-  deadline: "workbench.taskCanvas.workPhaseWaitingDeadline",
-  message: "workbench.taskCanvas.workPhaseWaitingMessage",
-};
-
 export type WorkItemPhaseFacts = {
   phase: string;
-  wait: DashboardContextWorkItemDetailView["wait"];
 };
 
-/**
- * One phase chip's wording. Availability and wait kind are folded in here
- * because both answer the same question the phase already asks — what state is
- * this Work Item in — and a second chip would state it twice.
- */
+/** One phase chip's wording, or the recorded phase itself when this build cannot name it. */
 export function workItemPhaseLabel(item: WorkItemPhaseFacts): string {
   const bucket = workItemBucket(item.phase);
   if (bucket === null) {
     return titleCase(item.phase);
-  }
-  if (bucket === WorkItemBucket.Waiting) {
-    const refined = WAIT_KIND_KEYS[(item.wait?.wait.kind ?? "").trim().toLowerCase()];
-    return t(refined ?? WORK_ITEM_BUCKET_LABEL_KEYS[bucket]);
   }
   return t(WORK_ITEM_BUCKET_LABEL_KEYS[bucket]);
 }
@@ -85,8 +65,6 @@ const WORK_TRANSITION_LABEL_KEYS: Readonly<Record<DashboardWorkTransitionKind, T
   ref_removed: "workbench.taskCanvas.actionRemoved",
   dependency_added: "workbench.taskCanvas.actionAdded",
   dependency_removed: "workbench.taskCanvas.actionRemoved",
-  wait_registered: "workbench.taskCanvas.actionWaitRegistered",
-  wait_resolved: "workbench.taskCanvas.actionWaitResolved",
 };
 
 /**

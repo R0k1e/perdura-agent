@@ -72,11 +72,6 @@ pending = await work.create(
     done_when=["the Requester answered"],
 )
 await pending.start()
-try:
-    await pending.wait(brief)
-    wait_error = None
-except Exception as error:
-    wait_error = str(error)
 await pending.cancel()
 report = {
     "brief_name": brief.meta["name"],
@@ -84,7 +79,6 @@ report = {
     "held": held,
     "member_errors": member_errors,
     "reply_error": reply_error,
-    "wait_error": wait_error,
 }""",
 )
 
@@ -103,8 +97,6 @@ pending = await work.create(
     done_when=["the Requester replied again"],
 )
 await pending.start()
-await pending.wait(inbound, timeout=600)
-await pending.withdraw()
 await pending.cancel()
 report = {{
     "inbound_name": inbound.meta["name"],
@@ -156,7 +148,6 @@ async def test_a_runtime_record_carries_no_reply_capability_and_is_no_anchor(
     assert isinstance(member_errors, dict), report
     refusals = [
         str(report["reply_error"]),
-        str(report["wait_error"]),
         *(str(message) for message in member_errors.values()),
     ]
     assert len(member_errors) == 9, member_errors

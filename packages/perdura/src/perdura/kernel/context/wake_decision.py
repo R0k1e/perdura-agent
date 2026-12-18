@@ -35,10 +35,6 @@ from perdura.kernel.run.suspend_deadline import (
     SUSPEND_DEADLINE_REACHED,
     SuspendDeadlineReached,
 )
-from perdura.kernel.run.wait_message_view import (
-    context_wait_message_view,
-    run_wait_message_view,
-)
 from perdura.primitive.identities import MessageId, RunId
 
 _REOPENS_A_SETTLED_GOAL = frozenset(
@@ -160,8 +156,5 @@ def context_input_wakes(
             context_id=state.record.context_id,
             run_id=addressed_run_id,
             committed_state=state,
-            wait_message_view=context_wait_message_view(state, definitions)
-            if addressed_run_id is None
-            else run_wait_message_view(state, addressed_run_id, definitions),
         ),
     )

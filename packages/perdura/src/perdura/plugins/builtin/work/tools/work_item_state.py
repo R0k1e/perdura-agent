@@ -35,11 +35,6 @@ WORK_ITEM_STATE_FIELD_DESCRIPTIONS: tuple[tuple[str, str], ...] = (
     ("phase", "ready, active, completed, or cancelled."),
     ("goal", "The goal."),
     ("done_when", "The done_when sentence, stored as a one-element list."),
-    (
-        "wait",
-        "The registered wait, when one is held; right after a wait registration that "
-        "replaced a held wait, followed by the wait it replaced.",
-    ),
     ("refs", "The first three cited messages, when any."),
     ("ref_count", "How many messages the item cites."),
     (

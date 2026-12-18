@@ -264,10 +264,6 @@ _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
 # Max characters returned per stream by observe(); bounds the live-output tail.
 _OBSERVE_TAIL_CHARS = 4000
 
-# The sentence of spawn's description that waits on a WorkItem.
-SPAWN_WORK_ITEM_WAIT = (
-    "The returned handle can be awaited directly via await item.wait(handle). "
-)
 # How many records either history() returns when the call names no limit: its
 # most recent ones. The signatures, the kernel operations and the descriptions
 # all read it.
@@ -275,13 +271,11 @@ _HISTORY_DEFAULT_LIMIT = 50
 
 # What an Agent does about a command whose duration it may not know; one text
 # for the three Shell entries that take a timeout.
-# The clause of a result read that promises its readiness wakes the Task,
-# which only the work lifecycle's event wakes keep.
 SPAWN_TIMEOUT_GUIDANCE = (
     "Give the command a finite timeout when you can estimate how long it takes; "
-    "when you cannot, wait with await item.wait(handle, timeout=seconds) and, "
-    "when that wait wakes without the result, read await handle.observe() to judge "
-    "whether the command is making progress. "
+    "when you cannot, bound your wait with asyncio.timeout around await handle, "
+    "which stops only the wait, and read await handle.observe() to judge whether "
+    "the command is making progress. "
 )
 
 # Replacement token substituted for any injected plaintext secret value that a
@@ -1039,7 +1033,8 @@ class ShellSessionHandle(SessionHandle):
                 "multi-line script is input='''...'''. Delimit an embedded "
                 "script with the triple quote its text does not contain.\n"
                 "\n"
-                f"{SPAWN_WORK_ITEM_WAIT}{SPAWN_TIMEOUT_GUIDANCE}Use ['bash', '-lc', "
+                "The returned handle can be awaited directly: await handle. "
+                f"{SPAWN_TIMEOUT_GUIDANCE}Use ['bash', '-lc', "
                 "'printf hello'] only when shell syntax is required. "
                 "env sets subprocess environment variables; each value is either a "
                 "plain string or an opaque secret reference. input feeds the "

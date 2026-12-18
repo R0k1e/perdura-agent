@@ -74,7 +74,6 @@ _SUBMIT_PROGRAM = execute_python_turn(
     "Starting the search this scenario needs and parking on it.",
     f"""search_handle = await web.search("{_QUERY}", num_results=2, timeout=60)
 submitted_type = type(search_handle).__name__
-await scenario_work.wait(search_handle)
 await suspend()""",
 )
 
@@ -319,7 +318,6 @@ _FAILED_ROUTE_PROGRAM = execute_python_turn(
     "Starting a search whose selected keyed backend fails.",
     f"""try:
     search_handle = await web.search("{_QUERY}", num_results=2, timeout=30)
-    await scenario_work.wait(search_handle)
     envelope = await search_handle
     report = {{"got": True, "query": envelope["query"]}}
 except BaseException as exc:

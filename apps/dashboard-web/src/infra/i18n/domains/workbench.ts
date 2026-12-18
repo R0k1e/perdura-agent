@@ -287,8 +287,6 @@ export const workbench = {
     workPhaseReadyNotRunnable: "Not runnable",
     workPhaseActive: "Active",
     workPhaseWaiting: "Waiting",
-    workPhaseWaitingDeadline: "Waiting for a deadline",
-    workPhaseWaitingMessage: "Waiting for a message",
     workPhaseCompleted: "Completed",
     workPhaseCancelled: "Cancelled",
     stepModeCompression: "Compression",
@@ -354,8 +352,6 @@ export const workbench = {
     actionCompleted: "Completed",
     actionCancelled: "Cancelled",
     actionRemoved: "Removed",
-    actionWaitRegistered: "Wait registered",
-    actionWaitResolved: "Wait resolved",
     workItemFallback: "Work item",
   },
 } as const;

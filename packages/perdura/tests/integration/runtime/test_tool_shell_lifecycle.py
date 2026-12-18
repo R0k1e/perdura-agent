@@ -155,14 +155,6 @@ stream_job = await session.spawn(
     ["bash", "-c", "printf started; sleep 5; printf done"]
 )
 observation = await stream_job.observe()
-await scenario_work.wait([
-    stdout_job,
-    stderr_job,
-    nonzero_job,
-    env_job,
-    control_env_job,
-    stream_job,
-])
 await suspend()""",
 )
 
@@ -196,7 +188,6 @@ except BaseException as exc:
 denied_job = await session.spawn(
     ["bash", "-c", "cat /home/perdura-unreachable/secret"]
 )
-await scenario_work.wait(denied_job)
 await suspend()""",
 )
 
@@ -331,20 +322,6 @@ grandchild_probe = await session.spawn([
     "bash", "-c",
     "p=$(cat grandchild.pid); for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $p 2>/dev/null || { printf gone; break; }; sleep 0.2; done",
 ])
-await scenario_work.wait([
-    mkdir_job,
-    cd_job,
-    pwd_job,
-    export_job,
-    overlay_job,
-    persisted_job,
-    stdin_job,
-    timeout_job,
-    queued_behind_timeout_job,
-    slow_unbounded_job,
-    bounded_behind_slow_job,
-    grandchild_probe,
-])
 await suspend()""",
 )
 
@@ -383,7 +360,6 @@ await session.close()
 none_timeout_session = await shell.new_session()
 none_timeout_job = await none_timeout_session.spawn(
     ["bash", "-c", "sleep 3"], timeout=None)
-await scenario_work.wait(none_timeout_job)
 await suspend()""",
 )
 

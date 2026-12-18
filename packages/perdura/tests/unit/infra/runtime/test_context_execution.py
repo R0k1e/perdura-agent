@@ -1580,11 +1580,7 @@ async def test_settling_a_step_during_prior_completion_does_not_redispatch_it(
                 state=state, step=step, filesystem=filesystem, settings=settings
             )
             return plane, assembly.model_copy(
-                update={
-                    "work_items": build_dashboard_work_items(
-                        state.work, user_timezone=settings.user_timezone
-                    )
-                }
+                update={"work_items": build_dashboard_work_items(state.work)}
             )
 
     async with _context(tmp_path) as contexts:

@@ -27,7 +27,6 @@ from .history_check import (
     rows_checked_through_on,
 )
 from .operation import run_on_connection_thread, shielded_rollback_after_failure
-from .payload_bytes import ADMISSION_WAIT_FRAME_TAGS
 from .projection import PROJECTION_TABLE, PROJECTION_TABLE_SQL
 from .receipt_work import (
     RECEIPT_BUCKET_TABLE,
@@ -116,20 +115,7 @@ INDEX_SQL = {
 }
 
 NAMED_TIME_INDEX = "idx_message_log_name_time_seq"
-ADMISSION_WAIT_TIME_INDEX = "idx_message_log_admission_wait_time"
-# The frame tag identifies wait anchors without decompressing Step payloads in SQLite.
-_ADMISSION_WAIT_SQL_TAGS = ", ".join(
-    f"X'{tag.hex()}'" for tag in ADMISSION_WAIT_FRAME_TAGS
-)
-ADMISSION_WAIT_TIME_PREDICATE = (
-    f"name = 'step.started' AND substr(data_json, 1, 1) IN ({_ADMISSION_WAIT_SQL_TAGS})"
-)
 AUXILIARY_INDEX_SQL = {
-    ADMISSION_WAIT_TIME_INDEX: (
-        f"CREATE INDEX {ADMISSION_WAIT_TIME_INDEX} "
-        "ON message_log (name, occurred_at DESC, seq DESC) "
-        f"WHERE {ADMISSION_WAIT_TIME_PREDICATE}"
-    ),
     NAMED_TIME_INDEX: (
         "CREATE INDEX idx_message_log_name_time_seq "
         "ON message_log (name, occurred_at DESC, seq DESC)"
@@ -830,8 +816,6 @@ __all__ = [
     "ACTOR_STATE_PARTITION_TABLE_SQL",
     "ACTOR_STATE_RECORD_TABLE_SQL",
     "ACTOR_STATE_ROOT_TABLE_SQL",
-    "ADMISSION_WAIT_TIME_INDEX",
-    "ADMISSION_WAIT_TIME_PREDICATE",
     "AUXILIARY_INDEX_SQL",
     "CURRENT_EXPECTED_TABLES",
     "CURRENT_MESSAGE_LOG_GENERATION",

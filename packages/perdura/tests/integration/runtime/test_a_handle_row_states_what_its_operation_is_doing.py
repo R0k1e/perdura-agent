@@ -103,7 +103,6 @@ probes = {{
     "quick_operation_id": str(quick_job.operation_id),
     "slow_operation_id": str(slow_job.operation_id),
 }}
-await scenario_work.wait(quick_job)
 await suspend()""",
 )
 
@@ -127,7 +126,7 @@ def _probe(key: str) -> ExecutePythonTurn:
 
 _WAIT_FOR_SLOW_PROGRAM = execute_python_turn(
     "Park until the slow command is ready.",
-    """await scenario_work.wait(slow_job)
+    """
 await suspend()""",
 )
 

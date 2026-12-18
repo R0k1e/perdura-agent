@@ -94,8 +94,6 @@ class WorkOperation(StrEnum):
     UPDATE = "work.update"
     COMPLETE = "work.complete"
     CANCEL = "work.cancel"
-    REGISTER_WAIT = "work.register_wait"
-    WITHDRAW_WAIT = "work.withdraw_wait"
     VIEW = "work.view"
 
 
@@ -483,9 +481,3 @@ __all__ = [
     "WorkOperation",
     "require_run_owned_operations",
 ]
-
-
-class WorkWaitKind(StrEnum):
-    DEADLINE = "deadline"
-    MESSAGE = "message"
-    OPERATION = "operation"

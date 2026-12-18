@@ -169,7 +169,7 @@ from perdura.kernel.context.permissions import (
     record_answer_grants,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.state import WorkTransitionError, WorkWaitRefusal
+from perdura.kernel.context.work.state import WorkTransitionError
 from perdura.kernel.execution.admitted_history import HistoryOutsideWindow
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
@@ -782,25 +782,6 @@ def _normalized_provider_error(
                 subject="This call",
             ),
             details=details,
-        )
-    if isinstance(error, WorkWaitRefusal):
-        # Not an FSM phase/trigger violation: the transition this refusal
-        # names is legal from the WorkItem's phase, and its own precondition
-        # is what did not hold. Checked before the generic WorkTransitionError
-        # branch, which requires a trigger this subclass never carries, and
-        # given its own code for the reason recorded beside
-        # WorkCompletionCheckFailedError: without one it collapses into
-        # kernel_operation_refused and reaches no guide.
-        return build_syscall_error(
-            error,
-            category=SyscallErrorCategory.VALIDATION,
-            code=SyscallErrorCode("work_wait_refused"),
-            summary=str(error),
-            agent_sentence=str(error),
-            details={
-                "adapter": adapter,
-                "phase": error.phase.value if error.phase is not None else None,
-            },
         )
     if isinstance(error, WorkTransitionError) and error.phase is not None:
         if error.trigger is None:

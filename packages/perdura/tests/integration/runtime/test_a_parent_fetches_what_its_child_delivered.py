@@ -33,7 +33,6 @@ _PARENT_DELEGATES = execute_python_turn(
     """child = await agents.create("Deliver the report and the note.")
 item = await work.create("Read what the child delivered", refs=[me.mailbox[0][0]], done_when="the deliveries were read")
 await item.start()
-await item.wait(child)
 await suspend()""",
 )
 

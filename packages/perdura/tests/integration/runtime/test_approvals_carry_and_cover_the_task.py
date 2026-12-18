@@ -725,7 +725,7 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                     "Start the native command and wait on its original Handle.",
                     "session = await shell.new_session()\n"
                     f"invocation = await session.spawn({command!r}, timeout=60)\n"
-                    "await scenario_work.wait(invocation)\nawait suspend()",
+                    "await suspend()",
                 ),
                 _turn(
                     "Read the approved invocation without spawning another command.",

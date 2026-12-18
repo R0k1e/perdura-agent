@@ -1,12 +1,8 @@
 """Which pending deliveries a Run can still be given.
 
-Scenarios: WAIT-STALE-002, WAIT-STALE-003, WAIT-STALE-005,
-CONSUMED-READY-IS-NOT-DELIVERED / UNREAD-READY-STILL-WAKES, and
-A-RESULT-IS-DELIVERED-ONCE.
-
-Each case is a relation between two readings of the same state: the wait a
-pending line names, and the wait the WorkItem it names now holds. The rule is
-read through the production `deliverable_pending` boundary.
+Scenarios: CONSUMED-READY-IS-NOT-DELIVERED / UNREAD-READY-STILL-WAKES and
+A-RESULT-IS-DELIVERED-ONCE. The rule is read through the production
+`deliverable_pending` boundary.
 """
 
 from __future__ import annotations
@@ -68,23 +64,7 @@ from perdura.kernel.communication.models import (
     InteractionResponseContent,
     MessageContentKind,
 )
-from perdura.kernel.context.change import (
-    CONTEXT_CHANGED,
-    ContextChanged,
-    ContextChangeLine,
-    ContextMetadataChangeLine,
-    WorkChangeLine,
-    WorkChangeTransition,
-)
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.records import (
-    WorkItemRecord,
-    WorkPhase,
-    WorkState,
-    WorkWaitRegistration,
-)
-from perdura.kernel.context.work.wait import DeadlineWorkWait
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
@@ -111,76 +91,15 @@ from perdura.primitive.identities import (
     RunId,
     RuntimeComponentId,
     SchemaVersion,
-    WorkItemId,
 )
 from pydantic import JsonValue
 
 _OWNER = RUN_ID
-_ITEM = WorkItemId("work-deliverable-item")
-_GOAL = "Watch the queue drain"
-_FIRST = MessageId("registration-first")
-_SECOND = MessageId("registration-second")
-
 # The aggregate that defines the raw phase views and the reservation path that
 # moves them; everything else reads deliverability instead.
 
 
-def _work(held: MessageId | None) -> WorkState:
-    registration = (
-        None
-        if held is None
-        else WorkWaitRegistration(
-            run_id=RUN_ID,
-            registration_id=held,
-            registration_position=LogPosition(1),
-            wait=DeadlineWorkWait(due_at=OccurredAt(9.0)),
-        )
-    )
-    return WorkState(
-        items=(
-            WorkItemRecord(
-                work_item_id=_ITEM,
-                context_id=CONTEXT_ID,
-                goal=_GOAL,
-                phase=WorkPhase.ACTIVE,
-                origin=WorkItemOrigin.AGENT,
-                active_wait=registration,
-            ),
-        )
-    )
-
-
-def _change(lines: tuple[ContextChangeLine, ...], *, message_id: str) -> Message:
-    return Message(
-        meta=MessageMeta(
-            id=MessageId(message_id),
-            name=CONTEXT_CHANGED,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:deliverable"),
-            ),
-            at=OccurredAt(3.0),
-        ),
-        data=ContextChanged(lines=lines),
-    )
-
-
-def _wait_line(
-    transition: WorkChangeTransition,
-    *,
-    registration_id: MessageId | None,
-) -> WorkChangeLine:
-    return WorkChangeLine(
-        transition=transition,
-        goal=_GOAL,
-        owner_context_id=CONTEXT_ID,
-        work_item_id=None if registration_id is None else _ITEM,
-        registration_id=registration_id,
-    )
-
-
-def _state(messages: tuple[Message, ...], *, held: MessageId | None) -> ContextState:
+def _state(messages: tuple[Message, ...]) -> ContextState:
     initial = state_with_active_step()
     return initial.model_copy(
         update={
@@ -203,79 +122,8 @@ def _state(messages: tuple[Message, ...], *, held: MessageId | None) -> ContextS
                     for position, message in enumerate(messages, start=1)
                 ),
             ),
-            "work": _work(held),
         }
     )
-
-
-@pytest.mark.parametrize(
-    ("transition", "held", "deliverable"),
-    [
-        (WorkChangeTransition.WAIT_RESOLVED, None, True),
-        (WorkChangeTransition.WAIT_RESOLVED, _FIRST, True),
-        (WorkChangeTransition.WAIT_RESOLVED, _SECOND, False),
-        (WorkChangeTransition.WAIT_DEADLINE_NOTICED, None, False),
-        (WorkChangeTransition.WAIT_DEADLINE_NOTICED, _FIRST, True),
-        (WorkChangeTransition.WAIT_DEADLINE_NOTICED, _SECOND, False),
-    ],
-)
-def test_a_wait_outcome_is_deliverable_against_the_wait_its_item_holds(
-    transition: WorkChangeTransition,
-    held: MessageId | None,
-    deliverable: bool,
-) -> None:
-    """WAIT-STALE-003: the whole rule, as a relation over the two readings.
-
-    A resolution is about a wait that is over, so it survives its WorkItem
-    holding nothing at all; a deadline notice is about a registration that is
-    still standing, so it needs that exact one to still be held.
-    """
-
-    change = _change(
-        (_wait_line(transition, registration_id=_FIRST),),
-        message_id="job-changed-wait-outcome",
-    )
-    state = _state((change,), held=held)
-
-    selected = deliverable_pending(state, state.run(RUN_ID))
-
-    assert bool(selected) is deliverable
-    assert deliverable_wake_message_ids(
-        state, state.run(RUN_ID), context_message_registry()
-    ) == tuple(delivery.message_id for delivery in selected)
-
-
-def test_a_line_that_names_no_wait_is_deliverable_whatever_is_held() -> None:
-    """WAIT-STALE-005: a line recorded before the identities reads as it did."""
-
-    change = _change(
-        (_wait_line(WorkChangeTransition.WAIT_DEADLINE_NOTICED, registration_id=None),),
-        message_id="job-changed-nameless-wait",
-    )
-
-    for held in (None, _FIRST, _SECOND):
-        state = _state((change,), held=held)
-        assert deliverable_pending(state, state.run(RUN_ID)) == state.inbox.pending(
-            RUN_ID
-        )
-
-
-def test_a_delivery_is_dropped_only_when_every_line_it_carries_is_stale() -> None:
-    """A fact the Run still has another reason to read is delivered whole."""
-
-    only_stale = _change(
-        (_wait_line(WorkChangeTransition.WAIT_RESOLVED, registration_id=_FIRST),),
-        message_id="job-changed-only-stale",
-    )
-    another_line = _change(
-        (ContextMetadataChangeLine(),),
-        message_id="job-changed-other-line",
-    )
-    state = _state((only_stale, another_line), held=_SECOND)
-
-    selected = deliverable_pending(state, state.run(RUN_ID))
-
-    assert [delivery.message_id for delivery in selected] == [another_line.meta.id]
 
 
 # A readiness is news until its owner's code has read that result
@@ -373,7 +221,7 @@ _RAISED_FAILURE: JsonValue = {
 
 
 def _ready_state(message: Message, *reads: OperationRecord) -> ContextState:
-    state = _state((message,), held=None)
+    state = _state((message,))
     return state.model_copy(update={"operations": OperationState(operations=reads)})
 
 

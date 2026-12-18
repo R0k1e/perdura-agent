@@ -37,14 +37,6 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.change import (
-    CONTEXT_CHANGED,
-    CONTEXT_CHANGED_SCHEMA_VERSION,
-    ContextChanged,
-    WorkChangeLine,
-    WorkChangeTransition,
-    line_is_a_wait_outcome,
-)
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.received_message import (
     CONTEXT_MESSAGE_RECEIVED,
@@ -80,7 +72,6 @@ from perdura.kernel.run.inbox_step_input import (
 )
 from perdura.kernel.run.messages import STEP_STARTED, StepStarted
 from perdura.kernel.run.models import RunRecord
-from perdura.kernel.run.wait_message_view import run_wait_message_view
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -245,7 +236,6 @@ def _run_delivery(
             context_id=state.record.context_id,
             run_id=run_id,
             committed_state=state,
-            wait_message_view=run_wait_message_view(state, run_id, definitions),
         )
         if not visibility.admit.predicate(message, context):
             return None
@@ -452,8 +442,7 @@ def deliverable_pending(
 
     Projection records who a delivery addresses. Some deliveries depend
     on state which keeps moving while they wait unread, so they are checked
-    again here, against that state, every time a reader asks: a wait outcome
-    against the WorkItem's current wait, and a
+    again here, against that state, every time a reader asks: a
     `handle.ready` against the reads its owner has since made of that result,
     and a successful read's tool result against the deliveries its Task was
     already given of that same result. Every reader of
@@ -525,8 +514,7 @@ def _delivery_is_stale(
 ) -> bool:
     """Whether one pending delivery is no longer news to its Task.
 
-    A wait outcome is stale when it is only about waits this Task moved past;
-    a readiness is stale once a newer readiness of its Handle arrived, or,
+    A readiness is stale once a newer readiness of its Handle arrived, or,
     unless it restates a settlement, once its owner's code has read that
     result; a successful read is stale once its Task was given that result
     already. A
@@ -565,17 +553,7 @@ def _delivery_is_stale(
             operations,
             operation_id=str(ready.operation_id),
         )
-    if (
-        frame.meta.name != CONTEXT_CHANGED
-        or frame.schema_version != CONTEXT_CHANGED_SCHEMA_VERSION
-    ):
-        return False
-    lines = ContextChanged.model_validate(frame.payload).lines
-    return all(line_is_a_wait_outcome(line) for line in lines) and all(
-        _line_is_stale(state.work, line)
-        for line in lines
-        if isinstance(line, WorkChangeLine)
-    )
+    return False
 
 
 def _a_newer_readiness_arrived(
@@ -589,24 +567,6 @@ def _a_newer_readiness_arrived(
         if named.meta.name == HANDLE_READY
     )
     return bool(readiness) and readiness[-1] != frame.message_id
-
-
-def _line_is_stale(work: WorkState, line: WorkChangeLine) -> bool:
-    """Whether one wait-outcome line names a wait its WorkItem has moved past.
-
-    A line that names no wait -- every line recorded before the identities
-    existed -- is never stale, so history reads exactly as it did.
-    """
-
-    if line.work_item_id is None or line.registration_id is None:
-        return False
-    item = work.get(line.work_item_id)
-    if item is None or item.phase.is_terminal:
-        return True
-    held = item.active_wait
-    if line.transition is WorkChangeTransition.WAIT_RESOLVED:
-        return held is not None and held.registration_id != line.registration_id
-    return held is None or held.registration_id != line.registration_id
 
 
 __all__ = [

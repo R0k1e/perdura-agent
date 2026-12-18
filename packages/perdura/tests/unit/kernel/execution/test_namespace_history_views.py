@@ -103,7 +103,6 @@ def _greet_binding() -> StepRuntimeWorkItemBinding:
             "phase": "ready",
             "availability": "ready",
             "ref_records": [],
-            "active_wait": None,
         },
     )
 

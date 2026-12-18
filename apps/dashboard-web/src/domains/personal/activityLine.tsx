@@ -7,7 +7,6 @@ import { pluginFacts } from "@/infra/i18n/pluginRequest";
 import { approvalTitle, permissionsObject } from "@/infra/i18n/systemLabels";
 import { t, type TranslationKey } from "@/infra/i18n/t";
 import { stepNumber } from "@/infra/stepNumber";
-import { formatAbsoluteInstant } from "@/primitives/timeFormat";
 
 export type ActivityItem = DashboardWorkActivityPageOutput["items"][number];
 
@@ -18,8 +17,6 @@ export function activityIdentity(item: ActivityItem): string {
 }
 
 type WorkChange = Extract<ActivityItem, { kind: "work_change" }>;
-type Wait = NonNullable<WorkChange["wait"]>;
-type WaitSubject = Wait["subjects"][number];
 type Permissions = Extract<ActivityItem, { kind: "interaction_request" }>["permissions"];
 type EventFact = Extract<ActivityItem, { kind: "event_fired" }>;
 
@@ -72,50 +69,9 @@ function permissionPresentation(permissions: Permissions): { subject: string; de
   return { subject: permissionsObject(permissions), ...(details.length === 0 ? {} : { details }) };
 }
 
-function waitNoun(subject: WaitSubject): { noun: string; subject?: string; details?: readonly ActivityDetail[] } {
-  switch (subject.kind) {
-    case "time": return { noun: t("personal.activityLine.waitNoun.time"), subject: formatAbsoluteInstant(subject.at) };
-    case "answer": return subject.permissions.length
-      ? { noun: t("personal.activityLine.waitNoun.approval"), ...permissionPresentation(subject.permissions) }
-      : { noun: t("personal.activityLine.waitNoun.answer"), subject: approvalTitle(subject.title, subject.permissions) };
-    case "reply": return { noun: t("personal.activityLine.waitNoun.reply") };
-    case "event": return subject.source == null
-      ? { noun: t("personal.activityLine.waitNoun.webhook") }
-      : "paths" in subject.source
-        ? { noun: t("personal.activityLine.waitNoun.file"), subject: fileNames(subject.source) }
-        : { noun: t("personal.activityLine.waitNoun.timer"), subject: sourceHeadline(subject.source) };
-    case "handle": return { noun: t(`personal.activityLine.waitNoun.handle.${subject.handle_kind}`), ...(subject.label == null ? {} : { subject: subject.label }) };
-    case "operation": return subject.tool_names.length
-      ? { noun: t("personal.activityLine.waitNoun.tool"), subject: subject.tool_names.join(", ") }
-      : { noun: t("personal.activityLine.waitNoun.operation", { count: subject.count }) };
-    case "message": return { noun: t("personal.activityLine.waitNoun.message") };
-  }
-}
-
-function waitLine(item: WorkChange, template: "waitStarted" | "waitResumed" | "waitWithdrawn" | "waitDeadline" | "waitFailed"): ActivityLineParts {
-  const [first, ...rest] = item.wait?.subjects ?? [];
-  if (first === undefined) return { lead: t(`personal.activityLine.${template}`, { noun: t("personal.activityLine.waitNoun.item") }), subject: item.goal ?? t("personal.activityLine.unknownItem") };
-  const { noun, subject, details } = waitNoun(first);
-  const wait = item.wait!;
-  const meta = template === "waitResumed" ? t("personal.activityLine.waited", { duration: formatSpan(Math.max(0, item.recorded_at - wait.registered_at)) })
-    : template === "waitStarted" && wait.deadline_at != null && first.kind !== "answer" ? t("personal.activityLine.waitUntil", { at: formatAbsoluteInstant(wait.deadline_at) }) : undefined;
-  return {
-    lead: t(`personal.activityLine.${template}`, { noun }),
-    ...(subject === undefined ? {} : { subject }),
-    ...(rest.length === 0 ? {} : { after: t("personal.activityLine.moreSubjects", { count: rest.length }) }),
-    ...(meta === undefined ? {} : { meta }),
-    ...(details === undefined ? {} : { details }),
-  };
-}
-
 function workLine(item: WorkChange): ActivityLineParts {
   const subject = item.goal ?? t("personal.activityLine.unknownItem");
   switch (item.message_name) {
-    case "work.wait.registered": return waitLine(item, "waitStarted");
-    case "work.wait.resolved": return waitLine(item, "waitResumed");
-    case "work.wait.withdrawn": return waitLine(item, "waitWithdrawn");
-    case "work.wait.deadline_noticed": return waitLine(item, "waitDeadline");
-    case "work.wait.condition_failed": return waitLine(item, "waitFailed");
     case "work.dependency.added":
     case "work.dependency.removed": return { lead: t("personal.activityLine.planItem"), subject, after: t(item.message_name === "work.dependency.added" ? "personal.activityLine.dependsOn" : "personal.activityLine.noLongerDependsOn", { goal: item.prerequisite_goal ?? t("personal.activityLine.unknownItem") }) };
     default: {

@@ -926,7 +926,6 @@ class ContextSupervisor:
         before: MessageTimeKey | None,
         limit: int,
         not_before: OccurredAt | None = None,
-        only_admission_wait_anchors: bool = False,
     ) -> MessageLogPage:
         await self._owner(self._entry(context_id))
         return await self._logs[context_id].read_named_before_time(
@@ -935,7 +934,6 @@ class ContextSupervisor:
             before=before,
             limit=limit,
             not_before=not_before,
-            only_admission_wait_anchors=only_admission_wait_anchors,
         )
 
     async def ensure_context(self, entry: ContextDirectoryEntry) -> MessageId:

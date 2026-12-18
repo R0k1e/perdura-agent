@@ -12,17 +12,11 @@ def _remedy() -> str:
     context = get_sandbox_ctx_optional()
     snapshot = None if context is None else context.tool_docs_snapshot
     options = ["await suspend(timeout=N)"]
-    if snapshot is not None and "work" not in snapshot.withdrawn_modules:
-        if resolve_callable_contract(snapshot, "WorkItemHandle.wait") is not None:
-            options.append(
-                "register item.wait(handle, timeout=N) on an active WorkItem and suspend"
-            )
-        if (
-            resolve_callable_contract(snapshot, "events.subscribe") is not None
-            and resolve_callable_contract(snapshot, "events.source.timer.after")
-            is not None
-        ):
-            options.append("subscribe a timer")
+    if snapshot is not None and (
+        resolve_callable_contract(snapshot, "events.subscribe") is not None
+        and resolve_callable_contract(snapshot, "events.source.timer.after") is not None
+    ):
+        options.append("subscribe a timer")
     return (
         "A Step cannot wait. Asynchronous calls return Handles; use their "
         "result-reading methods to read ready results. To continue later: "

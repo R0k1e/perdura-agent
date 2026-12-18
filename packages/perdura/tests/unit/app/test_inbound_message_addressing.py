@@ -58,19 +58,6 @@ from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import RECORD_REPLY_REFUSAL
-from perdura.kernel.context.work.models import (
-    WorkItemRecord,
-    WorkPhase,
-    WorkState,
-    WorkWaitRegistration,
-)
-from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.reply_refusal import (
-    InboundReplyRefusalReason,
-    RecordInboundReplyRefusal,
-)
-from perdura.kernel.context.work.wait import MessageMatch, MessageWorkWait
 from perdura.kernel.delivery.models import (
     DeliveryPhase,
     DeliveryRecord,
@@ -95,7 +82,6 @@ from perdura.primitive.identities import (
     OperationId,
     ResourceId,
     RunId,
-    WorkItemId,
 )
 
 _CONTEXT = ContextId("context-1")
@@ -216,14 +202,12 @@ def _admitted_context() -> ContextState:
 def _runtime(
     *,
     agent_sent: MessageId | None = None,
-    waiting: bool = False,
 ) -> _Runtime:
     """One Context whose IM Endpoint is a member of the chat's Channel.
 
     ``agent_sent`` records that the Agent already delivered that canonical
     Message into this chat and the provider acknowledged it as
     ``provider-parent-99``, which is what makes a reply to it resolvable.
-    ``waiting`` registers a Message wait on that outbound id.
     """
 
     delivery = DeliveryState()
@@ -255,29 +239,6 @@ def _runtime(
                     phase=DeliveryPhase.SUCCEEDED,
                     completed_attempts=1,
                     provider_receipt=ProviderReceipt(receipt_id="provider-parent-99"),
-                ),
-            )
-        )
-    work = WorkState()
-    if waiting:
-        if agent_sent is None:
-            raise ValueError("_runtime waiting requires agent_sent")
-        work = WorkState(
-            items=(
-                WorkItemRecord(
-                    work_item_id=WorkItemId("work-1"),
-                    context_id=_CONTEXT,
-                    goal="await the operator's reply",
-                    phase=WorkPhase.ACTIVE,
-                    origin=WorkItemOrigin.AGENT,
-                    active_wait=WorkWaitRegistration(
-                        run_id=_RUN,
-                        registration_id=MessageId("wait-1"),
-                        registration_position=LogPosition(1),
-                        wait=MessageWorkWait(
-                            matches=(MessageMatch(reply_to=agent_sent),),
-                        ),
-                    ),
                 ),
             )
         )
@@ -316,7 +277,6 @@ def _runtime(
                 ),
             ),
             "delivery": delivery,
-            "work": work,
         }
     )
     return _Runtime(
@@ -511,55 +471,3 @@ async def test_existence_refusals_are_unchanged(event: IMEvent) -> None:
     await _ingest(runtime, event)
 
     assert runtime.context_commands == []
-
-
-@pytest.mark.anyio
-async def test_a_refused_reply_to_a_waited_on_send_mints_the_waiter_fact() -> None:
-    """A control-command reply reaches the waiting Run as a refusal fact."""
-
-    parent = MessageId("canonical-parent-1")
-    runtime = _runtime(agent_sent=parent, waiting=True)
-
-    await _ingest(
-        runtime,
-        _event(text="/ignore", reply_to_message_id="provider-parent-99"),
-    )
-
-    assert len(runtime.context_commands) == 1
-    context_id, command = runtime.context_commands[0]
-    assert context_id == _CONTEXT
-    assert command.name == RECORD_REPLY_REFUSAL
-    payload = RecordInboundReplyRefusal.model_validate(command.data)
-    assert payload.outbound_message_id == parent
-    assert payload.owner_context_id == _CONTEXT
-    assert payload.reason is InboundReplyRefusalReason.CONTROL_COMMAND
-    assert payload.cause
-
-
-@pytest.mark.anyio
-async def test_an_unrelated_control_command_mints_no_waiter_fact() -> None:
-    """A refused inbound that is not a waited-on reply stays a Host log."""
-
-    runtime = _runtime(
-        agent_sent=MessageId("canonical-parent-1"),
-        waiting=True,
-    )
-
-    await _ingest(runtime, _event(text="/help"))
-
-    assert runtime.context_commands == []
-
-
-@pytest.mark.anyio
-async def test_an_admitted_reply_to_a_waited_on_send_still_posts() -> None:
-    parent = MessageId("canonical-parent-1")
-    runtime = _runtime(agent_sent=parent, waiting=True)
-
-    await _ingest(
-        runtime,
-        _event(text="the window is Friday", reply_to_message_id="provider-parent-99"),
-    )
-
-    posted = _posted(runtime)
-    assert posted.reply_to == parent
-    assert posted.addressing is MessageAddressing.DIRECTED

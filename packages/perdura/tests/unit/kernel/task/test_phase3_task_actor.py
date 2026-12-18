@@ -37,12 +37,6 @@ from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
-from perdura.kernel.context.work.commands import CREATE_WORK, START_WORK
-from perdura.kernel.context.work.models import (
-    CreateWorkItem,
-    StartWorkItem,
-    WorkItemOrigin,
-)
 from perdura.kernel.execution.directives import (
     ExecuteCommittedStep,
     RunActivation,
@@ -80,7 +74,6 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     StepId,
     StepSeq,
-    WorkItemId,
 )
 
 from packages.perdura.tests.helpers.actor_deadline import (
@@ -412,53 +405,6 @@ async def test_receipt_accepts_state_derived_task_cancellation_message(
         state = await opened.contexts.snapshot(owner)
         assert state.run(run_id).phase is RunPhase.CANCELLED
         assert receipt.message_ids == (state.step(step_id).terminal_message_id,)
-
-
-@pytest.mark.anyio
-async def test_receipt_accepts_a_job_suppressed_task_transition(tmp_path: Path) -> None:
-    async with native_active_run(tmp_path) as (opened, owner, run_id, step_id):
-        command = await _native_report(
-            opened, owner, run_id, step_id, _WaitingExecutor()
-        )
-        for work_command in (
-            Command(
-                command_id=CommandId("work-create"),
-                name=CREATE_WORK,
-                data=CreateWorkItem(
-                    context_id=owner,
-                    work_item_id=WorkItemId("active-work"),
-                    goal="Finish active work",
-                    done_when=("Finished",),
-                    origin=WorkItemOrigin.AGENT,
-                    initial_refs=(),
-                    message_id=MessageId("work-created"),
-                    occurred_at=OccurredAt(4),
-                ),
-            ),
-            Command(
-                command_id=CommandId("work-start"),
-                name=START_WORK,
-                data=StartWorkItem(
-                    work_item_id=WorkItemId("active-work"),
-                    message_id=MessageId("work-started"),
-                    occurred_at=OccurredAt(4),
-                ),
-            ),
-        ):
-            await opened.commands.submit(
-                owner, work_command, deadline=actor_test_deadline()
-            )
-        data = RecordStepExit.model_validate(command.data)
-        invalid_wait = data.model_copy(update={"transition": RunWait(message_ids=())})
-        receipt = await opened.commands.submit(
-            owner,
-            command.model_copy(update={"data": invalid_wait}),
-            deadline=actor_test_deadline(),
-        )
-        state = await opened.contexts.snapshot(owner)
-        assert state.step(step_id).terminal is not None
-        assert state.run(run_id).phase is RunPhase.RUNNING
-        assert receipt.message_ids[0] == state.step(step_id).terminal_message_id
 
 
 @pytest.mark.anyio

@@ -163,11 +163,7 @@ def _connect_program(*, handles: int, wait: bool) -> ExecutePythonTurn:
     connects = "\n".join(
         f'{name} = await comms.email.connect(name="default")' for name in names
     )
-    parked = (
-        f"await scenario_work.wait([{', '.join(names)}])\nawait suspend()\n"
-        if wait
-        else ""
-    )
+    parked = "await suspend()\n" if wait else ""
     return execute_python_turn(
         "Starting to connect the committed mailbox.",
         f"""{connects}
@@ -200,8 +196,6 @@ wake_handle = await wake_session.spawn(
     ],
     timeout=None,
 )
-await scenario_work.wait(connecting_0)
-await wake_work.wait(wake_handle)
 await suspend()""",
 )
 
@@ -571,25 +565,12 @@ async def test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_gre
 
                 smtp.release_greeting()
                 imap.release_greeting()
-                settled = await _wait_for_connect_operation_terminal(
+                await _wait_for_connect_operation_terminal(
                     state,
                     RuntimeContextId(str(started.context_id)),
                     connect_run_id,
                     operation.operation_id,
                 )
-                connect_wait = next(
-                    item
-                    for item in settled.work.items
-                    if item.goal == "Perform this scenario's own workspace effects."
-                )
-                wake_wait = next(
-                    item
-                    for item in settled.work.items
-                    if item.goal
-                    == "Observe an independent Handle wake while the mailbox connects"
-                )
-                assert connect_wait.active_wait is None
-                assert wake_wait.active_wait is None
                 assert woken_steps[-1].terminal is None
             finally:
                 release_held_turn.set()

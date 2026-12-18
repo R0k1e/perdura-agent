@@ -366,7 +366,6 @@ def _one_off_wait_program(fire_at: float):
 seen = []
 item = await work.create("Wait for the hour", refs=[], done_when="the hour has come")
 await item.start()
-await item.wait(ticks)
 await suspend()""",
     )
 
@@ -385,10 +384,7 @@ async def test_a_waited_one_off_timer_that_passed_is_told_instead_of_fired(
     ):
         async with open_lane_host(store_root) as host:
             context_id = await _create(host, "missed-one-off")
-            waiting = await _settled(
-                host, context_id, lambda _: True, "the wait to park"
-            )
-            assert any(item.active_wait is not None for item in waiting.work.items)
+            await _settled(host, context_id, lambda _: True, "the wait to park")
             clock.move_to(fire_at + 2 * _HOUR)
             finished = await wait_for_context_state(
                 host_server_state(host.app),
@@ -398,7 +394,6 @@ async def test_a_waited_one_off_timer_that_passed_is_told_instead_of_fired(
             )
             assert _record(finished).fire_count == 0
             assert _record(finished).status is EventSubscriptionStatus.EXHAUSTED
-            assert all(item.active_wait is None for item in finished.work.items)
             seen = await _report(store_root, context_id)
 
     assert [entry["name"] for entry in seen] == [_MISSED]

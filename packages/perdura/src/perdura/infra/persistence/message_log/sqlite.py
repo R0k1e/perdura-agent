@@ -114,17 +114,11 @@ from perdura.kernel.messaging.message_tombstone import MessageTombstone
 from perdura.kernel.messaging.projected_identity import projected_slot
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.resource.errors import ResourceCorrupt
-from perdura.kernel.run.admission_wait_facts import (
-    admission_wait_anchor,
-    admission_wait_message,
-)
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS, step_exit_receipt
 from perdura.kernel.run.idle import run_idle_view
 from perdura.kernel.run.messages import (
     RUN_IDLE,
     STEP_EXIT_RECORDED,
-    STEP_STARTED,
-    StepStarted,
 )
 from perdura.kernel.syscall.messages import (
     SETTLEMENT_OUTCOME_BY_MESSAGE,
@@ -190,8 +184,6 @@ from .result_blobs import (
 )
 from .run_configuration import read_run_configuration
 from .schema import (
-    ADMISSION_WAIT_TIME_INDEX,
-    ADMISSION_WAIT_TIME_PREDICATE,
     CURRENT_MESSAGE_LOG_GENERATION,
     NAMED_TIME_INDEX,
     initial_store_plan,
@@ -302,7 +294,6 @@ _LOGICAL_NAME_ANCHORS = {
         WORK_CREATED,
         WORK_STARTED,
         WORK_COMPLETED,
-        STEP_STARTED,
     ),
 }
 
@@ -326,12 +317,6 @@ def _named_views(
 
 def _stored_projection_exists(row: StoredRow, kind: str, ordinal: int) -> bool:
     data = json.loads(row.data_json)
-    if row.name == STEP_STARTED and kind in {"wait_resolved", "context_change"}:
-        resolutions = data.get("wait_resolutions", ())
-        return ordinal < len(resolutions) and (
-            kind == "wait_resolved"
-            or resolutions[ordinal].get("context_change") is not None
-        )
     if ordinal != 0:
         return False
     if row.name == STEP_EXIT_RECORDED:
@@ -351,10 +336,6 @@ def _in_batch_projection_exists(anchor: Message, target: MessageId) -> bool:
     if slot is None:
         return False
     _, kind, ordinal = slot
-    if kind == "wait_resolved":
-        return isinstance(anchor.data, StepStarted) and ordinal < len(
-            anchor.data.wait_resolutions
-        )
     if kind == "context_change":
         return context_change_slot(anchor, ordinal) is not None
     if ordinal != 0:
@@ -377,7 +358,7 @@ def _may_hold_named_view(row: StoredRow, name: MessageName) -> bool:
     if row.name == name:
         return True
     if name == CONTEXT_CHANGED:
-        field = "wait_resolutions" if row.name == STEP_STARTED else "context_change"
+        field = "context_change"
     elif name == HANDLE_READY:
         field = "handle_ready"
     else:
@@ -944,7 +925,6 @@ class SQLiteMessageLog:
                     before=before,
                     not_before=None,
                     limit=256,
-                    only_admission_wait_anchors=name == STEP_STARTED,
                 )
                 facts.extend(
                     fact
@@ -1312,7 +1292,6 @@ class SQLiteMessageLog:
         before: MessageTimeKey | None,
         limit: int,
         not_before: OccurredAt | None = None,
-        only_admission_wait_anchors: bool = False,
     ) -> MessageLogPage:
         if not_before is not None and (
             isinstance(not_before, bool)
@@ -1348,29 +1327,18 @@ class SQLiteMessageLog:
                 reason="invalid_time_key",
                 context=f"before={before!r}",
             )
-        index = (
-            ADMISSION_WAIT_TIME_INDEX
-            if only_admission_wait_anchors
-            else NAMED_TIME_INDEX
-        )
+        index = NAMED_TIME_INDEX
         # These fragments come from the closed storage schema. All read
         # parameters continue to be bound below.
-        selection = (
-            ("name = ?", ADMISSION_WAIT_TIME_PREDICATE)
-            if only_admission_wait_anchors
-            else ("name = ?",)
-        )
         select = " ".join(
             (
                 "SELECT * FROM message_log INDEXED BY",
                 index,
-                "WHERE",
-                " AND ".join(selection),
-                "AND ",
+                "WHERE name = ? AND ",
             )
         )
         async with self._operation("SQLiteMessageLog.read_named_before_time"):
-            if name in _LOGICAL_NAME_ANCHORS and not only_admission_wait_anchors:
+            if name in _LOGICAL_NAME_ANCHORS:
                 return await self._read_named_views(
                     name,
                     limit=limit,
@@ -2441,8 +2409,6 @@ class SQLiteMessageLog:
                     definition.schema_version,
                     _encode_message_payload(
                         payload_json,
-                        admission_waits=isinstance(data, StepStarted)
-                        and bool(data.wait_resolutions),
                         identity=(
                             f"path={self._path} message_id={message.meta.id!r} "
                             f"name={message.meta.name!r} command_id={command_id!r}"
@@ -2908,13 +2874,11 @@ def _require_storable_value(encoded: str, *, field: str, identity: str) -> str:
     return encoded
 
 
-def _encode_message_payload(
-    payload: str, *, identity: str, admission_waits: bool = False
-) -> bytes:
+def _encode_message_payload(payload: str, *, identity: str) -> bytes:
     checked = _require_storable_value(
         payload, field="message_log.data_json", identity=identity
     )
-    return encode_payload_bytes(checked, admission_waits=admission_waits)
+    return encode_payload_bytes(checked)
 
 
 async def _shielded_remove_owned_reservation(
@@ -2962,9 +2926,6 @@ def _physical_message_id(message_id: MessageId) -> MessageId:
 def _requested_message(
     message_id: MessageId, row: StoredRow, fact: PositionedMessage
 ) -> PositionedMessage | None:
-    wait = admission_wait_anchor(message_id)
-    if wait is not None:
-        return _wait_slot(fact, wait[1])
     slot = projected_slot(message_id)
     if slot is None:
         return fact
@@ -2993,22 +2954,6 @@ def _positioned_exit_view(
     position, version, anchor = fact
     view = step_exit_receipt(anchor, name)
     return None if view is None else (position, version, view)
-
-
-def _wait_slot(fact: PositionedMessage, index: int) -> PositionedMessage | None:
-    position, version, message = fact
-    payload = message.data
-    if (
-        message.meta.name != STEP_STARTED
-        or not isinstance(payload, StepStarted)
-        or index >= len(payload.wait_resolutions)
-    ):
-        return None
-    return (
-        position,
-        version,
-        admission_wait_message(message, index, payload.wait_resolutions[index]),
-    )
 
 
 __all__ = [

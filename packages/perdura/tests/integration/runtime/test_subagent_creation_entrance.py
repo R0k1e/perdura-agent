@@ -123,7 +123,6 @@ child = await agents.create({_CHILD_GOAL!r}, returns=str)
 child_id = str(child.context_id)
 item = await work.create("Read the child result", done_when="the child result was read")
 await item.start()
-await item.wait(child)
 await suspend()
 """,
 )

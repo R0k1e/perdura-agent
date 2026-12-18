@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from enum import StrEnum, unique
-from typing import Annotated, Literal
 
 from perdura.abi.context import (
     ContextGoal,
@@ -11,9 +10,7 @@ from perdura.abi.context import (
     ContextLifecycle,
     ContextTitleSource,
 )
-from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_owned_operations import WorkWaitKind
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
 from perdura.abi.plugin.events import (
     FileEventSource,
@@ -25,7 +22,6 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.plugin.permission import PermissionRequest
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.handle_ready import HandlePublicIdentity
 from perdura.contracts.dashboard.descriptors import DashboardBridgeSpecView
 from perdura.contracts.dashboard.filesystem import DashboardRecordedFileLocation
 from perdura.contracts.dashboard.runs import DashboardRunSummaryView, DashboardStepRef
@@ -38,7 +34,6 @@ from perdura.primitive.identities import (
     EndpointId,
     MessageId,
     OccurredAt,
-    OperationId,
     PluginName,
     PluginVersion,
     ResourceId,
@@ -307,41 +302,6 @@ class DashboardContextEvidenceRefView(_ContextView):
     channel_id: ChannelId | None
 
 
-class DashboardDeadlineWorkWaitView(_ContextView):
-    kind: Literal[WorkWaitKind.DEADLINE]
-    due_at: OccurredAt
-
-
-class DashboardMessageWorkWaitMatchView(_ContextView):
-    reply_to: MessageId | None
-    cel_condition: CelCondition | None
-    awaited_identity: HandlePublicIdentity | None
-
-
-class DashboardMessageWorkWaitView(_ContextView):
-    kind: Literal[WorkWaitKind.MESSAGE]
-    matches: tuple[DashboardMessageWorkWaitMatchView, ...]
-    deadline_at: OccurredAt | None
-
-
-class DashboardOperationWorkWaitView(_ContextView):
-    kind: Literal[WorkWaitKind.OPERATION]
-    operation_ids: tuple[OperationId, ...]
-    deadline_at: OccurredAt | None
-
-
-class DashboardContextWorkWaitView(_ContextView):
-    run_id: RunId
-    registration_id: MessageId
-    condition_failure_reported: bool
-    wait: Annotated[
-        DashboardDeadlineWorkWaitView
-        | DashboardMessageWorkWaitView
-        | DashboardOperationWorkWaitView,
-        Field(discriminator="kind"),
-    ]
-
-
 class DashboardContextWorkItemView(_ContextView):
     context_id: ContextId
     work_item_id: WorkItemId
@@ -352,7 +312,6 @@ class DashboardContextWorkItemView(_ContextView):
     result_version: int | None = None
     steps: tuple[DashboardStepRef, ...]
     refs: tuple[DashboardContextEvidenceRefView, ...]
-    wait: DashboardContextWorkWaitView | None
 
 
 class DashboardContextRequestView(_ContextView):

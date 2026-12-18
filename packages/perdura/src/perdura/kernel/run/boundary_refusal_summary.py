@@ -15,7 +15,6 @@ from perdura.kernel.run.boundary_refusal import (
 )
 
 BOUNDARY_HEADLINE = {
-    RunBoundaryKind.WAIT: "Run suspension rejected",
     RunBoundaryKind.SUCCEED: "Run completion rejected",
 }
 
@@ -27,20 +26,12 @@ def render_refusal_summary(refusal: RunBoundaryRefusal) -> str:
 
 
 def _held_summary_line(headline: str, held: RunBoundaryHeldBy) -> str:
-    if held.next_action is RunBoundaryNextAction.ACTIVE_WITH_NO_WAKER:
-        return (
-            f"{headline}: nothing will wake this Task while WorkItem "
-            f"{held.goal} is active. Call its wait(...) to register what it "
-            "is blocked on, or its complete() or cancel() to close it, then "
-            "suspend."
-        )
     if held.next_action is RunBoundaryNextAction.OPEN_AT_RETURN:
         return (
             f"{headline}: WorkItem {held.goal} is still open. Call its "
             "complete() if the work is done, cancel(result='failed', note=...) "
             "if the goal cannot be met, or cancel() if it is no longer wanted, "
-            "then return; or register its wait(...) and suspend until it can "
-            "finish."
+            "then return."
         )
     if held.next_action is RunBoundaryNextAction.NEVER_STARTED:
         return (

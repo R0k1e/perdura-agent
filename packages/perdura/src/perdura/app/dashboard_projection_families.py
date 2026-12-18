@@ -66,12 +66,6 @@ _BY_NAME: dict[str, frozenset[_F]] = {
     "context.resource_exported": frozenset({_F.RESULTS, _F.CONTEXT_DETAIL}),
     "context.reference_attached": frozenset({_F.RESULTS, _F.CONTEXT_DETAIL}),
     "context.reference_unlinked": frozenset({_F.RESULTS, _F.CONTEXT_DETAIL}),
-    "work.wait.condition_failed": frozenset({_F.PROGRESS, _F.ATTENTION}),
-    "work.wait.deadline_noticed": frozenset({_F.PROGRESS, _F.ATTENTION}),
-    "work.wait.registered": frozenset({_F.PROGRESS, _F.ATTENTION}),
-    "work.wait.reply_refused": frozenset({_F.PROGRESS, _F.ATTENTION}),
-    "work.wait.resolved": frozenset({_F.PROGRESS, _F.ATTENTION}),
-    "work.wait.withdrawn": frozenset({_F.PROGRESS, _F.ATTENTION}),
 }
 
 # A namespace shared by every record of one kind of fact.

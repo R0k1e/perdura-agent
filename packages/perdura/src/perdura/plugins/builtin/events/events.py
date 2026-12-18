@@ -346,14 +346,6 @@ class ListSubscriptionsTool(Tool):
         ]
 
 
-# The sentence of events.subscribe that parks on a WorkItem.
-SUBSCRIBE_WORK_ITEM_WAIT = (
-    " To wait for its next firing, or for an item saying its firings were "
-    "missed, pass the Handle to await item.wait(subscription) on a WorkItem you "
-    "hold, then await suspend()."
-)
-
-
 @builtin_tool(module="events")
 class SubscribeTool(Tool):
     contract = tool_contract(
@@ -367,7 +359,7 @@ class SubscribeTool(Tool):
             "Register one source and action, returning its EventSubscriptionHandle "
             "at once. name is a short label in the person's language and changes "
             "nothing else. A file source outside me.workspace and me.agentdir asks "
-            f"for approval here.{SUBSCRIBE_WORK_ITEM_WAIT}"
+            "for approval here."
         ),
         signature=(
             "await events.subscribe(*, source: TimerAtSource | "

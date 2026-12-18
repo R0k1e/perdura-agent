@@ -69,7 +69,6 @@ from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.messages import WORK_WAIT_WITHDRAWN
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
@@ -152,14 +151,8 @@ _WORK_CHANGE_DEFINITIONS = {
     ),
     WorkOperation.CANCEL.value: _WorkChangeDefinition(
         action=DashboardWorkTransitionKind.CANCELLED,
-        changed_fields=("phase", "active_wait"),
+        changed_fields=("phase",),
         after_status="cancelled",
-    ),
-    WorkOperation.REGISTER_WAIT.value: _WorkChangeDefinition(
-        action=DashboardWorkTransitionKind.WAIT_REGISTERED,
-        changed_fields=("phase", "active_wait"),
-        before_status="active",
-        after_status="waiting",
     ),
 }
 
@@ -217,7 +210,6 @@ def _work_items_view(
             goal=assembly.item.goal,
             done_when=assembly.item.done_when,
             phase=assembly.item.phase,
-            active_wait=assembly.item.active_wait,
         )
         for assembly in snapshot.dashboard_assembly.work_items
     )
@@ -878,8 +870,6 @@ def _describe_wake_source(message: Message) -> tuple[str, str]:
         return "system", "A Handle this Run was waiting on became ready."
     if name == CONTEXT_CHANGED:
         return "system", "Context state this Run can read changed."
-    if name == WORK_WAIT_WITHDRAWN:
-        return "system", "A Work item wait was withdrawn; continue the Work item."
     parts = str(name).split(".")
     if len(parts) == 3 and parts[0] == "plugin" and parts[2] == "tool_result":
         return "system", "A Plugin tool Run's result arrived; continue the Run."

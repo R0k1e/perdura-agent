@@ -165,7 +165,7 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
     retry = execute_python_turn(
         "Start the configured search and wait for its actual result.",
         'search_handle = await web.search("approved private failure", timeout=30)\n'
-        "await scenario_work.wait(search_handle)\nawait suspend()",
+        "await suspend()",
     )
     collect = execute_python_turn(
         "Read the actual failed Handle and report its public failure.",

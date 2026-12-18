@@ -191,7 +191,6 @@ _SETUP = execute_python_turn(
     """setup = await comms.feishu.setup.begin(name="work", scope="context", app_id="cli_interruption", app_secret="test-only")
 item = await work.create("Prepare IM", refs=[me.context], done_when="The IM profile is configured.")
 await item.start()
-await item.wait(setup)
 await suspend()
 """,
 )
@@ -208,13 +207,12 @@ _ACTIVATE = execute_python_turn(
 item = await work.create("Connect IM", refs=[me.context], done_when="The confirmation send has ended.")
 await item.start()
 activation = await profile.activate_for_context(chat_id="oc_interrupted", greeting="You can chat here now.")
-await item.wait(activation)
 await suspend()
 """,
 )
 _RETAINED_INPUT = execute_python_turn(
     "Accept the preserved discovery message while the confirmation is pending.",
-    "await item.wait(activation)\nawait suspend()\n",
+    "await suspend()\n",
 )
 _REPORT = execute_python_turn(
     "Read the recovered activation outcome without sending again.",
@@ -231,7 +229,6 @@ await item.complete()
 _CANCEL = execute_python_turn(
     "Cancel the pending activation and read its terminal outcome.",
     """await activation.cancel()
-await item.withdraw()
 try:
     await activation
 except Exception:

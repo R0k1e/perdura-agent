@@ -71,9 +71,11 @@ def _report_message(*, error: StepError) -> Message:
     )
 
 
-_STATED_SENTENCE = 'wait() needs a started WorkItem; "ship it" is already completed.'
+_STATED_SENTENCE = (
+    'complete() needs a started WorkItem; "ship it" is already completed.'
+)
 _STATED_SUMMARY = (
-    "Line 3: await work.wait(cel_condition='message.meta.name == \"reply\"')\n"
+    "Line 3: await item.complete()\n"
     "OperationFailed: developer text with work_item_id='work:0011'"
 )
 

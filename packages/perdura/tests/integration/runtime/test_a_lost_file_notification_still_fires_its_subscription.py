@@ -61,7 +61,6 @@ compared = await events.subscribe(
 (workdir / "inbox" / "hit.txt").write_text("a match\\n", encoding="utf-8")
 (workdir / "inbox" / "ignored.md").write_text("not a match\\n", encoding="utf-8")
 
-await scenario_work.wait(compared, timeout=__OBSERVATION_SECONDS__)
 await suspend()""",
 ).replace("__OBSERVATION_SECONDS__", repr(RUNTIME_OBSERVATION_BUDGET_SECONDS))
 

@@ -494,7 +494,6 @@ await page.goto(page_url)
 page_event = await page.wait_for_event("load")
 dom_change = await page.locator("#late").wait_for(state="visible")
 wait_handle_types = [type(item).__name__ for item in [page_event, dom_change]]
-await scenario_work.wait([page_event, dom_change])
 await suspend()""",
     )
 
@@ -587,7 +586,6 @@ status_wait = await page.locator("#status").wait_for_function(
 )
 await page.evaluate("window.rerender(300)")
 condition_handle_types = [type(item).__name__ for item in [items_wait, status_wait]]
-await scenario_work.wait([items_wait, status_wait])
 await suspend()""",
     )
 
@@ -625,9 +623,6 @@ for name, options in [
         refusals[name] = {{"rejected": False}}
     except BaseException as exc:
         refusals[name] = failure(exc)
-await scenario_work.wait(
-    [reload_wait, node_wait, oversized_wait, throwing_wait, raf_wait]
-)
 await suspend()""",
 )
 
@@ -1484,7 +1479,6 @@ try:
 except BaseException as exc:
     late_error = str(exc)
 late_wait = await page.get_by_role("button", name="Late").wait_for()
-await scenario_work.wait(late_wait)
 await suspend()""",
     )
 
@@ -1515,7 +1509,6 @@ oversized_error = type(oversized_wait).__name__
 zero_wait = await page.get_by_role("button", name="Eventually").wait_for(timeout=0)
 unbounded_wait = await page.get_by_role("button", name="Eventually").wait_for()
 unbounded_parked_at = time.time()
-await scenario_work.wait([unbounded_wait, zero_wait], timeout=1)
 await suspend()""",
 )
 
@@ -1539,7 +1532,6 @@ async def read_pending(wait):
 unbounded_after_expiry = await read_pending(unbounded_wait)
 zero_after_expiry = await read_pending(zero_wait)
 await page.evaluate("window.appear('eventually', 'Eventually', 300)")
-await scenario_work.wait([unbounded_wait, zero_wait])
 await suspend()""",
 )
 
@@ -1556,7 +1548,6 @@ zero_result = await zero_wait""",
 _BUDGET_WAIT_EXPLICIT_PROGRAM = execute_python_turn(
     "Waiting two seconds for a button that never appears.",
     """explicit_wait = await page.get_by_role("button", name="Never").wait_for(timeout=2000)
-await scenario_work.wait(explicit_wait)
 await suspend()""",
 )
 
@@ -1768,7 +1759,7 @@ async def test_a_durable_wait_outlives_the_agents_own_wait_until_its_timeout(
 
 # Mailbox fold of a snapshot longer than the one Mailbox item bound, locator-handle
 # restore across Steps, page-handle restore across Steps, screenshot media in
-# the next Provider prompt, and a durable millisecond wait versus work.wait.
+# the next Provider prompt, and a durable millisecond wait.
 # Playwright equality of those surfaces lives in
 # tests/unit/plugins/builtin/test_browser_playwright_parity.py.
 
@@ -2287,7 +2278,6 @@ session = await browser.create()
 page = await session.new_page()
 await page.goto("http://0.0.0.0:__PORT__/playwright.html")
 short_wait = await page.wait_for_function("window.never === true", timeout=1500)
-await scenario_work.wait(short_wait, timeout=15)
 await suspend()""",
 )
 
@@ -2300,7 +2290,6 @@ except BaseException as exc:
     short_wait_error = None
     short_wait_raised = str(exc)
 report = {"short_wait_raised": short_wait_raised}
-await scenario_work.withdraw()
 await scenario_work.complete()
 """
     + written_report_return("report"),
@@ -2802,7 +2791,6 @@ report = {"text": text, "same_identity": same_identity,
           "uncertain_kind": uncertain_kind,
           "sibling_text": await sibling.get_by_role("textbox").input_value(),
           "pages": len(session.pages)}
-await scenario_work.withdraw()
 await scenario_work.complete()
 """
         + written_report_return("report"),

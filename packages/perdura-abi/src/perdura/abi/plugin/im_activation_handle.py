@@ -2,7 +2,8 @@
 
 An activation stays pending while its canonical greeting delivery is pending.
 Provider acknowledgement completes it; cancellation and definitive failure are
-terminal outcomes too. The WorkItem wait bounds the Agent's wait, not the send.
+terminal outcomes too. A timeout around the Agent's await bounds that wait, not
+the send.
 """
 
 from __future__ import annotations

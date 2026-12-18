@@ -10,28 +10,11 @@ from helpers.context_plugin_services import _call, _harness, _Runtime
 from helpers.declared_waker_fixtures import project_context_batch
 from helpers.file_watch_authority import file_watch_authority
 from helpers.long_context_history import long_context
-from perdura.abi.execution.done_when import evaluate_condition
 from perdura.abi.execution.event_operations import (
     WebhookRegisterRequest,
     WebhookRemoveRequest,
 )
 from perdura.abi.execution.run_owned_operations import EventOperation, WorkOperation
-from perdura.abi.execution.syscall import (
-    OperationPhase,
-    OperationRecord,
-    OperationState,
-    StepOperationOrigin,
-    SyscallName,
-    SyscallRequest,
-)
-from perdura.abi.notice.message import (
-    Message,
-    MessageAuthority,
-    MessageMeta,
-    MessageSourceKind,
-    RuntimeMessageSource,
-)
-from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
@@ -39,7 +22,6 @@ from perdura.abi.plugin.events import (
     MsgActionSpec,
     RegisterEventSubscription,
     SubscriptionId,
-    TimerEventValue,
     TimerEverySource,
     WebhookEndpointNotRegistered,
 )
@@ -68,7 +50,6 @@ from perdura.abi.plugin.webhook import (
     WebhookVerifyUnknown,
     build_webhook_ingress_url,
 )
-from perdura.abi.tool.handle_ready import WebRequestIdentity
 from perdura.app.secret_materialization import materialized_secret_resolver
 from perdura.app.secret_operations import SecretBindingKey, SecretBindingOwnerKind
 from perdura.app.settings_use_cases import PreparedSecretBinding, SettingsUseCases
@@ -85,35 +66,26 @@ from perdura.kernel.context.events.commands import (
     first_event_timer_due,
 )
 from perdura.kernel.context.events.messages import (
-    EVENT_FIRED,
     EVENT_SUBSCRIPTION_REGISTERED,
 )
 from perdura.kernel.context.events.models import (
-    EventFired,
     EventState,
     EventSubscriptionNotOwned,
     EventSubscriptionRecord,
     EventSubscriptionRegistered,
     RuntimeSubscriptionNotCancellable,
 )
-from perdura.kernel.context.events.visibility import EventFiredNoticePresentation
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
 )
 from perdura.kernel.context.security_commands import ChangeContextSecret
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import decide_create
-from perdura.kernel.context.work.identity import derive_work_wait_withdrawal_command_id
 from perdura.kernel.context.work.messages import WORK_CREATED, reduce_work_message
 from perdura.kernel.context.work.models import (
     CreateWorkItem,
-    DeadlineWorkWait,
-    RegisterWorkWait,
-    WithdrawWorkWait,
-    WorkWaitRegistration,
 )
 from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.context.work.state import WorkRefusal
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.instance.webhooks import (
     RegisterWebhookEndpoint,
@@ -136,7 +108,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     OperationId,
-    RuntimeComponentId,
     SecretBindingId,
     SecretName,
     SecretRevision,
@@ -241,20 +212,6 @@ async def test_work_create_command_states_exact_run_step_and_requires_explicit_r
     )
     with pytest.raises(ValueError):
         await family.execute(WorkOperation.CREATE, {"goal": "ship"})
-
-
-@pytest.mark.anyio
-async def test_work_wait_command_names_registering_run_and_registration_clock():
-    context = fixture()
-    item = context.state.work.items[0]
-    await RunWorkOperations(context).execute(
-        WorkOperation.REGISTER_WAIT,
-        {"work_item_id": str(item.work_item_id), "timeout_seconds": 8},
-    )
-    command = context.commands[-1]
-    assert isinstance(command.data, RegisterWorkWait)
-    assert command.data.run_id == context.run_id
-    assert command.data.wait.due_at == OccurredAt(108)
 
 
 @pytest.mark.anyio
@@ -421,11 +378,9 @@ def unused_webhooks(context):
 
 
 @pytest.mark.anyio
-async def test_terminal_cancel_and_empty_withdrawal_commit_nothing():
+async def test_terminal_cancel_commits_nothing():
     context = fixture()
-    item = context.state.work.items[0].model_copy(
-        update={"phase": WorkPhase.COMPLETED, "active_wait": None}
-    )
+    item = context.state.work.items[0].model_copy(update={"phase": WorkPhase.COMPLETED})
     context.state = context.state.model_copy(
         update={"work": context.state.work.model_copy(update={"items": (item,)})}
     )
@@ -434,37 +389,7 @@ async def test_terminal_cancel_and_empty_withdrawal_commit_nothing():
         WorkOperation.CANCEL, {"work_item_id": str(item.work_item_id)}
     )
     assert result["phase"] == "completed"
-    with pytest.raises(WorkRefusal):
-        await family.execute(
-            WorkOperation.WITHDRAW_WAIT, {"work_item_id": str(item.work_item_id)}
-        )
     assert context.commands == []
-
-
-@pytest.mark.anyio
-async def test_withdrawal_uses_the_held_registration_identity():
-    context = fixture()
-    item = context.state.work.items[0].model_copy(
-        update={
-            "active_wait": WorkWaitRegistration(
-                run_id=context.state.runs[0].invocation.run_id,
-                registration_id=MessageId("original-registration"),
-                wait=DeadlineWorkWait(due_at=OccurredAt(300)),
-            )
-        }
-    )
-    context.state = context.state.model_copy(
-        update={"work": context.state.work.model_copy(update={"items": (item,)})}
-    )
-    await RunWorkOperations(context).execute(
-        WorkOperation.WITHDRAW_WAIT, {"work_item_id": str(item.work_item_id)}
-    )
-    command = context.commands[0]
-    assert command.command_id == derive_work_wait_withdrawal_command_id(
-        item.active_wait.registration_id
-    )
-    assert isinstance(command.data, WithdrawWorkWait)
-    assert command.data.registration_id == item.active_wait.registration_id
 
 
 @pytest.mark.anyio
@@ -553,88 +478,6 @@ async def test_event_cancel_is_context_owned_and_preserves_runtime_origin(
             EventOperation.CANCEL,
             {"subscription_id": str(subscription.subscription_id)},
         )
-
-
-@pytest.mark.anyio
-async def test_wait_rejects_mixed_or_duplicate_handles_and_uses_native_event_completion():
-    context = fixture()
-    for args in (
-        {"awaited_operation_ids": [], "awaited_subscription_ids": []},
-        {"awaited_operation_ids": ["same", "same"]},
-        {"awaited_subscription_ids": ["same", "same"]},
-    ):
-        with pytest.raises(ValueError):
-            await _register_wait(context, args)
-    subscription = EventSubscription(
-        filesystem_source=None,
-        origin=EventSubscriptionOrigin.AGENT,
-        subscription_id=SubscriptionId("event-ready"),
-        owner_context_id=context.context_id,
-        registered_by_run_id=context.state.runs[0].invocation.run_id,
-        source=TimerEverySource(seconds=1, max_fires=3),
-        action=MsgActionSpec(text="ready"),
-    )
-    messages = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=subscription,
-            occurred_at=OccurredAt(1),
-            event_message_id=MessageId("registered"),
-            schedule_message_id=MessageId("reserved-schedule"),
-        ),
-        context.state.events,
-        context.state.schedules,
-        owner_ended=False,
-    )
-    context.state = project_context_batch(context.state, messages)
-    wait = await _register_wait(
-        context, {"awaited_subscription_ids": [str(subscription.subscription_id)]}
-    )
-    condition = wait.matches[0].cel_condition
-    assert condition is not None
-    for subscription_id, expected in (
-        (subscription.subscription_id, True),
-        (SubscriptionId("another-subscription"), False),
-    ):
-        fired = Message(
-            meta=MessageMeta(
-                id=MessageId(f"fired:{subscription_id}"),
-                name=EVENT_FIRED,
-                source=RuntimeMessageSource(
-                    kind=MessageSourceKind.RUNTIME,
-                    content_authority=MessageAuthority.RUNTIME,
-                    component_id=RuntimeComponentId("actor:context:event"),
-                ),
-                at=OccurredAt(2),
-            ),
-            data=EventFired(
-                subscription_id=subscription_id,
-                source=TimerEventValue(
-                    schedule_id=derive_event_schedule_id(
-                        subscription_id, FireOrdinal(1)
-                    ),
-                    fired_at=OccurredAt(2),
-                    fire_ordinal=FireOrdinal(1),
-                ),
-                action=subscription.action,
-            ),
-        )
-        if expected:
-            retained = project_context_batch(context.state, (fired,))
-            assert any(
-                item.message_id == fired.meta.id
-                for item in retained.conversation_inputs
-            )
-        projection = EventFiredNoticePresentation()(fired, AgentViewContext())
-        matched = evaluate_condition(
-            condition,
-            {
-                "message": {
-                    "meta": {"name": str(fired.meta.name)},
-                    "gist": projection.data,
-                }
-            },
-        )
-        assert matched.unwrap() is expected
 
 
 @dataclass
@@ -874,58 +717,6 @@ async def test_work_create_returns_the_committed_native_projection_and_other_run
     assert (await family.execute(WorkOperation.LIST, {"include_terminal": True}))[
         "items"
     ][-1] == created
-
-
-@pytest.mark.anyio
-async def test_work_wait_checks_exact_recorded_handle_owner_and_public_identity():
-    context = fixture()
-    native_step = context.state.steps[-1]
-    identity = WebRequestIdentity(
-        request_id="request", method="GET", url="https://example.test"
-    )
-    operation = OperationRecord(
-        context_id=context.context_id,
-        run_id=context.run_id,
-        operation_id=OperationId("handle-operation"),
-        origin=StepOperationOrigin(step_id=native_step.step_id),
-        request=SyscallRequest(
-            name=SyscallName("web.request"),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={"identity": identity.model_dump(mode="json")},
-        ),
-        request_message_id=MessageId("requested"),
-        requested_at=OccurredAt(1),
-        deadline_at=None,
-        phase=OperationPhase.EXECUTING,
-    )
-    context.state = context.state.model_copy(
-        update={"operations": OperationState(operations=(operation,))}
-    )
-    wait = await _register_wait(
-        context,
-        {"awaited_operation_ids": [str(operation.operation_id)], "timeout_seconds": 9},
-    )
-    assert wait.operation_ids == (operation.operation_id,)
-    assert wait.deadline_at == OccurredAt(109)
-    for rejected in (
-        operation.model_copy(update={"context_id": ContextId("foreign")}),
-        operation.model_copy(
-            update={
-                "request": SyscallRequest(
-                    name=SyscallName("other.call"),
-                    result_authority=MessageAuthority.RUNTIME,
-                    arguments={},
-                )
-            }
-        ),
-    ):
-        context.state = context.state.model_copy(
-            update={"operations": OperationState(operations=(rejected,))}
-        )
-        with pytest.raises((PermissionError, ValueError)):
-            await _register_wait(
-                context, {"awaited_operation_ids": [str(operation.operation_id)]}
-            )
 
 
 @dataclass
@@ -1268,55 +1059,3 @@ def test_a_webhook_subscription_needs_an_endpoint_this_context_may_use():
         with pytest.raises(WebhookEndpointNotRegistered) as raised:
             webhooks.require_registered(refused)
         assert raised.value.endpoint_id == refused
-
-
-async def _register_wait(context: Context, arguments):
-    item = context.state.work.items[0]
-    await RunWorkOperations(context).execute(
-        WorkOperation.REGISTER_WAIT,
-        {
-            "work_item_id": str(item.work_item_id),
-            **arguments,
-        },
-    )
-    command = context.commands[-1]
-    assert isinstance(command.data, RegisterWorkWait)
-    return command.data.wait
-
-
-@pytest.mark.parametrize("ended", ("exhausted", "cancelled"))
-async def test_wait_refuses_a_subscription_that_cannot_fire_again(ended: str):
-    context = fixture()
-    subscription = EventSubscription(
-        filesystem_source=None,
-        origin=EventSubscriptionOrigin.AGENT,
-        subscription_id=SubscriptionId("ended-timer"),
-        owner_context_id=context.context_id,
-        registered_by_run_id=context.run_id,
-        source=TimerEverySource(seconds=1, max_fires=1),
-        action=MsgActionSpec(text="ready"),
-    )
-    context.state = context.state.model_copy(
-        update={
-            "events": EventState(
-                subscriptions=(
-                    EventSubscriptionRecord(
-                        subscription=subscription,
-                        registered_message_id=MessageId("registered-ended-timer"),
-                        cancelled=ended == "cancelled",
-                        fire_count=1 if ended == "exhausted" else 0,
-                    ),
-                )
-            )
-        }
-    )
-    item = context.state.work.items[0]
-    with pytest.raises(ValueError):
-        await RunWorkOperations(context).execute(
-            WorkOperation.REGISTER_WAIT,
-            {
-                "work_item_id": str(item.work_item_id),
-                "awaited_subscription_ids": [str(subscription.subscription_id)],
-            },
-        )
-    assert context.commands == []

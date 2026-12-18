@@ -14,8 +14,7 @@ from enum import StrEnum, unique
 from typing import Annotated, Literal, Protocol, Self, assert_never, runtime_checkable
 
 from perdura.abi.execution.step_mode import StepMode
-from perdura.abi.json import JsonObject
-from perdura.abi.notice.message import Message, MessageMeta
+from perdura.abi.notice.message import Message
 from perdura.primitive.identities import ContextId, RunId
 from pydantic import (
     BaseModel,
@@ -33,20 +32,6 @@ def _require_normalized(value: str, *, location: str) -> str:
             f"{location} must be non-empty normalized text; actual={value!r}"
         )
     return value
-
-
-@runtime_checkable
-class AgentVisibleWaitBinding(Protocol):
-    """What one Task's wait conditions read of a candidate Message.
-
-    Returns the `{meta, gist}` binding the Task's own mailbox item would
-    carry, or `None` when this Task was never shown that Message -- its name
-    has no registered presentation, or the presentation's projector produced
-    nothing for it. A `cel_condition` matches nothing it is not shown
-    (WAIT-VIEW-003-A-MESSAGE-THE-AGENT-WAS-NOT-SHOWN-IS-NOT-MATCHED).
-    """
-
-    def __call__(self, meta: MessageMeta, data: object) -> JsonObject | None: ...
 
 
 class MessageVisibilityContext(BaseModel):
@@ -68,15 +53,6 @@ class MessageVisibilityContext(BaseModel):
     context_id: ContextId
     run_id: RunId | None = None
     committed_state: SerializeAsAny[BaseModel]
-    # The one input a predicate cannot derive from committed state: what this
-    # Task was shown of a candidate Message. `handle_ready_wakes_owner` reads
-    # a Work wait's `cel_condition`, and a condition is evaluated over the
-    # Agent-visible message, which only the presentation registry can produce
-    # (WAIT-VIEW-001). It is a resolver rather than a registry because this
-    # package must not import the Runtime distribution the registry lives in.
-    # `None` for a context built for a predicate that reads no condition; a
-    # predicate that needs it and finds it unset says so by name.
-    wait_message_view: AgentVisibleWaitBinding | None = None
 
 
 @runtime_checkable
@@ -349,7 +325,6 @@ def declared_payload_fields(visibility: MessageVisibility) -> tuple[str, ...]:
 
 
 __all__ = [
-    "AgentVisibleWaitBinding",
     "ChannelMemberAudience",
     "ContextBroadcastAudience",
     "DeliveryOriginRunAudience",

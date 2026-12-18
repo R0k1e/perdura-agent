@@ -97,7 +97,6 @@ def _quick_program(origin: _Origin):
     return execute_python_turn(
         "Download the quick file and wait for it.",
         f"""quick = await web.download({origin.url("quick")!r}, filename="quick.bin")
-await scenario_work.wait(quick)
 await suspend()""",
     )
 
@@ -130,7 +129,6 @@ for download in slow:
     except Exception as exc:
         refusals.append(type(exc).__name__)
 read_seconds = time.monotonic() - read_at if measure else None
-await scenario_work.wait(slow)
 await web.download({origin.url("release")!r}, filename="release.bin")
 await suspend()""",
     )

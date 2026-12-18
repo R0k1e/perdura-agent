@@ -2035,7 +2035,7 @@ def _work_module(context: SandboxProcessContext) -> Module:
 async def test_a_handle_method_called_on_its_module_fails_at_that_line(
     tmp_path: Path,
 ) -> None:
-    """MODULE-REFUSAL-001: `wait` belongs to the WorkItem Handle, not work."""
+    """MODULE-REFUSAL-001: `complete` belongs to the WorkItem Handle, not work."""
 
     context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
     HANDLE_CLASS_REGISTRY.register_class(WorkItemHandle)
@@ -2045,7 +2045,7 @@ async def test_a_handle_method_called_on_its_module_fails_at_that_line(
         context,
         namespace,
         ToolMaps(),
-        code="await work.wait(timeout=300)\n",
+        code="await work.complete()\n",
         step_id="step-handle-method-on-module",
     )
 

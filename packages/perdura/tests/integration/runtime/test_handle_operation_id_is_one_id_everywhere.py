@@ -43,7 +43,6 @@ _START_PROGRAM = execute_python_turn(
 quick_job = await session.spawn(["bash", "-c", "printf quick"])
 slow_job = await session.spawn(["bash", "-c", "sleep 5; printf slow"])
 slow_operation_id = str(slow_job.operation_id)
-await scenario_work.wait(quick_job)
 await suspend()""",
 )
 
@@ -56,7 +55,7 @@ _CONSUME_QUICK_READY_PROGRAM = execute_python_turn(
 # KEEP: previous turn await suspend(); unique assertion is the following Step's handle.ready item.
 _WAIT_FOR_SLOW_PROGRAM = execute_python_turn(
     "The slow command is still pending; wait for it.",
-    """await scenario_work.wait(slow_job)
+    """
 await suspend()""",
 )
 

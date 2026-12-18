@@ -382,7 +382,6 @@ async def read_catalog(candidate):
 async def operator_checkpoint():
     pending = await me.dashboard.request_confirmation(
         title="Continue the MCP scenario?", body="Update access before the next operation.")
-    await scenario_work.wait(pending)
     return pending
 unknown = type(server)(server_name=server.server_name, session_id="never-acquired")
 report = {{"before": await read_catalog(server), "unknown": await read_catalog(unknown)}}

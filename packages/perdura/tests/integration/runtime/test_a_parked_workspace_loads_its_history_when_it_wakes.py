@@ -66,7 +66,6 @@ _WAIT_ON_A_TIMER_AND_PARK = execute_python_turn(
 )
 item = await work.create("Keep the reading list", done_when="The list is kept.")
 await item.start()
-await item.wait(reminder)
 await suspend()""",
 )
 
@@ -232,7 +231,6 @@ async def test_parked_workspaces_load_their_history_only_when_they_wake(
                 ).fire_count
                 == 1
             )
-            assert not any(item.active_wait is not None for item in fired.work.items)
             assert contexts.history_loads(timed) == 1
 
             # The timed workspace opens last, so the others have started:

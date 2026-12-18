@@ -52,7 +52,6 @@ observation_report = {
     "quick_operation_id": str(quick_job.operation_id),
     "slow_operation_id": str(slow_job.operation_id),
 }
-await scenario_work.wait(slow_job)
 await suspend()""",
 )
 

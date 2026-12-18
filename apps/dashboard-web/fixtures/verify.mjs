@@ -772,21 +772,16 @@ async function verifyReceipts(width, height, locale, theme) {
     await activityPage.locator(".personal-history-scope a").last().click();
     await workspaceActivity.waitFor();
 
-    // A job made only of waits for a time: its collapsed record and its image carry the folded row.
-    await go("&center=work&connection=local&context=supplier&page=progress&fixture=receipt-waits");
+    // A short receipt saves as an image whose text contrasts with its paper.
+    await go("&center=work&connection=local&context=supplier&page=progress&fixture=receipt-short");
     await overview.locator(".receipt-directory-row").first().click();
-    const waits = page.getByRole("dialog").locator(".receipt-paper");
-    const waitRows = waits.locator(".receipt-list > li");
-    await waitRows.first().waitFor();
-    check(name + " a receipt of ten waits folds them into one collapsed row with the count",
-      await waitRows.count() === 1 && await waitRows.first().getAttribute("data-record-kind") === "waited"
-      && (await waitRows.first().innerText()).includes("10"));
-    await capture("receipt-waits");
-    await waits.locator(".receipt-share > button").click();
+    const shortReceipt = page.getByRole("dialog").locator(".receipt-paper");
+    await shortReceipt.locator(".receipt-list > li").first().waitFor();
+    await shortReceipt.locator(".receipt-share > button").click();
     const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("menuitem").nth(1).click()]);
-    const image = path.join(receiptsCaptures, `${name}-receipt-waits-image.png`);
+    const image = path.join(receiptsCaptures, `${name}-receipt-short-image.png`);
     await download.saveAs(image);
-    check(name + " the receipt of waits saves as an image", (await fs.stat(image)).size > 0);
+    check(name + " the short receipt saves as an image", (await fs.stat(image)).size > 0);
     // Below the header, the ink of every line contrasts with the paper whatever theme the page shows.
     // Pixel rows mostly covered are the dashed rules, which are not text.
     const inkContrast = await page.evaluate(async source => {

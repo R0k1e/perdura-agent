@@ -56,7 +56,6 @@ def _subscribe_and_park(pattern: str) -> tuple[object, ...]:
             f"    source=events.source.file.watch([{pattern!r}], changes=['created']),\n"
             "    action=events.action.msg(text='an export arrived'),\n"
             ")\n"
-            "await scenario_work.wait(exports)\n"
             "await suspend()",
         ),
     )
@@ -65,7 +64,7 @@ def _subscribe_and_park(pattern: str) -> tuple[object, ...]:
 _WAKE_REPORT_AND_RETURN = (
     execute_python_turn(
         "An export arrived; waiting for the next one.",
-        "await scenario_work.wait(exports)\nawait suspend()",
+        "await suspend()",
     ),
     execute_python_turn(
         "Another export arrived.",
@@ -104,9 +103,7 @@ def _fires(snapshot: ContextState) -> int:
 
 
 def _parked(snapshot: ContextState) -> bool:
-    return any(run.phase is RunPhase.WAITING for run in snapshot.runs) and any(
-        item.active_wait is not None for item in snapshot.work.items
-    )
+    return any(run.phase is RunPhase.WAITING for run in snapshot.runs)
 
 
 async def _settled(host: LaneHost, context_id: str) -> object:

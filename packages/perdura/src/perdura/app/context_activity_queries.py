@@ -74,7 +74,7 @@ from perdura.kernel.context.messages import (
     ContextOpened,
 )
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import (
     WORK_CANCELLED,
     WORK_COMPLETED,
@@ -95,7 +95,6 @@ from perdura.kernel.messaging.idempotency import (
 )
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.run.admission_wait_facts import admission_wait_messages
 from perdura.kernel.run.display_name import run_displays
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, STEP_STARTED
 from perdura.kernel.run.models import RunInvocation
@@ -139,7 +138,6 @@ class ContextActivityReadPort(Protocol):
         before: tuple[OccurredAt, LogPosition] | None,
         not_before: OccurredAt | None,
         limit: int,
-        only_admission_wait_anchors: bool = False,
     ) -> tuple[PositionedMessage, ...]: ...
 
 
@@ -174,7 +172,7 @@ class ContextActivityQueries:
         self, call: BoundaryCallContext, state: ContextState
     ) -> tuple[PositionedMessage, ...]:
         """Read Work and goal history by their registered names."""
-        names = (*activity_work_message_names(), CONTEXT_METADATA_CHANGED, STEP_STARTED)
+        names = (*activity_work_message_names(), CONTEXT_METADATA_CHANGED)
         facts: list[PositionedMessage] = []
         for name in names:
             before = None
@@ -187,16 +185,8 @@ class ContextActivityQueries:
                     before=before,
                     not_before=None,
                     limit=self._candidate_budget,
-                    only_admission_wait_anchors=name == STEP_STARTED,
                 )
-                if name == STEP_STARTED:
-                    facts.extend(
-                        (position, schema, resolution)
-                        for position, schema, anchor in page
-                        for resolution in admission_wait_messages(anchor)
-                    )
-                else:
-                    facts.extend(page)
+                facts.extend(page)
                 if len(page) < self._candidate_budget:
                     break
                 position, _, message = page[-1]
@@ -543,15 +533,6 @@ class ContextActivityQueries:
                         context_id=source.context_id,
                         source_seq=int(position),
                     )
-                    if message.meta.name == STEP_STARTED and filter in _WAIT_FILTERS:
-                        resolutions = admission_wait_messages(message)
-                        for index, resolution in enumerate(resolutions):
-                            slot = key.model_copy(
-                                update={"source_subposition": index - len(resolutions)}
-                            )
-                            candidates.append((slot, (position, schema, resolution)))
-                        if filter != DashboardWorkActivityFilter.ALL:
-                            continue
                     candidates.append((key, (position, schema, message)))
         await to_thread.run_sync(
             partial(candidates.sort, key=lambda entry: entry[0].key(), reverse=True)
@@ -809,20 +790,6 @@ class ContextActivityQueries:
             if omit_fires and name == EVENT_FIRED:
                 continue
             stream_before = before_position
-            if (
-                name == STEP_STARTED
-                and filter in _WAIT_FILTERS
-                and before is not None
-                and before.context_id == source.context_id
-            ):
-                # Revisit this physical row when its earlier wait slots may
-                # still be in the next page's window.
-                inclusive = (
-                    OccurredAt(before.recorded_at),
-                    LogPosition(before.source_seq + 1),
-                )
-                if until is None or inclusive[0] < until:
-                    stream_before = inclusive
             stream = await self._port.named_time_page(
                 call,
                 source.context_id,
@@ -831,9 +798,6 @@ class ContextActivityQueries:
                 before=stream_before,
                 not_before=None if since is None else OccurredAt(since),
                 limit=page_limit,
-                only_admission_wait_anchors=(
-                    name == STEP_STARTED and filter in _WAIT_ONLY_FILTERS
-                ),
             )
             if len(stream) > page_limit:
                 raise RuntimeError("Activity candidate page exceeded its finite limit")
@@ -1018,18 +982,6 @@ class _ScopedFacts:
             or approval_still_applies(self.state, posted.content)
         )
 
-    async def operation_tool_name(self, operation_id: OperationId) -> str | None:
-        state = self.state
-        if isinstance(state, CurrentContextState):
-            record = state.current_operations.get(operation_id)
-            if record is None and self.read_operation is not None:
-                record = await self.read_operation(
-                    self.call, self.context_id, operation_id
-                )
-        else:
-            record = state.operations.get(operation_id)
-        return None if record is None else record.request.tool_name
-
     async def returned_run(
         self, run_id: RunId, position: LogPosition
     ) -> tuple[str, DashboardWorkActivityTrigger, bool, int]:
@@ -1172,13 +1124,6 @@ def _validate_query(
         raise ValueError("Activity selects one WorkItem or event scope")
 
 
-_WAIT_ONLY_FILTERS = (
-    DashboardWorkActivityFilter.WORK,
-    DashboardWorkActivityFilter.PLAN,
-)
-_WAIT_FILTERS = (*_WAIT_ONLY_FILTERS, DashboardWorkActivityFilter.ALL)
-
-
 def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, ...]:
     events = (EVENT_FIRED, EVENT_SOURCE_CONDITION_FAILED)
     work = activity_work_message_names()
@@ -1198,7 +1143,7 @@ def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, 
         case DashboardWorkActivityFilter.EVENTS:
             return events
         case DashboardWorkActivityFilter.PLAN:
-            return (*work, STEP_STARTED)
+            return work
         case DashboardWorkActivityFilter.RESULTS:
             return (WORK_COMPLETED, RESULT_VERSION_PUBLISHED)
         case DashboardWorkActivityFilter.DECISIONS:
@@ -1209,7 +1154,6 @@ def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, 
                 RESULT_VERSION_PUBLISHED,
                 *events,
                 MESSAGE_POSTED,
-                STEP_STARTED,
                 STEP_EXIT_RECORDED,
             )
         case DashboardWorkActivityFilter.ALL:

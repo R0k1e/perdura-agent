@@ -6,7 +6,6 @@ import { formatTimes } from "./figures";
 import { t } from "@/infra/i18n/t";
 
 type StepOutcome = Extract<ActivityItem, { kind: "step_outcome" }>;
-type WorkChange = Extract<ActivityItem, { kind: "work_change" }>;
 
 /** A record longer than this keeps its first and last rows around one row that counts the rest. */
 export const RECORD_ROWS = 14;
@@ -15,8 +14,7 @@ const RECORD_HEAD = 4;
 /** One row of a job's record. */
 export type RecordRow =
   | Readonly<{ kind: "fact"; key: string; at: number; item: ActivityItem; stop: boolean }>
-  | Readonly<{ kind: "fired"; key: string; at: number; item: Extract<ActivityItem, { kind: "event_fired" }>; last: Extract<ActivityItem, { kind: "event_fired" }>; count: number; /** The wait this firing resolved, with nothing between them. */ resumed?: Extract<ActivityItem, { kind: "work_change" }> }>
-  | Readonly<{ kind: "waited"; key: string; at: number; /** The first registration. */ item: WorkChange; /** The first resumption. */ resumed: WorkChange; /** The last resumption. */ last: WorkChange; count: number; /** Seconds waited across every pair. */ waited: number }>
+  | Readonly<{ kind: "fired"; key: string; at: number; item: Extract<ActivityItem, { kind: "event_fired" }>; last: Extract<ActivityItem, { kind: "event_fired" }>; count: number }>
   | Readonly<{ kind: "steps"; key: string; at: number; item: ActivityItem; count: number }>
   | Readonly<{ kind: "hidden"; key: string; count: number; steps: number; item?: ActivityItem }>;
 
@@ -54,36 +52,11 @@ export function stoppedRunOfDirectory(directory: readonly Pick<DashboardContextD
   return latest.phase === "cancelled" || (latest.phase === "failed" && (run?.failed_run_count ?? 0) > 0) ? latest.run_id : null;
 }
 
-const WAIT_NAMES = new Set(["work.wait.registered", "work.wait.resolved", "work.wait.withdrawn", "work.wait.deadline_noticed", "work.wait.condition_failed"]);
-
-/** A wait on the person's answer repeats the request and the answer the record already holds. */
-function recordsWait(item: Extract<ActivityItem, { kind: "work_change" }>): boolean {
-  return WAIT_NAMES.has(item.message_name) && !(item.wait?.subjects ?? []).every(subject => subject.kind === "answer");
-}
-
-/** A wait for a time alone: what the job does when it waits out an interval itself. */
-function waitsForTime(item: WorkChange): boolean {
-  const subjects = item.wait?.subjects ?? [];
-  return subjects.length > 0 && subjects.every(subject => subject.kind === "time");
-}
-
-/** Whether a resumption ends the registration in front of it: the same wait, registered at the same moment. */
-function resumes(registered: WorkChange, resolved: WorkChange): boolean {
-  return registered.message_name === "work.wait.registered" && waitsForTime(registered)
-    && registered.wait?.registered_at === resolved.wait?.registered_at
-    && JSON.stringify(registered.wait?.subjects) === JSON.stringify(resolved.wait?.subjects);
-}
-
-const waitedFor = (resolved: WorkChange) => Math.max(0, resolved.recorded_at - (resolved.wait?.registered_at ?? resolved.recorded_at));
-
 /**
  * One record of a workspace's job, oldest first: requests to the person and
- * their answers, the waits the Agent registered and what resolved them, event
- * firings, result submissions and the Step the execution finally stopped on.
- * Ordinary Steps between two rows are one count row; repeated firings of one
- * subscription with nothing between them are one row. A wait for a time and
- * its resumption are one row, and consecutive ones fold into it with the Steps
- * between them, as a timer's firings do.
+ * their answers, event firings, result submissions and the Step the execution
+ * finally stopped on. Ordinary Steps between two rows are one count row;
+ * repeated firings of one subscription with nothing between them are one row.
  */
 export function jobRecord(items: readonly ActivityItem[], stoppedRunOf: (contextId: string) => string | null, stepCounts: Readonly<Record<string, number>> = {}): RecordRow[] {
   const stops = finalStops(items, stoppedRunOf);
@@ -126,44 +99,8 @@ export function jobRecord(items: readonly ActivityItem[], stoppedRunOf: (context
       rows.push({ kind: "fired", key: identity(item), at: item.recorded_at, item, last: item, count: 1 });
       continue;
     }
-    if (item.kind === "work_change" && item.message_name === "work.wait.resolved") {
-      const previous = rows.at(-1);
-      const awaited = previous?.kind === "fired" && (
-        (item.resolution_message_ids?.length ?? 0) > 0
-          ? item.resolution_message_ids?.includes(previous.last.message_id)
-          : (item.wait?.subjects ?? []).some(subject => subject.kind === "event" && subject.event_id === previous.item.event_id)
-      );
-      if (pending === null && previous?.kind === "fired" && previous.resumed === undefined && awaited) {
-        rows[rows.length - 1] = { ...previous, resumed: item };
-        continue;
-      }
-      // A later firing of a folded group resolves the same wait again.
-      if (previous?.kind === "fired" && previous.count > 1 && awaited) continue;
-    }
-    if (item.kind === "work_change" && item.message_name === "work.wait.resolved" && pending === null) {
-      const previous = rows.at(-1);
-      if (previous?.kind === "fact" && previous.item.kind === "work_change" && resumes(previous.item, item)) {
-        // The Steps between the last resumption and this registration answered that wake.
-        const before = rows.at(-2)?.kind === "steps" ? rows.at(-3) : rows.at(-2);
-        const group = before?.kind === "waited" ? before : undefined;
-        if (group !== undefined) {
-          rows.splice(rows.lastIndexOf(group), rows.length, { ...group, last: item, count: group.count + 1, waited: group.waited + waitedFor(item) });
-        } else {
-          rows[rows.length - 1] = { kind: "waited", key: previous.key, at: previous.at, item: previous.item, resumed: item, last: item, count: 1, waited: waitedFor(item) };
-        }
-        continue;
-      }
-    }
-    if (item.kind === "work_change" && item.message_name === "work.wait.registered") {
-      const previous = rows.at(-1);
-      const subjects = item.wait?.subjects ?? [];
-      // Waiting again on the subscription that just fired continues its group.
-      if (previous?.kind === "fired" && subjects.length > 0
-        && subjects.every(subject => subject.kind === "event" && subject.event_id === previous.item.event_id)) continue;
-    }
     const cancelled = item.kind === "work_change" && item.message_name === "work.cancelled";
-    const record = cancelled || item.kind === "interaction_request" || item.kind === "interaction_response" || item.kind === "result_submission" || stops.has(item)
-      || (item.kind === "work_change" && recordsWait(item));
+    const record = cancelled || item.kind === "interaction_request" || item.kind === "interaction_response" || item.kind === "result_submission" || stops.has(item);
     if (!record) continue;
     settleSteps();
     rows.push({ kind: "fact", key: identity(item), at: item.recorded_at, item, stop: cancelled || stops.has(item) });
@@ -211,21 +148,8 @@ export function recordRowParts(row: RecordRow, base: (item: ActivityItem) => Act
     case "fired": {
       const parts = base(row.item);
       const after = row.count > 1 ? `${parts.after ?? ""} · ${formatTimes(row.count)}` : parts.after;
-      // The firing and the wait it resolved read as one row: what arrived, then how long the job had waited.
-      const waited = row.resumed === undefined ? undefined : base(row.resumed).meta;
-      const span = row.count > 1 ? formatSpan(row.last.recorded_at - row.at) : undefined;
-      const meta = [span, waited].filter(value => value !== undefined).join(" · ");
-      return { ...parts, ...(after === undefined ? {} : { after }), ...(meta === "" ? {} : { meta }) };
-    }
-    case "waited": {
-      // One wait reads as its resumption; repeated waits state how often, how far apart and how long in all.
-      if (row.count === 1) return base(row.last);
-      const every = formatSpan((row.last.recorded_at - row.resumed.recorded_at) / (row.count - 1));
-      return {
-        lead: t("personal.record.timeWaits"),
-        after: ` · ${formatTimes(row.count)}`,
-        meta: `${t("personal.record.every", { interval: every })} · ${t("personal.record.waitedInAll", { duration: formatSpan(row.waited) })}`,
-      };
+      const meta = row.count > 1 ? formatSpan(row.last.recorded_at - row.at) : undefined;
+      return { ...parts, ...(after === undefined ? {} : { after }), ...(meta === undefined ? {} : { meta }) };
     }
     case "steps": return { lead: t("personal.record.steps", { count: row.count }) };
     case "hidden": {

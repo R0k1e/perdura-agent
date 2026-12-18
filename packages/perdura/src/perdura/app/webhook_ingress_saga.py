@@ -25,7 +25,6 @@ from perdura.app.gateway_ingress_use_cases import (
 from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.kernel.context.events.models import WebhookEventValue
 from perdura.kernel.context.permissions import GoalApprovalGrants
-from perdura.kernel.context.work.reply_refusal import inbound_reply_refusal_cause
 from perdura.kernel.instance.webhook_delivery_state import (
     WebhookTargetId,
     WebhookTargetOutcome,
@@ -282,15 +281,6 @@ class CommittedWebhookIngressSaga:
                         match_count=0,
                         error_type=rejection,
                     )
-                )
-                submitted += await CommunicationIngressService(
-                    runtime, goal_grants=self._goal_grants
-                ).record_refused_reply_for_waiters(
-                    profile,
-                    event,
-                    reason=rejection,
-                    cause=inbound_reply_refusal_cause(rejection),
-                    occurred_at=committed.meta.at,
                 )
                 continue
             ingress_result = await CommunicationIngressService(

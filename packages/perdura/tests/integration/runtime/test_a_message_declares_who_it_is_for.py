@@ -24,31 +24,22 @@ from perdura.abi.notice.message_visibility import (
     FixedLane,
     OwnRunAudience,
     WakeNever,
-    WakeWhen,
 )
 from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.messages import CONTEXT_OPENED
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.commands import (
     CREATE_WORK,
-    REGISTER_WORK_WAIT,
     START_WORK,
-    WITHDRAW_WORK_WAIT,
 )
 from perdura.kernel.context.work.messages import (
     WORK_CREATED,
-    WORK_WAIT_REGISTERED,
-    WORK_WAIT_RESOLVED,
-    WORK_WAIT_WITHDRAWN,
 )
 from perdura.kernel.context.work.models import (
     CreateWorkItem,
-    RegisterWorkWait,
     StartWorkItem,
-    WithdrawWorkWait,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.wait import MessageMatch, MessageWorkWait
 from perdura.kernel.execution.code_history_compaction import (
     CodeHistoryCompactionPlan,
     CodeHistorySourceRange,
@@ -157,45 +148,6 @@ def _start_work_item() -> Command:
     )
 
 
-def _register_wait(run_id: RunId) -> tuple[Command, MessageId]:
-    command_id = "context-audience-register-wait"
-    message_id = derive_message_id(CommandId(command_id), 0)
-    return (
-        _command(
-            REGISTER_WORK_WAIT,
-            RegisterWorkWait(
-                run_id=run_id,
-                work_item_id=_WORK_ITEM_ID,
-                wait=MessageWorkWait(
-                    matches=(MessageMatch(reply_to=MessageId("nothing-answers-this")),)
-                ),
-                message_id=message_id,
-                occurred_at=OccurredAt(40.0),
-            ),
-            command_id=command_id,
-        ),
-        message_id,
-    )
-
-
-def _withdraw_wait(registration_id: MessageId) -> tuple[Command, MessageId]:
-    command_id = "context-audience-withdraw-wait"
-    message_id = derive_message_id(CommandId(command_id), 0)
-    return (
-        _command(
-            WITHDRAW_WORK_WAIT,
-            WithdrawWorkWait(
-                work_item_id=_WORK_ITEM_ID,
-                registration_id=registration_id,
-                message_id=message_id,
-                occurred_at=OccurredAt(41.0),
-            ),
-            command_id=command_id,
-        ),
-        message_id,
-    )
-
-
 async def _context_between_steps(opened):
     context_id = await create_native_context(
         opened, key="context-audience-compression-run"
@@ -300,7 +252,7 @@ async def test_a_context_broadcast_fact_reaches_only_its_context_without_waking(
         definitions = context_message_registry()
 
     assert isinstance(declaration.audience, ContextBroadcastAudience)
-    assert isinstance(declaration.wake, WakeWhen)
+    assert isinstance(declaration.wake, WakeNever)
     assert definitions.has_presentation(WORK_CREATED) is False
     assert actor_after == actor_before | {change_id}
     assert bystander_after == bystander_before
@@ -366,42 +318,6 @@ async def test_context_and_run_lifecycle_facts_are_state_not_run_inbox_input(
     assert started[0][2].meta.id not in delivered_ids
     assert opening_brief[0][2].meta.id in delivered_ids
     assert RUN_OPENING_BRIEF in delivered_names
-
-
-@pytest.mark.anyio
-async def test_withdrawing_a_wait_commits_without_reaching_a_run(
-    tmp_path: Path,
-) -> None:
-    """Wait withdrawal is canonical history without an Agent-facing message."""
-
-    async with native_active_run(tmp_path) as (opened, context_id, run_id, _step_id):
-        create, _work_created_id = _create_work_item(context_id)
-        await opened.commands.submit(context_id, create, deadline=actor_test_deadline())
-        await opened.commands.submit(
-            context_id, _start_work_item(), deadline=actor_test_deadline()
-        )
-        register, registration_id = _register_wait(run_id)
-        await opened.commands.submit(
-            context_id, register, deadline=actor_test_deadline()
-        )
-
-        actor_before = _delivery_ids(opened.contexts.resident_state(context_id), run_id)
-        withdraw, withdrawn_id = _withdraw_wait(registration_id)
-        await opened.commands.submit(
-            context_id, withdraw, deadline=actor_test_deadline()
-        )
-
-        actor_after = _delivery_ids(opened.contexts.resident_state(context_id), run_id)
-        withdrawn = await _read_by_name(opened, context_id, WORK_WAIT_WITHDRAWN)
-        registered = await _read_by_name(opened, context_id, WORK_WAIT_REGISTERED)
-        definitions = context_message_registry()
-
-    assert tuple(message.meta.id for _, _, message in withdrawn) == (withdrawn_id,)
-    assert any(message.meta.id == registration_id for _, _, message in registered)
-    assert definitions.has_presentation(WORK_WAIT_WITHDRAWN) is False
-    assert definitions.has_presentation(WORK_WAIT_RESOLVED) is False
-    assert withdrawn_id not in actor_after
-    assert actor_after == actor_before
 
 
 pytestmark = pytest.mark.contract_family("runtime.messaging")

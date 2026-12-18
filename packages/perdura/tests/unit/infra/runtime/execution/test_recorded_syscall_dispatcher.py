@@ -113,7 +113,6 @@ from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.context.work.state import (
     WorkRefusal,
     WorkTransitionError,
-    WorkWaitRefusal,
 )
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
 from perdura.kernel.execution.python_value import PythonValueRepository
@@ -1181,11 +1180,11 @@ def test_a_work_refusal_keeps_its_code_and_details_and_states_its_sentence() -> 
     """EXPFAIL-WORK-001: the Work guides read `code` and `details`; only the Agent
     sentence is new."""
     refusal = WorkRefusal(
-        "decide_register_wait: only an ACTIVE WorkItem may register a wait; "
+        "decide_complete_work_item: only an ACTIVE WorkItem may complete; "
         "work_item_id='work-1' phase='ready'",
-        agent_sentence='wait() needs a started WorkItem; "ship it" is ready.',
+        agent_sentence='complete() needs a started WorkItem; "ship it" is ready.',
         phase=WorkPhase.READY,
-        trigger="wait",
+        trigger="complete",
         allowed_triggers=("start",),
     )
 
@@ -1196,7 +1195,7 @@ def test_a_work_refusal_keeps_its_code_and_details_and_states_its_sentence() -> 
     assert normalized.code == SyscallErrorCode("work_transition_invalid")
     assert normalized.details == {
         "phase": "ready",
-        "trigger": "wait",
+        "trigger": "complete",
         "allowed_triggers": ["start"],
     }
     assert normalized.expected is True
@@ -1208,7 +1207,7 @@ def test_used_secret_mask_preserves_the_original_structured_refusal() -> None:
         "upstream rejected private credential",
         agent_sentence="The upstream rejected private credential.",
         phase=WorkPhase.READY,
-        trigger="wait",
+        trigger="complete",
         allowed_triggers=("start",),
     )
     masked = SecretMaskedError(refusal, secret_mask(("private credential",)))
@@ -1289,22 +1288,6 @@ def test_a_work_refusal_with_no_phase_still_states_itself() -> None:
         True,
         "One plain sentence.",
     )
-
-
-def test_a_wait_refusal_states_itself_under_its_own_code() -> None:
-    refusal = WorkWaitRefusal(
-        "developer text",
-        agent_sentence='resolve() refused for "ship it": it holds no wait.',
-        phase=WorkPhase.ACTIVE,
-    )
-
-    normalized = normalize_vfs_error(
-        refusal, "TaskExecutionProvider", operation_id=OperationId("operation-6")
-    )
-
-    assert normalized.code == SyscallErrorCode("work_wait_refused")
-    assert normalized.details == {"adapter": "TaskExecutionProvider", "phase": "active"}
-    assert normalized.expected is True
 
 
 def test_a_work_invariant_that_states_no_sentence_stays_unexpected() -> None:

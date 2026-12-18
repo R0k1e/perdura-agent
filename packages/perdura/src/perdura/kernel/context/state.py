@@ -415,11 +415,9 @@ class ContextState(BaseModel):
                         return None
             span = identity_span(previous.work.items, admitted.work.items)
             if span is not None:
-                index = _INDEXES.of(previous, lambda: _index(previous))
                 try:
                     admitted._require_owned_work(
                         admitted.work.items[span.start : span.resulting_stop],
-                        index.runs,
                         previous.find_step,
                     )
                 except ValueError:
@@ -650,7 +648,6 @@ class ContextState(BaseModel):
                 return None
             admitted._require_owned_work(
                 admitted.work.items[work_span.start : work_span.resulting_stop],
-                index.runs,
                 admitted.find_step,
             )
         if sum(run.phase in MUTATING_RUN_PHASES for run in admitted.open_runs()) > 1:
@@ -869,7 +866,7 @@ class ContextState(BaseModel):
                     )
         for operation in self.operations.operations:
             _require_operation_owner(self, operation, known_runs)
-        self._require_owned_work(self.work.items, known_runs, indexed_steps.get)
+        self._require_owned_work(self.work.items, indexed_steps.get)
         for step in self.steps:
             self._require_step_work(step)
         if any(int(step.seq) != position for position, step in enumerate(self.steps)):
@@ -1071,17 +1068,11 @@ class ContextState(BaseModel):
     def _require_owned_work(
         self,
         items: tuple[WorkItemRecord, ...],
-        known_runs: Container[RunId],
         find_step: Callable[[StepId], StepProjection | None],
     ) -> None:
         for item in items:
             if item.context_id != self.record.context_id:
                 raise ValueError("WorkItems must belong to their owning Context")
-            if (
-                item.active_wait is not None
-                and item.active_wait.run_id not in known_runs
-            ):
-                raise ValueError("Work wait must belong to an actual Context Run")
             if (item.created_by_run_id is None) != (item.created_from_step_id is None):
                 raise ValueError("Work creation provenance requires both Run and Step")
             if item.created_from_step_id is not None:

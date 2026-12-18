@@ -44,7 +44,6 @@ _REPLACE = execute_python_turn(
     "Replace the account through the same profile's public setup.",
     """assert (await setup)["status"] == "completed"
 replacement = await comms.feishu.setup.begin(name="work", scope="context", app_id="cli_replacement", app_secret="test-only")
-await item.wait(replacement)
 await suspend()
 """,
 )
@@ -63,7 +62,6 @@ _ACTIVATE = execute_python_turn(
     """assert (await replacement)["status"] == "completed"
 profile = next(p for p in await comms.list_configured() if p.name == "work")
 activation = await profile.activate_for_context(chat_id="oc_direct", greeting="Connected.")
-await item.wait(activation)
 await suspend()
 """,
 )

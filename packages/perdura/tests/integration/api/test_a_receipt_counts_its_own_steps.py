@@ -26,12 +26,11 @@ _TURNS = (
         'item = await work.create("Sample the reading three times", refs=[me.context], done_when="Three samples are recorded.")\n'
         "await item.start()\n"
         "samples = [1]\n"
-        "await item.wait(timeout=0.2)\n"
         "await suspend()",
     ),
     execute_python_turn(
         "Take the second sample, then wait.",
-        "samples.append(2)\nawait item.wait(timeout=0.2)\nawait suspend()",
+        "samples.append(2)\nawait suspend()",
     ),
     execute_python_turn(
         "Take the last sample and finish.",

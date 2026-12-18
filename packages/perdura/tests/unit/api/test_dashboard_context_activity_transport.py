@@ -79,7 +79,6 @@ class Reads:
         before: tuple[OccurredAt, LogPosition] | None,
         not_before: OccurredAt | None,
         limit: int,
-        only_admission_wait_anchors: bool = False,
     ) -> tuple[PositionedMessage, ...]:
         await self.snapshot(call, context_id)
         return ()

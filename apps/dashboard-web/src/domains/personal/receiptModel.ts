@@ -94,7 +94,7 @@ function receiptRecord(rows: readonly RecordRow[]): ReceiptRow[] {
   const visible: ReceiptRow[] = [];
   let previousVersion: string | null = null;
   for (const row of rows) {
-    if ((row.kind === "fired" || row.kind === "waited") && row.count > 1) {
+    if (row.kind === "fired" && row.count > 1) {
       visible.push(row);
       previousVersion = null;
       continue;

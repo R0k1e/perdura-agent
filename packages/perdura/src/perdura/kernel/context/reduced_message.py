@@ -1,4 +1,4 @@
-"""Finish each Context fact with its atomic inbox and wait-position projection."""
+"""Finish each Context fact with its atomic inbox projection."""
 
 from __future__ import annotations
 
@@ -11,8 +11,6 @@ from perdura.kernel.context.conversation_projection import (
 )
 from perdura.kernel.context.execution_input import release_ended_run_carries
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.messages import WORK_WAIT_REGISTERED
-from perdura.kernel.context.work.models import WorkWaitRegistered
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -36,43 +34,6 @@ def finish_context_message(
     context = require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.reduced_message"
     )
-    if message.meta.name == WORK_WAIT_REGISTERED:
-        registered = require_closed_frozen_model_instance(
-            message.data,
-            model_type=WorkWaitRegistered,
-            location="context.reduced_message.wait",
-        )
-        item = context.work.require(registered.work_item_id)
-        wait = item.active_wait
-        if wait is None or wait.registration_id != message.meta.id:
-            raise ValueError(
-                "Reduced Work wait does not match its committed registration"
-            )
-        positioned = item.model_copy(
-            update={
-                "active_wait": wait.model_copy(
-                    update={"registration_position": position}
-                )
-            }
-        )
-        context = context.model_copy(
-            update={
-                "work": context.work.replace(positioned),
-            }
-        )
-    if isinstance(message.data, StepStarted) and message.data.step.seq > 0:
-        for notice in context_change_views(message):
-            context = require_closed_frozen_model_instance(
-                finish_context_message(
-                    context,
-                    position=position,
-                    schema_version=SchemaVersion(1),
-                    message=notice,
-                    definitions=definitions,
-                ),
-                model_type=ContextState,
-                location="context.reduced_message.admission_notice",
-            )
     context = project_conversation_input(
         context, position=position, message=message, definitions=definitions
     )

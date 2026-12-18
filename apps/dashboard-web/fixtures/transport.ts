@@ -10,7 +10,7 @@ import navigationReport from "./resources/navigation.html?raw";
 import readingBoard from "./resources/reading-board.html?raw";
 import fixture from "./workspace.json";
 import systemDiagnostics from "@/domains/observability/fixtures/system-diagnostics.json";
-import { receiptFixture, waitsReceiptFixture } from "./receipt";
+import { receiptFixture } from "./receipt";
 
 const fixtureMode = new URLSearchParams(location.search).get("fixture");
 const manyWorkspaces = fixtureMode === "home-many";
@@ -146,7 +146,7 @@ const applications = firstRun ? [] : [valid("DashboardContextApplicationView", D
 const results = [valid("DashboardContextResultView", DashboardContextResultView, { unseen: true, context_id: "supplier", result_id: "submission-comparison", title: "供应商报价对比与采购建议", primary_resource_id: "supplier-summary", version: 2, source_context_id: "supplier", source_run_id: "supplier-run-1", work_item_id: "supplier-plan-10", resources: [{resource_id:"supplier-summary",name:"supplier-comparison.md",media_type:"text/markdown"},{resource_id:"supplier-report",name:"supplier-comparison.html",media_type:"text/html"}], committed_at: now - 300 }), valid("DashboardContextResultView", DashboardContextResultView, { context_id: "personal", result_id: "investment", title: "个人投资助手 · 极简离线版", primary_resource_id: null, version: 1, source_context_id: "personal", source_run_id: null, work_item_id: "investment-plan", resources: [{resource_id:"investment-tool",name:"investment-bot.html",media_type:"text/html"}], committed_at: now - 1600 })];
 const receipt = fixtureMode === "receipt" || fixtureMode === "receipt-short" || fixtureMode === "receipt-activity"
   ? receiptFixture(activity, results[0], now, new URLSearchParams(location.search).get("locale") === "en", fixtureMode !== "receipt-short")
-  : fixtureMode === "receipt-waits" ? waitsReceiptFixture(activity, now, new URLSearchParams(location.search).get("locale") === "en") : null;
+  : null;
 if (receipt !== null) {
   const supplier = contexts.find(item => item.context_id === "supplier");
   const run = runs.find(item => item.context_id === "supplier");
@@ -622,8 +622,7 @@ export const fixtureApi: ApiClient = {
           work: working ? { context_id: item.context_id, work_item_id: item.context_id + "-work", goal,
             activity: manyWorkspaces ? [{
               kind: "work_change", category: "progress", context_id: item.context_id, message_id: item.context_id + "-wait", source_seq: 2, recorded_at: now - index * 30,
-              message_name: "work.wait.resolved", goal, work_item_ids: [item.context_id + "-work"],
-              wait: { registered_at: now - index * 30 - 60, subjects: [{ kind: "time", at: now - index * 30 }] },
+              message_name: "work.started", goal, work_item_ids: [item.context_id + "-work"],
               associations: { plans: { availability: "unavailable", references: [] }, results: { availability: "unavailable", references: [] } },
               detail: { kind: "raw_message", context_id: item.context_id, message_id: item.context_id + "-wait" },
             }] : [],
@@ -779,7 +778,7 @@ export const fixtureApi: ApiClient = {
       (!firstRun && (global || item.context_id === id)) &&
       (query.since == null || item.recorded_at >= query.since) &&
       (query.until == null || item.recorded_at < query.until) &&
-      (query.filter === "all" || query.filter === "work" || query.filter === "replies" && item.kind === "goal_returned" && item.trigger === "message" && !item.produced || query.filter === "briefing" && (item.kind === "result_submission" || item.kind === "goal_returned" || item.kind === "step_outcome" || item.kind === "interaction_request" || item.kind === "interaction_response" || item.kind === "work_change" && ["work.started", "work.completed", "work.cancelled", "work.wait.registered", "work.wait.condition_failed"].includes(item.message_name)) || query.filter === "steps" && ["step", "step_outcome"].includes(item.kind) || query.filter === "results" && item.kind === "result_submission" || query.filter === "decisions" && item.kind.startsWith("interaction_") || query.filter === "plan" && item.kind === "work_change" || query.filter === "events" && item.kind.startsWith("event_"))
+      (query.filter === "all" || query.filter === "work" || query.filter === "replies" && item.kind === "goal_returned" && item.trigger === "message" && !item.produced || query.filter === "briefing" && (item.kind === "result_submission" || item.kind === "goal_returned" || item.kind === "step_outcome" || item.kind === "interaction_request" || item.kind === "interaction_response" || item.kind === "work_change" && ["work.started", "work.completed", "work.cancelled"].includes(item.message_name)) || query.filter === "steps" && ["step", "step_outcome"].includes(item.kind) || query.filter === "results" && item.kind === "result_submission" || query.filter === "decisions" && item.kind.startsWith("interaction_") || query.filter === "plan" && item.kind === "work_change" || query.filter === "events" && item.kind.startsWith("event_"))
     ).sort((left, right) => right.recorded_at - left.recorded_at);
     const cursor = query.cursor;
     const offset = global && cursor !== null && cursor !== undefined && typeof cursor !== "string"

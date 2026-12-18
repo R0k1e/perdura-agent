@@ -164,10 +164,6 @@ from perdura.kernel.context.work.definitions import (
     work_command_definitions,
     work_message_definitions,
 )
-from perdura.kernel.context.work.operation_wait_admission import (
-    OPERATION_WAIT_SETTLEMENT_MESSAGE_NAMES,
-    plan_operation_terminal_settlement,
-)
 from perdura.kernel.context.work.publication_commands import (
     publication_message_definitions,
 )
@@ -1068,18 +1064,11 @@ def context_command_definitions(
                 active_origin_validator=syscall_origin_is_active,
                 visible_plugin_validator=plugin_is_visible,
                 message_definitions=message_definitions,
-                terminal_settlement_planner=plan_operation_terminal_settlement,
                 enrich_terminal_records=enrich_spawn_terminals,
-                terminal_settlement_message_names=frozenset(
-                    OPERATION_WAIT_SETTLEMENT_MESSAGE_NAMES
-                ),
             )
         ),
         *work_command_definitions(
-            WorkCommandDependencies(
-                state_selector=select_context_work,
-                message_definitions=message_definitions,
-            )
+            WorkCommandDependencies(state_selector=select_context_work)
         ),
         *schedule_command_definitions(select_context_schedules),
         *code_run_command_definitions(),

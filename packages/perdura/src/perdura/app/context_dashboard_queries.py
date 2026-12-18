@@ -98,7 +98,6 @@ from perdura.contracts.dashboard.contexts import (
     DashboardContextSummaryView,
     DashboardContextWorkItemView,
     DashboardContextWorkPhase,
-    DashboardContextWorkWaitView,
     DashboardFiringsHeldUntil,
     DashboardJobCostBasis,
     DashboardOriginatingRequestView,
@@ -175,7 +174,6 @@ from perdura.kernel.context.scheduling.models import SchedulePhase, SchedulePurp
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import event_firings_held
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
-from perdura.kernel.context.work.wait import MessageWorkWait
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.context.workspace_handoff import WorkspaceHandoff
 from perdura.kernel.delivery.attention import unread_failed_sends
@@ -215,9 +213,7 @@ from perdura.primitive.identities import (
 )
 from perdura.primitive.text import clip_cell
 
-_DEADLINE_PURPOSES = frozenset(
-    {SchedulePurpose.WORK_DEADLINE, SchedulePurpose.SUSPEND_DEADLINE}
-)
+_DEADLINE_PURPOSES = frozenset({SchedulePurpose.SUSPEND_DEADLINE})
 
 
 _ACTIVE_OR_PAUSED_PHASES = frozenset(
@@ -279,10 +275,9 @@ def _waits_only_for_reply(state: ContextState) -> bool:
     """Whether the Agent is parked with nothing to await but someone speaking.
 
     The one rule every Dashboard surface reads an idle Agent from. A parked Run
-    awaits something only when it holds an active wait on more than a reply, an
-    Event subscription the Agent registered, a pending deadline or an operation
-    still in flight; a bare park, or one on a Message wait with no condition, is
-    a conversation waiting for someone to speak.
+    awaits something only when it holds an Event subscription the Agent
+    registered, a pending deadline or an operation still in flight; a bare
+    park is a conversation waiting for someone to speak.
     """
 
     # Any parked Run is the park: a Run that settled after it does not undo it,
@@ -290,14 +285,6 @@ def _waits_only_for_reply(state: ContextState) -> bool:
     phases = {run.phase for run in state.runs}
     if RunPhase.WAITING not in phases or phases & _ACTIVE_OR_PAUSED_PHASES:
         return False
-    for item in state.work.items:
-        wait = item.active_wait.wait if item.active_wait else None
-        if wait is not None and not (
-            isinstance(wait, MessageWorkWait)
-            and wait.deadline_at is None
-            and all(match.cel_condition is None for match in wait.matches)
-        ):
-            return False
     if any(
         record.status is EventSubscriptionStatus.ACTIVE
         and record.subscription.origin is EventSubscriptionOrigin.AGENT
@@ -785,11 +772,7 @@ class ContextDashboardQueries:
             ):
                 if at is not None:
                     updated.append(at)
-            if (
-                not running
-                and row.item.waits_only_for_reply
-                and not state.work.waiting_items()
-            ):
+            if not running and row.item.waits_only_for_reply:
                 continue
             for item in state.work.open_items(state.record.context_id):
                 scoped = (
@@ -984,14 +967,6 @@ class ContextDashboardQueries:
         opening_item: WorkItemId | None,
         read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None = None,
     ) -> defaultdict[WorkItemId | None, list[PostedCommunicationMessage]]:
-        waiting_for = {
-            match.reply_to: item.work_item_id
-            for item in state.work.items
-            if item.active_wait is not None
-            and isinstance(item.active_wait.wait, MessageWorkWait)
-            for match in item.active_wait.wait.matches
-            if match.reply_to is not None
-        }
         asked: defaultdict[WorkItemId | None, list[PostedCommunicationMessage]] = (
             defaultdict(list)
         )
@@ -999,7 +974,7 @@ class ContextDashboardQueries:
         for message in state.communication.messages:
             if not isinstance(message.content, InteractionRequestContent):
                 continue
-            owner = opening_item or waiting_for.get(message.message_id)
+            owner = opening_item
             origin = message.origin
             if owner is None and origin is not None and origin.context_id == context_id:
                 step = (
@@ -2263,7 +2238,6 @@ class ContextDashboardQueries:
                 if not unread_by_item[item_id]
                 else _message_start(unread_by_item[item_id][-1]),
                 phase=DashboardContextWorkPhase(item.phase.value),
-                wait=self._work_wait_view(item),
                 updated_at=max(
                     (
                         at
@@ -2533,20 +2507,6 @@ class ContextDashboardQueries:
                 )
                 for ref in item.refs
             ),
-            wait=self._work_wait_view(item),
-        )
-
-    @staticmethod
-    def _work_wait_view(item: WorkItemRecord) -> DashboardContextWorkWaitView | None:
-        if item.active_wait is None:
-            return None
-        return DashboardContextWorkWaitView.model_validate(
-            {
-                "run_id": item.active_wait.run_id,
-                "registration_id": item.active_wait.registration_id,
-                "condition_failure_reported": item.active_wait.condition_failure_reported,
-                "wait": item.active_wait.wait.model_dump(mode="json"),
-            }
         )
 
     async def _pending_requests(

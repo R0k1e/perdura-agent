@@ -215,7 +215,7 @@ async def refused_send(**kwargs):
     raise AssertionError("An unauthorized recipient reached its transport")
 """
     # An open WorkItem with no registered wait does not let suspend park.
-    park = "\nawait onboarding.wait(timeout=86400)\nawait suspend()"
+    park = "\nawait suspend()"
     return (
         execute_python_turn(
             "Read supplier materials and connect the mailbox after its card.",
@@ -223,7 +223,7 @@ async def refused_send(**kwargs):
             + """onboarding = await work.create(goal="Complete vendor onboarding", refs=[me.mailbox[0][0]], done_when=["Supplier correspondence delivered"])
 await onboarding.start()
 connecting = await comms.email.connect("vendor")
-await onboarding.wait(connecting)"""
+"""
             + park,
         ),
         execute_python_turn(

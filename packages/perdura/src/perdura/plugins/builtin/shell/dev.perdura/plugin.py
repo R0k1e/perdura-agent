@@ -19,8 +19,6 @@ from perdura.plugins.builtin.shell.docs import (
     get_module_shape_docs,
 )
 from perdura.plugins.builtin.shell.driver import (
-    SPAWN_TIMEOUT_GUIDANCE,
-    SPAWN_WORK_ITEM_WAIT,
     ShellDriver,
     ShellExternalTool,
     ShellInvocationHandle,
@@ -49,8 +47,6 @@ def register(ctx: PluginContext) -> None:
                 availability=WORKERS_ONLY,
                 replacement="shell offers the displayed one-shot commands with justification and approval.",
             ),
-            TaughtPassage(module="work", passage=SPAWN_WORK_ITEM_WAIT),
-            TaughtPassage(module="work", passage=SPAWN_TIMEOUT_GUIDANCE),
         ),
         kernel_op_registrars=(
             kernel_registrar_document(

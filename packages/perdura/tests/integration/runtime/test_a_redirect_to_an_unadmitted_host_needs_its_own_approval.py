@@ -76,7 +76,7 @@ def _start_transfer(kind: str, url: str):
     )
     return execute_python_turn(
         "Start the transfer.",
-        f"{call}\nawait scenario_work.wait(transfer)\nawait suspend()",
+        f"{call}\nawait suspend()",
     )
 
 

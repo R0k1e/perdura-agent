@@ -10,7 +10,6 @@ from perdura.abi.notice.message import Message
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted, WorkState
 from perdura.kernel.context.work.publications import ResultPublication, ResultStore
 from perdura.kernel.context.work.records import WorkPhase, WorkRef
-from perdura.kernel.context.work.wait_render import render_work_wait
 from perdura.kernel.context.work_ref_locations import WorkRefLocation
 from perdura.primitive.identities import MessageId, WorkItemId
 
@@ -26,6 +25,7 @@ def project_work_item_handle_data(
 ) -> JsonObject:
     """Project current state, citations and the latest immutable result metadata."""
 
+    del user_timezone, operations
     item = state.require(work_item_id)
     head = item.results[-1] if item.results else None
     store = ResultStore() if results is None else results
@@ -39,20 +39,6 @@ def project_work_item_handle_data(
         "phase": item.phase.value,
         "ref_records": [ref.model_dump(mode="json") for ref in item.refs],
         "ref_displays": list(work_ref_displays(item.refs, ref_locations)),
-        "active_wait": (
-            item.active_wait.model_dump(mode="json")
-            if item.active_wait is not None
-            else None
-        ),
-        "active_wait_display": (
-            render_work_wait(
-                item.active_wait.wait,
-                user_timezone=user_timezone,
-                operations=operations,
-            )
-            if item.active_wait is not None
-            else ""
-        ),
         "result": _project_publication(latest, store)
         if latest is not None
         else {
@@ -108,7 +94,6 @@ def project_work_terminal_fact(
         "phase": phase.value,
         "goal": item.goal,
         "done_when": list(item.done_when or ()),
-        "active_wait": None,
         "result": result,
         "terminal_message_id": str(message.meta.id),
     }

@@ -53,7 +53,7 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
             'item = await work.create("Receive the child value.", done_when="The child value was read.")\n'
             "await item.start()\n"
             'child = await agents.create("Return 7.", returns=int)\n'
-            "await item.wait(child)\nawait suspend()",
+            "await suspend()",
         ),
         execute_python_turn("Return the value.", "return 7"),
         execute_python_turn(

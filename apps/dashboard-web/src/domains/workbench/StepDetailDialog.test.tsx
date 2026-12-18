@@ -36,7 +36,8 @@ function stepRecord(index: number, overrides: Partial<DashboardRunStepView> = {}
     step_id: stepId(index), context_id: "owner", run_id: index < SECOND_RUN_AT ? "run" : "run-2", step_seq: index, status: index === FAILED_AT ? "failed" : "completed",
     agent_summary: index === 7 ? "Count errors per service" : null, error: null, input_tokens: 18000, output_tokens: 400, cached_input_tokens: 9000,
     inference_ms: 3100, exec_ms: 400, admitted_at: 1770000000 + index, settled_at: 1770000001 + index,
-    work_item_transitions: index === WAITING_AT ? [{ work_item_id: "work:a", transition: "wait_registered" }] as DashboardRunStepView["work_item_transitions"] : [],
+    work_item_transitions: [],
+    unattributed_async_results: index === WAITING_AT ? [{ operation_id: "operation-a", outcome_certainty: "not_started", tool_name: "me.tool_a" }] : [],
     tool_calls: [], wake_trigger: { categories: [], inputs: [], entry_state: "continuation" },
     ...overrides,
   };
@@ -359,7 +360,7 @@ describe("StepDetailDialog", () => {
     });
 
     it("names a Work change by the goal this Step read and leads to it", async () => {
-      const dialog = await openPane(7, t("workbench.stepDialog.variablesHeading"), { step: { work_item_transitions: [{ work_item_id: "work:a", transition: "created" }] as DashboardRunStepView["work_item_transitions"] }, context: { work_items: [{ work_item_id: "work:a", goal: "Compare the prices", active_wait: null, availability: "runnable", done_when: [], phase: "active", prerequisite_goals: [], ref_role_counts: [] }] } });
+      const dialog = await openPane(7, t("workbench.stepDialog.variablesHeading"), { step: { work_item_transitions: [{ work_item_id: "work:a", transition: "created" }] as DashboardRunStepView["work_item_transitions"] }, context: { work_items: [{ work_item_id: "work:a", goal: "Compare the prices", availability: "runnable", done_when: [], phase: "active", prerequisite_goals: [], ref_role_counts: [] }] } });
       expect(dialog.querySelector(".step-change-name")?.textContent).toBe("Compare the prices");
       await act(async () => dialog.querySelector<HTMLButtonElement>(".step-change-row")?.click());
       await act(async () => button(t("workbench.stepDialog.openChange"))?.click());

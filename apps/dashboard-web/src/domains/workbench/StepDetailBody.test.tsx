@@ -923,7 +923,6 @@ describe("StepDetailBody", () => {
     queryState.context = {
       ...exactContext,
       work_items: [{
-        active_wait: null,
         done_when: ["The prices are compared."],
         goal: "Compare prices",
         phase: "active",

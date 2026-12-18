@@ -24,7 +24,6 @@ _ASK_TURN = execute_python_turn(
     'item = await work.create("Confirm the answer", done_when="The answer is confirmed.")\n'
     "await item.start()\n"
     'pending_request = await me.dashboard.request_confirmation("Confirm", "Go ahead?")\n'
-    "await item.wait(pending_request)\n"
     "await suspend()",
 )
 _READ_TURN = execute_python_turn(

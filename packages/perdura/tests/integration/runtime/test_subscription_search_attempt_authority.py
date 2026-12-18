@@ -154,7 +154,7 @@ def _programs() -> tuple[ExecutePythonTurn, ...]:
         execute_python_turn(
             "Start one native selected-model search.",
             f"search = await web.search({_QUERY!r}, num_results=1, timeout=60)\n"
-            "await scenario_work.wait(search)\nawait suspend()",
+            "await suspend()",
         ),
         execute_python_turn(
             "Record the canonical result classification.",

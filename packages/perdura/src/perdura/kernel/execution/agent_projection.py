@@ -8,7 +8,6 @@ from typing import Never
 import yaml
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.reference_input import StepReferenceInput
-from perdura.abi.execution.syscall import OperationState
 from perdura.abi.json import validate_json_object_projection
 from perdura.abi.notice.agent_context import (
     AgentDataPlane,
@@ -65,7 +64,6 @@ from perdura.kernel.context.goal_status import context_goal_status
 from perdura.kernel.context.observation import active_agent_subscriptions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkState
-from perdura.kernel.context.work.wait_render import render_work_wait
 from perdura.kernel.delivery.messages import (
     DELIVERY_ABANDONED,
     DELIVERY_FAILED,
@@ -257,9 +255,6 @@ def build_agent_data_plane(
 
 def build_dashboard_work_items(
     work: WorkState,
-    *,
-    user_timezone: str | None,
-    operations: OperationState | None = None,
 ) -> tuple[DashboardWorkItemAssembly, ...]:
     """Record committed Work as the Dashboard reads it for one historical Step.
 
@@ -277,15 +272,7 @@ def build_dashboard_work_items(
                 goal=item.goal,
                 done_when=(item.done_when if item.done_when is not None else ()),
                 phase=item.phase.value,
-                active_wait=(
-                    render_work_wait(
-                        item.active_wait.wait,
-                        user_timezone=user_timezone,
-                        operations=operations,
-                    )
-                    if item.active_wait is not None
-                    else None
-                ),
+                active_wait=None,
             ),
         )
         for item in work.items

@@ -54,7 +54,6 @@ _ACTIVATE = execute_python_turn(
     """trace.append(["setup", (await settled)["status"]])
 profile = next(p for p in await comms.list_configured() if p.name == "work")
 activation = await profile.activate_for_context(greeting="会话已就绪。")
-await item.wait(activation)
 await suspend()
 """,
 )

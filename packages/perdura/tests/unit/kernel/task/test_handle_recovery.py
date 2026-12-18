@@ -94,9 +94,7 @@ from perdura.kernel.context.work.models import (
     WorkItemRecord,
     WorkPhase,
     WorkState,
-    WorkWaitRegistration,
 )
-from perdura.kernel.context.work.wait import DeadlineWorkWait
 from perdura.kernel.delivery.models import (
     DeliveryPhase,
     DeliveryRecord,
@@ -1051,25 +1049,12 @@ async def test_contradictory_delivery_evidence_drops_the_name_instead_of_inventi
 
 async def test_work_item_authority_observes_the_current_record() -> None:
     state = _work_state(phase=WorkPhase.ACTIVE, goal="wait for reply")
-    item = state.work.require(_WORK_ITEM_ID).model_copy(
-        update={
-            "active_wait": WorkWaitRegistration(
-                run_id=_RUN_ID,
-                registration_id=MessageId("wait-registered"),
-                wait=DeadlineWorkWait(due_at=OccurredAt(60)),
-            )
-        }
-    )
-    state = ContextState.model_validate(
-        {**state.model_dump(mode="python"), "work": WorkState(items=(item,))}
-    )
     observation = await _authorities(state)["WorkItemHandle"].observe(
         {"context_id": str(_CONTEXT_ID), "work_item_id": str(_WORK_ITEM_ID)}
     )
     assert isinstance(observation, DurableControlObservation)
     assert observation.data["phase"] == WorkPhase.ACTIVE.value
     assert observation.data["goal"] == "wait for reply"
-    assert observation.data["active_wait"] == item.active_wait.model_dump(mode="json")
     assert observation.states == HandleStates()
 
 

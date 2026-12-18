@@ -29,7 +29,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.events import (
     FILE_WATCH_DIRECTORY_MISSING,
-    EventSubscriptionOrigin,
     FileEventSource,
 )
 from perdura.abi.plugin.permission import (
@@ -80,7 +79,6 @@ def _wait_for_the_file(pattern: str, changes: tuple[str, ...]) -> tuple[object, 
             f"    source=events.source.file.watch([{pattern!r}], changes={list(changes)!r}),\n"
             "    action=events.action.msg(text='the export arrived'),\n"
             ")\n"
-            "await scenario_work.wait(export)\n"
             "await suspend()",
         ),
         execute_python_turn(
@@ -134,9 +132,7 @@ def _watch(snapshot: ContextState) -> tuple[FileEventSource, int] | None:
 
 
 def _parked(snapshot: ContextState) -> bool:
-    return any(run.phase is RunPhase.WAITING for run in snapshot.runs) and any(
-        item.active_wait is not None for item in snapshot.work.items
-    )
+    return any(run.phase is RunPhase.WAITING for run in snapshot.runs)
 
 
 async def _until_quiet(state: HostServerState, context_id: str) -> None:
@@ -628,93 +624,3 @@ async def test_a_wait_on_a_folder_that_does_not_exist_yet_is_refused(
     assert str(missing) in refused["sentence"]
     assert _watch(final) is None
     assert not missing.exists()
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Emit fixed two-file subscribe, conjunctive wait, suspension and result Steps; both file paths are repr-quoted data.",
-)
-def _wait_for_both_files(first: Path, last: Path) -> tuple[object, ...]:
-    return grounded_programs(
-        execute_python_turn(
-            "Wait for both exports.",
-            f"first = await events.subscribe(source=events.source.file.watch([{str(first)!r}], changes=['created']), action=events.action.msg('first'))\n"
-            f"last = await events.subscribe(source=events.source.file.watch([{str(last)!r}], changes=['created']), action=events.action.msg('last'))\n"
-            "await scenario_work.wait([first, last])\nawait suspend()",
-        ),
-        execute_python_turn(
-            "Both exports arrived.",
-            "fired = [item.gist for item in me.mailbox[me.step] if item.meta['name'] == 'event.fired']\n"
-            "await scenario_work.cancel()",
-        ),
-        execute_python_turn("Return both observed arrivals.", "return fired"),
-    )
-
-
-async def test_a_collection_wait_survives_suspension_and_wakes_only_on_the_last_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    folder = _downloads(tmp_path)
-    first, last = folder / "first.csv", folder / "last.csv"
-    programs = _wait_for_both_files(first, last)
-    root = tmp_path / "instance"
-    async with (
-        scripted_inference(root, monkeypatch, programs),
-        open_lane_host(root) as host,
-    ):
-        created = await host.sdk.contexts.create(
-            ContextCreateRequest(
-                goal="Read both exports after they arrive",
-                spec=ContextCreateSpec(
-                    model_id="fake-model",
-                    mcp_servers=(),
-                    # A permission-rule draft is not a creation field. A stored rule does not grant or deny.
-                ),
-            ),
-            idempotency_key=IdempotencyKey("collection-files"),
-        )
-        assert isinstance(created, Success), created
-        context_id = str(created.unwrap().context_id)
-        server = host_server_state(host.app)
-        parked = await wait_for_context_state(
-            server,
-            context_id=context_id,
-            predicate=lambda snapshot: _parked(snapshot)
-            and sum(
-                item.subscription.origin is EventSubscriptionOrigin.AGENT
-                for item in snapshot.events.subscriptions
-            )
-            == 2,
-            what="the collection wait to park",
-        )
-        await _until_quiet(server, context_id)
-        first.write_text(_EXPORT)
-        partial = await wait_for_context_state(
-            server,
-            context_id=context_id,
-            predicate=lambda snapshot: sum(
-                item.fire_count for item in snapshot.events.subscriptions
-            )
-            == 1,
-            what="only the first export to arrive",
-        )
-        await _until_quiet(server, context_id)
-        quiet = await server.services.runtime.snapshot(ContextId(context_id))
-        assert len(quiet.steps) == len(parked.steps)
-        assert (
-            sum(
-                item.fire_count
-                for item in partial.events.subscriptions
-                if item.subscription.origin is EventSubscriptionOrigin.AGENT
-            )
-            == 1
-        )
-        last.write_text(_EXPORT)
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(context_id)
-        )
-        assert isinstance(completed, Success), completed
-        result = completed.unwrap()
-    assert result.status is ContextGoalStatus.RETURNED, result.error
-    assert isinstance(result.output, list)
-    assert {item["text"] for item in result.output} == {"first", "last"}

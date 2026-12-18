@@ -91,7 +91,6 @@ def _build_start_program() -> ExecutePythonTurn:
         "Start a call the server will not answer in time and park on it.",
         f"""server = await mcp.connect({_SERVER_NAME!r})
 stalled = await server.call("stall")
-await scenario_work.wait(stalled)
 await suspend()""",
     )
 

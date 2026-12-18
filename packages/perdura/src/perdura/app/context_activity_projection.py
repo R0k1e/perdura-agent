@@ -27,19 +27,6 @@ from perdura.abi.plugin.interaction_protocol import (
     InteractionResponse,
 )
 from perdura.abi.plugin.permission import PermissionRequest
-from perdura.abi.tool.handle_ready import (
-    CodeHandleIdentity,
-    EmailConnectIdentity,
-    HandlePublicIdentity,
-    IMSetupIdentity,
-    McpCallIdentity,
-    RuntimeInstallIdentity,
-    RuntimePackageIdentity,
-    ShellInvocationIdentity,
-    WebDownloadIdentity,
-    WebRequestIdentity,
-    WebSearchIdentity,
-)
 from perdura.app.context_result_queries import (
     published_result_view,
     recorded_result_view,
@@ -76,15 +63,6 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityStepOutcome,
     DashboardWorkActivityTerminal,
     DashboardWorkActivityTrigger,
-    DashboardWorkActivityWait,
-    DashboardWorkActivityWaitAnswer,
-    DashboardWorkActivityWaitEvent,
-    DashboardWorkActivityWaitHandle,
-    DashboardWorkActivityWaitMessage,
-    DashboardWorkActivityWaitOperation,
-    DashboardWorkActivityWaitReply,
-    DashboardWorkActivityWaitSubject,
-    DashboardWorkActivityWaitTime,
     DashboardWorkActivityWorkChange,
 )
 from perdura.contracts.dashboard.contexts import DashboardContextResultView
@@ -104,11 +82,9 @@ from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
 )
-from perdura.kernel.context.work.condition_failure import WorkWaitConditionFailed
 from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
     WORK_MESSAGE_PAYLOADS,
-    WORK_WAIT_REGISTERED,
 )
 from perdura.kernel.context.work.models import (
     WorkCancelled,
@@ -117,28 +93,14 @@ from perdura.kernel.context.work.models import (
     WorkExecutionTrace,
     WorkStarted,
     WorkUpdated,
-    WorkWaitDeadlineNoticed,
-    WorkWaitRegistered,
-    WorkWaitResolved,
-    WorkWaitWithdrawn,
 )
 from perdura.kernel.context.work.publications import (
     RESULT_VERSION_PUBLISHED,
     PublishedResult,
 )
-from perdura.kernel.context.work.reply_refusal import WORK_WAIT_REPLY_REFUSED
-from perdura.kernel.context.work.wait import (
-    DeadlineWorkWait,
-    MessageMatch,
-    MessageWorkWait,
-    OperationWorkWait,
-    WorkWait,
-    awaited_subscription_id,
-)
 from perdura.kernel.execution.execution_identity import derive_step_terminal_message_id
 from perdura.kernel.execution.models import StepExecutionRecord
 from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.run.admission_wait_facts import admission_wait_anchor
 from perdura.kernel.run.commands import RunReturn, RunWait
 from perdura.kernel.run.messages import (
     STEP_EXIT_RECORDED,
@@ -152,18 +114,13 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
     RunId,
     StepId,
     WorkItemId,
 )
 
-_WORK_ACTIVITY_PAYLOADS = {
-    name: payload_type
-    for name, payload_type in WORK_MESSAGE_PAYLOADS
-    if name != WORK_WAIT_REPLY_REFUSED
-}
+_WORK_ACTIVITY_PAYLOADS = dict(WORK_MESSAGE_PAYLOADS)
 
 
 def activity_work_message_names() -> tuple[MessageName, ...]:
@@ -196,8 +153,6 @@ class ActivityFactReads(Protocol):
     def event_source(
         self, event_id: SubscriptionId
     ) -> tuple[EventSourceKind, TimerEventSource | FileEventSource | None] | None: ...
-
-    async def operation_tool_name(self, operation_id: OperationId) -> str | None: ...
 
     def resource_media_type(self, resource_id: ResourceId) -> str | None: ...
 
@@ -758,11 +713,9 @@ async def _project_work_change(
 ) -> DashboardWorkActivityWorkChange:
     position, _, message = positioned
     payload = message.data
-    anchor = admission_wait_anchor(message.meta.id)
     execution = None
     goal = None
     prerequisite_goal = None
-    wait = None
     cancellation_outcome = None
     note = None
     match payload:
@@ -780,17 +733,7 @@ async def _project_work_change(
                     run_id=definition.created_by_run_id,
                     step_id=definition.created_from_step_id,
                 )
-        case (
-            WorkStarted()
-            | WorkUpdated()
-            | WorkCompleted()
-            | WorkCancelled()
-            | WorkWaitRegistered()
-            | WorkWaitResolved()
-            | WorkWaitWithdrawn()
-            | WorkWaitDeadlineNoticed()
-            | WorkWaitConditionFailed()
-        ):
+        case WorkStarted() | WorkUpdated() | WorkCompleted() | WorkCancelled():
             work_ids = (payload.work_item_id,)
         case _:
             raise ValueError("Unsupported Work activity payload")
@@ -804,37 +747,9 @@ async def _project_work_change(
         goal = payload.goal
     if goal is None:
         goal = facts.work_goal(work_ids[0])
-    if isinstance(payload, WorkWaitRegistered):
-        wait = await _wait_view(
-            payload.wait,
-            registered_at=message.meta.at,
-            context_id=context_id,
-            facts=facts,
-            high_water=high_water,
-        )
-    elif isinstance(
-        payload,
-        (
-            WorkWaitResolved
-            | WorkWaitWithdrawn
-            | WorkWaitDeadlineNoticed
-            | WorkWaitConditionFailed
-        ),
-    ):
-        wait = await _registered_wait_view(
-            payload.registration_id,
-            context_id=context_id,
-            facts=facts,
-            high_water=high_water,
-        )
     if isinstance(payload, WorkCancelled):
         cancellation_outcome = payload.result
         note = payload.note
-    if (
-        isinstance(payload, WorkWaitConditionFailed)
-        and payload.owner_context_id != context_id
-    ):
-        raise ValueError("Work condition failure belongs to another Context")
     return DashboardWorkActivityWorkChange(
         context_id=context_id,
         message_id=message.meta.id,
@@ -844,146 +759,15 @@ async def _project_work_change(
         work_item_ids=work_ids,
         goal=goal,
         prerequisite_goal=prerequisite_goal,
-        wait=wait,
-        resolution_message_ids=(
-            payload.resolution_ids if isinstance(payload, WorkWaitResolved) else None
-        ),
         cancellation_outcome=cancellation_outcome,
         note=note,
         execution=execution,
         associations=_associations(context_id, work_ids=work_ids),
         detail=DashboardWorkActivityRawMessageDetail(
             context_id=context_id,
-            message_id=message.meta.id if anchor is None else anchor[0],
+            message_id=message.meta.id,
         ),
     )
-
-
-async def _registered_wait_view(
-    registration_id: MessageId,
-    *,
-    context_id: ContextId,
-    facts: ActivityFactReads,
-    high_water: LogPosition,
-) -> DashboardWorkActivityWait | None:
-    registered = await _read(facts, context_id, registration_id, high_water=high_water)
-    if registered is None or registered[2].meta.name != WORK_WAIT_REGISTERED:
-        return None
-    payload = registered[2].data
-    if not isinstance(payload, WorkWaitRegistered):
-        raise ValueError("Work wait registration requires its typed payload")
-    return await _wait_view(
-        payload.wait,
-        registered_at=registered[2].meta.at,
-        context_id=context_id,
-        facts=facts,
-        high_water=high_water,
-    )
-
-
-async def _wait_view(
-    wait: WorkWait,
-    *,
-    registered_at: OccurredAt,
-    context_id: ContextId,
-    facts: ActivityFactReads,
-    high_water: LogPosition,
-) -> DashboardWorkActivityWait:
-    subjects: tuple[DashboardWorkActivityWaitSubject, ...]
-    match wait:
-        case DeadlineWorkWait():
-            return DashboardWorkActivityWait(
-                subjects=(DashboardWorkActivityWaitTime(at=wait.due_at),),
-                registered_at=registered_at,
-            )
-        case OperationWorkWait():
-            names = [
-                await facts.operation_tool_name(identity)
-                for identity in wait.operation_ids
-            ]
-            subjects = (
-                DashboardWorkActivityWaitOperation(
-                    tool_names=tuple(
-                        dict.fromkeys(name for name in names if name is not None)
-                    ),
-                    count=len(wait.operation_ids),
-                ),
-            )
-        case MessageWorkWait():
-            subjects = tuple(
-                [
-                    await _match_subject(
-                        match,
-                        context_id=context_id,
-                        facts=facts,
-                        high_water=high_water,
-                    )
-                    for match in wait.matches
-                ]
-            )
-    return DashboardWorkActivityWait(
-        subjects=subjects,
-        registered_at=registered_at,
-        deadline_at=wait.deadline_at,
-    )
-
-
-async def _match_subject(
-    match: MessageMatch,
-    *,
-    context_id: ContextId,
-    facts: ActivityFactReads,
-    high_water: LogPosition,
-) -> DashboardWorkActivityWaitSubject:
-    if match.reply_to is not None:
-        parent = await _read(facts, context_id, match.reply_to, high_water=high_water)
-        payload = None if parent is None else parent[2].data
-        if isinstance(payload, MessagePosted) and isinstance(
-            payload.content, InteractionRequestContent
-        ):
-            request = payload.content.request
-            return DashboardWorkActivityWaitAnswer(
-                request_kind=request.intent,
-                request_message_id=match.reply_to,
-                title=request.title,
-                permissions=_request_permissions(request),
-            )
-        return DashboardWorkActivityWaitReply()
-    subscription = awaited_subscription_id(match)
-    if subscription is not None:
-        identity = SubscriptionId(subscription)
-        source = facts.event_source(identity)
-        return DashboardWorkActivityWaitEvent(
-            event_id=identity,
-            source_kind=None if source is None else source[0],
-            source=None if source is None else source[1],
-        )
-    if match.awaited_identity is not None:
-        return DashboardWorkActivityWaitHandle(
-            handle_kind=match.awaited_identity.kind,
-            label=_handle_label(match.awaited_identity),
-        )
-    return DashboardWorkActivityWaitMessage()
-
-
-def _handle_label(identity: HandlePublicIdentity) -> str | None:
-    match identity:
-        case ShellInvocationIdentity():
-            return " ".join(identity.command)
-        case McpCallIdentity():
-            return f"{identity.server_name}.{identity.tool_name}"
-        case WebDownloadIdentity() | WebRequestIdentity():
-            return identity.url
-        case WebSearchIdentity():
-            return identity.query
-        case RuntimeInstallIdentity():
-            return ", ".join(identity.requirements)
-        case RuntimePackageIdentity():
-            return identity.spec
-        case CodeHandleIdentity() | EmailConnectIdentity() | IMSetupIdentity():
-            return identity.name
-        case _:
-            return None
 
 
 def _event_source_of(

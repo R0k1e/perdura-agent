@@ -12,11 +12,10 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
-    WakeWhen,
+    WakeAlways,
 )
 from perdura.abi.plugin.shell_denial import shell_command_result
 from perdura.abi.temporal import render_iso_timestamp
-from perdura.kernel.context.handle_ready_wake import input_wakes_owner
 from perdura.kernel.syscall.messages import SyscallSettledInError, SyscallSucceeded
 
 
@@ -35,12 +34,7 @@ SPAWN_TERMINAL_VISIBILITY = MessageVisibility(
         predicate=_addresses_owner,
         rule="Admit an actionable timer shell terminal to the subscription owner.",
     ),
-    wake=WakeWhen(
-        condition=MessageVisibilityCondition(
-            predicate=input_wakes_owner,
-            rule="Wake the owner when the outcome is actionable under its active waits.",
-        )
-    ),
+    wake=WakeAlways(),
 )
 
 

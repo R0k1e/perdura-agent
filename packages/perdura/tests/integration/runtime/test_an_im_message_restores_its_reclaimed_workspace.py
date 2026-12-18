@@ -85,7 +85,7 @@ def _bind_conversation(chat_id: str) -> str:
         f'activation = await profile.activate_for_context(chat_id={chat_id!r}, greeting="Connection ready.")\n'
         'binding_work = await work.create("Bind IM", refs=[me.context], done_when="The confirmation has a terminal provider outcome.")\n'
         "await binding_work.start()\n"
-        "await binding_work.wait(activation)\nawait suspend()"
+        "await suspend()"
     )
 
 

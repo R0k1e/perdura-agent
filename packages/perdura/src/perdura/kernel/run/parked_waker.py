@@ -87,11 +87,6 @@ def holds_a_declared_waker(
         return True
     if next_step_wake_message_ids(state, run, pending_lane, definitions):
         return True
-    if any(
-        item.active_wait is not None
-        for item in state.work.open_items(state.record.context_id)
-    ):
-        return True
     for schedule in state.schedules.pending():
         if (
             isinstance(schedule.target, SuspendDeadlineTarget)

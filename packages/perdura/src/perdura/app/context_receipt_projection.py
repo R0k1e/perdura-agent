@@ -29,15 +29,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.condition_failure import WorkWaitConditionFailed
-from perdura.kernel.context.work.models import (
-    WorkCancelled,
-    WorkCompleted,
-    WorkWaitDeadlineNoticed,
-    WorkWaitRegistered,
-    WorkWaitResolved,
-    WorkWaitWithdrawn,
-)
+from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.projections import StepProjection, StepProjectionFacts
@@ -51,15 +43,7 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 
-RECEIPT_VISIBLE_WORK_EVIDENCE = (
-    WorkCompleted,
-    WorkCancelled,
-    WorkWaitRegistered,
-    WorkWaitResolved,
-    WorkWaitWithdrawn,
-    WorkWaitDeadlineNoticed,
-    WorkWaitConditionFailed,
-)
+RECEIPT_VISIBLE_WORK_EVIDENCE = (WorkCompleted, WorkCancelled)
 
 
 async def opening_receipt_item(
@@ -167,9 +151,7 @@ def receipt_outcome(
         RunPhase.PAUSING,
     }:
         return DashboardReceiptOutcome.RUNNING
-    if item.active_wait is not None or (
-        run is not None and run.phase is RunPhase.WAITING
-    ):
+    if run is not None and run.phase is RunPhase.WAITING:
         return DashboardReceiptOutcome.WAITING
     return DashboardReceiptOutcome.NOT_FINISHED
 

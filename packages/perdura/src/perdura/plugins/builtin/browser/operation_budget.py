@@ -12,9 +12,9 @@ A call that occupies the Step is ``SETTLE``: at most ``IN_STEP_BOUND_MS``, with
 no Agent-visible ``timeout``. A wait that must last longer returns a Handle
 immediately and runs on the Host for Playwright's own default timeout when none
 is named -- the pinned release's, which the surface generator records -- or until
-its condition holds; ``timeout=0`` is Playwright's no-limit. The Agent parks on
-that Handle with ``suspend()``; a bound on how long it stays parked is a
-WorkItem's own ``wait(handle, timeout=...)``, in seconds. A
+its condition holds; ``timeout=0`` is Playwright's no-limit. The Agent awaits
+that Handle; ``asyncio.timeout`` around the await bounds how long it waits,
+in seconds. A
 page condition wait also checks at a cadence, which has a default and a floor.
 """
 

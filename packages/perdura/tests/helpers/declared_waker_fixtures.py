@@ -1,7 +1,6 @@
 """Native Context-owned declarations and exact Run wake identities."""
 
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
@@ -56,9 +55,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import (
     WorkItemRecord,
     WorkPhase,
-    WorkWaitRegistration,
 )
-from perdura.kernel.context.work.wait import MessageMatch, MessageWorkWait
 from perdura.kernel.execution.code_history_compaction import (
     CodeHistoryCompactionPlan,
     CodeHistorySourceRange,
@@ -228,28 +225,10 @@ def inbox(*entries: tuple[RunInboxFrame, RunInboxDelivery]) -> RunInboxState:
     )
 
 
-def wait_registration(run_id: RunId = RUN_ID) -> WorkWaitRegistration:
-    return WorkWaitRegistration(
-        run_id=run_id,
-        registration_id=MessageId("wait-registration"),
-        registration_position=LogPosition(5),
-        wait=MessageWorkWait(
-            matches=(
-                MessageMatch(
-                    cel_condition=CelCondition(
-                        expression='message.meta.name == "communication.message_posted"',
-                    )
-                ),
-            )
-        ),
-    )
-
-
 def work_item(
     context_id: ContextId = CONTEXT_ID,
     *,
     phase: WorkPhase = WorkPhase.ACTIVE,
-    wait: WorkWaitRegistration | None = None,
     name: str = "wait-for-reply",
 ) -> WorkItemRecord:
     return WorkItemRecord(
@@ -257,7 +236,6 @@ def work_item(
         context_id=context_id,
         goal="wait for a reply",
         phase=phase,
-        active_wait=wait,
     )
 
 

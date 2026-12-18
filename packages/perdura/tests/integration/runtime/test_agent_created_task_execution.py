@@ -62,7 +62,6 @@ review = await agents.create(
     args={"order": Order(symbol="BTC", usd=59900)},
     returns=Recommendation,
 )
-await review_work.wait(review)
 await suspend()"""
 
 _START_LIST_STR_CHILD = """paths_work = await work.create(
@@ -75,7 +74,6 @@ listed = await agents.create(
     "Return two markdown paths.",
     returns=list[str],
 )
-await paths_work.wait(listed)
 await suspend()"""
 
 _START_HANDLE_CHILD = """handle_work = await work.create(
@@ -88,7 +86,6 @@ handle_builder = await agents.create(
     "Start one shell.spawn and return its Handle.",
     returns=object,
 )
-await handle_work.wait(handle_builder)
 await suspend()"""
 
 _ROOT_START = execute_python_turn(
@@ -118,7 +115,6 @@ recommendation_report = {
     "approved": recommendation.approved,
     "symbol": recommendation.symbol,
 }
-await review_work.wait(review)
 await suspend()
 """,
 )

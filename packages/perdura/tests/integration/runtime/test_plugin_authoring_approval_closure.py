@@ -169,7 +169,6 @@ confirmation_request = await me.dashboard.request_confirmation(
         "  Network: none\\n"
         "  Steps: create → validate → install → enable → verify"
     ))
-await confirmation_work.wait(confirmation_request)
 await suspend()""",
 )
 

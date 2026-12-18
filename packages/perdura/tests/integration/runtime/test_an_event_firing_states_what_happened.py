@@ -68,7 +68,6 @@ subscription = await events.subscribe(
 workdir = Path(me.workspace)
 (workdir / "inbox").mkdir(parents=True, exist_ok=True)
 (workdir / "inbox" / "hit.txt").write_text("a match\\n", encoding="utf-8")
-await scenario_work.wait(subscription, timeout=__WATCH_OBSERVATION_SECONDS__)
 await suspend()""",
 ).replace("__WATCH_OBSERVATION_SECONDS__", repr(FILE_NOTIFICATION_BACKSTOP_SECONDS))
 
@@ -85,7 +84,6 @@ subscription = await events.subscribe(
     source=events.source.timer.after(0.5),
     action=events.action.msg(text="the timer fired"),
 )
-await scenario_work.wait(subscription)
 await suspend()""",
 )
 

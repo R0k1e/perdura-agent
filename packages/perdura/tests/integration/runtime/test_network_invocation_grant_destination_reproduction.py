@@ -75,13 +75,13 @@ async def test_an_approved_network_grant_holds_its_destination_while_its_goal_li
             execute_python_turn(
                 "Read the requested target through its actual pending approval.",
                 f"first = await web.request('GET', {origin.url('/first')!r})\n"
-                "await scenario_work.wait(first)\nawait suspend()",
+                "await suspend()",
             ),
             execute_python_turn(
                 "Reuse the allowed target within the same task.",
                 "await first\n"
                 f"second = await web.request('GET', {origin.url('/second')!r})\n"
-                "await scenario_work.wait(second)\nawait suspend()",
+                "await suspend()",
             ),
             execute_python_turn(
                 "A different target still requires its own answer.",

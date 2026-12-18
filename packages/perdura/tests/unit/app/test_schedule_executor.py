@@ -42,10 +42,8 @@ from perdura.kernel.context.scheduling.models import (
     SchedulePurpose,
     ScheduleRecord,
     ScheduleState,
-    WorkDeadlineTarget,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import FIRE_WORK_DEADLINE
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
 )
@@ -58,7 +56,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     ScheduleId,
-    WorkItemId,
 )
 
 
@@ -168,20 +165,15 @@ class _Deliveries:
 
 
 def _schedule(purpose: SchedulePurpose, *, due_at: float = 5.0) -> ScheduleRecord:
-    if purpose is SchedulePurpose.EVENT_TIMER:
-        target = EventTimerTarget(
-            subscription_id=SubscriptionId("subscription-1"),
-            fire_ordinal=FireOrdinal(1),
-        )
-    elif purpose is SchedulePurpose.DELIVERY_RETRY:
+    if purpose is SchedulePurpose.DELIVERY_RETRY:
         target = DeliveryRetryTarget(
             delivery_id=DeliveryId("delivery-1"),
             next_attempt=AttemptOrdinal(2),
         )
     else:
-        target = WorkDeadlineTarget(
-            registration_id=MessageId("registration-1"),
-            work_item_id=WorkItemId("work-1"),
+        target = EventTimerTarget(
+            subscription_id=SubscriptionId("subscription-1"),
+            fire_ordinal=FireOrdinal(1),
         )
     return ScheduleRecord(
         schedule_id=ScheduleId(f"schedule-{purpose.value}"),
@@ -219,10 +211,7 @@ def _state(*schedules: ScheduleRecord) -> ContextState:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("purpose", "command_name"),
-    (
-        (SchedulePurpose.EVENT_TIMER, FIRE_EVENT_TIMER),
-        (SchedulePurpose.WORK_DEADLINE, FIRE_WORK_DEADLINE),
-    ),
+    ((SchedulePurpose.EVENT_TIMER, FIRE_EVENT_TIMER),),
 )
 async def test_due_schedule_submits_its_owning_typed_command(
     purpose: SchedulePurpose,
@@ -283,7 +272,7 @@ async def test_delivery_retry_is_delegated_to_delivery_executor() -> None:
 @pytest.mark.anyio
 async def test_restart_fires_overdue_once_and_duplicate_notification_is_noop() -> None:
     runtime = _Runtime(
-        _state(_schedule(SchedulePurpose.WORK_DEADLINE, due_at=1.0)),
+        _state(_schedule(SchedulePurpose.EVENT_TIMER, due_at=1.0)),
         OccurredAt(20.0),
     )
     executor = DurableScheduleExecutor(runtime=runtime, deliveries=_Deliveries(runtime))
@@ -300,13 +289,13 @@ async def test_restart_fires_overdue_once_and_duplicate_notification_is_noop() -
 async def test_cancelled_schedule_is_ignored_and_nearest_pending_due_is_returned() -> (
     None
 ):
-    cancelled = _schedule(SchedulePurpose.EVENT_TIMER).model_copy(
+    cancelled = _schedule(SchedulePurpose.DELIVERY_RETRY).model_copy(
         update={
             "phase": SchedulePhase.CANCELLED,
             "cancel_reason": ScheduleCancelReason.REQUESTED,
         }
     )
-    future = _schedule(SchedulePurpose.WORK_DEADLINE, due_at=30.0)
+    future = _schedule(SchedulePurpose.EVENT_TIMER, due_at=30.0)
     runtime = _Runtime(_state(cancelled, future), OccurredAt(10.0))
 
     due_at = await DurableScheduleExecutor(
@@ -374,10 +363,7 @@ async def test_reconcile_without_a_diagnostic_sink_still_raises() -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("purpose", "command_name"),
-    (
-        (SchedulePurpose.EVENT_TIMER, FIRE_EVENT_TIMER),
-        (SchedulePurpose.WORK_DEADLINE, FIRE_WORK_DEADLINE),
-    ),
+    ((SchedulePurpose.EVENT_TIMER, FIRE_EVENT_TIMER),),
 )
 async def test_successful_reconcile_publishes_no_diagnostic(
     purpose: SchedulePurpose,
@@ -421,7 +407,7 @@ async def test_delivery_retry_reconcile_publishes_no_diagnostic() -> None:
 async def test_no_due_schedule_reconcile_publishes_no_diagnostic(
     recorded_schedule_spans: InMemorySpanExporter,
 ) -> None:
-    future = _schedule(SchedulePurpose.WORK_DEADLINE, due_at=30.0)
+    future = _schedule(SchedulePurpose.EVENT_TIMER, due_at=30.0)
     runtime = _Runtime(_state(future), OccurredAt(10.0))
     sink = _RecordingDiagnosticSink()
 

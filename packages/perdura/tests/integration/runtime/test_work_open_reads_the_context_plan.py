@@ -272,12 +272,10 @@ try:
     await item.complete(files=[str(me.agentdir / 'missing.md')])
 except OperationFailed:
     refused += 1
-await item.wait(timeout=86400)
 try:
     await item.complete(files=[str(path)])
 except OperationFailed:
     refused += 1
-await item.withdraw()
 await item.complete()
 try:
     await item.complete(files=[str(path)])

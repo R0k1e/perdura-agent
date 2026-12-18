@@ -230,7 +230,6 @@ pending_work = await work.create(
     refs=[me.mailbox[0][0]],
     done_when=["the command finished"])
 await pending_work.start()
-await pending_work.wait(pending)
 await suspend()""",
 )
 
@@ -622,7 +621,7 @@ async def test_a_child_result_wait_reports_its_reason_in_the_woken_mailbox(
                 'refs=[me.mailbox[0][0]], done_when=["result received"])\n'
                 "await pending_work.start()\n"
                 'child = await agents.create("Return seven", returns=int)\n'
-                "await pending_work.wait(child)\nawait suspend()",
+                "await suspend()",
             ),
             execute_python_turn("Return seven.", "return 7"),
             execute_python_turn(

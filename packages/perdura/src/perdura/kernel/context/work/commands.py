@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from perdura.abi.notice.message import Message
-from perdura.kernel.context.scheduling.messages import SCHEDULE_CANCELLED
 from perdura.kernel.context.scheduling.models import ScheduleState
 from perdura.kernel.context.work.cancel_decisions import decide_cancel_work_item
 from perdura.kernel.context.work.command_messages import message as _message
@@ -38,11 +37,6 @@ START_WORK = CommandName("work.start")
 UPDATE_WORK = CommandName("work.update")
 COMPLETE_WORK = CommandName("work.complete")
 CANCEL_WORK = CommandName("work.cancel")
-REGISTER_WORK_WAIT = CommandName("work.register_wait")
-RESOLVE_WORK_WAIT = CommandName("work.resolve_wait")
-WITHDRAW_WORK_WAIT = CommandName("work.withdraw_wait")
-FIRE_WORK_DEADLINE = CommandName("work.fire_deadline")
-RECORD_REPLY_REFUSAL = CommandName("work.record_reply_refusal")
 
 
 DEFAULT_WORK_OPERATIONS = NativeOperationState()
@@ -119,36 +113,9 @@ def decide_cancel(
     *,
     operations: NativeOperationState = DEFAULT_WORK_OPERATIONS,
 ) -> tuple[Message, ...]:
-    decision = decide_cancel_work_item(command, work, schedules)
-    work_message = _message(
-        WORK_CANCELLED,
-        command.message_id,
-        command.occurred_at,
-        decision.work_cancelled,
-    )
-    if decision.schedule_cancelled is None:
-        if command.deadline_cancel_message_id is not None:
-            raise ValueError(
-                "work.commands.decide_cancel: unexpected deadline cancellation "
-                f"MessageId={command.deadline_cancel_message_id!r}"
-            )
-        return _summarised((work_message,), work)
-    schedule_message_id = command.deadline_cancel_message_id
-    if schedule_message_id is None:
-        raise ValueError(
-            "work.commands.decide_cancel: pending deadline requires a stable "
-            "deadline_cancel_message_id"
-        )
+    payload = decide_cancel_work_item(command, work)
     return _summarised(
-        (
-            work_message,
-            _message(
-                SCHEDULE_CANCELLED,
-                schedule_message_id,
-                command.occurred_at,
-                decision.schedule_cancelled,
-            ),
-        ),
+        (_message(WORK_CANCELLED, command.message_id, command.occurred_at, payload),),
         work,
     )
 
@@ -158,13 +125,8 @@ __all__ = [
     "COMPLETE_WORK",
     "CREATE_WORK",
     "DEFAULT_WORK_OPERATIONS",
-    "FIRE_WORK_DEADLINE",
-    "RECORD_REPLY_REFUSAL",
-    "REGISTER_WORK_WAIT",
-    "RESOLVE_WORK_WAIT",
     "START_WORK",
     "UPDATE_WORK",
-    "WITHDRAW_WORK_WAIT",
     "decide_cancel",
     "decide_complete",
     "decide_create",

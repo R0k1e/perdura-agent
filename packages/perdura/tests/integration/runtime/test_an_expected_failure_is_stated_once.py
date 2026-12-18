@@ -59,7 +59,7 @@ finished_work = await work.create(
 )
 await finished_work.start()
 await finished_work.complete()
-await finished_work.wait(timeout=1.0)""",
+""",
 )
 
 _VERIFY_FAILS = execute_python_turn(

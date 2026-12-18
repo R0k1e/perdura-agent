@@ -94,7 +94,6 @@ _PARENT_DELEGATES = execute_python_turn(
 )
 await child_work.start()
 child = await agents.create("Record one piece of progress and return.", returns=dict[str, bool])
-await child_work.wait(child)
 await suspend()""",
 )
 

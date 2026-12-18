@@ -111,7 +111,6 @@ def _start_program(origin: _TricklingOrigin):
     filename={_FILENAME!r},
     timeout={_DECLARED_SECONDS!r},
 )
-await scenario_work.wait(slow)
 await suspend()""",
     )
 

@@ -21,7 +21,6 @@ from helpers.native_run_operation_boundary import (
 from helpers.prepared_communication import prepared_channel
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.run_owned_operations import (
-    WorkOperation,
     require_run_owned_operations,
 )
 from perdura.abi.execution.syscall import (
@@ -35,7 +34,6 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.execution.syscall_budget import SyscallBudget, SyscallCeiling
 from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport, ToolReturned
-from perdura.abi.execution.work_operations import WorkRegisterWaitRequest
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import (
     Message,
@@ -774,54 +772,6 @@ async def test_input_request_commits_an_owner_visible_message(tmp_path: Path) ->
     ]
 
 
-@pytest.mark.anyio
-async def test_work_item_wait_preserves_the_response_correlation(
-    tmp_path: Path,
-) -> None:
-    access = _Access(tmp_path)
-    _bound_sandbox(access)
-    channel = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
-    )
-    request = await channel.request_input(
-        title="Profile",
-        body="Provide values",
-        fields=[{"key": "name", "label": "Name"}],
-    )
-
-    work_item = WorkItemHandle(
-        work_item_id="work-1",
-        context_id=_CONTEXT_ID,
-        goal="collect the profile",
-    )
-    recording = _RecordingSandbox(
-        {
-            "work_item_id": "work-1",
-            "context_id": str(_CONTEXT_ID),
-            "run_id": str(_RUN_ID),
-            "goal": "collect the profile",
-            "phase": "active",
-            "availability": "waiting",
-            "ref_records": [],
-            "active_wait": {
-                "wait": {
-                    "kind": "message",
-                    "matches": [{"reply_to": request.message_id}],
-                }
-            },
-        }
-    )
-    set_sandbox_ctx(recording)
-    await work_item.wait(request)
-
-    assert work_item.active_wait == {
-        "wait": {
-            "kind": "message",
-            "matches": [{"reply_to": request.message_id}],
-        }
-    }
-
-
 def test_work_item_has_no_public_manual_resolve_method(tmp_path: Path) -> None:
     work_item = WorkItemHandle(
         work_item_id="work-1",
@@ -830,33 +780,6 @@ def test_work_item_has_no_public_manual_resolve_method(tmp_path: Path) -> None:
         phase="active",
     )
     assert not hasattr(work_item, "resolve")
-
-
-@pytest.mark.anyio
-async def test_wait_routing_is_available_only_inside_work_item_scope(
-    tmp_path: Path,
-) -> None:
-    access = _Access(tmp_path)
-    channel_methods = frozenset(
-        method.name for method in UserChannelHandle.contract.methods
-    )
-    work_methods = frozenset(method.name for method in WorkItemHandle.contract.methods)
-
-    with pytest.raises(ValueError, match="work_item_id"):
-        arguments = {"wait": {"kind": "deadline", "due_at": 4102444800.0}}
-        executor = access.executor(
-            WorkOperation.REGISTER_WAIT.value,
-            arguments,
-            operation_id=OperationId("wait"),
-        )
-        await executor.prepare_work(
-            WorkOperation.REGISTER_WAIT,
-            WorkRegisterWaitRequest.model_validate(arguments),
-            NativeProviderContext(executor),
-        )
-
-    assert not any(name.startswith("wait_") for name in channel_methods)
-    assert {"wait", "withdraw"} <= work_methods
 
 
 @pytest.mark.anyio

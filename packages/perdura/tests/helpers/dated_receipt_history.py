@@ -501,7 +501,6 @@ class ActivityReads:
         before: tuple[OccurredAt, LogPosition] | None,
         not_before: OccurredAt | None,
         limit: int,
-        only_admission_wait_anchors: bool = False,
     ) -> tuple[PositionedMessage, ...]:
         return await self.reads.logs[context_id].read_named_before_time(
             name,
@@ -511,7 +510,6 @@ class ActivityReads:
             else MessageTimeKey(occurred_at=before[0], sequence=before[1]),
             not_before=not_before,
             limit=limit,
-            only_admission_wait_anchors=only_admission_wait_anchors,
         )
 
 

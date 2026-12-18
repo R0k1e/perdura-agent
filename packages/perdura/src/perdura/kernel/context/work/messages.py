@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.kernel.context.work.condition_failure import WorkWaitConditionFailed
 from perdura.kernel.context.work.models import (
     WorkCancelled,
     WorkCompleted,
@@ -12,32 +11,15 @@ from perdura.kernel.context.work.models import (
     WorkStarted,
     WorkState,
     WorkUpdated,
-    WorkWaitDeadlineNoticed,
-    WorkWaitRegistered,
-    WorkWaitResolved,
-    WorkWaitWithdrawn,
 )
 from perdura.kernel.context.work.reducer import (
-    reduce_wait_condition_failed,
-    reduce_wait_deadline_noticed,
-    reduce_wait_registered,
-    reduce_wait_reply_refused,
-    reduce_wait_resolved,
-    reduce_wait_withdrawn,
     reduce_work_cancelled,
     reduce_work_completed,
     reduce_work_created,
     reduce_work_started,
     reduce_work_updated,
 )
-from perdura.kernel.context.work.reply_refusal import (
-    WORK_WAIT_REPLY_REFUSED,
-    WorkWaitReplyRefused,
-)
-from perdura.kernel.context.work.runtime_message import (
-    WORK_COMPLETED,
-    WORK_WAIT_RESOLVED,
-)
+from perdura.kernel.context.work.runtime_message import WORK_COMPLETED
 from perdura.kernel.context.work.state import WorkTransitionError
 from pydantic import BaseModel
 
@@ -45,13 +27,6 @@ WORK_CREATED = parse_message_name("work.created")
 WORK_STARTED = parse_message_name("work.started")
 WORK_UPDATED = parse_message_name("work.updated")
 WORK_CANCELLED = parse_message_name("work.cancelled")
-WORK_WAIT_REGISTERED = parse_message_name("work.wait.registered")
-WORK_WAIT_WITHDRAWN = parse_message_name("work.wait.withdrawn")
-WORK_WAIT_DEADLINE_NOTICED = parse_message_name("work.wait.deadline_noticed")
-# The one Work fact with a presentation of its own: it carries the stored
-# expression and why it could not be evaluated, neither of which a
-# `job.changed` WorkChangeLine has a slot for (WAIT-VIEW-004).
-WORK_WAIT_CONDITION_FAILED = parse_message_name("work.wait.condition_failed")
 
 
 WORK_MESSAGE_PAYLOADS: tuple[tuple[MessageName, type[BaseModel]], ...] = (
@@ -60,12 +35,6 @@ WORK_MESSAGE_PAYLOADS: tuple[tuple[MessageName, type[BaseModel]], ...] = (
     (WORK_UPDATED, WorkUpdated),
     (WORK_COMPLETED, WorkCompleted),
     (WORK_CANCELLED, WorkCancelled),
-    (WORK_WAIT_REGISTERED, WorkWaitRegistered),
-    (WORK_WAIT_RESOLVED, WorkWaitResolved),
-    (WORK_WAIT_WITHDRAWN, WorkWaitWithdrawn),
-    (WORK_WAIT_DEADLINE_NOTICED, WorkWaitDeadlineNoticed),
-    (WORK_WAIT_CONDITION_FAILED, WorkWaitConditionFailed),
-    (WORK_WAIT_REPLY_REFUSED, WorkWaitReplyRefused),
 )
 
 WORK_MESSAGE_DEFINITION_HISTORY: tuple[
@@ -77,12 +46,6 @@ WORK_MESSAGE_DEFINITION_HISTORY: tuple[
     (WORK_UPDATED, 1, WorkUpdated),
     (WORK_COMPLETED, 1, WorkCompleted),
     (WORK_CANCELLED, 1, WorkCancelled),
-    (WORK_WAIT_REGISTERED, 1, WorkWaitRegistered),
-    (WORK_WAIT_RESOLVED, 1, WorkWaitResolved),
-    (WORK_WAIT_WITHDRAWN, 1, WorkWaitWithdrawn),
-    (WORK_WAIT_DEADLINE_NOTICED, 1, WorkWaitDeadlineNoticed),
-    (WORK_WAIT_CONDITION_FAILED, 1, WorkWaitConditionFailed),
-    (WORK_WAIT_REPLY_REFUSED, 1, WorkWaitReplyRefused),
 )
 
 
@@ -103,28 +66,6 @@ def reduce_work_message(state: BaseModel, message: Message) -> WorkState:
         return reduce_work_completed(current, _payload(message, WorkCompleted))
     if name == WORK_CANCELLED:
         return reduce_work_cancelled(current, _payload(message, WorkCancelled))
-    if name == WORK_WAIT_REGISTERED:
-        return reduce_wait_registered(
-            current,
-            _payload(message, WorkWaitRegistered),
-            registration_id=message.meta.id,
-        )
-    if name == WORK_WAIT_RESOLVED:
-        return reduce_wait_resolved(current, _payload(message, WorkWaitResolved))
-    if name == WORK_WAIT_WITHDRAWN:
-        return reduce_wait_withdrawn(current, _payload(message, WorkWaitWithdrawn))
-    if name == WORK_WAIT_DEADLINE_NOTICED:
-        return reduce_wait_deadline_noticed(
-            current, _payload(message, WorkWaitDeadlineNoticed)
-        )
-    if name == WORK_WAIT_CONDITION_FAILED:
-        return reduce_wait_condition_failed(
-            current, _payload(message, WorkWaitConditionFailed)
-        )
-    if name == WORK_WAIT_REPLY_REFUSED:
-        return reduce_wait_reply_refused(
-            current, _payload(message, WorkWaitReplyRefused)
-        )
     raise WorkTransitionError(
         "work.messages.reduce_work_message: unexpected Message; "
         f"message_id={message.meta.id!r} name={name!r}"
@@ -152,11 +93,5 @@ __all__ = [
     "WORK_MESSAGE_PAYLOADS",
     "WORK_STARTED",
     "WORK_UPDATED",
-    "WORK_WAIT_CONDITION_FAILED",
-    "WORK_WAIT_DEADLINE_NOTICED",
-    "WORK_WAIT_REGISTERED",
-    "WORK_WAIT_REPLY_REFUSED",
-    "WORK_WAIT_RESOLVED",
-    "WORK_WAIT_WITHDRAWN",
     "reduce_work_message",
 ]

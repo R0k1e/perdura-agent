@@ -169,7 +169,6 @@ def test_prepared_work_item_binding_is_live_and_explicitly_observed(
                         "phase": "ready",
                         "availability": "ready",
                         "ref_records": [],
-                        "active_wait": None,
                     },
                 ),
             )
@@ -225,7 +224,6 @@ def test_missing_work_item_binding_removes_previous_greet(
             "phase": "ready",
             "availability": "ready",
             "ref_records": [],
-            "active_wait": None,
         },
     )
     namespace.prepare_step_runtime(
@@ -340,7 +338,6 @@ def test_prepare_step_runtime_skips_an_already_bound_underscore_work_item(
             "phase": "ready",
             "availability": "ready",
             "ref_records": [],
-            "active_wait": None,
         },
     )
 
