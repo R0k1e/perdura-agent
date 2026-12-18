@@ -1,8 +1,8 @@
-"""Starting background downloads does not wait; reading them shares one settle.
+"""Starting background downloads does not wait; a zero-bounded read stops at once.
 
 The origin holds the slow responses until the Agent has started every
 transfer, read the quick result, and observed the pending slow Handles.
-The performance variant also measures start latency and the shared settle window.
+The performance variant also measures start latency and the bounded reads.
 """
 
 from __future__ import annotations
@@ -109,7 +109,8 @@ def _start_program(origin: _Origin, measure: bool):
     slow_urls = [origin.url(f"slow-{index}") for index in range(_SLOW_DOWNLOADS)]
     return execute_python_turn(
         "Start every slow download, then try to read each once.",
-        f"""import os
+        f"""import asyncio
+import os
 import time
 
 measure = {measure!r}
@@ -124,7 +125,8 @@ read_at = time.monotonic() if measure else None
 refusals = []
 for download in slow:
     try:
-        await download
+        async with asyncio.timeout(0):
+            await download
         refusals.append(None)
     except Exception as exc:
         refusals.append(type(exc).__name__)
@@ -182,7 +184,7 @@ async def test_starting_downloads_returns_handles_without_waiting(
 
     assert report["handles"] == _SLOW_DOWNLOADS
     assert report["quick_size"] == len(_BODY)
-    assert report["refusals"] == ["HandleNotReady"] * _SLOW_DOWNLOADS
+    assert report["refusals"] == ["TimeoutError"] * _SLOW_DOWNLOADS
     assert report["sizes"] == [len(_BODY)] * _SLOW_DOWNLOADS
     if measure:
         with (

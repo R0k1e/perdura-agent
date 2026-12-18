@@ -110,7 +110,6 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolve_pending_write_before",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolved_step_file_reads",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:resolved_step_workdir_delta",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:step_unawaited_calls",
   "packages/perdura/src/perdura/infra/runtime/sandbox/python_file_io.py:install_python_file_io",
 ]
 
@@ -120,7 +119,6 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:_handle_syscall",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:check_code",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:load_tools",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:observe_data_plane_namespace",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process.py:unload_tools",
 ]
 

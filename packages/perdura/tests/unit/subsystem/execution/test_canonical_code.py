@@ -305,7 +305,7 @@ def _causes(code: str) -> dict[int, tuple[str, list[tuple[str, str | None]]]]:
         ("return len(rows)\n", [("call", "len")]),
         ("return report.path.resolve()\n", [("call", "report.path.resolve")]),
         ("return make()()\n", [("call", None), ("call", "make")]),
-        ("return await handle\n", [("await", None), ("call", "handle.get")]),
+        ("return await handle\n", [("await", None)]),
         ("return [p for p in paths]\n", [("comprehension", None)]),
         ("return {p for p in paths}\n", [("comprehension", None)]),
         ("return {p: 1 for p in paths}\n", [("comprehension", None)]),

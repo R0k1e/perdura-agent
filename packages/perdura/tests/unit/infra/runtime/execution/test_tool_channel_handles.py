@@ -65,6 +65,7 @@ from perdura.abi.tool.communication_message import (
 )
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.visible_handles import (
+    SecretRequestHandle,
     UserChannelHandle,
     UserChannelReplyHandle,
 )
@@ -799,6 +800,7 @@ async def test_secret_answer_is_normalized_to_an_opaque_reference(
     )
     _post_secret_reference_response(access, request.message_id)
 
+    assert isinstance(request, SecretRequestHandle)
     answer = await request
 
     assert answer["secret_refs"] == {"api_token": OpaqueSecretRef(name="task-secret")}

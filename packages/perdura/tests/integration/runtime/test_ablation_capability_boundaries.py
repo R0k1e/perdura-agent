@@ -39,7 +39,6 @@ from perdura.kernel.execution.admitted_history import (
     retained_visible_message_ids,
     step_is_inside,
 )
-from perdura.kernel.execution.models import StepTerminalKind
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -156,38 +155,6 @@ def _completion_wake_turns() -> tuple[ExecutePythonTurn, ...]:
         "the Step reads it before it finishes and installs nothing."
     ),
 )
-def _pending_get_turns(*, caught: bool) -> tuple[ExecutePythonTurn, ...]:
-    read = (
-        "caught = ''\n"
-        "try:\n"
-        "    await job\n"
-        "except Exception as error:\n"
-        "    caught = str(error)\n"
-        if caught
-        else "await job\n"
-    )
-    finish = (
-        execute_python_turn(
-            "Returning the pending sentence the previous Step caught.",
-            "return caught\n",
-        )
-        if caught
-        else execute_python_turn(
-            "Continuing after the pending read.",
-            'return "continued"\n',
-        )
-    )
-    return (
-        execute_python_turn(
-            "Reading a command that is still running.",
-            "session = await shell.new_session()\n"
-            "job = await session.spawn("
-            '["bash", "-lc", "sleep 30; printf late"], timeout=None)\n' + read,
-        ),
-        finish,
-    )
-
-
 @pytest.mark.anyio
 @pytest.mark.parametrize("level", [AblationLevel.FULL, AblationLevel.MINUS_W], ids=str)
 async def test_completion_wakes_only_when_event_wake_is_held(
@@ -225,52 +192,6 @@ async def test_completion_wakes_only_when_event_wake_is_held(
                 report = await _completion(host, context_id)
     assert report["status"] == "returned", report
     assert report["output"] == "workbench"
-
-
-async def _pending_sentence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    level: AblationLevel,
-    *,
-    caught: bool,
-) -> tuple[dict, object]:
-    root = tmp_path / f"{'caught' if caught else 'uncaught'}-{level.value}"
-    _configure(root, level)
-    async with scripted_inference(root, monkeypatch, _pending_get_turns(caught=caught)):
-        async with open_lane_host(root) as host:
-            context_id = await _create(
-                host, f"{'caught' if caught else 'uncaught'}-{level.value}", "Read it."
-            )
-            report = await _completion(host, context_id)
-            state = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
-            )
-    return report, state
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("level", [AblationLevel.FULL, AblationLevel.MINUS_W], ids=str)
-async def test_caught_and_uncaught_pending_reads_agree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: AblationLevel
-) -> None:
-    caught_report, caught_state = await _pending_sentence(
-        tmp_path, monkeypatch, level, caught=True
-    )
-    uncaught_report, uncaught_state = await _pending_sentence(
-        tmp_path, monkeypatch, level, caught=False
-    )
-    assert caught_report["status"] == "returned", caught_report
-    assert caught_state.steps[0].terminal is not None
-    assert caught_state.steps[0].terminal.kind is StepTerminalKind.COMPLETED
-    assert uncaught_report["status"] == "returned", uncaught_report
-    assert uncaught_report["output"] == "continued"
-    failed = uncaught_state.steps[0]
-    assert failed.terminal is not None
-    assert failed.terminal.kind is StepTerminalKind.FAILED
-    assert failed.terminal.error is not None
-    assert (
-        caught_report["output"].strip() == failed.terminal.error.agent_sentence.strip()
-    )
 
 
 def _history_turns() -> tuple[ExecutePythonTurn, ...]:

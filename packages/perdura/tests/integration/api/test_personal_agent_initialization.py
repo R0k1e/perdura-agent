@@ -1690,14 +1690,9 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
             "\n".join(
                 (
                     'pending = await me.dashboard.request_input("Input", "Provide it.", fields=[{"key": "name", "label": "Name"}])',
-                    "try:",
-                    "    await pending",
-                    "except HandleNotReady:",
-                    '    item = await work.create("Read the person\'s answer", refs=[], done_when=["the person answered"])',
-                    "    await item.start()",
-                    "    await suspend()",
-                    "else:",
-                    '    raise RuntimeError("an unanswered input returned a value")',
+                    'item = await work.create("Read the person\'s answer", refs=[], done_when=["the person answered"])',
+                    "await item.start()",
+                    "await suspend()",
                 )
             ),
         ),

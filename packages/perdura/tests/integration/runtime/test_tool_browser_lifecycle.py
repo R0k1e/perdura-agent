@@ -1516,15 +1516,19 @@ await suspend()""",
 # Each pending Handle is read in turn before making its button appear.
 _BUDGET_AFTER_EXPIRY_PROGRAM = execute_python_turn(
     "Finding the unbounded wait still pending, then making its button appear.",
-    """import time
+    """import asyncio
+import time
 
 unbounded_woke_after = time.time() - unbounded_parked_at
 
 
 async def read_pending(wait):
     try:
-        await wait
+        async with asyncio.timeout(0):
+            await wait
         return "ready"
+    except TimeoutError:
+        return "pending"
     except BaseException as exc:
         return type(exc).__name__
 
@@ -1739,7 +1743,7 @@ async def test_a_durable_wait_outlives_the_agents_own_wait_until_its_timeout(
     unbounded_woke_after = report["unbounded_woke_after"]
     assert isinstance(unbounded_woke_after, float)
     assert unbounded_woke_after >= 1
-    assert report["unbounded_after_expiry"] == "HandleNotReady"
+    assert report["unbounded_after_expiry"] == "pending"
     assert report["unbounded_result"] == {
         "wait_kind": "locator_state",
         "value": None,
@@ -1747,7 +1751,7 @@ async def test_a_durable_wait_outlives_the_agents_own_wait_until_its_timeout(
     }
 
     # timeout=0 is Playwright's no-limit: pending past the same expiry, then met.
-    assert report["zero_after_expiry"] == "HandleNotReady"
+    assert report["zero_after_expiry"] == "pending"
     assert report["zero_result"] == report["unbounded_result"]
 
     # A named timeout is milliseconds and fails the wait as an Operation outcome.

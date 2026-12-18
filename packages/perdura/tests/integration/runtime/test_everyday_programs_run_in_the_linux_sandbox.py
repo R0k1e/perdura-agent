@@ -226,22 +226,17 @@ _CORPUS_OUTCOME = """async def corpus_outcome(job):
 """
 # Turns share these names: each Step opens its own session, runs its part of
 # the corpus and records every outcome, refused or not, before the next. A
-# Step's get() waits five seconds; a program that runs longer, as npm does on
-# a slow runner, is read again until its own timeout settles it.
+# Step awaits each program until its own timeout settles it.
 _CORPUS_RUN = (
     _CORPUS_OUTCOME
     + """inputs = str(me.context.args["corpus-inputs"])
 session = await shell.new_session()
 async def corpus_run(name, timeout=120):
     job = await session.spawn(["bash", f"{inputs}/{name}.sh", inputs], timeout=timeout)
-    while True:
-        try:
-            await job
-        except HandleNotReady:
-            continue
-        except Exception:
-            pass
-        break
+    try:
+        await job
+    except Exception:
+        pass
     outcome = await corpus_outcome(job)
     corpus_results[name] = {
         "exit_code": outcome["exit_code"],

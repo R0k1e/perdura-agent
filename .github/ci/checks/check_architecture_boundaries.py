@@ -452,7 +452,7 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/exec_flow.py": (
-        37,
+        36,
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py": (
