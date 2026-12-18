@@ -1,0 +1,415 @@
+"""Assemble one native inference's prompt from the Context's state snapshot.
+
+The prompt is laid out as the system protocol, the Context's maintained
+prefix, then the current state and the conversation tail with the input this
+inference took. Everything is read from `ContextState`; no raw record is
+scanned.
+"""
+
+import json
+
+from perdura.abi.execution.syscall import operation_outcome_certainty
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneSection,
+    AgentDataPlaneSectionKind,
+    SectionPlacement,
+    TimezonePolicy,
+)
+from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.communication.models import (
+    PostedCommunicationMessage,
+    TextMessageContent,
+)
+from perdura.kernel.context.code_run_definitions import inference_reply_input
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunOutcome,
+    CodeRunSettlement,
+    ContextInferenceOrigin,
+)
+from perdura.kernel.context.metadata_commands import (
+    CONTEXT_METADATA_CHANGED,
+    ContextMetadataChanged,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_prompt import (
+    AGENT_PROMPT_CONTRACT_VERSION,
+    AgentPromptSnapshot,
+    ContextPrefix,
+)
+from perdura.kernel.run.maintenance_round import (
+    MAINTENANCE_HISTORY_LIMIT,
+    MaintainedContextHistory,
+)
+from perdura.kernel.run.models import RunRecord
+from perdura.primitive.identities import (
+    ChannelId,
+    EndpointId,
+    MessageId,
+)
+
+EXECUTION_PROTOCOL = """\
+You are the Agent responsible for this Context. Answer in the user's language.
+
+How your code runs:
+- Each code tool call submits one CodeRun, a task on your own resident event \
+loop. Write top-level await directly, and give the call a short title saying \
+what the code does.
+- The code tool waits for the CodeRun to finish and returns its settlement: \
+the value, output, traceback and Operations. A CodeRun that outlasts the wait \
+window keeps running in the background, and you are told when it ends.
+- Text you write directly is private: only you read it. To speak to anyone, \
+send a message from code: from perdura.abi.tool.communication_message import \
+CommunicationMessageHandle, send_to_channel, then await \
+send_to_channel(channel_id, text, \
+reply_to=CommunicationMessageHandle(message_id=message_id)).
+- Several CodeRuns may run at once and share one namespace; they switch only \
+at await. To change a shared variable across an await, build the new value in \
+a local name and assign it once at the end.
+- Put CPU-heavy or blocking synchronous calls in await asyncio.to_thread(...).
+- Do not write a top-level return: the value of the last expression is shown \
+to you. Deliver a WorkItem's result with item.complete(...); when you need to \
+judge before going on, raise NeedsDecision(reason).
+
+Example:
+    total = sum(row["amount"] for row in rows)
+    question = CommunicationMessageHandle(message_id=message_id)
+    await send_to_channel(channel_id, f"The total is {total}.", \
+reply_to=question)
+    total
+
+A submission receipt confirms admission only; report a result only after it \
+is available. Where download is available, use path = await \
+web.download_file(url). Use await work.create(goal, done_when=...) to create a \
+WorkItem, await item.start() before acting, and await item.complete() when its \
+condition is met. For a durable timer, call await events.subscribe with \
+events.source.timer.every(seconds, max_fires=...) and \
+events.action.code(program, arguments={...}). Use await \
+me.context.history(limit=20) for read-only execution history in this Context; \
+pass next_before as before to read older entries."""
+
+_MAINTENANCE_PROTOCOL = (
+    " For Maintenance, edit args['standing_context'] and args['history'], then"
+    " return args. Each list entry has id, text, sources and an optional"
+    " channel_id. Move, edit, add or delete entries. History is one editable"
+    " page. Retained entries outside this page stay unchanged and become"
+    " editable in later revisions. Use a unique string ID for a new entry."
+    " Sources must be original message IDs from the entry's frozen channel."
+)
+
+_PERSONAL_PROTOCOL = (
+    " Delegate to an existing Workspace using its AgentHandle: message = await"
+    " workspace.send(instruction). Use a context_id from the workspace list."
+    " The Workspace answers on the original conversation."
+)
+
+
+def render_inference_prompt(
+    state: ContextState,
+    run: RunRecord,
+    origin: ContextInferenceOrigin,
+    *,
+    history_limit: int,
+    conversation_anchor: MessageId | None = None,
+    maintenance_input: MaintainedContextHistory | None = None,
+    workspaces: tuple[dict[str, str], ...] = (),
+) -> AgentPromptSnapshot:
+    """Build the prompt one native inference sends, and the Dashboard shows."""
+
+    owner = state.record.context_id
+    original = inference_reply_input(
+        state,
+        origin.input_message_id if conversation_anchor is None else conversation_anchor,
+    )
+    channel = operator_channel_id(owner) if original is None else original.channel_id
+    maintained = state.maintained_history
+    first_visible = _first_visible(state, run, origin, channel)
+    conversation = (
+        ()
+        if maintenance_input is not None
+        else _conversation(
+            state,
+            run,
+            origin,
+            channel=channel,
+            requester=(
+                dashboard_endpoint_id(owner)
+                if original is None
+                else original.sender_endpoint_id
+            ),
+            first_visible=first_visible,
+            limit=history_limit,
+        )
+    )
+    current = _current_input(
+        state, run, origin, original=original, maintenance_input=maintenance_input
+    )
+    if (
+        conversation_anchor is not None
+        and run.invocation.communication_origin is None
+        and original is not None
+    ):
+        current["conversation"] = {
+            "channel_id": str(original.channel_id),
+            "message_id": str(original.message_id),
+        }
+    protocol = EXECUTION_PROTOCOL
+    if maintenance_input is not None:
+        protocol += _MAINTENANCE_PROTOCOL
+    elif state.record.layer is AgentRole.PERSONAL:
+        protocol += _PERSONAL_PROTOCOL
+    return AgentPromptSnapshot(
+        contract_version=AGENT_PROMPT_CONTRACT_VERSION,
+        static_prompt_content=protocol,
+        context_prefix=ContextPrefix(
+            sections=()
+            if maintained is None or not first_visible
+            else _maintained_prefix(state, channel)
+        ),
+        current_state=None,
+        retained_turns=(),
+        definition_change_pending=False,
+        current_mailbox_content=json.dumps(
+            {
+                "goal": state.record.goal,
+                "conversation": list(conversation),
+                **({"workspaces": workspaces} if workspaces else {}),
+                "work_items": [
+                    {
+                        "context_id": str(item.context_id),
+                        "work_item_id": str(item.work_item_id),
+                        "goal": item.goal,
+                        "phase": item.phase.value,
+                    }
+                    for item in state.work.open_items(owner)
+                ],
+                **current,
+            },
+            ensure_ascii=False,
+        ),
+        observation_is_call_result=False,
+        current_step_index=None,
+        current_inbox_message_ids=(origin.input_message_id,),
+        timezone_policy=TimezonePolicy(
+            user_timezone=run.configuration.settings.user_timezone
+        ),
+        current_visible_messages=None,
+        window_policy=None,
+        namespace_observation=None,
+        dashboard_assembly=None,
+    )
+
+
+def _first_visible(
+    state: ContextState,
+    run: RunRecord,
+    origin: ContextInferenceOrigin,
+    channel: ChannelId,
+) -> int:
+    """The index of the first message after the maintained range, or 0."""
+
+    maintained = state.maintained_history
+    through = None if maintained is None else maintained.through(channel)
+    if through is None:
+        return 0
+    before_input = run.invocation.communication_origin is None
+    for index, message in enumerate(state.communication.messages):
+        if not before_input and message.message_id == origin.input_message_id:
+            return 0
+        if message.message_id == through:
+            return index + 1
+    return 0
+
+
+def _conversation(
+    state: ContextState,
+    run: RunRecord,
+    origin: ContextInferenceOrigin,
+    *,
+    channel: ChannelId,
+    requester: EndpointId,
+    first_visible: int,
+    limit: int,
+) -> tuple[dict[str, str], ...]:
+    """The newest conversation before this input, oldest first.
+
+    Messages on this conversation's Channel and the Agent's own notes are
+    interleaved by the time they were committed.
+    """
+
+    context_endpoint = context_endpoint_id(state.record.context_id)
+    messages = state.communication.messages
+    before_input = run.invocation.communication_origin is None
+    cutoff = None
+    rows: list[tuple[float, dict[str, str]]] = []
+    for index in range(len(messages) - 1, first_visible - 1, -1):
+        message = messages[index]
+        if message.message_id == origin.input_message_id:
+            before_input = True
+            cutoff = float(message.occurred_at)
+            continue
+        if (
+            not before_input
+            or message.channel_id != channel
+            or not isinstance(message.content, TextMessageContent)
+        ):
+            continue
+        if message.sender_endpoint_id == context_endpoint:
+            role = "assistant"
+        elif message.sender_endpoint_id == requester:
+            role = "user"
+        else:
+            continue
+        rows.append(
+            (float(message.occurred_at), {"role": role, "text": message.content.text})
+        )
+    oldest = (
+        float(messages[first_visible].occurred_at)
+        if first_visible and first_visible < len(messages)
+        else None
+    )
+    for note in state.code_runs.notes:
+        at = float(note.at)
+        if (cutoff is not None and at > cutoff) or (oldest is not None and at < oldest):
+            continue
+        rows.append((at, {"role": "note", "text": note.text}))
+    rows.sort(key=lambda row: row[0])
+    return tuple(row for _, row in rows[-limit:]) if limit > 0 else ()
+
+
+def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object]:
+    """One Inbox frame as the model reads it: its kind and committed body."""
+
+    frame = state.inbox.frame(message_id)
+    return {
+        "kind": str(frame.meta.name),
+        "message_id": str(message_id),
+        "body": frame.payload,
+    }
+
+
+def _current_input(
+    state: ContextState,
+    run: RunRecord,
+    origin: ContextInferenceOrigin,
+    *,
+    original: PostedCommunicationMessage | None,
+    maintenance_input: MaintainedContextHistory | None,
+) -> dict[str, object]:
+    """The input this inference took, shaped by what kind of input it is."""
+
+    if maintenance_input is not None:
+        return {
+            "maintenance": maintenance_input.entries
+            if maintenance_input.edit is None
+            else maintenance_input.edit.model_dump(mode="json")
+        }
+    if run.invocation.communication_origin is not None:
+        if original is not None and isinstance(original.content, TextMessageContent):
+            return {
+                "user_message": original.content.text,
+                "message_id": str(original.message_id),
+                "channel_id": str(original.channel_id),
+            }
+        return {"message": _inbox_input(state, origin.input_message_id)}
+    if state.is_opening_input(origin.input_message_id):
+        # The Context was just opened: its goal, already above, is the input.
+        return {"opening": {"message_id": str(origin.input_message_id)}}
+    frame = state.inbox.frame(origin.input_message_id)
+    if frame.meta.name == CONTEXT_METADATA_CHANGED:
+        revised = ContextMetadataChanged.model_validate(frame.payload)
+        return {
+            "goal_revision": {
+                "previous_goal": revised.previous_goal,
+                "goal": revised.goal,
+            }
+        }
+    if frame.meta.name != CODE_RUN_SETTLED:
+        # A handle result, a child's result, a cross-Agent message: one typed
+        # input, shown as it was committed.
+        return {"input": _inbox_input(state, origin.input_message_id)}
+    settlement = CodeRunSettlement.model_validate(frame.payload)
+    if settlement.decision is not None:
+        return {"code_decision": settlement.decision.model_dump(mode="json")}
+    current: dict[str, object] = {
+        "code_outcome": settlement.model_dump(
+            mode="json",
+            include={
+                "outcome",
+                "detail",
+                "value_excerpt",
+                "stdout_tail",
+                "stderr_tail",
+                "traceback",
+                "stopped_at",
+            },
+            exclude_defaults=True,
+        )
+    }
+    if settlement.outcome in {CodeRunOutcome.FAILED, CodeRunOutcome.INTERRUPTED}:
+        current["recent_operations"] = [
+            {
+                "name": operation.request.name,
+                "operation_id": operation.operation_id,
+                "terminal_message_id": operation.terminal_message_id,
+                "certainty": operation_outcome_certainty(
+                    operation.phase, operation.outcome
+                ),
+                "outcome": operation.outcome,
+            }
+            for operation in state.operations.recent_of_code_run(
+                settlement.claim.claim_id, limit=16
+            )
+        ]
+    return current
+
+
+def _maintained_prefix(
+    state: ContextState, channel: ChannelId
+) -> tuple[AgentDataPlaneSection, ...]:
+    """The maintained standing context and history, ahead of what changes."""
+
+    maintained = state.maintained_history
+    if maintained is None:
+        return ()
+    edit = maintained.edit
+    sections: tuple[AgentDataPlaneSection, ...] = ()
+    if edit is not None:
+        sections = (
+            AgentDataPlaneSection(
+                kind=AgentDataPlaneSectionKind.CONTEXT,
+                title="Maintained standing context",
+                body=json.dumps(
+                    [
+                        entry.model_dump(mode="json")
+                        for entry in edit.standing_context
+                        if entry.channel_id is None or entry.channel_id == channel
+                    ],
+                    ensure_ascii=False,
+                ),
+                placement=SectionPlacement.DEFINITION,
+            ),
+        )
+    return (
+        *sections,
+        AgentDataPlaneSection(
+            kind=AgentDataPlaneSectionKind.COMPACTED_TRANSCRIPT,
+            title="Maintained conversation history",
+            body=json.dumps(
+                maintained.entries
+                if edit is None
+                else [
+                    entry.model_dump(mode="json")
+                    for entry in tuple(
+                        entry
+                        for entry in edit.history
+                        if entry.channel_id is None or entry.channel_id == channel
+                    )[-MAINTENANCE_HISTORY_LIMIT:]
+                ],
+                ensure_ascii=False,
+            ),
+            placement=SectionPlacement.DEFINITION,
+        ),
+    )

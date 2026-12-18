@@ -1507,7 +1507,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                         )
                         + "item.phase",
                     ),
-                    "Invoice 42 was checked.",
+                    "I reported the check.",
                 )
             ).answer_when("import AgentHandle", "")
             anchor = await post_directed_message(
@@ -1516,7 +1516,8 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             target = await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda snapshot: any(
+                predicate=lambda snapshot: noted(snapshot, "I reported the check.")
+                and any(
                     getattr(message.content, "text", None) == "Invoice 42 was checked."
                     for message in snapshot.communication.messages
                 ),
@@ -2172,7 +2173,7 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
                     execute_python_turn(
                         "Curate the approved invoice status.",
                         "first = args['history'][0]\n"
-                        "args['standing_context'][:] = [dict(first, text='Retain the approval outcome.')]\n"
+                        "args['standing_context'][:] = [dict(first, id='approval', text='Retain the approval outcome.')]\n"
                         f"args['history'][:] = [dict(args['history'][-1], text={summary!r})]\n"
                         "args",
                     ),
@@ -2197,12 +2198,15 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
             settled = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: snapshot.maintained_history is not None
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
                 and answered(snapshot, late_id),
-                what="the edited history and the concurrent message's inference",
+                what="the Maintenance CodeRun and the concurrent message's inference",
             )
             maintained = settled.maintained_history
-            assert maintained is not None
+            assert maintained is not None, [
+                (item.outcome, item.detail, item.traceback)
+                for item in settled.code_runs.settled
+            ]
             assert maintained.through_message_id == boundary.message_id
             assert maintained.edit is not None
             (standing,) = maintained.edit.standing_context

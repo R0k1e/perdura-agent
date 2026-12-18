@@ -15,7 +15,7 @@ import json
 import secrets
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -80,7 +80,6 @@ from perdura.app.code_run_submission import (
     submit_model_code,
 )
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
-from perdura.bootstrap.context_inference import native_inference_prompt
 from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
@@ -134,6 +133,7 @@ from perdura.kernel.context.maintenance_history import prepare_maintenance_histo
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
+from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
     NamespaceGenerationManifest,
@@ -141,7 +141,10 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationRead,
     NamespacePayloadChecksum,
 )
-from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
+    CodeRuntimePreparation,
+)
 from perdura.kernel.execution.namespace_transport import (
     decode_generation,
     encode_namespace_restore,
@@ -1300,6 +1303,24 @@ class _DeterminismSyscalls:
         del step_id, deadline_at, writes
 
 
+def _code_run_context(
+    context_id: ContextId, root: Path
+) -> Callable[[], Awaitable[CodeRunContextBinding]]:
+    """A fixed ``me`` binding for CodeRuns started outside a Context host."""
+
+    async def binding() -> CodeRunContextBinding:
+        return CodeRunContextBinding(
+            context_id=context_id,
+            goal="",
+            workspace=root,
+            agentdir=root,
+            userdir=root,
+            dashboard_channel_id=operator_channel_id(context_id),
+        )
+
+    return binding
+
+
 def _segment_exists(uid: str) -> bool:
     shm_name, _, _ = decode_uid(uid)
     try:
@@ -1390,6 +1411,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     sandbox,
                     values,
                     lambda: OccurredAt(time.time()),
+                    _code_run_context(owner, root),
                 )
             )
         finally:
@@ -1509,7 +1531,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     route_inferences.append(origin.operation_id)
                     code_submitted.set()
                     return
-                prompt = native_inference_prompt(state, run, origin, history_limit=3)
+                prompt = render_inference_prompt(state, run, origin, history_limit=3)
                 assert (
                     json.loads(prompt.current_mailbox_content)["user_message"]
                     == "How is the task going?"
@@ -1803,7 +1825,11 @@ async def test_managed_code_reuses_one_live_python_process(
         assert "inputs cleared" in following_step.text_output
         values = FilesystemPythonValueRepository(tmp_path / "values")
         execute = ResidentCodeRunExecutor(
-            _CONTEXT_ID, sandbox, values, lambda: OccurredAt(time.time())
+            _CONTEXT_ID,
+            sandbox,
+            values,
+            lambda: OccurredAt(time.time()),
+            _code_run_context(_CONTEXT_ID, tmp_path),
         )
         identity = CodeRunId("read-resident-values")
         settlement = await execute(
