@@ -335,7 +335,10 @@ counts CodeRuns per source.
 
 Every settlement except an interrupted or cancelled one commits the
 namespace, serialized with the settlement so each commit names the head it
-replaces. A resident process idle for 15 minutes is reclaimed. A monitor
+replaces. A resident process idle for 15 minutes is reclaimed; when the Host-wide
+limit of resident processes is reached, the one idle longest closes first and
+one running code is never asked to. Name collisions are reported in the code
+tool result. A monitor
 thread records each CodeRun's current line every second, so after a Host
 restart each running CodeRun settles `interrupted` with the line it stopped
 at, its committed Operations, and the namespace restored from the last commit.

@@ -27,7 +27,11 @@ from perdura.kernel.context.code_run_definitions import (
     CodeRunReleased,
     ReleaseCodeRun,
 )
-from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSettlement
+from perdura.kernel.context.code_run_state import (
+    CodeRunNameCollision,
+    CodeRunOutcome,
+    CodeRunSettlement,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
@@ -118,8 +122,37 @@ async def await_code_result(
     return None
 
 
+async def code_run_name_collisions(
+    access: CodeRunStateAccess, context_id: ContextId, receipt: CodeSubmissionReceipt
+) -> tuple[CodeRunNameCollision, ...]:
+    """Top-level names this CodeRun shares with one running when it was admitted."""
+
+    state = await access.current(context_id)
+    submission = state.code_runs.submission(receipt.code_run_id)
+    return () if submission is None else submission.name_collisions
+
+
+def _collision_notice(
+    collisions: tuple[CodeRunNameCollision, ...],
+) -> dict[str, object]:
+    if not collisions:
+        return {}
+    return {
+        "name_collisions": [
+            {"name": item.name, "code_run_id": str(item.code_run_id)}
+            for item in collisions
+        ],
+        "name_collision_note": (
+            "A CodeRun that was running when this one started assigns the same "
+            "top-level names; both share one namespace, so the last write wins."
+        ),
+    }
+
+
 def render_code_tool_result(
-    receipt: CodeSubmissionReceipt, settlement: CodeRunSettlement | None
+    receipt: CodeSubmissionReceipt,
+    settlement: CodeRunSettlement | None,
+    collisions: tuple[CodeRunNameCollision, ...] = (),
 ) -> str:
     """The code tool's result text: the outcome, or that it runs on."""
 
@@ -132,12 +165,14 @@ def render_code_tool_result(
                     "The CodeRun keeps running; its result arrives as a new "
                     "input when it ends. Nothing was interrupted."
                 ),
+                **_collision_notice(collisions),
             },
             ensure_ascii=False,
         )
     body: dict[str, object] = {
         "code_run_id": str(receipt.code_run_id),
         "outcome": settlement.outcome.value,
+        **_collision_notice(collisions),
     }
     if settlement.value_excerpt is not None:
         body["value"] = settlement.value_excerpt
@@ -175,5 +210,6 @@ def render_code_tool_result(
 __all__ = [
     "CodeRunStateAccess",
     "await_code_result",
+    "code_run_name_collisions",
     "render_code_tool_result",
 ]

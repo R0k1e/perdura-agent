@@ -426,9 +426,13 @@ def _inference_still_awaits(
     if origin is None or state.run_position(origin.run_id) is None:
         return False
     run = state.run(origin.run_id)
+    # A Run asked to stop will not read the result: it wakes instead.
     return (
         run.phase is RunPhase.QUEUED
         and run.invocation.operation_id == origin.operation_id
+        and run.cancellation_mode is None
+        and run.cancellation_reason is None
+        and not run.pause_requested
     )
 
 

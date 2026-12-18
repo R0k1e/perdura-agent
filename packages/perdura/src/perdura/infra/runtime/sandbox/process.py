@@ -3112,10 +3112,6 @@ class SandboxProcess:
     def _control_send_deadline(self) -> LocalDeadline:
         return LocalDeadline(anyio.current_time() + _CODE_RUN_SEND_SECONDS)
 
-    @property
-    def running_code_tokens(self) -> tuple[str, ...]:
-        return tuple(self._code_run_futures)
-
     def code_run_positions(self) -> dict[str, CodeRunStopPoint]:
         """Where each running CodeRun was at the monitor's last record."""
 

@@ -3306,6 +3306,9 @@ async def test_changed_authority_cancels_an_active_code_run(
                 "os.urandom(7)\n"
                 "await asyncio.Event().wait()",
             ),
+            # The inference that waited inline reads the cancellation; under a
+            # revised goal its reply is refused and its Run fails.
+            "The first check stopped.",
             *(("I will use the revised goal.",) if change_goal else ()),
         ),
     ):
@@ -3366,6 +3369,17 @@ async def test_changed_authority_cancels_an_active_code_run(
             )
             assert not stopped.code_runs.pending
             assert stopped.namespace_head is None
+            if not change_goal:
+                await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda snapshot: any(
+                        getattr(message.content, "text", None)
+                        == "The first check stopped."
+                        for message in snapshot.communication.messages
+                    ),
+                    what="the waiting inference to report the cancellation",
+                )
             if change_goal:
                 await wait_for_context_state(
                     server,

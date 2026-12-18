@@ -156,6 +156,7 @@ async def test_host_object_policy_controls_the_real_sandbox_syscall_transport(
             self._context_id = owner
             self._run_id = boundary.template.run_id
             self._pending_operation_ids = set()
+            self._code_run_submissions = {}
             self._on_syscall = Handler()
 
     process = TransportPeer()

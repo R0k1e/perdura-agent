@@ -600,7 +600,7 @@ async def test_code_run_effect_requires_the_current_claim_authority(
     access.state = access.state.model_copy(
         update={
             "code_runs": CodeRunState(
-                active=claim,
+                running=(claim,),
                 goal_revision=CodeGoalRevision(value=2 if goal_changed else 1),
             ),
         }

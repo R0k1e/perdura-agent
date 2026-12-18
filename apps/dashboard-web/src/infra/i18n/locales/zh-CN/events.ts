@@ -100,7 +100,8 @@ export const zhCNEvents = {
   },
   "pauseReason": {
     "consecutive_failures": "连续 3 次运行失败后已暂停",
-    "outcome_unknown": "一次运行结果未知，已暂停"
+    "outcome_unknown": "一次运行结果未知，已暂停",
+    "no_progress": "多次运行没有进展，已暂停"
   },
   "timeline": {
     "ruleSummary": "{source}：{sourceDetail} → {action}：{actionDetail}"

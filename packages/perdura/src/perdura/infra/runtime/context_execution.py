@@ -44,6 +44,7 @@ from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
     context_store_root,
 )
+from perdura.infra.runtime.code_residency_pool import CodeResidencyPool
 from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
     ObserverRestartPolicy,
@@ -391,6 +392,22 @@ def _log_run_failure(run: RunRecord) -> None:
         )
 
 
+async def _receive_unless(
+    subscription: ContextLogAdvanceSubscription, stop: anyio.Event
+) -> None:
+    """Wait for the next log advance, or until `stop` is set."""
+
+    async with anyio.create_task_group() as waiting:
+
+        async def watch() -> None:
+            await stop.wait()
+            waiting.cancel_scope.cancel()
+
+        waiting.start_soon(watch)
+        await subscription.receive()
+        waiting.cancel_scope.cancel()
+
+
 class ContextRunLoop:
     """One native Context's volatile execution owner; durable state stays in its Actor."""
 
@@ -413,7 +430,7 @@ class ContextRunLoop:
         execution_config: StepExecutionConfig,
         residency_config: ResidencyConfig,
         residency_capacity: RunResidencyCapacity,
-        code_capacity: anyio.CapacityLimiter,
+        code_capacity: CodeResidencyPool,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
         project_effect_uncertainty: bool = True,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
@@ -995,7 +1012,12 @@ class ContextRunLoop:
                     "Inference returned without settling its queued execution"
                 )
         except Exception as error:
-            await self._fail(run, error)
+            current = await self._contexts.current(self.context_id)
+            if current.run(run.invocation.run_id).phase in SETTLED_RUN_PHASES:
+                # Cancelled while it waited: nothing is left to fail.
+                logger.debug("Inference stopped after its Run ended: {}", error)
+            else:
+                await self._fail(run, error)
         finally:
             self._dispatching = None
             self._wake()
@@ -1711,9 +1733,15 @@ class ContextRunLoop:
                                 event_cursor = observed
                                 continue
                             if execute is not None and not self._code_running:
-                                with anyio.move_on_after(idle_seconds) as idle:
-                                    await subscription.receive()
-                                if idle.cancelled_caught and not self._code_running:
+                                reclaim = self._code_capacity.idle(self.context_id)
+                                try:
+                                    with anyio.move_on_after(idle_seconds) as idle:
+                                        await _receive_unless(subscription, reclaim)
+                                finally:
+                                    self._code_capacity.busy(self.context_id)
+                                if (
+                                    idle.cancelled_caught or reclaim.is_set()
+                                ) and not self._code_running:
                                     await residency.aclose()
                                     execute = None
                                 continue
@@ -1755,7 +1783,9 @@ class ContextRunLoop:
                             if await self._cancel_obsolete_code_claim(claim):
                                 continue
                             if execute is None:
-                                await residency.enter_async_context(self._code_capacity)
+                                await residency.enter_async_context(
+                                    self._code_capacity.hold(self.context_id)
+                                )
                                 execute = await residency.enter_async_context(
                                     factory(submission, file_policy=file_policy)
                                 )
@@ -1945,10 +1975,18 @@ class ContextRunLoop:
         except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
             policy = None
         operator_cancelled = await self._operator_cancelled_since(state, running)
+        try:
+            # A goal revision changes the authority too; the revision may land
+            # while the policy is read, and then it is the reason.
+            goal_revision = (
+                await self._contexts.current(self.context_id)
+            ).code_runs.goal_revision.value
+        except ContextRuntimeUnavailableError:
+            goal_revision = state.code_runs.goal_revision.value
         for active in running:
             claim = active.claim
             submission = state.code_runs.running_submission(claim.claim_id)
-            if claim.goal_revision != state.code_runs.goal_revision.value:
+            if claim.goal_revision != goal_revision:
                 active.cancel("The Context goal changed during this CodeRun")
             elif policy is None or not active.policy.same_execution_authority(policy):
                 active.cancel(
@@ -2208,7 +2246,7 @@ class ContextExecutionSupervisor:
         self._residency_capacity = RunResidencyCapacity(
             residency_config.max_resident_tasks
         )
-        self._code_capacity = anyio.CapacityLimiter(residency_config.max_resident_tasks)
+        self._code_capacity = CodeResidencyPool(residency_config.max_resident_tasks)
         self._loops: dict[ContextId, ContextRunLoop] = {}
         self._faults: dict[ContextId, Exception] = {}
         self._resource_releases: dict[ContextId, _ExecutionResourceRelease] = {}

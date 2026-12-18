@@ -11,6 +11,7 @@ from perdura.abi.execution.agent_failure import FailureClause, stated_text_sente
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     SyscallError,
@@ -45,6 +46,7 @@ from perdura.app.code_run_submission import (
 from perdura.app.code_tool_loop import (
     CodeRunStateAccess,
     await_code_result,
+    code_run_name_collisions,
     render_code_tool_result,
 )
 from perdura.app.recorded_step_decision import UncommittedStepInputProvider
@@ -344,6 +346,15 @@ class RegistryCodeInference:
             if recorded is not None:
                 completion, receipt = recorded.completion, recorded.receipt
             else:
+                if turn and inference_origin is not None and self.state_access:
+                    current = await self.state_access.current(self.context_id)
+                    if (
+                        current.run(inference_origin.run_id).phase
+                        is not RunPhase.QUEUED
+                    ):
+                        # Cancelled or paused while a CodeRun ran: the result
+                        # reaches the model as an Inbox input instead.
+                        raise InferenceRunEnded(inference_origin.run_id)
                 offered = tools_open and turn < self.max_turns
                 if service is None:
                     service = self.registry.get(model_id, chain=self.chain)
@@ -403,6 +414,9 @@ class RegistryCodeInference:
                 occurred_at=self.clock(),
                 admission_deadline=admission_deadline(),
             )
+            collisions = await code_run_name_collisions(
+                self.state_access, self.context_id, receipt
+            )
             messages.append(
                 _to_llm_message(
                     AgentProviderMessage(
@@ -419,7 +433,9 @@ class RegistryCodeInference:
                 _to_llm_message(
                     AgentProviderMessage(
                         role=AgentProviderRole.TOOL,
-                        content=render_code_tool_result(receipt, settlement),
+                        content=render_code_tool_result(
+                            receipt, settlement, collisions
+                        ),
                         tool_call_id=receipt.call_id,
                     )
                 )
@@ -427,6 +443,14 @@ class RegistryCodeInference:
             if settlement is not None and settlement.progress_limited:
                 tools_open = False
             turn += 1
+
+
+class InferenceRunEnded(Exception):
+    """The Run an inference answers ended before its next turn."""
+
+    def __init__(self, run_id: RunId) -> None:
+        super().__init__(f"The Run ended before the inference's next turn: {run_id}")
+        self.run_id = run_id
 
 
 class RegistryStepLlm:
@@ -916,6 +940,7 @@ def _provider_error(
 __all__ = [
     "ITEM_CEILING_TEXT_KEY",
     "OUTPUT_LIMIT_CODE_KEY",
+    "InferenceRunEnded",
     "LiveStepInputProvider",
     "RegistryStepLlm",
     "StepLlmPort",

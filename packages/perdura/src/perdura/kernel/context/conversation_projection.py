@@ -210,6 +210,7 @@ def project_conversation_input(
     if (
         isinstance(message.data, CodeRunSettlement)
         and message.data.decision is not None
+        and message.data.wakes
     ):
         return _own_input(state, position=position, message=message)
     if isinstance(message.data, SyscallSucceeded):

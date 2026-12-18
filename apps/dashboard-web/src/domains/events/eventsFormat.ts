@@ -607,6 +607,7 @@ const RUN_OUTCOME_KEY: Readonly<Record<OperationOutcome, TranslationKey>> = Obje
 const PAUSE_REASON_KEY: Readonly<Record<NonNullable<DashboardContextEventOutput["pause_reason"]>, TranslationKey>> = Object.freeze({
   consecutive_failures: "events.pauseReason.consecutive_failures",
   outcome_unknown: "events.pauseReason.outcome_unknown",
+  no_progress: "events.pauseReason.no_progress",
 });
 
 export function lastRunSummary(rule: {
