@@ -16,12 +16,12 @@ from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.im_operation import IMOperation
 from perdura.abi.plugin.im_setup_state import IMSetupState
+from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.definition import ToolReturnKind
 from perdura.abi.tool.handle import (
     BaseHandle,
     CancellableMixin,
     HandleTool,
-    ResultCapability,
 )
 from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle
@@ -46,7 +46,7 @@ IM_SETUP_HANDLE_TYPE = "IMSetupHandle"
 
 
 @builtin_handle
-class IMSetupHandle(CancellableMixin, ResultCapability, BaseHandle):
+class IMSetupHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one provider onboarding session's current round."""
 
     operation_id: OperationId = Field(frozen=True)

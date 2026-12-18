@@ -15,11 +15,11 @@ from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.gateway import IMActivationResult
 from perdura.abi.plugin.im_operation import IMOperation
+from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.definition import ToolReturnKind
 from perdura.abi.tool.handle import (
     BaseHandle,
     CancellableMixin,
-    ResultCapability,
 )
 from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.abi.tool.registration import builtin_handle
@@ -43,7 +43,7 @@ IM_ACTIVATION_HANDLE_TYPE = "IMActivationHandle"
 
 
 @builtin_handle
-class IMActivationHandle(CancellableMixin, ResultCapability, BaseHandle):
+class IMActivationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for one profile's activation in the calling Context."""
 
     operation_id: OperationId = Field(frozen=True)
