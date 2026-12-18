@@ -1646,20 +1646,63 @@ def _current_history(state: ContextState) -> _CurrentHistory:
         ):
             chosen.add(origin.step_id)
     positions = sorted(index.steps[step_id] for step_id in chosen)
+    runs = {run.invocation.run_id: run for run in state.runs}
     operations = state.operations
+    # Operations of a Step whose Run is not executing are settled history; each
+    # unsettled Operation is current whichever Step originated it.
     selected = {
         position
         for step_id in chosen
+        if step_is_executing(all_steps[index.steps[step_id]], runs)
         for position in operations.originated_positions(step_id)
     } | {operations.position(identity) for identity in index.unsettled_operations}
     # Both tuples follow the order the history keeps; values are already valid.
     return _CurrentHistory(
-        steps=tuple(all_steps[position] for position in positions),
+        steps=tuple(_current_form(all_steps[position], runs) for position in positions),
         operations=NativeOperationState.model_construct(
             operations=tuple(
                 operations.operations[position] for position in sorted(selected)
             )
         ),
+    )
+
+
+_HEADS: DerivedIndex[StepProjection, StepProjection] = DerivedIndex()
+
+
+def _current_form(
+    step: StepProjection, runs: Mapping[RunId, RunRecord]
+) -> StepProjection:
+    """A current Step holds its execution and Operations only while its Run is executing.
+
+    Any other current Step keeps its facts and its terminal; the execution
+    record, which carries the code, the output and the whole namespace
+    observation, stays in the Step history and is read from it on demand.
+    """
+
+    terminal = step.terminal
+    if step_is_executing(step, runs) or (
+        step.execution is None
+        and (terminal is None or terminal.execution_result is None)
+    ):
+        return step
+    return _HEADS.of(step, lambda: _head(step))
+
+
+def step_is_executing(step: StepProjection, runs: Mapping[RunId, RunRecord]) -> bool:
+    run = runs.get(step.run_id)
+    return run is None or run.phase in MUTATING_RUN_PHASES
+
+
+def _head(step: StepProjection) -> StepProjection:
+    terminal = step.terminal
+    return step.model_copy(
+        update={
+            "execution": None,
+            "terminal": None
+            if terminal is None
+            else terminal.model_copy(update={"execution_result": None}),
+        }
     )
 
 

@@ -25,6 +25,7 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.infra.persistence.context.layout import context_store_path
+from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.execution.agent_prompt import (
@@ -248,7 +249,7 @@ def _records(store: Path, partition: str) -> tuple[tuple[str, str], ...]:
         ).fetchall()
     finally:
         connection.close()
-    return tuple((key, payload) for key, payload in rows)
+    return tuple((key, unpack_record_payload(payload)) for key, payload in rows)
 
 
 @pytest.mark.anyio

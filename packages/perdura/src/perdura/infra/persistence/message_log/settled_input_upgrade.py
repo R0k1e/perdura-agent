@@ -18,17 +18,13 @@ import sqlite3
 from hashlib import sha256
 
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
-from perdura.kernel.messaging.actor_current_state import (
-    ActorStatePartitionDescriptor,
-    actor_state_record_key,
-    digest_partition_descriptors,
-)
+from perdura.kernel.messaging.actor_current_state import actor_state_record_key
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import LogPosition
 from perdura.primitive.json import canonical_json
 
 from .generation_upgrade import register_generation_migrator
+from .partition_rewrite import delete_partition_records
 from .payload_bytes import decode_payload_bytes
 from .prompt_reference import is_prompt_reference, prompt_reference_payload
 
@@ -37,7 +33,6 @@ _PROMPT = ActorStatePartition.CONTEXT_STEP_PROMPT.value
 _RUN = ActorStatePartition.CONTEXT_RUN.value
 _STEP = ActorStatePartition.CONTEXT_STEP.value
 _INPUT = ActorStatePartition.CONTEXT_CONVERSATION_INPUT.value
-_UPDATE_BATCH = 10_000
 
 
 @register_generation_migrator(from_generation=1, to_generation=2)
@@ -143,56 +138,7 @@ def _release_ended_run_carries(connection: sqlite3.Connection) -> None:
             released.append(key)
         else:
             kept.append(key)
-    if not released:
-        return
-    connection.executemany(
-        "DELETE FROM actor_state_record WHERE partition = ? AND record_key = ?",
-        ((_DELIVERY, key) for key in released),
-    )
-    # Ordinals stay a gapless sequence: only rows after the first release move.
-    first_moved = len(kept)
-    released_keys = set(released)
-    for ordinal, (key, _) in enumerate(rows):
-        if key in released_keys:
-            first_moved = ordinal
-            break
-    moved = [
-        (new_ordinal, key)
-        for new_ordinal, key in enumerate(kept)
-        if new_ordinal >= first_moved
-    ]
-    for start in range(0, len(moved), _UPDATE_BATCH):
-        connection.executemany(
-            "UPDATE actor_state_record SET ordinal = ? "
-            "WHERE partition = ? AND record_key = ?",
-            [
-                (ordinal, _DELIVERY, key)
-                for ordinal, key in moved[start : start + _UPDATE_BATCH]
-            ],
-        )
-    position = connection.execute(
-        "SELECT position FROM actor_state_root WHERE singleton = 1"
-    ).fetchone()[0]
-    connection.execute(
-        "UPDATE actor_state_partition SET record_count = ?, "
-        "last_changed_position = ? WHERE partition = ?",
-        (len(kept), position, _DELIVERY),
-    )
-    descriptors = tuple(
-        ActorStatePartitionDescriptor(
-            partition=ActorStatePartition(partition),
-            record_count=count,
-            last_changed_position=LogPosition(changed),
-        )
-        for partition, count, changed in connection.execute(
-            "SELECT partition, record_count, last_changed_position "
-            "FROM actor_state_partition ORDER BY partition"
-        )
-    )
-    connection.execute(
-        "UPDATE actor_state_root SET root_sha256 = ? WHERE singleton = 1",
-        (str(digest_partition_descriptors(descriptors)),),
-    )
+    delete_partition_records(connection, _DELIVERY, released)
 
 
 __all__ = ["release_settled_input_and_prompt_copies"]

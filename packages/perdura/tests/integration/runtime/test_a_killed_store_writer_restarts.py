@@ -34,6 +34,7 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
     take_upgrade_snapshot,
 )
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.runtime.sandbox import process_ipc
 from perdura.kernel.context import reduced_message
 from perdura.kernel.context.metadata_commands import CHANGE_CONTEXT_METADATA
@@ -548,7 +549,9 @@ def _reply_operation(root: Path, operation_id: str) -> NativeOperationRecord | N
                 (operation_id,),
             ).fetchone()
         if row is not None:
-            return NativeOperationRecord.model_validate_json(row[0])
+            return NativeOperationRecord.model_validate_json(
+                unpack_record_payload(row[0])
+            )
     return None
 
 

@@ -27,6 +27,9 @@ from perdura.infra.persistence.message_log.prompt_reference import (
     is_prompt_reference,
     resolve_prompt_reference,
 )
+from perdura.infra.persistence.message_log.record_payload import (
+    unpack_record_payload,
+)
 from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     read_store_generation,
@@ -74,6 +77,15 @@ def _inline_prompts_and_downgrade(database: Path) -> None:
                     "payload_sha256 = ? WHERE partition = ? AND record_key = ?",
                     (body, sha256(body.encode("utf-8")).hexdigest(), _PROMPT, key),
                 )
+        for key, partition, packed in connection.execute(
+            "SELECT record_key, partition, payload_json FROM actor_state_record "
+            "WHERE typeof(payload_json) = 'blob'"
+        ).fetchall():
+            connection.execute(
+                "UPDATE actor_state_record SET payload_json = ? "
+                "WHERE partition = ? AND record_key = ?",
+                (unpack_record_payload(packed), partition, key),
+            )
         connection.execute("PRAGMA user_version = 1")
 
 

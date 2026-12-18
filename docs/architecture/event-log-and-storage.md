@@ -182,6 +182,19 @@ unread and states them as omitted; their descriptors stay in the root, so the
 root digest and every partition count are still checked. The complete read
 reads them all.
 
+Current state keeps a Step's execution record, which carries the code, the
+output and the whole namespace observation, and the Operations the Step
+originated, only while the Step's Run is executing. Every other current Step
+keeps its facts and terminal, and each unsettled Operation stays current
+whatever Step originated it. The execution and the settled Operations of a
+Step are read from the history partitions on demand, by key.
+
+Host start admits a Context store from its sealed root and its metadata
+record alone, together with the schema, revision and root-digest checks; the
+other partitions are decoded when the Context's owner opens, and an owner whose
+records fail that check is unavailable by itself. Instance state is decoded
+whole at start.
+
 Missing partitions, duplicate identities or ordinals, digest mismatches,
 unknown versions, and root/high-water divergence are readiness failures. There
 is no whole-Actor snapshot fallback.
@@ -281,15 +294,23 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the first release
-format and the upgrade baseline. Revision 2 is the current one, and its single
-adjacent step (`settled_input_upgrade`) does two things to a Context store. It
+format and the upgrade baseline. Revision 3 is the current one, reached by two
+adjacent steps. The first (`settled_input_upgrade`, revision 2) does two things
+to a Context store. It
 releases the pending deliveries an ended execution carried and never read,
 keeping each unread Message's original delivery, by the rule the running
 Context applies when an execution settles. It also replaces each Step prompt
 record's full copy with a reference to the log position of the request Message
 that carries the same body (`prompt_reference`); readers resolve the reference
 to the exact recorded bytes and refuse a body whose digest differs. The log is
-never rewritten. Earlier development revisions were never shipped and no step
+never rewritten. The second (`packed_history_upgrade`, revision 3) stores each
+record payload of 512 bytes or more as a tagged zlib frame when that is
+clearly smaller, drops the execution of every current Step whose Run is not
+executing together with the current Operations of those Steps, and rebuilds the
+file so the pages earlier records left free are returned. A packed payload keeps
+the digest of its unpacked canonical text, and a reader unpacks it before the
+digest check, so every record reads back byte-identical; the log is again
+untouched. The writer packs a payload as it stores it. Earlier development revisions were never shipped and no step
 reads them, so a store carrying any other revision is refused without
 rewriting its source bytes. A fresh
 store has the current Context instructions, context sections, Inbox and

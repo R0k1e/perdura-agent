@@ -137,8 +137,8 @@ not retain executable package artifacts: recovery loads exact packages only for
 current live bindings and nonterminal execution snapshots. Settled Plugin Message
 history remains readable through the definition-independent raw-history path.
 
-Each persisted format carries an explicit revision. Revision 1 is the first release format: the current SQLite revision and upgrade baseline are both 1, with no registered
-upgrade steps. Exact current shape validation refuses incompatible
+Each persisted format carries an explicit revision. Revision 1 is the first release format: the SQLite upgrade baseline is 1 and its current revision is 3, reached by two
+registered adjacent steps. Exact current shape validation refuses incompatible
 sources even at the same revision; a Catalog package whose stored manifest the
 running build rejects refuses only that package. The adjacent-step framework remains for
 future upgrades; unsupported revisions are refused without modifying source. A release

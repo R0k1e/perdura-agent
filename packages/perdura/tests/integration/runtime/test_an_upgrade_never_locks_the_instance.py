@@ -16,6 +16,7 @@ from perdura.infra.persistence.message_log.payload_bytes import (
     decode_payload_bytes,
     encode_payload_bytes,
 )
+from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.primitive.identities import ContextId
 from perdura.primitive.json import canonical_json
@@ -74,7 +75,7 @@ def _store_as_an_earlier_build_did(instance: Path) -> None:
             "SELECT record_key, payload_json FROM actor_state_record "
             "WHERE partition = 'instance.plugin_package'"
         ).fetchall()
-        record = json.loads(payload_json)
+        record = json.loads(unpack_record_payload(payload_json))
         record["manifest"] = _with_removed_field(record["manifest"])
         rewritten = canonical_json(record)
         connection.execute(

@@ -42,6 +42,7 @@ from perdura.primitive.json import canonical_json
 
 from .payload_bytes import decode_payload_bytes
 from .prompt_reference import is_prompt_reference, resolve_prompt_reference
+from .record_payload import unpack_record_payload
 from .result_blobs import RESULT_BODY_PARTITIONS, hydrate_result_payload
 from .schema import readonly_uri, validate_existing_store
 
@@ -145,7 +146,7 @@ def stored_record(row: tuple[object, ...]) -> ActorStateStoredRecord:
             "partition": row[0],
             "record_key": row[1],
             "ordinal": row[2],
-            "payload_json": row[3],
+            "payload_json": unpack_record_payload(row[3]),
             "payload_sha256": row[4],
             "last_changed_position": row[5],
         }
@@ -448,23 +449,27 @@ def read_result_read_records(
 ) -> tuple[ActorStateStoredRecord, ...]:
     """Select only recorded result reads that can prove an observed result."""
     with closing(sqlite3.connect(readonly_uri(path), uri=True)) as connection:
-        rows = connection.execute(
+        wanted = {str(identity) for identity in operation_ids}
+        rows = []
+        for key, stored in connection.execute(
             """
-            SELECT record_key FROM actor_state_record
-            WHERE partition = ?
-              AND last_changed_position <= ?
-              AND json_extract(payload_json, '$.request.name') = ?
-              AND json_extract(payload_json, '$.request.arguments.operation_id')
-                  IN (SELECT value FROM json_each(?))
+            SELECT record_key, payload_json FROM actor_state_record
+            WHERE partition = ? AND last_changed_position <= ?
             ORDER BY ordinal
             """,
-            (
-                ActorStatePartition.CONTEXT_OPERATION.value,
-                through,
-                OperationOperation.RESULT_READ.value,
-                json.dumps(sorted(operation_ids)),
-            ),
-        ).fetchall()
+            (ActorStatePartition.CONTEXT_OPERATION.value, through),
+        ):
+            payload = unpack_record_payload(stored)
+            if "operation_id" not in payload:
+                continue
+            request = json.loads(payload).get("request")
+            if (
+                isinstance(request, dict)
+                and request.get("name") == OperationOperation.RESULT_READ.value
+                and isinstance(request.get("arguments"), dict)
+                and request["arguments"].get("operation_id") in wanted
+            ):
+                rows.append((key,))
     records = tuple(
         read_current_state_record(
             path,
