@@ -14,12 +14,20 @@ from time import perf_counter
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.execution.step_mode import StepMode
+from perdura.abi.execution.syscall import StepOperationOrigin, SyscallRequest
+from perdura.abi.notice.agent_context import (
+    AgentDataPlaneNamespaceObservation,
+    AgentPromptWindowPolicy,
+    SectionPlacement,
+    TimezonePolicy,
+)
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.events import (
     FIRE_EVENT_TIMER,
     REGISTER_EVENT_SUBSCRIPTION,
@@ -59,6 +67,16 @@ from perdura.kernel.context.presentation_catalog import (
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_prompt import (
+    AGENT_PROMPT_CONTRACT_VERSION,
+    AgentPromptSnapshot,
+)
+from perdura.kernel.execution.agent_prompt_segments import (
+    ContextPrefix,
+    CurrentState,
+    FullStateReason,
+    StateSegmentForm,
+)
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepExecutionRecord,
@@ -69,8 +87,13 @@ from perdura.kernel.execution.models import (
 )
 from perdura.kernel.execution.opening_brief import opening_brief_message_ids
 from perdura.kernel.execution.opening_facts import RunOpeningFacts
+from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL, PARSER_VERSION
 from perdura.kernel.execution.step_interruption import (
     derive_step_execution_evidence,
+)
+from perdura.kernel.execution.step_prompt_record import (
+    derive_step_prompt_record,
+    recorded_definition_segment,
 )
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandDefinitionRegistry
@@ -104,6 +127,11 @@ from perdura.kernel.run.inbox_lane import (
     pending_lane_from,
 )
 from perdura.kernel.run.models import RunInvocation
+from perdura.kernel.syscall.step_decision_command import (
+    RECORD_STEP_DECISION_REQUEST,
+    RecordStepDecisionRequest,
+    digest_retained_input,
+)
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -116,6 +144,10 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     StepId,
     StepSeq,
+)
+from perdura.primitive.operation_identity import (
+    DECISION_OPERATION_ORDINAL,
+    derive_operation_id,
 )
 from returns.result import Result, Success
 
@@ -137,6 +169,45 @@ class _Observer:
     ) -> Result[None, ObserverPublishFailure]:
         del through_position
         return Success(None)
+
+
+def decision_snapshot(label: str) -> AgentPromptSnapshot:
+    """A prompt whose mailbox text differs with `label`, as each Step's does."""
+
+    return AgentPromptSnapshot(
+        definition_change_pending=False,
+        observation_is_call_result=False,
+        current_step_index=None,
+        dashboard_assembly=None,
+        current_visible_messages=(),
+        namespace_observation=AgentDataPlaneNamespaceObservation(
+            functions=(), handles=(), variables=(), variable_memory_total_bytes=0
+        ),
+        current_state=CurrentState(
+            form=StateSegmentForm.FULL,
+            full_sections=(),
+            full_reason=FullStateReason.NO_ANCHOR,
+        ),
+        window_policy=AgentPromptWindowPolicy.for_recorded_window(
+            RetainedTurnWindow.unbounded(), replay_retained_calls=True
+        ),
+        contract_version=AGENT_PROMPT_CONTRACT_VERSION,
+        static_prompt_content="system",
+        context_prefix=ContextPrefix(
+            sections=(
+                {
+                    "kind": "context",
+                    "title": "Context",
+                    "body": "{}",
+                    "placement": SectionPlacement.DEFINITION,
+                },
+            ),
+        ),
+        retained_turns=(),
+        current_mailbox_content=f"user {label} " + "text " * 40,
+        current_inbox_message_ids=(),
+        timezone_policy=TimezonePolicy(),
+    )
 
 
 @dataclass
@@ -252,7 +323,47 @@ class AgingContext:
             ),
         )
 
-    async def read_and_return(self, label: str, run_id: RunId) -> None:
+    async def record_decision(self, label: str, run_id: RunId, step_id: StepId) -> None:
+        """Commit the decision request of one started Step, with its prompt."""
+
+        operation_id = OperationId(
+            derive_operation_id(
+                step_id=str(step_id), operation_ordinal=DECISION_OPERATION_ORDINAL
+            )
+        )
+        snapshot = decision_snapshot(label)
+        await self.ask(
+            f"{label}-decision-request",
+            RECORD_STEP_DECISION_REQUEST,
+            RecordStepDecisionRequest(
+                operation_id=operation_id,
+                context_id=CONTEXT_ID,
+                run_id=run_id,
+                origin=StepOperationOrigin(step_id=step_id),
+                request=SyscallRequest(
+                    name=MODEL_INFER_SYSCALL,
+                    result_authority=MessageAuthority.RUNTIME,
+                    arguments={
+                        "driver": self.state.run(run_id).driver.model_dump(mode="json"),
+                        "parser_version": PARSER_VERSION,
+                    },
+                ),
+                retained_input_sha256=digest_retained_input(
+                    snapshot.model_dump(mode="json")
+                ),
+                prompt=derive_step_prompt_record(snapshot, step_id=step_id),
+                definition=recorded_definition_segment(snapshot).model_dump(
+                    mode="json"
+                ),
+                message_id=MessageId(f"{label}-decision-requested"),
+                occurred_at=self.tick(),
+                deadline_at=None,
+            ),
+        )
+
+    async def read_and_return(
+        self, label: str, run_id: RunId, *, decided: bool = False
+    ) -> None:
         lane = pending_lane_from(self.definitions)
         run = self.state.run(run_id)
         step_id = StepId(f"{label}-step")
@@ -276,6 +387,8 @@ class AgingContext:
                 source=SOURCE,
             ),
         )
+        if decided:
+            await self.record_decision(label, run_id, step_id)
         value = PythonValueRef(python_value_id=PythonValueId("a" * 64))
         output = StepOutput(value=value)
         await self.ask(
@@ -331,13 +444,13 @@ class AgingContext:
             ),
         )
 
-    async def read_wake(self, label: str) -> RunId:
+    async def read_wake(self, label: str, *, decided: bool = False) -> RunId:
         """An event wakes an execution, whose one Step reads and returns."""
 
         fired, _ = await self.fire(label)
         run_id, _ = await self.admit(label, fired)
         await self.start(label, run_id)
-        await self.read_and_return(label, run_id)
+        await self.read_and_return(label, run_id, decided=decided)
         return run_id
 
     async def failing_wake(self, label: str) -> RunId:

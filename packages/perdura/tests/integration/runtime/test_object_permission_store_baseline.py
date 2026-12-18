@@ -17,6 +17,7 @@ from perdura.infra.persistence.instance.generation_upgrade_runner import (
 )
 from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
+    read_store_generation,
     readonly_uri,
     validate_existing_store,
 )
@@ -43,6 +44,12 @@ async def test_retained_checkpoint_reopens_with_current_typed_state(tmp_path):
     root = tmp_path / "checkpoint"
     shutil.copytree(MESSAGE_LOG_FIXTURE, root)
     context_path = context_store_root(root / "instance", CONTEXT_ID) / "domain.db"
+    instance_path = root / "instance" / "_instance" / "db" / "domain.db"
+    assert read_store_generation(context_path) == 1
+    await run_message_log_generation_upgrades(
+        root / "instance", (instance_path, context_path)
+    )
+    assert read_store_generation(context_path) == CURRENT_MESSAGE_LOG_GENERATION
     log = await SQLiteMessageLog.open(
         context_path,
         definitions=current_definitions(),
