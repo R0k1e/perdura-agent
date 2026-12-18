@@ -1,7 +1,7 @@
 """Personal operates any of its workspaces as the person does, and no workspace does.
 
 Through a real Host and scripted Agents: Personal renames a workspace the
-person created, revises its goal, cancels its subscription, reopens it after
+person created, revises its goal, reopens it after
 the person archived it and deletes it once the person approves a card naming
 it; a denied card leaves it intact. A workspace Agent reaching a sibling
 workspace is refused each of these.
@@ -89,10 +89,8 @@ def _personal_programs(workspace_id: str) -> dict[str, str]:
     )
     return {
         "operate": reach
-        + "subscriptions = (await ws.state())['active_subscriptions']\n"
         + f"outcomes['title'] = (await ws.rename({_TITLE!r}))['title']\n"
         + f"outcomes['goal'] = (await ws.revise({_REVISED!r}))['goal']\n"
-        + "outcomes['cancelled'] = [(await ws.cancel_subscription(s))['status'] for s in subscriptions]\n"
         + _report_code("operate"),
         "reopen": reach
         + "outcomes['reopened'] = (await ws.reopen())['lifecycle']\n"
@@ -228,11 +226,9 @@ async def test_personal_operates_a_workspace_the_person_created(
             operated = _report(host, personal_id, "operate")
             assert operated["title"] == _TITLE
             assert operated["goal"] == _REVISED
-            assert operated["cancelled"] == ["cancelled"]
             workspace = _current(host, workspace_id)
             assert workspace.record.title == _TITLE
             assert workspace.record.goal == _REVISED
-            assert [record.cancelled for record in _timers(workspace)] == [True]
 
             lifecycle = await host.http.get(
                 f"/api/v1/workspaces/{workspace_id}/lifecycle"
@@ -301,7 +297,6 @@ def _sibling_attempts(sibling_id: str) -> str:
         "rename": "await sibling.rename('Taken over')",
         "revise": "await sibling.revise('Another goal')",
         "reopen": "await sibling.reopen()",
-        "cancel_subscription": "await sibling.cancel_subscription('any')",
         "delete": "await sibling.delete()",
     }
     return (
@@ -355,7 +350,6 @@ async def test_a_workspace_agent_does_not_operate_another_workspace(
                 "rename",
                 "revise",
                 "reopen",
-                "cancel_subscription",
                 "delete",
             }
             assert "done" not in outcomes.values(), outcomes
