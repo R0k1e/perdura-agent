@@ -131,16 +131,18 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
     )
     assert {"search", "history"} <= methods
     personal_operations = {
+        "pause",
+        "resume",
+        "close",
         "reopen",
         "rename",
         "revise",
-        "cancel_subscription",
         "delete",
     }
     assert methods & personal_operations == (
         personal_operations if depth == 1 else set()
     )
-    assert "close" in methods
+    assert {"send", "history", "cancel", "result"} <= methods
     assert "submit" not in methods
 
 
@@ -198,7 +200,6 @@ def test_only_a_role_that_owns_a_space_is_admitted_to_a_plugin_mutation(operatio
         "agents.rename",
         "agents.revise",
         "agents.delete",
-        "agents.cancel_subscription",
     ),
 )
 def test_only_personal_is_admitted_to_an_instance_or_workspace_operation(operation):

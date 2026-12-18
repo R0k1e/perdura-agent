@@ -7,6 +7,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
+from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.file_write_capture import (
     GroundedWriteGrant,
 )
@@ -162,6 +164,14 @@ class StepRuntimeBinding:
     detached_handles: Mapping[str, BaseHandle] = field(
         default_factory=lambda: MappingProxyType({})
     )
+
+    async def capabilities(self) -> object:
+        """The Plugins, configuration and tool documentation in effect for this Agent."""
+
+        return await get_sandbox_ctx().sys_call(
+            ContextHostOperation.CAPABILITIES.value,
+            {"context_id": str(self.context.context_id)},
+        )
 
     def visible_message(
         self, message_id: str

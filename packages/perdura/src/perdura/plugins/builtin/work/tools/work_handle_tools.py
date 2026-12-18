@@ -14,6 +14,7 @@ from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
 from perdura.abi.execution.work_claim import require_declared_claim
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.tool.handle import BaseHandle, HandleTool
+from perdura.abi.tool.object_reference import waited_identity
 from perdura.plugins.builtin.work.tools.work_item_state import (
     work_item_state,
     work_item_terminal_result,
@@ -228,6 +229,7 @@ class update(HandleTool):
         *,
         goal: str | None = None,
         done_when: str | list[str] | None = None,
+        waiting_for: object | None = None,
     ) -> JsonObject:
         handle = _handle(self)
         claim = (
@@ -240,6 +242,11 @@ class update(HandleTool):
         payload = handle._command_payload(
             **({"goal": goal} if goal is not None else {}),
             **({"done_when": list(claim)} if claim is not None else {}),
+            **(
+                {"waiting_for": waited_identity(waiting_for)}
+                if waiting_for is not None
+                else {}
+            ),
         )
         result = await get_sandbox_ctx().sys_call("work.update", payload)
         return _finalize(handle, result, operation="work.update")
@@ -251,6 +258,8 @@ class update(HandleTool):
         payload: dict[str, object] = {}
         if "goal" in parsed_args:
             payload["goal"] = parsed_args["goal"]
+        if parsed_args.get("waiting_for") is not None:
+            payload["waiting_for"] = waited_identity(parsed_args["waiting_for"])
         if "done_when" in parsed_args:
             validated_done_when = _normalize_done_when_argument(
                 parsed_args["done_when"]

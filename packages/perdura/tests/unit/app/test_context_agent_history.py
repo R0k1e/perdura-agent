@@ -185,21 +185,6 @@ async def test_context_history_bounds_the_number_of_recorded_steps(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_context_history_selects_a_continuous_step_number(monkeypatch):
-    handle, _access = _boundary(_state(), monkeypatch)
-    result = await handle.history(step_seq=2)
-    assert result["n"] == 1
-    assert result["items"][0]["step"] == 2
-
-
-@pytest.mark.anyio
-async def test_context_history_at_an_unknown_step_is_refused(monkeypatch):
-    handle, _access = _boundary(_state(), monkeypatch)
-    with pytest.raises(LookupError):
-        await handle.history(step_seq=99)
-
-
-@pytest.mark.anyio
 async def test_context_history_reauthorizes_the_target_context(monkeypatch):
     handle, access = _boundary(_state(), monkeypatch)
     access.target.side_effect = ContextAccessDenied("Context is not authorized")

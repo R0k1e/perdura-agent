@@ -17,6 +17,7 @@ from perdura.kernel.context.work.records import (
     WorkPhase,
     WorkRef,
     WorkState,
+    WorkWait,
 )
 from perdura.primitive.identities import (
     ContextId,
@@ -87,6 +88,7 @@ class UpdateWorkItem(WorkExecutionTrace):
     work_item_id: WorkItemId
     goal: str | None = None
     done_when: tuple[str, ...] | None = None
+    waiting_for: WorkWait | None = None
     message_id: MessageId
     occurred_at: OccurredAt
 
@@ -97,7 +99,7 @@ class UpdateWorkItem(WorkExecutionTrace):
 
     @model_validator(mode="after")
     def _validate_update(self) -> UpdateWorkItem:
-        if self.goal is None and self.done_when is None:
+        if self.goal is None and self.done_when is None and self.waiting_for is None:
             raise ValueError("WorkItem update requires a changed field")
         if self.goal is not None and not self.goal.strip():
             raise ValueError("WorkItem update goal must not be blank")
@@ -165,6 +167,9 @@ class WorkUpdated(WorkExecutionTrace):
     work_item_id: WorkItemId
     goal: str | None = None
     done_when: tuple[str, ...] | None = None
+    waiting_for: WorkWait | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("done_when")
     @classmethod
@@ -220,4 +225,5 @@ __all__ = [
     "WorkStarted",
     "WorkState",
     "WorkUpdated",
+    "WorkWait",
 ]

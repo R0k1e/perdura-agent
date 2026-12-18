@@ -177,7 +177,7 @@ _CONNECT_WITH_SECONDARY_HANDLE_WAKE = execute_python_turn(
     "Waiting on mailbox setup and a separate Run-owned Handle wake.",
     f"""from pathlib import Path
 
-connecting_0 = await comms.email.connect(name="default")
+connecting_0 = comms.email.connect(name="default")
 wake_work = await work.create(
     goal="Observe an independent Handle wake while the mailbox connects",
     refs=[me.mailbox[0][0]],
@@ -186,7 +186,7 @@ wake_work = await work.create(
 await wake_work.start()
 wake_session = await shell.new_session()
 wake_marker = str(Path(me.agentdir) / {_WAKE_MARKER!r})
-wake_handle = await wake_session.spawn(
+wake_handle = wake_session.spawn(
     [
         "bash",
         "-c",
@@ -835,7 +835,7 @@ listing_report = [
 
 _READ_PROGRAM = execute_python_turn(
     "Reading the newest message the listing named.",
-    """detail = await rows[0].get()
+    """detail = await rows[0].read()
 observation_report = {
     "short_page": len(short_page),
     "rows": listing_report,
@@ -983,7 +983,7 @@ import os
 
 account = await connecting_0
 (message,) = await account.list(limit=5)
-detail = await message.get()
+detail = await message.read()
 first = await message.download_attachment(0)
 escaped = await message.download_attachment(0, filename="../escape.pdf")
 again = await message.download_attachment(0)

@@ -391,7 +391,7 @@ def _watched_mail_text(event: EmailEvent) -> str:
     )
     lines.append(
         f"Read: EmailHandle.open(folder={event.folder!r}, imap_uid={event.imap_uid!r})"
-        ", then message.get() or message.download_attachment(index)."
+        ", then message.read() or message.download_attachment(index)."
     )
     return "\n".join(lines)
 

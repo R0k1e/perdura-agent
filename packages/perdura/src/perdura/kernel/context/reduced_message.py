@@ -11,6 +11,7 @@ from perdura.kernel.context.conversation_projection import (
 )
 from perdura.kernel.context.execution_input import release_ended_run_carries
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.waits import clear_ended_work_waits
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
@@ -62,6 +63,7 @@ def finish_context_message(
         if settled is inbox
         else delivered.model_copy(update={"inbox": settled})
     )
+    current = clear_ended_work_waits(current, message)
 
     if isinstance(message.data, StepExitRecorded):
         views = tuple(

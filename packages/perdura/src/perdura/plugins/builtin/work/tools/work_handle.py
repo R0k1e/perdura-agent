@@ -125,10 +125,12 @@ class WorkItemHandle(BaseHandle):
                 description=(
                     "Change the goal or the done_when sentence of this ready or active WorkItem "
                     "when an observation shows it was wrong; done_when "
-                    "follows work.create's rule. "
+                    "follows work.create's rule. waiting_for= declares what the item now waits "
+                    "for: a card, a sent message, an Operation's Handle, another WorkItem or "
+                    "its id; the wait shows on the item and clears when that thing ends. "
                     "A change that drops a path or file-name token (such as ~/x, ./x, /x or name.ext) from the prior done_when while that token is still in the goal is refused. Start a completed item before updating it."
                 ),
-                signature="async def update(*, goal: str | None = None, done_when: str | list[str] | None = None) -> WorkItemHandleStateDict",
+                signature="async def update(*, goal: str | None = None, done_when: str | list[str] | None = None, waiting_for: object | None = None) -> WorkItemHandleStateDict",
                 kernel_operation="work.update",
             ),
             _method(
@@ -167,6 +169,11 @@ class WorkItemHandle(BaseHandle):
                         sep="; ",
                     ),
                     HandleScalarProjection(
+                        display_key="waiting_for",
+                        source=HandleProjectionSource.DETAILS_ONLY,
+                        type_text="dict[str, str] | None",
+                    ),
+                    HandleScalarProjection(
                         display_key="result",
                         source=HandleProjectionSource.DETAILS_ONLY,
                         type_text="dict[str, object] | None",
@@ -192,6 +199,7 @@ class WorkItemHandle(BaseHandle):
     ref_records: tuple[JsonObject, ...] = ()
     ref_displays: tuple[str, ...] = ()
     result: JsonObject | None = None
+    waiting_for: JsonObject | None = None
 
     def __await__(self) -> Generator[object, None, JsonObject]:
         return self._await_completion().__await__()
@@ -272,6 +280,12 @@ class WorkItemHandle(BaseHandle):
                 if isinstance(ref, dict)
             )
         self.ref_displays = _text_tuple(item.get("ref_displays"))
+        raw_wait = item.get("waiting_for")
+        self.waiting_for = (
+            validate_json_object_projection(raw_wait, location="WorkItem wait")
+            if isinstance(raw_wait, dict)
+            else None
+        )
         raw_result = item.get("result")
         self.result = (
             validate_json_object_projection(raw_result, location="WorkItem result")

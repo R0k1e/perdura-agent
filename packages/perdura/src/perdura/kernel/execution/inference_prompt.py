@@ -199,6 +199,13 @@ def render_inference_prompt(
                         "work_item_id": str(item.work_item_id),
                         "goal": item.goal,
                         "phase": item.phase.value,
+                        **(
+                            {}
+                            if item.waiting_for is None
+                            else {
+                                "waiting_for": item.waiting_for.model_dump(mode="json")
+                            }
+                        ),
                     }
                     for item in state.work.open_items(owner)
                 ],

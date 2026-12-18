@@ -78,7 +78,8 @@ def is_completed_blocking_approval_reply(
 def pending_code_reply(
     state: ContextState, request: PostedCommunicationMessage
 ) -> PostedCommunicationMessage | None:
-    """The first unassigned mailbox input that answers this request."""
+    """The first unassigned input that answers this message from someone else."""
+    own_endpoint = context_endpoint_id(state.record.context_id)
     for item in state.conversation_inputs:
         if (
             item.channel_id != request.channel_id
@@ -89,7 +90,7 @@ def pending_code_reply(
         reply = state.communication.posted_message(item.source_message_id)
         if (
             reply.reply_to == request.message_id
-            and reply.sender_endpoint_id == request.sender_endpoint_id
+            and reply.sender_endpoint_id != own_endpoint
             and isinstance(reply.content, TextMessageContent)
             and not state.has_conversation_origin(
                 RunCommunicationOrigin(
@@ -106,7 +107,7 @@ def pending_code_reply(
 def code_reply_owns_input(
     state: ContextState, posted: PostedCommunicationMessage
 ) -> bool:
-    """Reserve one direct reply until its wait fails or durably returns it."""
+    """Reserve one reply for the live code awaiting it until the wait ends."""
     if posted.reply_to is None or not isinstance(posted.content, TextMessageContent):
         return False
     for operation in state.current_operations.operations:
@@ -115,14 +116,11 @@ def code_reply_owns_input(
         ):
             continue
         active = state.code_runs.running_claim(origin.claim_message_id)
-        running = state.code_runs.running_submission(origin.claim_message_id)
         if (
             active is None
-            or running is None
             or active.goal_revision != state.code_runs.goal_revision.value
             or operation.phase
             not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
-            or running.conversation_reply_to != posted.reply_to
             or operation.request.arguments != {"message_id": posted.reply_to}
         ):
             continue

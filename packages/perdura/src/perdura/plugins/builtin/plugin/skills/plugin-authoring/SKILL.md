@@ -182,7 +182,7 @@ installed = await workspace.plugins.install(path=packed["path"])
 ```
 
 The install enables the exact immutable identity it returns in this workspace.
-Verify the exact effective identity through `await me.context.capabilities()`;
+Verify the exact effective identity through `await me.capabilities()`;
 do not infer a status field on the install receipt. Enabling an installed
 package in another workspace is that workspace's own decision. A declaration change does not rewrite an already admitted execution's
 frozen authority.
@@ -197,14 +197,14 @@ After installation enables the app, verify it in a later execution of the same
 target Context. Keep the install receipt and the agreed acceptance criteria in
 Context state or files. The later execution admits the updated Plugin selection.
 
-`await me.context.capabilities()` returns effective `plugins` rows. Each
+`await me.capabilities()` returns effective `plugins` rows. Each
 row names the exact version and digest, its declaring Context revision, and an
 optional `ui` with `app_link` and granted `ports`. `app_link` is the Host-issued
 Dashboard link that opens the app's page for the person. `workspace.plugins.list()`
 is the shared artifact Catalog and cannot verify effective UI or configuration.
 
 ```python
-capabilities = await me.context.capabilities()
+capabilities = await me.capabilities()
 plugin = next(
     row
     for row in capabilities["plugins"]

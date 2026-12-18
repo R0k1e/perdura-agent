@@ -351,11 +351,7 @@ async def submit_model_code(
     if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
         raise ValueError(parsed.error or "Code submission requires executable Python")
 
-    arguments = (
-        {}
-        if conversation_anchor is None
-        else {"input_message_id": str(conversation_anchor)}
-    )
+    arguments: dict[str, object] = {}
     if maintenance_input is not None:
         if maintenance_input.edit is None:
             arguments = {"history": list(maintenance_input.entries)}

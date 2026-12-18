@@ -221,7 +221,7 @@ remote server missing its operator grant remains visible with a typed
 `needs_authorization` status.
 
 Effective inventory reads name the Context revision used by their resolver.
-`AgentHandle.capabilities()` projects `plugins`, `disabled_plugins`, lineage,
+`me.capabilities()` projects `plugins`, `disabled_plugins`, lineage,
 and the same `ToolDocsSnapshot` used by execution. Each Plugin row carries its
 exact version/digest and origin. Configuration rows name their field, optional
 entry key and exact origin; `disclose_config_value` withholds opaque secret
@@ -541,7 +541,7 @@ replay or resource acquisition.
 
 ### A Plugin UI is reached through the browser
 
-`AgentHandle.capabilities()` exposes effective Plugin rows with an optional
+`me.capabilities()` exposes effective Plugin rows with an optional
 `ui` descriptor containing its `app_link` and declared ports. The `app_link` is
 the Host-issued Dashboard link to the app's own page in the workspace that
 enables it, built on the Host's Dashboard address with the Dashboard's own URL
@@ -1071,8 +1071,10 @@ also has `workspace.list(*, include_archived=False)`, which lists open
 workspaces unless closing and closed ones are asked for; the Workspace
 directory in Personal's current-state section shows each one's instructions,
 status and open delegations.
-`AgentHandle` offers `send`, `delegate`, `history`, `cancel` and `reopen`.
+`AgentHandle` offers `send`, `history`, `cancel`, `result` and `reopen`;
+the Step executor also reads its own history through `me.context.search`.
 On a workspace's AgentHandle Personal also operates it as the person does:
+pause() and resume() hold and release its input, close() closes it,
 reopen() restores any closed workspace, the person's included, exactly as the
 operator restore does; rename(title) and revise(instructions) submit the
 person's metadata change, with Personal as a title source, and the revised

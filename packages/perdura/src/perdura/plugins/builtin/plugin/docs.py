@@ -133,7 +133,7 @@ def get_module_taught_passages() -> tuple[TaughtPassage, ...]:
     )
 
 
-_AUTHORING_INSTALL_PASSAGE = "Install the exact authored source path directly when a ZIP is not required.\nPacking is not part of this path:\n\n```python\ninstalled = await workspace.plugins.install(path=plugin_path)\n```\n\nWhen a portable ZIP is required, pack the exact path returned by `workspace.plugins.dev.new()`\nor `workspace.plugins.dev.checkout()`, then install the returned ZIP:\n\n```python\npacked = await workspace.plugins.dev.pack(path=plugin_path)\ninstalled = await workspace.plugins.install(path=packed[\"path\"])\n```\n\nThe install enables the exact immutable identity it returns in this workspace.\nVerify the exact effective identity through `await me.context.capabilities()`;\ndo not infer a status field on the install receipt. Enabling an installed\npackage in another workspace is that workspace's own decision. A declaration change does not rewrite an already admitted execution's\nfrozen authority.\n\n"
+_AUTHORING_INSTALL_PASSAGE = "Install the exact authored source path directly when a ZIP is not required.\nPacking is not part of this path:\n\n```python\ninstalled = await workspace.plugins.install(path=plugin_path)\n```\n\nWhen a portable ZIP is required, pack the exact path returned by `workspace.plugins.dev.new()`\nor `workspace.plugins.dev.checkout()`, then install the returned ZIP:\n\n```python\npacked = await workspace.plugins.dev.pack(path=plugin_path)\ninstalled = await workspace.plugins.install(path=packed[\"path\"])\n```\n\nThe install enables the exact immutable identity it returns in this workspace.\nVerify the exact effective identity through `await me.capabilities()`;\ndo not infer a status field on the install receipt. Enabling an installed\npackage in another workspace is that workspace's own decision. A declaration change does not rewrite an already admitted execution's\nfrozen authority.\n\n"
 
 
 def get_skill_taught_passages() -> tuple[SkillTaughtPassages, ...]:
@@ -165,7 +165,7 @@ def get_skill_taught_passages() -> tuple[SkillTaughtPassages, ...]:
 def get_module_docs() -> ModuleDocs:
     prompt_summary = "Manage capability packages available in your space."
     info_doc = (
-        "await me.context.capabilities() shows effective Plugin bindings, their configuration and each Plugin UI. "
+        "await me.capabilities() shows effective Plugin bindings, their configuration and each Plugin UI. "
         + _PLUGIN_UI_URL_SENTENCE
         + ' Installation and binding changes apply from your next execution, which starts when something wakes you after this one ends. For App page kinds, read await man("workspace.plugins.dev"). For a Skill directory, installation also enables the package: in your next execution, call skill.list(), activate its exact name, then read [Instructions] the following Step. A child asks the Agent managing its workspace to install it.'
     )

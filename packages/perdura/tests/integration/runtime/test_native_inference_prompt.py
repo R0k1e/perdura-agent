@@ -3,7 +3,11 @@
 from pathlib import Path
 
 import pytest
-from helpers.conversation_runs import converse, personal_context_id
+from helpers.conversation_runs import (
+    converse,
+    personal_context_id,
+    post_directed_message,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -107,14 +111,11 @@ async def test_model_text_stays_with_the_agent_and_reaches_no_one(
     LaunchEffect.DATA_ONLY,
     reason="Accepts a Channel ID as repr-quoted data for a fixed reply.",
 )
-def _reply_program(channel_id: str) -> str:
+def _reply_program(channel_id: str, question_id: str) -> str:
     return (
-        "from perdura.abi.tool.communication_message import (\n"
-        "    CommunicationMessageHandle,\n"
-        "    send_to_channel,\n"
-        ")\n"
+        "from perdura.abi.tool.communication_message import send_to_channel\n"
         f"await send_to_channel({channel_id!r}, 'Forty-two.', "
-        "reply_to=CommunicationMessageHandle(message_id=args['input_message_id']))\n"
+        f"reply_to={question_id!r})\n"
         "None"
     )
 
@@ -125,16 +126,22 @@ async def test_a_reply_sent_from_code_reaches_the_conversation(
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     async with scripted_inference(tmp_path, monkeypatch, ()) as inference:
+        inference.hold_first_response()
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
             channel = str(operator_channel_id(ContextId(context)))
+            asked = await post_directed_message(
+                host, context, "What is six times seven?"
+            )
             inference.load(
                 (
-                    code_tool_turn("Answer the question.", _reply_program(channel)),
+                    code_tool_turn(
+                        "Answer the question.", _reply_program(channel, str(asked))
+                    ),
                     "Sent.",
                 )
             )
-            await converse(host, context, "What is six times seven?")
+            inference.release_first_response()
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,

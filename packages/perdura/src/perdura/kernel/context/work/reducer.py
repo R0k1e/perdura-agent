@@ -54,6 +54,8 @@ def reduce_work_updated(state: WorkState, payload: WorkUpdated) -> WorkState:
         updates["goal"] = payload.goal
     if payload.done_when is not None:
         updates["done_when"] = payload.done_when
+    if payload.waiting_for is not None:
+        updates["waiting_for"] = payload.waiting_for
     return replace_item(state, item.model_copy(update=updates))
 
 
@@ -61,7 +63,9 @@ def reduce_work_completed(state: WorkState, payload: WorkCompleted) -> WorkState
     item = state.require(payload.work_item_id)
     return replace_item(
         state,
-        item.model_copy(update={"phase": next_phase(item.phase, "complete")}),
+        item.model_copy(
+            update={"phase": next_phase(item.phase, "complete"), "waiting_for": None}
+        ),
     )
 
 
@@ -73,6 +77,7 @@ def reduce_work_cancelled(state: WorkState, payload: WorkCancelled) -> WorkState
             update={
                 "phase": next_phase(item.phase, "cancel"),
                 "cancellation_outcome": payload.result,
+                "waiting_for": None,
             }
         ),
     )

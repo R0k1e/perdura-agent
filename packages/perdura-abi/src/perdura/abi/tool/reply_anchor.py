@@ -14,6 +14,8 @@ from perdura.abi.tool.specification import HandleSpec, ReplyAnchorProtocol
 def reply_anchor_message_id(value: object) -> str:
     """Return one canonical MessageId from an explicitly capable public value."""
 
+    if isinstance(value, str) and value:
+        return value
     if isinstance(value, BaseHandle):
         spec = getattr(type(value), "contract", None)
         if not isinstance(spec, HandleSpec) or not any(

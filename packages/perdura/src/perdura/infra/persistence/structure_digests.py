@@ -201,7 +201,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="651a62c4559bcf0c8d2d48b4c2c26c4beebbaf91cbeaf5be02e99fe6f14acaf5"
     ),
     ActorStatePartition.CONTEXT_WORK_ITEM: PersistedStructure(
-        digest="0782c77f1836b05fcd404f1020e5409cdfff3809c8801026d4eb0ade1606024d"
+        digest="f09fc76fe9a43290456de957aea907a282747fb0cd1f8ffd7db477a9cd28aa25"
     ),
     ActorStatePartition.INSTANCE_CONTEXT_PROVISIONING: PersistedStructure(
         digest="2272763e1f5c005aa34ed9ffe26acc61e9aefd2bc7b54236409a7d498547f621"
@@ -636,7 +636,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="e377cefce0d749f61425d243c4c03ab567b6afcae9f075bd3a7853095f47c100"
     ),
     MessageName("work.updated"): PersistedStructure(
-        digest="b77c79ef52de308eaac2300702017442ac833206c985b6d30d66583c836f16e1"
+        digest="b53d47adb5c7297cf25caa10a5766fef0155f7f82717c836aa2883fe19c49f4a"
     ),
     MessageName("work.started"): PersistedStructure(
         digest="5f92bd1b629408218acf1a709e8550b417e808d40065c6614bfe305c8f1b756a"

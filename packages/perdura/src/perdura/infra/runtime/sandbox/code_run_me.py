@@ -9,8 +9,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import greenback
+from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.json import JsonObject
 from perdura.abi.tool.agent_handle import AgentHandle
+from perdura.abi.tool.handle import BaseHandle
+from perdura.abi.tool.object_reference import OBJECT_GET, ResolvedObject
 from perdura.infra.runtime.sandbox.context_handles import (
     build_dashboard_handle,
     build_parent_channel_handle,
@@ -22,6 +27,7 @@ from perdura.kernel.execution.namespace_state import (
     StepParentChannelHandle,
 )
 from perdura.kernel.execution.runtime_context import StepSettingsBinding
+from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 from pydantic import TypeAdapter
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
@@ -94,7 +100,36 @@ class CodeRunMe:
     async def capabilities(self) -> JsonObject:
         """The Plugins and applications this Context can use now."""
 
-        return _JSON_OBJECT.validate_python(await self.context.capabilities())
+        return _JSON_OBJECT.validate_python(
+            await get_sandbox_ctx().sys_call(
+                ContextHostOperation.CAPABILITIES.value,
+                {"context_id": str(self._binding.context_id)},
+            )
+        )
+
+    def get(self, object_id: str) -> BaseHandle:
+        """The Handle of the object one id names: a message, WorkItem, Agent, ...
+
+        A short id carries its kind as a prefix (``m_`` message or card,
+        ``w_`` WorkItem, ``a_`` Agent, ``c_`` Channel, ``s_`` subscription);
+        an id stored in the older long form resolves too.
+        """
+
+        if not isinstance(object_id, str) or not object_id:
+            raise TypeError("me.get takes an object id such as 'w_3k9xqa7m2pdt'")
+        if is_short_object_id(object_id, ObjectKind.CODE_RUN):
+            raise ValueError(
+                "me.get does not return CodeRuns: an r_ id names code the model "
+                "runs, which the code tool controls"
+            )
+        resolved = ResolvedObject.model_validate(
+            greenback.await_(
+                get_sandbox_ctx().sys_call(OBJECT_GET, {"object_id": object_id})
+            )
+        )
+        return resolve_declared_handle_class(resolved.handle_type).model_validate(
+            resolved.fields
+        )
 
     def __repr__(self) -> str:
         return (

@@ -38,6 +38,10 @@ WORK_ITEM_STATE_FIELD_DESCRIPTIONS: tuple[tuple[str, str], ...] = (
     ("refs", "The first three cited messages, when any."),
     ("ref_count", "How many messages the item cites."),
     (
+        "waiting_for",
+        "What the item waits for, as declared with update(waiting_for=): kind and target_id; absent once it ended.",
+    ),
+    (
         "result",
         "The latest result this item's complete recorded, when any: version, title, files, at and attachments. Pass attachments to files= on an outgoing message to attach the exact delivered files.",
     ),

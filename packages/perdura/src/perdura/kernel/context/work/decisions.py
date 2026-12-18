@@ -100,6 +100,7 @@ def decide_update_work_item(command: UpdateWorkItem, state: WorkState) -> WorkUp
         work_item_id=item.work_item_id,
         goal=command.goal,
         done_when=command.done_when,
+        waiting_for=command.waiting_for,
     )
 
 

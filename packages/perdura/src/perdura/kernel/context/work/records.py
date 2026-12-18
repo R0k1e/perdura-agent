@@ -66,6 +66,27 @@ class WorkRef(BaseModel):
     channel_id: ChannelId | None = None
 
 
+class WorkWaitKind(StrEnum):
+    """What a WorkItem declares it waits for; each kind ends in its own way."""
+
+    # A message of this Context: it ends when someone else replies to it,
+    # which for an interaction request is the answer.
+    MESSAGE = "message"
+    # An Operation: it ends when its outcome is recorded.
+    OPERATION = "operation"
+    # Another WorkItem of this Context: it ends when that item is terminal.
+    WORK_ITEM = "work_item"
+
+
+class WorkWait(BaseModel):
+    """The one thing a WorkItem's owner declared the item waits for."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: WorkWaitKind
+    target_id: str = Field(min_length=1)
+
+
 class WorkResultHead(BaseModel):
     """Immutable version metadata; file bytes and full resources stay in history."""
 
@@ -102,6 +123,10 @@ class WorkItemRecord(BaseModel):
     # record cancelled before this field existed decodes with None: its
     # outcome is not back-filled.
     cancellation_outcome: WorkCancellationOutcome | None = None
+    # What the owner declared this item waits for; cleared when it ends.
+    waiting_for: WorkWait | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("done_when", mode="before")
     @classmethod

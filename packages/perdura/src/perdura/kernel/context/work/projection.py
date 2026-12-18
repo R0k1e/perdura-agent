@@ -39,6 +39,9 @@ def project_work_item_handle_data(
         "phase": item.phase.value,
         "ref_records": [ref.model_dump(mode="json") for ref in item.refs],
         "ref_displays": list(work_ref_displays(item.refs, ref_locations)),
+        "waiting_for": None
+        if item.waiting_for is None
+        else item.waiting_for.model_dump(mode="json"),
         "result": _project_publication(latest, store)
         if latest is not None
         else {
