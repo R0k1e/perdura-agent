@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-short-ids"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member covers short prefixed object identifiers."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "b916ad63eb906c983d2da1b8bbbbabc825800a39" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "New Message, WorkItem, Context, Channel, Operation, file, subscription, context entry and CodeRun identifiers are a kind prefix plus 12 random base32 characters, regenerated on a primary-key collision inside the creating transaction; existing long identifiers stay valid."
+acceptance = ["Newly created objects carry the short form; stored long identifiers still resolve.", "A forced collision regenerates instead of failing or overwriting."]
+
+[change.contract.autonomy]
+allowed = ["Change identifier generation and validation"]
+requires_confirmation = ["Rewriting identifiers already stored"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
