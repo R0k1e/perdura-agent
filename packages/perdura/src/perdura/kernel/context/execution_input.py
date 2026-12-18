@@ -3,7 +3,6 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.tool.handle_ready import ContextGoalIdentity
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.state import ContextState, CurrentContextState
@@ -243,22 +242,15 @@ def carry_pending_input(state: ContextState, execution_id: RunId) -> ContextStat
             )
     if not pending:
         return state
-    inbox = state.inbox
-    handed_over: dict[int, RunInboxDelivery] = {}
-    additions: list[RunInboxDelivery] = []
-    for item in pending.values():
-        if inbox.delivery_position(execution_id, item.message_id) is not None:
-            continue
-        carried = RunInboxDelivery(
+    additions = tuple(
+        RunInboxDelivery(
             run_id=execution_id,
             message_id=item.message_id,
             position=item.position,
         )
-        unread_at = _unread_by_ended_run(state, item)
-        if unread_at is None:
-            additions.append(carried)
-        else:
-            handed_over[unread_at] = carried
+        for item in pending.values()
+        if state.inbox.delivery_position(execution_id, item.message_id) is None
+    )
     return state.model_copy(
         update={
             "conversation_inputs": tuple(
@@ -267,35 +259,45 @@ def carry_pending_input(state: ContextState, execution_id: RunId) -> ContextStat
                 else item
                 for item in state.conversation_inputs
             ),
-            "inbox": inbox.with_deliveries_handed_over(handed_over, tuple(additions)),
+            "inbox": state.inbox.with_deliveries_added(additions),
         }
     )
 
 
-def _unread_by_ended_run(state: ContextState, item: RunInboxDelivery) -> int | None:
-    """Where an ended Run holds a carried delivery it never read, for a new Run.
+def release_ended_run_carries(state: ContextState, run_id: RunId) -> ContextState:
+    """Drop the carried deliveries an ended execution never read.
 
-    A Message's first delivery stays where it arrived: its Run is the
-    receiver every wake and deliverability rule reads the Message through.
-    Each later delivery was carried into an execution; an ended one reads
-    nothing more, so it moves to the next execution the input is carried
-    into rather than staying beside another. However many executions end
-    before one reads a Message, it keeps its first delivery and one carried
-    pending delivery. A delivery a Step of its Run listed as input stays
-    where it is, with that Step's record.
+    A Message nobody read keeps the delivery it arrived with; that one names
+    its receiver and is what the next execution carries from. Every later
+    delivery of it was a carry into an execution, which an ended one reads
+    nothing from, so it is released when the execution ends. A delivery a Step
+    of the execution listed stays with that Step's record, and so does every
+    delivery of a Message a Channel shows.
     """
 
-    carried = state.inbox.message_positions(item.message_id)[1:]
-    return next(
-        (
-            position
-            for position, delivery in reversed(carried)
-            if delivery.phase is RunInboxDeliveryPhase.PENDING
-            and state.run(delivery.run_id).phase in SETTLED_RUN_PHASES
-            and not any(
-                item.message_id in step.inbox_message_ids
-                for step in state.steps_of(delivery.run_id)
-            )
-        ),
-        None,
+    if state.run(run_id).phase not in SETTLED_RUN_PHASES:
+        return state
+    inbox = state.inbox
+    released: set[int] = set()
+    listed: set[MessageId] | None = None
+    for delivery in inbox.pending(run_id):
+        positions = inbox.message_positions(delivery.message_id)
+        at = inbox.delivery_position(run_id, delivery.message_id)
+        if at is None or positions[0][0] == at:
+            continue
+        origin = state.conversation_input(delivery.message_id)
+        if origin is not None and origin.channel_id is not None:
+            continue
+        if listed is None:
+            listed = {
+                message_id
+                for step in state.steps_of(run_id)
+                for message_id in step.inbox_message_ids
+            }
+        if delivery.message_id not in listed:
+            released.add(at)
+    if not released:
+        return state
+    return state.model_copy(
+        update={"inbox": inbox.with_deliveries_removed(frozenset(released))}
     )

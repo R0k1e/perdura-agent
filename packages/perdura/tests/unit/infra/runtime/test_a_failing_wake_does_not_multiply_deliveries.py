@@ -2,9 +2,9 @@
 
 Each case drives one Context through a real ContextActor on SQLite: events
 wake executions that fail before their first Step, and the Messages nobody
-read wait. However many executions fail, each unread Message keeps the
-delivery it arrived with and one delivery carried into the latest execution,
-the next wake reads each of them once, and an execution that does read
+read wait. However many executions fail, each unread Message keeps only the
+delivery it arrived with, because the delivery carried into an execution is
+released when that execution settles; the next wake reads each of them once, and an execution that does read
 receives every one of them.
 """
 
@@ -40,7 +40,7 @@ async def _fail_repeatedly(context: AgingContext, failures: int) -> list[RunId]:
 
 
 @pytest.mark.parametrize("failures", [2, 8])
-async def test_repeated_failing_wakes_keep_two_deliveries_per_unread_message(
+async def test_repeated_failing_wakes_keep_one_delivery_per_unread_message(
     tmp_path: Path, failures: int
 ) -> None:
     async with open_aging_context(tmp_path) as context:
@@ -52,8 +52,13 @@ async def test_repeated_failing_wakes_keep_two_deliveries_per_unread_message(
             message_id: state.inbox.deliveries_of_message(message_id)
             for message_id in _left(failures)
         }
-        assert [len(given) for given in deliveries.values()] == [2] * failures
-        assert {given[-1].run_id for given in deliveries.values()} == {failed[-1]}
+        assert [len(given) for given in deliveries.values()] == [1] * failures
+        assert not [
+            delivery
+            for run_id in failed
+            for delivery in state.inbox.pending(run_id)
+            if state.inbox.first_delivery(delivery.message_id) != delivery
+        ]
         assert {item.phase for given in deliveries.values() for item in given} == {
             RunInboxDeliveryPhase.PENDING
         }
@@ -65,7 +70,7 @@ async def test_repeated_failing_wakes_keep_two_deliveries_per_unread_message(
         assert recovered.inbox.deliveries == state.inbox.deliveries
 
 
-async def test_more_failed_wakes_add_deliveries_per_message_not_per_run(
+async def test_more_failed_wakes_add_one_delivery_per_message(
     tmp_path: Path,
 ) -> None:
     observed = {}
@@ -81,7 +86,7 @@ async def test_more_failed_wakes_add_deliveries_per_message_not_per_run(
         observed[3],
         observed[9],
     )
-    assert deliveries_after - deliveries_before <= 2 * (frames_after - frames_before)
+    assert deliveries_after - deliveries_before <= frames_after - frames_before
 
 
 async def test_the_execution_that_reads_receives_every_input_the_failures_left(

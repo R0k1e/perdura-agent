@@ -9,6 +9,7 @@ from perdura.kernel.context.conversation_projection import (
     project_conversation_input,
     reconcile_settled_conversation_input,
 )
+from perdura.kernel.context.execution_input import release_ended_run_carries
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import WORK_WAIT_REGISTERED
 from perdura.kernel.context.work.models import WorkWaitRegistered
@@ -18,7 +19,7 @@ from perdura.kernel.messaging.definition_installation import (
 from perdura.kernel.run.exit_receipts import EXIT_RECEIPT_FIELDS, step_exit_receipt
 from perdura.kernel.run.inbox_lane import settle_special_step_output
 from perdura.kernel.run.inbox_projection import project_run_inbox
-from perdura.kernel.run.messages import StepExitRecorded, StepStarted
+from perdura.kernel.run.messages import RunChanged, StepExitRecorded, StepStarted
 from perdura.kernel.syscall.readiness import terminal_readiness
 from perdura.primitive.identities import LogPosition, SchemaVersion
 from pydantic import BaseModel
@@ -86,6 +87,12 @@ def finish_context_message(
     delivered = reconcile_settled_conversation_input(
         context.model_copy(update={"inbox": inbox}), message
     )
+    if isinstance(message.data, RunChanged):
+        delivered = release_ended_run_carries(
+            delivered, message.data.run.invocation.run_id
+        )
+    elif isinstance(message.data, StepExitRecorded):
+        delivered = release_ended_run_carries(delivered, message.data.run_id)
     settled = settle_special_step_output(
         delivered, message.meta.name, message.meta.id, definitions
     )
