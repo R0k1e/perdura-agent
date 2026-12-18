@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "v7-decisions"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member covers the decision record and current architecture documents."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "b916ad63eb906c983d2da1b8bbbbabc825800a39" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "ADR-0003 records the v7 execution model and reopens the decision-constraint rows the plan lists, citing each original basis and why it no longer holds."
+acceptance = ["docs/decisions holds ADR-0003 with problem, evidence, chosen rules and boundaries.", "Each reopened decision-constraint row is rewritten or deleted and cites ADR-0003; unchanged rows stay intact.", "The partial supersession of ADR-0002 (serialized top-level namespace writes) is stated in ADR-0003."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "docs/ARCHITECTURE.md and the affected docs/architecture pages describe the v7 model: seven objects, the snapshot principle, the two routing layers, instructions plus WorkItem settlement, the code tool, Handles under asyncio and short object ids."
+acceptance = ["Static and link checks pass.", "No current page still describes Step parking, wait(), Context goal settlement or the text reply path as current behaviour."]
+
+[change.contract.autonomy]
+allowed = ["Write and restructure architecture documentation and decision records"]
+requires_confirmation = ["Changing a decision the plan does not list"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
