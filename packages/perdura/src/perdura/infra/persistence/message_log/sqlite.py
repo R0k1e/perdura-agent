@@ -14,6 +14,7 @@ from collections.abc import (
     Iterable,
     Iterator,
     Mapping,
+    Sequence,
 )
 from contextlib import asynccontextmanager
 from enum import StrEnum, unique
@@ -75,9 +76,11 @@ from perdura.kernel.messaging.actor_current_state import (
     ActorStateInitialPlan,
     ActorStateOwnerId,
     ActorStatePartitionDescriptor,
+    actor_state_record_key,
     digest_partition_descriptors,
 )
 from perdura.kernel.messaging.actor_state_partitions import (
+    ActorStatePartition,
     accepts_partition_catalog,
 )
 from perdura.kernel.messaging.command import (
@@ -127,6 +130,7 @@ from perdura.kernel.syscall.messages import (
     SETTLEMENT_OUTCOME_BY_MESSAGE,
     SYSCALL_SUCCEEDED,
     SyscallSucceeded,
+    requested_step_prompt,
 )
 from perdura.kernel.syscall.readiness import terminal_readiness
 from perdura.primitive.identities import (
@@ -169,6 +173,7 @@ from .projection import (
     read_projection_basis_on,
     write_projection_on,
 )
+from .prompt_reference import referencing_payload
 from .receipt_work import (
     ReceiptBucketUpdate,
     changed_receipt_buckets,
@@ -1777,7 +1782,12 @@ class SQLiteMessageLog:
             command_fingerprint=command_fingerprint,
             messages=messages,
         )
-        self._apply_state_plan_on(connection, state_plan, facts)
+        self._apply_state_plan_on(
+            connection,
+            state_plan,
+            facts,
+            prompt_requests=_prompt_request_positions(messages, positions),
+        )
         receipt_work = None
         if self._scope is MessageScope.CONTEXT:
             work_facts = tuple(
@@ -1988,6 +1998,8 @@ class SQLiteMessageLog:
         connection: sqlite3.Connection,
         state_plan: ActorStateCommitPlan,
         facts: _StoredCommitFacts,
+        *,
+        prompt_requests: Mapping[str, LogPosition],
     ) -> None:
         root_row = facts.root_row
         if root_row is None:
@@ -2047,6 +2059,23 @@ class SQLiteMessageLog:
                         and operation_payload.get("value_ref") is not None
                     ):
                         payload_json = compacted_result_payload(operation_payload)
+                        payload_digest = sha256(
+                            payload_json.encode("utf-8")
+                        ).hexdigest()
+                request_position = (
+                    prompt_requests.get(str(record.record_key))
+                    if delta.partition is ActorStatePartition.CONTEXT_STEP_PROMPT
+                    else None
+                )
+                if request_position is not None:
+                    referenced = referencing_payload(
+                        connection,
+                        seq=int(request_position),
+                        body=payload_json,
+                        digest=payload_digest,
+                    )
+                    if referenced is not None:
+                        payload_json = referenced
                         payload_digest = sha256(
                             payload_json.encode("utf-8")
                         ).hexdigest()
@@ -2781,6 +2810,18 @@ WHERE (partition, record_key) IN (
     FROM json_each(?)
 )
 """
+
+
+def _prompt_request_positions(
+    messages: tuple[Message, ...], positions: Sequence[LogPosition]
+) -> dict[str, LogPosition]:
+    """Where each Step's decision request, which carries its prompt, was logged."""
+
+    return {
+        str(actor_state_record_key(str(prompt.step_id))): position
+        for message, position in zip(messages, positions, strict=True)
+        if (prompt := requested_step_prompt(message)) is not None
+    }
 
 
 def _json_text(value: object) -> str:

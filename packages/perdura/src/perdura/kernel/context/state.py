@@ -592,9 +592,11 @@ class ContextState(BaseModel):
         delivery_span = identity_span(
             previous.inbox.deliveries, admitted.inbox.deliveries
         )
-        if len(admitted.inbox.deliveries) < len(previous.inbox.deliveries):
-            return None
-        if delivery_span is not None:
+        # A shrunk inbox released deliveries and moved the rest up; each
+        # delivery in its span is checked again below.
+        if delivery_span is not None and len(admitted.inbox.deliveries) >= len(
+            previous.inbox.deliveries
+        ):
             for position in range(
                 delivery_span.start,
                 min(delivery_span.previous_stop, delivery_span.resulting_stop),

@@ -281,10 +281,17 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the first release
-format: the current revision and upgrade baseline are both 1, and the adjacent-step
-registry is empty. Revisions 2 to 4 existed only in development, no build shipped
-them and no step reads them, so a store carrying any other revision is refused
-without rewriting its source bytes. A fresh
+format and the upgrade baseline. Revision 2 is the current one, and its single
+adjacent step (`settled_input_upgrade`) does two things to a Context store. It
+releases the pending deliveries an ended execution carried and never read,
+keeping each unread Message's original delivery, by the rule the running
+Context applies when an execution settles. It also replaces each Step prompt
+record's full copy with a reference to the log position of the request Message
+that carries the same body (`prompt_reference`); readers resolve the reference
+to the exact recorded bytes and refuse a body whose digest differs. The log is
+never rewritten. Earlier development revisions were never shipped and no step
+reads them, so a store carrying any other revision is refused without
+rewriting its source bytes. A fresh
 store has the current Context instructions, context sections, Inbox and
 execution shape. A matching revision number does not admit an
 incompatible shape: exact schema/current-state validation refuses it unchanged.
@@ -292,7 +299,7 @@ Each Host-produced asynchronous Handle retains its exact Host invoking operation
 Agent requests explicitly have no such source fact; public
 operation projections exclude it. File subscriptions retain their canonical filesystem
 source, and permission rules retain canonical objects and levels.
-There is no old-shape reader, backfill or release migration. The one value
+Apart from the adjacent revision steps there is no old-shape reader or backfill. The one value
 judged per record is a Catalog package's stored manifest, which is portable
 Agent Plugins JSON: a manifest the running build's model rejects refuses only
 that package, and the store opens (see [Plugin system](plugin-system.md)).
