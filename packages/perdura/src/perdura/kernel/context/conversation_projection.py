@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import CodeRunOperationOrigin, OperationPhase
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationPhase,
+    OperationRecord,
+)
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
@@ -41,6 +46,7 @@ from perdura.kernel.context.workspace_handoff import code_sent_handoff
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.delivered_result import interaction_answer_reads
 from perdura.kernel.run.inbox_models import RunInboxDelivery, RunInboxState
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
@@ -75,6 +81,39 @@ def is_completed_blocking_approval_reply(
     )
 
 
+def _answers_in_kind(
+    request: PostedCommunicationMessage, reply: PostedCommunicationMessage
+) -> bool:
+    """A text answers a message; an interaction response answers a card."""
+
+    if isinstance(request.content, InteractionRequestContent):
+        return isinstance(reply.content, InteractionResponseContent)
+    return isinstance(reply.content, TextMessageContent)
+
+
+def awaited_message_id(operation: OperationRecord) -> str | None:
+    """The message whose answer a CodeRun operation awaits, if it awaits one.
+
+    Awaiting a sent message's response and awaiting a card both wait for the
+    first answer someone else posts to one message of this Context.
+    """
+
+    if not isinstance(operation, NativeOperationRecord) or not isinstance(
+        operation.origin, CodeRunOperationOrigin
+    ):
+        return None
+    arguments = operation.request.arguments
+    if not isinstance(arguments, dict):
+        return None
+    if operation.request.name == AWAIT_MESSAGE_REPLY:
+        anchor = arguments.get("message_id")
+    elif operation.request.name == InteractionOperation.GET.value:
+        anchor = arguments.get("request_message_id")
+    else:
+        return None
+    return anchor if isinstance(anchor, str) else None
+
+
 def pending_code_reply(
     state: ContextState, request: PostedCommunicationMessage
 ) -> PostedCommunicationMessage | None:
@@ -91,7 +130,7 @@ def pending_code_reply(
         if (
             reply.reply_to == request.message_id
             and reply.sender_endpoint_id != own_endpoint
-            and isinstance(reply.content, TextMessageContent)
+            and _answers_in_kind(request, reply)
             and not state.has_conversation_origin(
                 RunCommunicationOrigin(
                     channel_id=request.channel_id,
@@ -108,10 +147,12 @@ def code_reply_owns_input(
     state: ContextState, posted: PostedCommunicationMessage
 ) -> bool:
     """Reserve one reply for the live code awaiting it until the wait ends."""
-    if posted.reply_to is None or not isinstance(posted.content, TextMessageContent):
+    if posted.reply_to is None or not isinstance(
+        posted.content, (TextMessageContent, InteractionResponseContent)
+    ):
         return False
     for operation in state.current_operations.operations:
-        if operation.request.name != AWAIT_MESSAGE_REPLY or not isinstance(
+        if awaited_message_id(operation) != posted.reply_to or not isinstance(
             origin := operation.origin, CodeRunOperationOrigin
         ):
             continue
@@ -121,7 +162,6 @@ def code_reply_owns_input(
             or active.goal_revision != state.code_runs.goal_revision.value
             or operation.phase
             not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
-            or operation.request.arguments != {"message_id": posted.reply_to}
         ):
             continue
         request = state.communication.posted_message(posted.reply_to)
@@ -161,15 +201,16 @@ def conversation_candidate_runs(
 
 def _consume_code_reply(state: ContextState, fact: SyscallSucceeded) -> ContextState:
     operation = state.operations.require(fact.operation_id)
-    if operation.request.name != AWAIT_MESSAGE_REPLY or not isinstance(
-        operation.origin, CodeRunOperationOrigin
-    ):
+    anchor = awaited_message_id(operation)
+    if anchor is None or not isinstance(operation.origin, CodeRunOperationOrigin):
         return state
-    arguments = operation.request.arguments
-    anchor = arguments.get("message_id") if isinstance(arguments, dict) else None
     value = fact.result.value
     reply_id = value.get("message_id") if isinstance(value, dict) else None
-    if not isinstance(anchor, str) or not isinstance(reply_id, str):
+    if operation.request.name == InteractionOperation.GET.value:
+        # A card's answer is its terminal value: a later await reads the same
+        # answer, so only an input still pending is taken from the model.
+        return _consume_pending_input(state, reply_id)
+    if not isinstance(reply_id, str):
         raise ValueError("Recorded CodeRun reply requires a request and a reply")
     if (
         anchor == reply_id
@@ -185,12 +226,22 @@ def _consume_code_reply(state: ContextState, fact: SyscallSucceeded) -> ContextS
     reply = pending_code_reply(state, request)
     if reply is None or reply.message_id != reply_id:
         raise ValueError("Recorded CodeRun reply must match the pending mailbox input")
+    return _consume_pending_input(state, reply.message_id)
+
+
+def _consume_pending_input(state: ContextState, reply_id: object) -> ContextState:
+    if not any(
+        item.source_message_id == reply_id
+        and item.assigned_run_id is None
+        and not item.code_reply_consumed
+        for item in state.conversation_inputs
+    ):
+        return state
     return state.model_copy(
         update={
             "conversation_inputs": tuple(
                 item.model_copy(update={"code_reply_consumed": True})
-                if item.source_message_id == reply.message_id
-                and item.channel_id == reply.channel_id
+                if item.source_message_id == reply_id and item.assigned_run_id is None
                 else item
                 for item in state.conversation_inputs
             )

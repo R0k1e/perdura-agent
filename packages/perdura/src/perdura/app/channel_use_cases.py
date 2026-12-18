@@ -471,7 +471,7 @@ def channel_message_view(
                 delivery=state.delivery,
                 request_message_id=message.message_id,
                 owning_run_phase=None if run is None else run.phase,
-                owned_by_subscription=content.subscription_id is not None,
+                owned_without_run=content.run_id is None,
                 applies=content.context_id != state.record.context_id
                 or approval_still_applies(state, content),
             ),

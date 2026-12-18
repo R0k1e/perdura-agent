@@ -21,7 +21,7 @@ class ResolvedObject(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     handle_type: str = Field(min_length=1)
-    fields: dict[str, str]
+    fields: dict[str, str | bool]
 
 
 # The identity fields that name an object across the Agent surface, in the

@@ -830,6 +830,19 @@ def validate_context_post_source(
                 "A subscription's approval requires its active subscription"
             )
         return
+    if (
+        isinstance(command.content, InteractionRequestContent)
+        and command.content.run_id is None
+    ):
+        # A CodeRun's card belongs to its Context, which sends it itself.
+        if (
+            origin is not None
+            or command.content.context_id != current.record.context_id
+            or not isinstance(sender, ContextEndpointDescriptor)
+            or sender.context_id != current.record.context_id
+        ):
+            raise ContextCommandRefused("A CodeRun's card is sent by its own Context")
+        return
     if isinstance(command.content, InteractionRequestContent):
         content = command.content
         if (

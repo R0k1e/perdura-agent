@@ -21,6 +21,7 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.entropy import EntropyRequest
 from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
+from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOrigin,
@@ -37,6 +38,7 @@ from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.execution.workdir import PRIVATE_DOWNLOADS_ROOT_RELATIVE, FileAccess
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
+from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.channel import ChannelOperation, ChannelSendIntent
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
@@ -50,7 +52,11 @@ from perdura.abi.plugin.events import (
     WorkItemEventSource,
     registered_subscription_id,
 )
-from perdura.abi.plugin.interaction_protocol import INTERACTION_REQUEST_HANDLE_TYPES
+from perdura.abi.plugin.interaction_protocol import (
+    INTERACTION_REQUEST_HANDLE_TYPES,
+    InteractionIntent,
+    interaction_answer,
+)
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.permission import (
     ChannelPermissionObject,
@@ -81,6 +87,10 @@ from perdura.app.context_actor_access import (
 from perdura.app.context_agent_reads import context_execution_history
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.app.interaction_use_cases import (
+    agent_interaction_request_lifecycle,
+    interaction_request_lifecycle,
+)
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
@@ -116,6 +126,12 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     normalize_vfs_error,
     step_operation_origin,
 )
+from perdura.infra.runtime.execution.run_communication_operations import (
+    required_text,
+)
+from perdura.infra.runtime.execution.run_interaction_operations import (
+    interaction_request,
+)
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -134,11 +150,19 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import (
+    ImEndpointDescriptor,
     InteractionRequestContent,
+    InteractionResponseContent,
     MessageContentKind,
     TextMessageContent,
+    resolve_endpoint_authority,
 )
-from perdura.kernel.communication.queries import channel_by_id, message_by_id
+from perdura.kernel.communication.queries import (
+    channel_by_id,
+    interaction_response_for,
+    members_for_channel,
+    message_by_id,
+)
 from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
 )
@@ -278,6 +302,25 @@ class CodeHandleRead(BaseModel):
     settle_seconds: float | None = Field(default=0, ge=0, allow_inf_nan=False)
 
 
+class CodeCardQuery(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+    request_message_id: MessageId = Field(min_length=1)
+    interaction_intent: InteractionIntent
+
+
+# The cards a CodeRun asks a person. An approval is asked by the operation
+# that needs the permission, never by code.
+_CARD_OPERATIONS = frozenset(
+    {
+        InteractionOperation.REQUEST_CONFIRMATION.value,
+        InteractionOperation.COLLECT_INPUT.value,
+        InteractionOperation.COLLECT_SECRET.value,
+        InteractionOperation.CHOOSE_ONE.value,
+        InteractionOperation.CHOOSE_MANY.value,
+    }
+)
+
+
 class CodeDownloadCancel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
     operation_id: OperationId = Field(min_length=1)
@@ -322,12 +365,16 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
                 handle_type=COMMUNICATION_MESSAGE_HANDLE_TYPE,
                 fields={"message_id": object_id},
             )
+        sender = state.communication.endpoint(posted.sender_endpoint_id)
+        descriptor = sender.endpoint.descriptor
         return ResolvedObject(
-            handle_type=CHANNEL_HANDLE_TYPE,
+            handle_type="ChannelHandle",
             fields={
                 "channel_id": str(posted.channel_id),
                 "owner_context_id": str(state.record.context_id),
                 "reply_to_message_id": object_id,
+                "person_present": isinstance(descriptor, ImEndpointDescriptor)
+                and bool(descriptor.session),
             },
         )
     item = state.work.get(WorkItemId(object_id))
@@ -348,6 +395,13 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
             fields={
                 "channel_id": object_id,
                 "owner_context_id": str(state.record.context_id),
+                "person_present": any(
+                    resolve_endpoint_authority(member.endpoint.descriptor)
+                    is MessageAuthority.USER
+                    for member in members_for_channel(
+                        state.communication, ChannelId(object_id)
+                    )
+                ),
             },
         )
     if any(
@@ -359,9 +413,6 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
             fields={"subscription_id": object_id},
         )
     return None
-
-
-CHANNEL_HANDLE_TYPE = "ChannelReplyHandle"
 
 
 @dataclass(frozen=True)
@@ -464,6 +515,56 @@ class ContextCodeEffects:
                 read = CodeHandleRead.model_validate(request.arguments)
                 value = await self._read_handle_result(read, origin, operation_id)
             except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name in _CARD_OPERATIONS:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A card requires its current CodeRun")
+                if not isinstance(request.arguments, dict):
+                    raise ValueError("A card's arguments are a JSON object")
+                value = await self._post_card(
+                    InteractionOperation(request.name),
+                    request.arguments,
+                    origin,
+                    operation_id,
+                    deadline,
+                )
+            except (PermissionDeniedError, ValidationError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            except PermissionError as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("card_refused"),
+                        summary=str(refusal),
+                        details={},
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name in {
+            InteractionOperation.GET.value,
+            InteractionOperation.STATE.value,
+        }:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A card read requires its current CodeRun")
+                query = CodeCardQuery.model_validate(request.arguments)
+                value = (
+                    await self._await_card_answer(query, origin, operation_id)
+                    if request.name == InteractionOperation.GET.value
+                    else await self._card_state(query, origin, operation_id)
+                )
+            except (PermissionError, ValidationError, ValueError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
                         refusal, type(self).__name__, operation_id=operation_id
@@ -1005,6 +1106,165 @@ class ContextCodeEffects:
                             "message_id": reply.message_id,
                             "text": reply.content.text,
                         }
+                await subscription.receive()
+        finally:
+            with CancelScope(shield=True):
+                await subscription.aclose()
+
+    async def _post_card(
+        self,
+        operation: InteractionOperation,
+        arguments: JsonObject,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> JsonObject:
+        """Post one card this Context asks a person on a Channel it belongs to.
+
+        The card belongs to the Context: an answer reaches the code awaiting
+        it, or the model as an input when no code awaits it.
+        """
+
+        card = interaction_request(operation, arguments)
+        channel_id = ChannelId(required_text(arguments, "channel_id"))
+        runtime = self.runtime
+        sender = context_endpoint_id(self.context_id)
+        command_id = CommandId(
+            derive_intent_digest("native-code.card", str(operation_id))
+        )
+        message_id = derive_message_id(command_id, 0)
+        async with runtime.coordinator.hold():
+            await runtime.configurations.require_context_access_held(self.context_id)
+            state = await runtime.contexts.current(self.context_id)
+            if state.code_runs.running_claim(origin.claim_message_id) is None:
+                raise PermissionError("A card requires its current CodeRun")
+            communication = state.communication
+            if not communication.is_member(channel_id, sender):
+                raise PermissionError("This Agent is not a member of the Channel")
+            if not any(
+                resolve_endpoint_authority(member.endpoint.descriptor)
+                is MessageAuthority.USER
+                for member in members_for_channel(communication, channel_id)
+            ):
+                raise PermissionError("A card needs a person in the Channel")
+            if message_by_id(communication, message_id) is None:
+                policy = await runtime.configurations.runtime_file_policy(state)
+                channel = PermissionRequirement(
+                    object=ChannelPermissionObject(
+                        instance_id=policy.instance_id,
+                        context_id=self.context_id,
+                        channel_id=channel_id,
+                    ),
+                    level=PermissionLevel.READ_WRITE,
+                )
+                decision = policy.resolve((channel,), ownership=(channel,))
+                if not decision.permits_effect:
+                    raise PermissionDeniedError(
+                        tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                        refusal=decision.refusal,
+                    )
+                await runtime.contexts.submit(
+                    self.context_id,
+                    Command(
+                        command_id=command_id,
+                        name=POST_MESSAGE,
+                        data=PostCommunicationMessage(
+                            channel_id=channel_id,
+                            sender_endpoint_id=sender,
+                            content=InteractionRequestContent(
+                                kind=MessageContentKind.INTERACTION_REQUEST,
+                                context_id=self.context_id,
+                                run_id=None,
+                                request=card,
+                            ),
+                            attachments=(),
+                            message_id=message_id,
+                            occurred_at=runtime.clock(),
+                            reply_to=None,
+                            origin=None,
+                        ),
+                    ),
+                    deadline=deadline,
+                )
+        return {
+            "request_message_id": str(message_id),
+            "interaction_intent": card.intent.value,
+        }
+
+    def _own_card(
+        self, state: ContextState, query: CodeCardQuery
+    ) -> InteractionRequestContent:
+        posted = message_by_id(state.communication, query.request_message_id)
+        if posted is None or not isinstance(posted.content, InteractionRequestContent):
+            raise PermissionError("No card of this Agent has this id")
+        content = posted.content
+        if content.context_id != self.context_id:
+            raise PermissionError("The card belongs to another Agent")
+        if content.request.intent is not query.interaction_intent:
+            raise ValueError("The card asks a different kind of question")
+        return content
+
+    async def _card_state(
+        self,
+        query: CodeCardQuery,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.snapshot(self.context_id)
+            _require_live_code_run_operation(state, origin, operation_id)
+            content = self._own_card(state, query)
+            owning_run_phase = (
+                None if content.run_id is None else state.run(content.run_id).phase
+            )
+            lifecycle = interaction_request_lifecycle(
+                communication=state.communication,
+                delivery=state.delivery,
+                request_message_id=query.request_message_id,
+                owning_run_phase=owning_run_phase,
+                owned_without_run=content.run_id is None,
+            )
+        return {
+            "request_message_id": str(query.request_message_id),
+            **agent_interaction_request_lifecycle(
+                content=content, lifecycle=lifecycle
+            ).model_dump(mode="json"),
+        }
+
+    async def _await_card_answer(
+        self,
+        query: CodeCardQuery,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        """Wait for the answer to one card of this Context, then return it.
+
+        The first live CodeRun awaiting the card takes the answer; an answer
+        that arrived before is the card's terminal value and returns at once.
+        """
+
+        runtime = self.runtime
+        subscription = runtime.contexts.subscribe(self.context_id)
+        try:
+            while True:
+                async with runtime.coordinator.hold():
+                    await runtime.configurations.require_context_access_held(
+                        self.context_id
+                    )
+                    state = await runtime.contexts.current(self.context_id)
+                    _require_live_code_run_operation(state, origin, operation_id)
+                    self._own_card(state, query)
+                    response = interaction_response_for(
+                        state.communication, query.request_message_id
+                    )
+                    if response is not None:
+                        if not isinstance(response.content, InteractionResponseContent):
+                            raise ValueError("The card's answer is not a response")
+                        return interaction_answer(
+                            response_message_id=str(response.message_id),
+                            response=response.content.response,
+                        )
                 await subscription.receive()
         finally:
             with CancelScope(shield=True):

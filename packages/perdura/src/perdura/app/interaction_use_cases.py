@@ -196,12 +196,13 @@ def interaction_request_lifecycle(
     delivery: DeliveryState,
     request_message_id: MessageId,
     owning_run_phase: RunPhase | None,
-    owned_by_subscription: bool = False,
+    owned_without_run: bool = False,
     applies: bool = True,
 ) -> InteractionRequestLifecycleView:
     """Project the request's durable delivery and answer evidence.
 
-    A card a subscription raised has no owning Run and stays answerable.
+    A card a subscription raised or a CodeRun asked has no owning Run and
+    stays answerable.
     ``applies`` is false for a waiting approval no positive answer can
     allow any more; such a request reads as unanswerable.
     """
@@ -223,7 +224,7 @@ def interaction_request_lifecycle(
         return InteractionRequestLifecycleView(
             state=InteractionRequestLifecycleState.ANSWERED
         )
-    if (owning_run_phase is None and not owned_by_subscription) or not applies:
+    if (owning_run_phase is None and not owned_without_run) or not applies:
         return InteractionRequestLifecycleView(
             state=InteractionRequestLifecycleState.UNANSWERABLE
         )

@@ -969,7 +969,7 @@ class _ScopedFacts:
             delivery=self.state.delivery,
             request_message_id=message_id,
             owning_run_phase=phase,
-            owned_by_subscription=run_id is None,
+            owned_without_run=run_id is None,
             applies=self._request_applies(message_id),
         ).state
 
