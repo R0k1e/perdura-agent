@@ -18,8 +18,15 @@ approved_base = "b916ad63eb906c983d2da1b8bbbbabc825800a39" # pragma: allowlist s
 [[change.contract.requirements]]
 id = "REQ-001"
 outcome = "New Message, WorkItem, Context, Channel, Operation, file, subscription, context entry and CodeRun identifiers are a kind prefix plus 12 base32 characters of the existing derivation digest; the same digest is an idempotent retry, a different digest that meets the same characters extends deterministically to 13, 14 and more characters of that digest, and lookup by full digest keeps identifiers minted before the upgrade resolving to their existing long-identifier rows."
-acceptance = ["Newly created objects carry the short form; a retry returns the same object.", "A forced prefix collision with a different digest extends deterministically instead of failing or overwriting.", "A stored long-identifier row with the same intent is returned, not duplicated."]
+acceptance = ["Newly created objects carry the short form; a retry returns the same object.", "A forced prefix collision with a different digest extends deterministically instead of failing or overwriting.", "A stored long-identifier row with the same intent is returned, not duplicated.", "A collision on a pure-derived identifier (Message, Operation) is refused by the store's unique constraint and never overwrites or aliases the stored object.", "A command recorded in the long form before the upgrade and retried after it is the same command."]
 
+# Recorded scope: deterministic extension on collision applies where the single
+# writer resolves by lookup (Context). Pure-derived kinds (Message, file,
+# Operation, WorkItem, CodeRun) keep their 12-character form and refuse a
+# collision; their extension waits for lookup-based resolution. Channel
+# identifiers keep their existing derivation because stored Channels are
+# compared by re-derivation. Subscription and context entry identifiers are
+# unchanged; Subscription is reworked in a later phase.
 [change.contract.autonomy]
 allowed = ["Change identifier generation and validation"]
 requires_confirmation = ["Rewriting identifiers already stored"]
