@@ -18,8 +18,12 @@ packaging, force-included into the Runtime wheel and sdist. A validation receipt
 evidence for one exact tree and toolchain, not a release artifact authority.
 The tracked root `uv.lock` is the exact Python dependency-resolution authority.
 Playwright package metadata declares compatibility, while the lock selects the
-installed package version; the repository does not own a separate Chromium
-revision.
+package version; the repository does not own a separate Chromium revision.
+Playwright and the Feishu SDK are not part of the production closure: they are
+extras of `perdura` (`browser`, `feishu`) that development environments sync
+(`--all-extras`), and the Plugins that need them install them on demand (see
+[Plugin system](plugin-system.md#external-prerequisites)). The release verifier
+and the sealed desktop runtime therefore carry neither.
 
 ## Composition and implementation entrypoints
 
@@ -74,7 +78,8 @@ revision.
   where the user-namespace restriction is enforced, its repository-owned
   AppArmor profile. Only preparation elevates, and failure preserves the old launcher.
   After core validation and atomic launcher selection, `--with-browser` asks the
-  installed Playwright CLI to install Chromium and runs its bounded launch
+  `perdura plugin-deps install tool-browser` to install the Playwright
+  package into the Instance and Chromium, and runs its bounded launch
   probe. Browser failure exits 1 with usable core retained. Omitted optional
   capabilities do not fail installation and are reported independently from
   core success. The installer prints `sandbox=available` or
@@ -530,9 +535,10 @@ registered adjacent upgrades belong to
 [Event log and storage](event-log-and-storage.md#release-format-and-migrations).
 Unsupported revisions are refused unchanged.
 
-For source-install browser-runtime repair, run
-`./scripts/install.sh --with-browser` to synchronize dependencies from `uv.lock`,
-install Chromium and launch the runtime probe in `.venv-production`.
+For browser-runtime repair, run `perdura plugin-deps install tool-browser`, or for
+a source install `./scripts/install.sh --with-browser`: either installs the
+Playwright package into the Instance, installs Chromium and (for the script)
+launches the runtime probe.
 A probe failure reports the resolved
 Playwright package and launch context and leaves runtime readiness unsatisfied.
 
