@@ -114,7 +114,7 @@ class _HeldOrigin:
 )
 def _start_download(url: str, *, then_return: bool) -> ExecutePythonTurn:
     start = (
-        f"transfer = web.download({url!r}, filename={_FILENAME!r})\n"
+        f"transfer = await web.download({url!r}, filename={_FILENAME!r}).handle()\n"
         'report = {"operation_id": str(transfer.operation_id)}\n'
     )
     if then_return:
@@ -299,7 +299,7 @@ async def test_readiness_arriving_while_parked_wakes_once(
 def _start_unread_download(url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Start a download and leave its result unread.",
-        f"transfer = web.download({url!r}, filename={_FILENAME!r})\n",
+        f"transfer = await web.download({url!r}, filename={_FILENAME!r}).handle()\n",
     )
 
 

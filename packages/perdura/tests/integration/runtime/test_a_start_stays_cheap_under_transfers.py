@@ -139,7 +139,7 @@ def _start_program(origin: _Origin, *, measure: bool):
 idle = []
 for index, url in enumerate({idle_urls!r}):
     began = time.monotonic()
-    await web.download(url, filename=f"quick-{{index}}.bin", timeout=120)
+    await web.download(url, filename=f"quick-{{index}}.bin", timeout=120).handle()
     idle.append(time.monotonic() - began)
 
 handles = []
@@ -148,7 +148,9 @@ for index, url in enumerate({busy_urls!r}):
     if {measure!r}:
         began = time.monotonic()
     handles.append(
-        await web.download(url, filename=f"busy-{{index}}.bin", timeout=120)
+        await web.download(
+            url, filename=f"busy-{{index}}.bin", timeout=120
+        ).handle()
     )
     if {measure!r}:
         busy.append(time.monotonic() - began)
@@ -156,7 +158,9 @@ for index, url in enumerate({busy_urls!r}):
 distinct = len({{str(handle.operation_id) for handle in handles}})
 streams_started = False
 if not {measure!r}:
-    ready = web.download({origin.url("ready")!r}, filename="ready.bin", timeout=120)
+    ready = await web.download(
+        {origin.url("ready")!r}, filename="ready.bin", timeout=120
+    ).handle()
     await suspend()""",
     )
 

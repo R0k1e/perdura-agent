@@ -203,11 +203,9 @@ _SHELL_PROGRAM = execute_python_turn(
 report = {{}}
 try:
     session = await shell.new_session()
-    done = await (
-        await session.spawn(
-            ["bash", "-c", 'printf "%s" "$API_TOKEN" | wc -c'],
-            env={{"API_TOKEN": ref}},
-        )
+    done = await session.spawn(
+        ["bash", "-c", 'printf "%s" "$API_TOKEN" | wc -c'],
+        env={{"API_TOKEN": ref}},
     )
     report["length"] = str(done)
 except BaseException as exc:
