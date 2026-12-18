@@ -67,6 +67,10 @@ from perdura.infra.runtime.execution.sandbox_step_adapter import (
     SandboxWaitOutcome,
 )
 from perdura.infra.runtime.sandbox.blob_store import BlobPurpose, SharedBlobStore
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CODE_RUN_RESULT,
+    parse_code_run_result,
+)
 from perdura.infra.runtime.sandbox.exec_output import (
     RETURN_CONTRACT_REJECTION_LOCATION,
 )
@@ -583,6 +587,8 @@ def _reply_delivery_deadline_at(
     with an error, and the block's result does not settle after one.
     """
 
+    if request.deadline_at is None:
+        return math.inf
     own_deadline_at = float(request.deadline_at)
     block_awaited_until = getattr(proc, "_exec_deadline_at", None)
     if not isinstance(block_awaited_until, int | float):
@@ -728,6 +734,54 @@ def _handle_exec_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     )
 
 
+def _handle_code_run_result(proc: SandboxProcess, msg: dict[str, Any]) -> None:
+    """Settle the wait of the one CodeRun this result names.
+
+    The result is applied after every execution message the sandbox sent
+    before it, so a CodeRun's last syscalls are recorded before its end.
+    """
+
+    token = str(msg.get("submission_token"))
+
+    async def _resolve() -> None:
+        sequence = _message_sequence(msg)
+        preceding = tuple(
+            task
+            for item_sequence, task in proc._execution_sequence_tasks.items()
+            if item_sequence < sequence
+        )
+        future = proc._code_run_futures.get(token)
+        try:
+            if preceding:
+                await asyncio.gather(*preceding, return_exceptions=True)
+            uid = msg.get("value_shm_uid")
+            value = (
+                await anyio.to_thread.run_sync(
+                    partial(
+                        proc._namespace_ipc_store.consume_python_value,
+                        str(uid),
+                        expected_purpose=BlobPurpose.FINISH_PAYLOAD,
+                        runtime_identity=proc._runtime_identity,
+                    )
+                )
+                if isinstance(uid, str) and uid
+                else None
+            )
+            result = parse_code_run_result(msg, value=value)
+        except Exception as error:
+            if future is not None and not future.done():
+                future.set_exception(error)
+            return
+        if future is not None and not future.done():
+            future.set_result(result)
+
+    task = asyncio.create_task(_resolve())
+    sequence = _message_sequence(msg)
+    _track_syscall_task(
+        proc, task, sequence=sequence, diagnostic=f"code_run_result token={token}"
+    )
+
+
 def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     if getattr(proc, "_closing", False):
         logger.debug(
@@ -818,6 +872,10 @@ def _stderr_level_name(text: str) -> str:
 
 def crash_all_pending(proc: SandboxProcess, crash: BaseException) -> None:
     count = 0
+    for future in tuple(proc._code_run_futures.values()):
+        if not future.done():
+            future.set_exception(crash)
+            count += 1
     if proc._pending_exec is not None and not proc._pending_exec.done():
         proc._pending_exec.set_exception(crash)
         count += 1
@@ -867,6 +925,7 @@ _DISPATCH_BY_MESSAGE_TYPE: dict[
     Callable[[SandboxProcess, dict[str, Any]], None],
 ] = {
     "exec_result": _handle_exec_result,
+    CODE_RUN_RESULT: _handle_code_run_result,
     "syscall_request": _handle_syscall_request,
     "terminal_log": _handle_terminal_log,
     "shm_created": _handle_shm_created,
@@ -995,7 +1054,11 @@ def _require_syscall_field(msg: dict[str, Any], key: str, *, task_id: str) -> ob
     return value
 
 
-def _require_syscall_deadline(msg: dict[str, Any], *, task_id: str) -> float:
+def _require_syscall_deadline(
+    msg: dict[str, Any], *, task_id: str, code_run: bool
+) -> float | None:
+    if code_run and msg.get("deadline_at") is None:
+        return None
     raw_deadline = _require_syscall_field(msg, "deadline_at", task_id=task_id)
     if isinstance(raw_deadline, bool) or not isinstance(raw_deadline, (int, float)):
         raise ValueError(
@@ -1043,7 +1106,10 @@ async def handle_syscall(
 ) -> None:
     task_id = proc._runtime_identity
     wire_token = str(_require_syscall_field(msg, "step_id", task_id=task_id))
-    if submission is not None and str(submission.token) != wire_token:
+    running_code = proc._code_run_submissions.get(wire_token)
+    if running_code is not None:
+        submission = running_code
+    elif submission is not None and str(submission.token) != wire_token:
         raise ValueError("Sandbox syscall does not match the Host's active submission")
     code_run_origin = (
         CodeRunOperationOrigin(claim_message_id=MessageId(str(submission.token)))
@@ -1057,7 +1123,16 @@ async def handle_syscall(
         ),
         step_id=StepId(wire_token),
         code_run_origin=code_run_origin,
-        deadline_at=OccurredAt(_require_syscall_deadline(msg, task_id=task_id)),
+        deadline_at=(
+            None
+            if (
+                deadline := _require_syscall_deadline(
+                    msg, task_id=task_id, code_run=code_run_origin is not None
+                )
+            )
+            is None
+            else OccurredAt(deadline)
+        ),
         name=SyscallName(str(_require_syscall_field(msg, "name", task_id=task_id))),
         tool_name=(str(msg["tool_name"]) if msg.get("tool_name") else None),
         invocation_key=(

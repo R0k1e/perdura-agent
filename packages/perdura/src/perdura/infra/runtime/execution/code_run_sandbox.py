@@ -10,20 +10,18 @@ from perdura.abi.execution.sandbox_submission import (
     SandboxSubmissionKind,
     SubmissionToken,
 )
-from perdura.infra.runtime.execution.sandbox_step_adapter import (
-    SandboxFailedOutcome,
-    SandboxFinishOutcome,
-    SandboxStepOutcome,
-    SandboxWaitOutcome,
+from perdura.infra.runtime.sandbox.code_run_protocol import (
+    CodeRunExit,
+    SandboxCodeRunResult,
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunOutcome,
     CodeRunSettlement,
+    CodeRunStopPoint,
     CodeRunSubmission,
 )
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
-from perdura.kernel.execution.public_value_projection import PythonValueProjectionMode
 from perdura.kernel.execution.python_value import (
     PythonValueGraph,
     PythonValueProducer,
@@ -32,27 +30,27 @@ from perdura.kernel.execution.python_value import (
     PythonValueRepository,
     PythonValueSlot,
 )
-from perdura.kernel.execution.sandbox_errors import is_dead_residency_error
+from perdura.kernel.execution.sandbox_errors import (
+    SandboxCrashError,
+)
 from perdura.kernel.run.maintenance_round import (
     MAINTENANCE_HISTORY_LIMIT,
     MaintenanceEdit,
 )
 from perdura.primitive.identities import ContextId, OccurredAt
-from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 from pydantic import ValidationError
 
 
 class CodeRunSandbox(Protocol):
-    async def exec_block(
+    async def run_code(
         self,
         *,
         submission: SandboxSubmission,
         canonical_code: str,
-        first_operation_ordinal: int,
-        deadline_at: OccurredAt,
-        kill_at: OccurredAt,
         code_preparation: CodeRuntimePreparation,
-    ) -> SandboxStepOutcome: ...
+    ) -> SandboxCodeRunResult: ...
+
+    def code_run_positions(self) -> dict[str, CodeRunStopPoint]: ...
 
 
 class ResidentCodeRunExecutor:
@@ -82,46 +80,58 @@ class ResidentCodeRunExecutor:
             raise ValueError("Code claim does not belong to this resident executor")
         ordinal = self._ordinal
         self._ordinal += 1
-        result = await self._process.exec_block(
-            submission=SandboxSubmission(
-                kind=SandboxSubmissionKind.CODE_RESOURCE,
-                token=SubmissionToken(str(claim.claim_id)),
-                ordinal=ordinal,
-            ),
-            canonical_code=submission.canonical_code,
-            first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
-            deadline_at=submission.deadline_at,
-            kill_at=submission.deadline_at,
-            code_preparation=submission.inputs,
-        )
-        if isinstance(result, SandboxFailedOutcome):
-            if result.code_decision is not None:
-                return CodeRunSettlement(
-                    claim=claim,
-                    outcome=CodeRunOutcome.NEEDS_DECISION,
-                    decision=result.code_decision,
-                )
+        token = str(claim.claim_id)
+        try:
+            result = await self._process.run_code(
+                submission=SandboxSubmission(
+                    kind=SandboxSubmissionKind.CODE_RESOURCE,
+                    token=SubmissionToken(token),
+                    ordinal=ordinal,
+                ),
+                canonical_code=submission.canonical_code,
+                code_preparation=submission.inputs,
+            )
+        except SandboxCrashError as error:
             return CodeRunSettlement(
                 claim=claim,
-                outcome=(
-                    CodeRunOutcome.INTERRUPTED
-                    if is_dead_residency_error(result.step_error)
-                    else CodeRunOutcome.FAILED
-                ),
-                detail=result.step_error.agent_sentence,
+                outcome=CodeRunOutcome.INTERRUPTED,
+                detail=f"The sandbox process stopped while this CodeRun ran: {error}",
+                stopped_at=self._process.code_run_positions().get(token),
             )
-        if isinstance(result, SandboxWaitOutcome):
+        tails = {"stdout_tail": result.stdout_tail, "stderr_tail": result.stderr_tail}
+        if result.exit is CodeRunExit.NEEDS_DECISION and result.decision is not None:
+            return CodeRunSettlement(
+                claim=claim,
+                outcome=CodeRunOutcome.NEEDS_DECISION,
+                decision=result.decision,
+                **tails,
+            )
+        if result.exit is CodeRunExit.CANCELLED:
+            return CodeRunSettlement(
+                claim=claim,
+                outcome=CodeRunOutcome.CANCELLED,
+                detail=submission.cancel_reason or result.detail,
+                **tails,
+            )
+        if result.exit is not CodeRunExit.SUCCEEDED:
+            line = result.failed_line
             return CodeRunSettlement(
                 claim=claim,
                 outcome=CodeRunOutcome.FAILED,
-                detail="Code runs must await handles through asyncio.",
+                detail=result.detail,
+                traceback=result.traceback,
+                exception_type=result.exception_type,
+                stopped_at=(
+                    None
+                    if line is None
+                    else CodeRunStopPoint(
+                        line=line, text=_source_line(submission.canonical_code, line)
+                    )
+                ),
+                **tails,
             )
         if submission.maintenance_input is not None:
-            projection = (
-                result.public_projection
-                if isinstance(result, SandboxFinishOutcome)
-                else None
-            )
+            projection = result.value_projection
             entries = None if projection is None else projection.value
             if submission.maintenance_input.edit is not None:
                 try:
@@ -165,32 +175,29 @@ class ResidentCodeRunExecutor:
                     update={"entries": tuple(entries)}
                 ),
             )
-        if isinstance(result, SandboxFinishOutcome):
-            projection = result.public_projection
-            if (
-                projection is not None
-                and projection.mode is PythonValueProjectionMode.JSON
-                and projection.value is None
-            ):
-                return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
-            value = result.return_value
-            if isinstance(value, PythonValueGraph):
-                value = await to_thread.run_sync(
-                    partial(
-                        self._values.write,
-                        value,
-                        producer=PythonValueProducer(
-                            kind=PythonValueProducerKind.CODE_RUN,
-                            producer_id=PythonValueProducerId(str(claim.claim_id)),
-                        ),
-                        slot=PythonValueSlot.CODE_RETURN_VALUE,
-                        created_at=self._clock(),
-                    )
+        value = result.value
+        if isinstance(value, PythonValueGraph):
+            value = await to_thread.run_sync(
+                partial(
+                    self._values.write,
+                    value,
+                    producer=PythonValueProducer(
+                        kind=PythonValueProducerKind.CODE_RUN,
+                        producer_id=PythonValueProducerId(str(claim.claim_id)),
+                    ),
+                    slot=PythonValueSlot.CODE_RETURN_VALUE,
+                    created_at=self._clock(),
                 )
-            return CodeRunSettlement(
-                claim=claim,
-                outcome=CodeRunOutcome.SUCCEEDED,
-                result=value,
-                value_excerpt=result.value_excerpt,
             )
-        return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
+        return CodeRunSettlement(
+            claim=claim,
+            outcome=CodeRunOutcome.SUCCEEDED,
+            result=value,
+            value_excerpt=result.value_excerpt,
+            **tails,
+        )
+
+
+def _source_line(code: str, line: int) -> str | None:
+    lines = code.splitlines()
+    return lines[line - 1].rstrip() if 1 <= line <= len(lines) else None

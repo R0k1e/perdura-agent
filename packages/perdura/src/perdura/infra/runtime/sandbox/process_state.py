@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import IO, Any
+from typing import IO, Any, overload
 
 from perdura.abi.execution.canonical_code import ReturnNotTaken
 from perdura.abi.execution.file_content_capture import (
@@ -94,27 +94,19 @@ class _ToolInvocation:
 
 
 @dataclass
-class SandboxSubprocessResources:
-    """Sandbox subprocess-owned resources only."""
+class SubmissionScope:
+    """The state of one running submission: a legacy Step or one CodeRun.
 
-    patch: dict[
-        str, Any
-    ]  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
-    workdir: str
-    context_id: ContextId
-    run_id: RunId | None
-    runtime_identity: str
-    ipc_capability: str = field(default_factory=lambda: secrets.token_urlsafe(32))
-    blob_namespace: str = field(default_factory=lambda: secrets.token_urlsafe(16))
-    private_root: str = ""
-    runtime_artifacts_root: str = ""
-    media_inputs_root: str = ""
+    Several CodeRuns share one process and one namespace. Each runs in its
+    own asyncio context, where `CURRENT_SUBMISSION_SCOPE` names its scope, so
+    its identity, output, operation ordinals and capture ledgers stay its own
+    while the process-wide context reads them by their usual names.
+    """
 
-    cmd_dealer_socket: Any = None
-    pub_socket: Any = None
-    write_queue: queue.SimpleQueue[list[bytes] | None] | None = None
-    pending_syscalls: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
-    exec_task: asyncio.Task[None] | None = None
+    # The CodeRun this scope runs, when it runs one; opaque to this module.
+    code_run: object | None = None
+    # What the CodeRun awaits right now, for its stop point.
+    waiting_for: str | None = None
     current_step_id: StepId | None = None
     current_step_index: StepSeq | None = None
     recent_syscalls: deque[RecordedSyscall] = field(
@@ -146,21 +138,9 @@ class SandboxSubprocessResources:
     """A stop that reached the runtime's own frames and waits for a safe point."""
     _step_operation_ordinal: int = 0
     _step_invocation_ordinal: int = 0
-    _execution_message_sequence: int = 0
     exec_result_sent: bool = False
     """Whether the exec command being run has already sent its one exec_result."""
-    step_timeout: float | None = None
     current_output_buf: Any = None
-    _tool_invocation: ContextVar[_ToolInvocation | None] = field(
-        default_factory=lambda: ContextVar(
-            "perdura_tool_invocation",
-            default=None,
-        ),
-        repr=False,
-        compare=False,
-    )
-
-    namespace_ref: ITaskExecutionNamespace | None = None
     _step_tool_calls: list[dict[str, Any]] = field(default_factory=list)
     _step_variable_set_count: int = 0
     _step_variable_delete_count: int = 0
@@ -225,10 +205,6 @@ class SandboxSubprocessResources:
     outgoing syscall costs what was resolved since the previous one rather
     than a walk of the whole Step ledger.
     """
-    _grounded_write_grants: dict[str, set[str]] = field(default_factory=dict)
-    _grounded_write_authority_configured: bool = False
-    _active_work_item_ids: set[str] = field(default_factory=set)
-    _active_work_item_ids_configured: bool = False
     _step_file_reads: list[CapturedFileRead] = field(default_factory=list)
     """Read-operation-capture ledger (path, content hash, byte size) for the
     current Step.
@@ -240,6 +216,89 @@ class SandboxSubprocessResources:
     `_FILE_READ_OPS`, the write-capture design applied to the read
     direction. Never a second ledger.
     """
+    _step_workdir_delta: WorkdirSnapshotDelta | None = None
+    """This Step's delta, computed at most once however many times it is read.
+
+    `resolved_step_workdir_delta()` is called from whichever `exec_result`
+    emitter this Step reaches, and the traversal it performs also advances
+    `_previous_workdir_snapshot`. Computing it twice would return an empty
+    second delta, so the first call's answer is the Step's answer.
+    """
+    _current_source_code: str | None = None
+
+
+CURRENT_SUBMISSION_SCOPE: ContextVar[SubmissionScope | None] = ContextVar(
+    "perdura_submission_scope", default=None
+)
+
+
+class _Scoped[T]:
+    """A process-context attribute that belongs to the current submission."""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self._name = name
+
+    @overload
+    def __get__(self, obj: None, owner: type | None = None) -> _Scoped[T]: ...
+    @overload
+    def __get__(self, obj: SandboxProcessContext, owner: type | None = None) -> T: ...
+    def __get__(
+        self, obj: SandboxProcessContext | None, owner: type | None = None
+    ) -> T | _Scoped[T]:
+        if obj is None:
+            return self
+        value: T = getattr(obj.submission_scope(), self._name)
+        return value
+
+    def __set__(self, obj: SandboxProcessContext, value: T) -> None:
+        setattr(obj.submission_scope(), self._name, value)
+
+
+@dataclass
+class SandboxSubprocessResources:
+    """Sandbox subprocess-owned resources only."""
+
+    patch: dict[
+        str, Any
+    ]  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
+    workdir: str
+    context_id: ContextId
+    run_id: RunId | None
+    runtime_identity: str
+    ipc_capability: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    blob_namespace: str = field(default_factory=lambda: secrets.token_urlsafe(16))
+    private_root: str = ""
+    runtime_artifacts_root: str = ""
+    media_inputs_root: str = ""
+
+    cmd_dealer_socket: Any = None
+    pub_socket: Any = None
+    write_queue: queue.SimpleQueue[list[bytes] | None] | None = None
+    pending_syscalls: dict[str, asyncio.Future[Any]] = field(default_factory=dict)
+    # The owner of every running CodeRun, created on the first CodeRun.
+    code_run_host: object | None = None
+    # The CodeRun that settled last. A namespace commit after a settlement
+    # attributes a new or changed function to it.
+    last_settled_code_run: StepId | None = None
+    # One sequence for every message this process sends, across concurrent
+    # submissions, so the Host orders a result after the calls before it.
+    _execution_message_sequence: int = 0
+    exec_task: asyncio.Task[None] | None = None
+    step_timeout: float | None = None
+    _tool_invocation: ContextVar[_ToolInvocation | None] = field(
+        default_factory=lambda: ContextVar(
+            "perdura_tool_invocation",
+            default=None,
+        ),
+        repr=False,
+        compare=False,
+    )
+
+    namespace_ref: ITaskExecutionNamespace | None = None
+    _grounded_write_grants: dict[str, set[str]] = field(default_factory=dict)
+    _grounded_write_authority_configured: bool = False
+    _active_work_item_ids: set[str] = field(default_factory=set)
+    _active_work_item_ids_configured: bool = False
     _previous_workdir_snapshot: WorkdirSnapshot | None = None
     """The workdir as the previous Step's own closing traversal left it.
 
@@ -250,14 +309,6 @@ class SandboxSubprocessResources:
     the receipt adds no persistent authority, so a replaced residency simply
     has no previous snapshot and the first Step after it says its snapshot
     side is unavailable rather than reporting the whole workdir as new.
-    """
-    _step_workdir_delta: WorkdirSnapshotDelta | None = None
-    """This Step's delta, computed at most once however many times it is read.
-
-    `resolved_step_workdir_delta()` is called from whichever `exec_result`
-    emitter this Step reaches, and the traversal it performs also advances
-    `_previous_workdir_snapshot`. Computing it twice would return an empty
-    second delta, so the first call's answer is the Step's answer.
     """
     _real_open_for_write_capture: Callable[..., IO[bytes]] | None = None
     _real_stat_for_write_capture: Callable[[str], os.stat_result] | None = None
@@ -282,7 +333,47 @@ def build_invocation_key(*, step_id: str, invocation_ordinal: int) -> str:
 class SandboxProcessContext(SandboxSubprocessResources):
     """Execution context for one sandbox subprocess plus its active task session."""
 
-    _current_source_code: str | None = None
+    _process_scope: SubmissionScope = field(default_factory=lambda: SubmissionScope())
+
+    current_step_id = _Scoped[StepId | None]()
+    current_step_index = _Scoped[StepSeq | None]()
+    recent_syscalls = _Scoped[deque[RecordedSyscall]]()
+    step_verdict = _Scoped[RecordedStepVerdict | None]()
+    step_return_refusals = _Scoped[tuple[ReturnNotTaken, ...]]()
+    step_assert_executed = _Scoped[bool]()
+    step_show_operations = _Scoped[int]()
+    current_deadline_at = _Scoped[float | None]()
+    current_kill_at = _Scoped[float | None]()
+    deadline_stop_armed = _Scoped[bool]()
+    deadline_stop_pending = _Scoped[bool]()
+    _step_operation_ordinal = _Scoped[int]()
+    _step_invocation_ordinal = _Scoped[int]()
+    exec_result_sent = _Scoped[bool]()
+    current_output_buf = _Scoped[Any]()
+    _step_tool_calls = _Scoped[list[dict[str, Any]]]()
+    _step_variable_set_count = _Scoped[int]()
+    _step_variable_delete_count = _Scoped[int]()
+    _step_variable_touched_names = _Scoped[set[str]]()
+    _step_rusage_baseline = _Scoped[tuple[float, float, int] | None]()
+    current_line = _Scoped[int]()
+    _step_unawaited_calls = _Scoped[StepUnawaitedCalls | None]()
+    in_agent_exec = _Scoped[bool]()
+    entropy_pool = _Scoped[bytes]()
+    entropy_offset = _Scoped[int]()
+    trace_context = _Scoped[str | None]()
+    _step_file_writes = _Scoped[list[CapturedFileWrite]]()
+    _carried_write_operation_ids = _Scoped[set[OperationId]]()
+    _pending_write_index = _Scoped[dict[str, int]]()
+    _uncarried_resolved_writes = _Scoped[list[int]]()
+    _step_file_reads = _Scoped[list[CapturedFileRead]]()
+    _step_workdir_delta = _Scoped[WorkdirSnapshotDelta | None]()
+    _current_source_code = _Scoped[str | None]()
+
+    def submission_scope(self) -> SubmissionScope:
+        """The running submission's scope, or the process's own outside one."""
+
+        scope = CURRENT_SUBMISSION_SCOPE.get()
+        return self._process_scope if scope is None else scope
 
     def write_msg(
         self, msg: dict[str, Any]
@@ -327,7 +418,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         self.current_step_index = step_index
         self._step_operation_ordinal = first_operation_ordinal - 1
         self._step_invocation_ordinal = 0
-        self._execution_message_sequence = 0
         self.step_verdict = None
         self.step_return_refusals = ()
         self.step_show_operations = 0
@@ -865,13 +955,16 @@ class SandboxProcessContext(SandboxSubprocessResources):
         if self._step_workdir_delta is None:
             root = os.path.realpath(self.workdir) if self.workdir else ""
             current = walk_workdir(root)
-            self._step_workdir_delta = workdir_snapshot_delta(
+            delta = workdir_snapshot_delta(
                 root=root,
                 previous=self._previous_workdir_snapshot,
                 current=current,
             )
+            self._step_workdir_delta = delta
             self._previous_workdir_snapshot = current
-        return self._step_workdir_delta.model_dump(mode="json")
+        else:
+            delta = self._step_workdir_delta
+        return delta.model_dump(mode="json")
 
     def append_tool_call(
         self,
@@ -906,8 +999,10 @@ class SandboxProcessContext(SandboxSubprocessResources):
 
 
 __all__ = [
+    "CURRENT_SUBMISSION_SCOPE",
     "SandboxProcessContext",
     "SandboxSubprocessResources",
+    "SubmissionScope",
     "build_invocation_key",
 ]
 

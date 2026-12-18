@@ -627,7 +627,7 @@ def _code_execution(
     code_run_id = (
         legacy_code_run_id
         if legacy_code_run_id in settled_runs
-        or (runs.active is not None and runs.active.code_run_id == legacy_code_run_id)
+        or any(claim.code_run_id == legacy_code_run_id for claim in runs.running)
         or any(item.code_run_id == legacy_code_run_id for item in runs.pending)
         else short_code_run_id
     )
@@ -640,7 +640,7 @@ def _code_execution(
             if outcome is OperationOutcome.SUCCEEDED
             else settled.detail or None,
         ), outcome
-    if runs.active is not None and runs.active.code_run_id == code_run_id:
+    if any(claim.code_run_id == code_run_id for claim in runs.running):
         return EventCodeExecutionRecord(phase=OperationPhase.EXECUTING), None
     if any(item.code_run_id == code_run_id for item in runs.pending):
         return EventCodeExecutionRecord(phase=OperationPhase.REQUEST_COMMITTED), None

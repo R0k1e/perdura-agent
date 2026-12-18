@@ -1,6 +1,6 @@
 """Shared native Run execution composition over real Context writers and Python Actors."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from time import time
@@ -30,6 +30,7 @@ from perdura.infra.runtime.context_execution import (
     RunFilesystemResolver,
     RunProjectionFactory,
     RunRuntimeFactory,
+    SettleCodeRunCallback,
 )
 from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
@@ -39,7 +40,12 @@ from perdura.infra.runtime.run_opening_facts import FilesystemRunOpeningFacts
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import ResidencyConfig, StepExecutionConfig
-from perdura.kernel.context.code_run_state import CodeRunSubmission
+from perdura.kernel.context.code_run_state import (
+    CodeRunClaim,
+    CodeRunSettlement,
+    CodeRunStopPoint,
+    CodeRunSubmission,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import (
@@ -195,6 +201,35 @@ async def _capabilities(*, run: RunRecord) -> RunBoundCapabilityListing:
     return RunBoundCapabilityListing()
 
 
+SimpleCodeExecutor = Callable[
+    [CodeRunSubmission, CodeRunClaim], Awaitable[CodeRunSettlement]
+]
+
+
+class CallbackCodeRuns:
+    """A resident code runtime whose CodeRuns one test callback settles."""
+
+    def __init__(self, execute: SimpleCodeExecutor) -> None:
+        self._execute = execute
+        self.cancelled: list[CodeRunClaim] = []
+
+    async def __call__(
+        self,
+        submission: CodeRunSubmission,
+        claim: CodeRunClaim,
+        settle: SettleCodeRunCallback,
+    ) -> CodeRunSettlement:
+        settlement = await self._execute(submission, claim)
+        await settle(settlement)
+        return settlement
+
+    async def cancel(self, claim: CodeRunClaim) -> None:
+        self.cancelled.append(claim)
+
+    def stop_points(self) -> dict[str, CodeRunStopPoint]:
+        return {}
+
+
 def build_native_execution_supervisor(
     contexts: ExecutionContexts,
     instance_root: Path,
@@ -216,7 +251,7 @@ def build_native_execution_supervisor(
     restart_policy: ObserverRestartPolicy = OBSERVER_RESTART_POLICY,
     operation_recovery: InterruptedOperationRecovery | None = None,
     project_effect_uncertainty: bool = True,
-    execute_code: ExecuteCodeRun | None = None,
+    execute_code: SimpleCodeExecutor | None = None,
     execute_inference: ExecuteContextInference | None = None,
     code_runtime_factory: CodeRunRuntimeFactory | None = None,
 ) -> ContextExecutionSupervisor:
@@ -273,7 +308,7 @@ def build_native_execution_supervisor(
             or file_policy.context_id != owner
         ):
             raise ValueError("Test code executor does not belong to this Context")
-        yield execute_code
+        yield CallbackCodeRuns(execute_code)
 
     return ContextExecutionSupervisor(
         contexts=contexts,

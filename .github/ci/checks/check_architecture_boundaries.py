@@ -440,7 +440,15 @@ ANY_BOUNDARY_INVENTORY = {
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap_commands.py": (
-        25,
+        27,
+        "external-protocol",
+    ),
+    "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_flow.py": (
+        9,
+        "external-protocol",
+    ),
+    "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_protocol.py": (
+        1,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/exec_flow.py": (
@@ -461,11 +469,11 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_ipc.py": (
-        24,
+        25,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py": (
-        11,
+        13,
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/step_verdict.py": (

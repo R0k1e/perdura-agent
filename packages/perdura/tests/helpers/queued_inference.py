@@ -108,6 +108,29 @@ def execute_python_turn(summary: str, code: str) -> ExecutePythonTurn:
     return ExecutePythonTurn(summary=summary, code=code)
 
 
+def code_tool_turn(
+    summary: str,
+    code: str,
+    *,
+    background: bool = False,
+    wait: float | None = None,
+    notify: str | None = None,
+) -> ExecutePythonTurn:
+    """One native code call that also states the code tool's window options."""
+
+    turn = execute_python_turn(summary, code)
+    arguments: dict[str, object] = {"code": code}
+    if background:
+        arguments["background"] = True
+    if wait is not None:
+        arguments["wait"] = wait
+    if notify is not None:
+        arguments["notify"] = notify
+    return ExecutePythonTurn(
+        summary=turn.summary, code=turn.code, raw_arguments=json.dumps(arguments)
+    )
+
+
 STEP_REPORT_FILE_PREFIX = "step-report-"
 
 
@@ -706,6 +729,8 @@ class QueuedInferenceServer:
         self.naming_released.set()
         self.naming_requested = threading.Event()
         self._responses: deque[ScriptedTurn] = deque(responses)
+        self._marked_answers: list[tuple[str, ScriptedTurn]] = []
+        self._marked_answers_lock = threading.Lock()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -1189,8 +1214,28 @@ class QueuedInferenceServer:
         the client leaving, and answer whichever request it recognises. `None`
         leaves the request to the script, which is every request by default.
         """
-        del request
+        if not self._marked_answers:
+            return None
+        text = json.dumps(request.payload)
+        with self._marked_answers_lock:
+            for index, (marker, turn) in enumerate(self._marked_answers):
+                if marker in text:
+                    del self._marked_answers[index]
+                    return turn
         return None
+
+    def answer_when(self, marker: str, turn: ScriptedTurn) -> QueuedInferenceServer:
+        """Answer the first request whose payload contains `marker` with `turn`.
+
+        Two Contexts ask concurrently once a CodeRun hands work to another, so
+        their turns have no order a script can name; the marker names whose
+        request a turn answers. A marked answer is spent once and outside the
+        script. `load` drops any not yet spent.
+        """
+
+        with self._marked_answers_lock:
+            self._marked_answers.append((marker, turn))
+        return self
 
     def input_tokens(self, request_payload: object) -> int:
         """The input tokens this server reports for one request."""
@@ -1264,6 +1309,8 @@ class QueuedInferenceServer:
         self._first_scripted_response_claimed = False
         self.all_scripted_responses_sent.clear()
         self._responses = deque(responses)
+        with self._marked_answers_lock:
+            self._marked_answers.clear()
         self.loaded_turns = len(self._responses)
         return self
 

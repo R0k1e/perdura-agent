@@ -30,8 +30,10 @@ from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
     CodeRunSettlement,
     CodeRunState,
+    CodeRunStillRunning,
 )
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
@@ -145,6 +147,18 @@ class ContextState(BaseModel):
 
     def run_position(self, run_id: RunId) -> int | None:
         return _INDEXES.of(self, lambda: _index(self)).runs.get(run_id)
+
+    def is_opening_input(self, message_id: MessageId) -> bool:
+        """Whether this message opened the Context: its first Run's input.
+
+        The opening has no Inbox frame; the Context's goal is what the first
+        inference answers.
+        """
+
+        return not self.inbox.has_frame(message_id) and message_id in {
+            self.record.creation_message_id,
+            self.record.opened_message_id,
+        }
 
     def run(self, run_id: RunId) -> RunRecord:
         position = self.run_position(run_id)
@@ -919,13 +933,17 @@ class ContextState(BaseModel):
             elif frame.meta.name == CODE_RUN_SETTLED:
                 settled = CodeRunSettlement.model_validate(frame.payload)
                 if (
-                    (settled.decision is None and settled.conversation_reply_to is None)
+                    not settled.wakes
                     or settled.claim.context_id != self.record.context_id
                     or settled not in self.code_runs.settled
                 ):
                     raise ValueError(
                         "Code outcome input requires its owning settlement"
                     )
+            elif frame.meta.name == CODE_RUN_STILL_RUNNING:
+                reminder = CodeRunStillRunning.model_validate(frame.payload)
+                if reminder.context_id != self.record.context_id:
+                    raise ValueError("Code reminder input requires its owning Context")
             elif frame.meta.name == parse_message_name("event.timer_missed"):
                 if not isinstance(frame.payload, dict) or frame.payload.get(
                     "owner_context_id"
@@ -1526,9 +1544,10 @@ def _require_operation_owner(
             raise ValueError("App port operation belongs to another Context")
     if isinstance(operation.origin, CodeRunOperationOrigin):
         claim_message_id = operation.origin.claim_message_id
-        claims = tuple(settlement.claim for settlement in state.code_runs.settled)
-        if state.code_runs.active is not None:
-            claims = (*claims, state.code_runs.active)
+        claims = (
+            *(settlement.claim for settlement in state.code_runs.settled),
+            *state.code_runs.running,
+        )
         if operation.run_id is not None or not any(
             claim.claim_id == claim_message_id and claim.context_id == context_id
             for claim in claims

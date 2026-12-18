@@ -34,9 +34,12 @@ from perdura.kernel.context.change_transform import (
 )
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
     CodeDecisionRequest,
     CodeRunOutcome,
     CodeRunSettlement,
+    CodeRunStillRunning,
+    CodeRunStopPoint,
 )
 from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
 from perdura.kernel.context.events.source_failure import (
@@ -137,9 +140,42 @@ def _admits_code_outcome(message: Message, context: MessageVisibilityContext) ->
     return (
         isinstance(message.data, CodeRunSettlement)
         and message.data.claim.context_id == context.context_id
-        and (
-            message.data.decision is not None
-            or message.data.conversation_reply_to is not None
+        and message.data.wakes
+    )
+
+
+def _admits_code_reminder(message: Message, context: MessageVisibilityContext) -> bool:
+    return (
+        isinstance(message.data, CodeRunStillRunning)
+        and message.data.context_id == context.context_id
+    )
+
+
+class CodeReminderProjection(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code_run_id: str
+    title: str | None
+    still_running_after_seconds: float
+    reminder: int
+    stopped_at: CodeRunStopPoint | None
+
+
+def _project_code_reminder(
+    message: Message, context: AgentViewContext
+) -> AgentVisibleMessageProjection:
+    del context
+    if not isinstance(message.data, CodeRunStillRunning):
+        raise ValueError("Expected a CodeRun progress reminder")
+    return AgentVisibleMessageProjection(
+        data=normalize_agent_visible_data(
+            CodeReminderProjection(
+                code_run_id=str(message.data.code_run_id),
+                title=message.data.title,
+                still_running_after_seconds=round(message.data.elapsed_seconds),
+                reminder=message.data.ordinal,
+                stopped_at=message.data.stopped_at,
+            ).model_dump(mode="json")
         )
     )
 
@@ -151,6 +187,9 @@ class CodeOutcomeProjection(BaseModel):
     detail: str
     decision: CodeDecisionRequest | None
     value_excerpt: str | None
+    stdout_tail: str
+    stderr_tail: str
+    traceback: str | None
 
 
 def _project_code_outcome(
@@ -166,6 +205,9 @@ def _project_code_outcome(
                 detail=message.data.detail,
                 decision=message.data.decision,
                 value_excerpt=message.data.value_excerpt,
+                stdout_tail=message.data.stdout_tail,
+                stderr_tail=message.data.stderr_tail,
+                traceback=message.data.traceback,
             )
         ),
     )
@@ -201,7 +243,20 @@ def install_context_message_presentations(
             audience=ContextBroadcastAudience(),
             admit=MessageVisibilityCondition(
                 predicate=_admits_code_outcome,
-                rule="An anchored CodeRun outcome or judgment goes to its owning Context.",
+                rule="A CodeRun settlement the wake table marks as an Inbox input goes to its owning Context.",
+            ),
+            wake=WakeAlways(),
+        ),
+    )
+    registry.register_presentation(
+        CODE_RUN_STILL_RUNNING,
+        MessagePresentation(projector=_project_code_reminder),
+        owner="core.code-run",
+        visibility=MessageVisibility(
+            audience=ContextBroadcastAudience(),
+            admit=MessageVisibilityCondition(
+                predicate=_admits_code_reminder,
+                rule="A reminder that a CodeRun is still running goes to its owning Context.",
             ),
             wake=WakeAlways(),
         ),

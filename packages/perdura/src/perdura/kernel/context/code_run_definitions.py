@@ -5,7 +5,11 @@ from typing import Annotated
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationRecord,
+    operation_outcome_certainty,
+)
 from perdura.abi.execution.tool_outcome import TOOL_OUTCOME_SYSCALL
 from perdura.abi.notice.message import (
     ExternalProtocolData,
@@ -17,6 +21,7 @@ from perdura.abi.notice.message_definition import MessageDefinition, MessageScop
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.abi.plugin.events import SpawnHoldReason
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.context_opening import (
@@ -42,9 +47,13 @@ from perdura.kernel.context.code_run_state import (
 from perdura.kernel.context.code_run_state import (
     WORKSPACE_HANDOFF_SYSCALL,
     CodeRunClaim,
+    CodeRunId,
+    CodeRunNameCollision,
+    CodeRunOperationSummary,
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunState,
+    CodeRunStillRunning,
     CodeRunSubmission,
     ContextInferenceOrigin,
 )
@@ -54,6 +63,8 @@ from perdura.kernel.context.maintenance_history import (
     apply_maintained_history,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.wake_table import code_run_settlement_wakes
+from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -66,6 +77,11 @@ from perdura.kernel.messaging.idempotency import (
 )
 from perdura.kernel.run.inbox_step_input import consume_message_deliveries
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
+from perdura.kernel.run.no_progress import (
+    code_run_observation_digest,
+    code_run_state_changed,
+    step_progress,
+)
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -79,6 +95,9 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 CLAIM_CODE_RUN = CommandName("code_run.claim")
 SETTLE_CODE_RUN = CommandName("code_run.settle")
+RELEASE_CODE_RUN = CommandName("code_run.release")
+REMIND_CODE_RUN = CommandName("code_run.remind")
+CANCEL_CODE_RUN = CommandName("code_run.cancel")
 RECORD_INFERENCE_REPLY = CommandName("inference.record_reply")
 
 
@@ -135,8 +154,41 @@ class ClaimCodeRun(RecordCodeRunTransition):
     claim: CodeRunClaim
 
 
+class CodeRunReleased(BaseModel):
+    """The submitting inference stopped waiting; the CodeRun keeps running."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code_run_id: CodeRunId
+    context_id: ContextId
+
+
+class CodeRunCancelRequested(BaseModel):
+    """Someone asked to stop one CodeRun; the others keep running."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code_run_id: CodeRunId
+    context_id: ContextId
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class RemindCodeRun(RecordCodeRunTransition):
+    reminder: CodeRunStillRunning
+
+
+class ReleaseCodeRun(RecordCodeRunTransition):
+    release: CodeRunReleased
+
+
+class CancelCodeRun(RecordCodeRunTransition):
+    cancellation: CodeRunCancelRequested
+
+
 class SettleCodeRun(RecordCodeRunTransition):
     settlement: CodeRunSettlement
+    # The consecutive no-progress limit this settlement is judged against.
+    progress_limit: int = Field(default=5, ge=1)
 
 
 def inference_reply_input(
@@ -170,6 +222,19 @@ def _require_reply_input(
             "Inference requires an owned Dashboard or Workspace handoff message"
         )
     return original
+
+
+def _replace_submission(
+    queue: CodeRunState, submission: CodeRunSubmission
+) -> CodeRunState:
+    return queue.model_copy(
+        update={
+            "pending": tuple(
+                submission if item.code_run_id == submission.code_run_id else item
+                for item in queue.pending
+            )
+        }
+    )
 
 
 def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
@@ -207,31 +272,72 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
                     "Maintenance code requires its own idle execution"
                 )
             apply_maintained_history(state, fact.maintenance_input)
-        if any(item.code_run_id == fact.code_run_id for item in queue.pending) or any(
-            item.claim.code_run_id == fact.code_run_id for item in queue.settled
+        if (
+            queue.submission(fact.code_run_id) is not None
+            or queue.settlement(fact.code_run_id) is not None
         ):
             raise ContextCommandRefused("Code submission identity already exists")
         return queue.model_copy(update={"pending": (*queue.pending, fact)})
     if isinstance(fact, CodeRunClaim):
+        submission = queue.submission(fact.code_run_id)
         if (
             state.record.lifecycle is not ContextLifecycle.OPEN
             or fact.context_id != state.record.context_id
-            or queue.active is not None
-            or not queue.pending
-            or queue.pending[0].code_run_id != fact.code_run_id
-            or queue.pending[0].goal_revision != fact.goal_revision
+            or submission is None
+            or any(claim.code_run_id == fact.code_run_id for claim in queue.running)
+            or submission.goal_revision != fact.goal_revision
         ):
-            raise ContextCommandRefused("Code claim does not match the open queue head")
-        return queue.model_copy(update={"active": fact})
-    if isinstance(fact, CodeRunSettlement):
-        if queue.active is None or queue.active != fact.claim:
+            raise ContextCommandRefused("Code claim requires its unclaimed submission")
+        return queue.model_copy(update={"running": (*queue.running, fact)})
+    if isinstance(fact, CodeRunReleased):
+        submission = queue.submission(fact.code_run_id)
+        if (
+            fact.context_id != state.record.context_id
+            or submission is None
+            or not submission.awaited_inline
+        ):
             raise ContextCommandRefused(
-                "Code settlement does not match the active claim"
+                "Only a CodeRun its inference still awaits can move to the background"
+            )
+        return _replace_submission(
+            queue, submission.model_copy(update={"awaited_inline": False})
+        )
+    if isinstance(fact, CodeRunStillRunning):
+        submission = queue.running_submission(fact.claim_id)
+        if (
+            fact.context_id != state.record.context_id
+            or submission is None
+            or submission.code_run_id != fact.code_run_id
+            or submission.progress_reminder_seconds is None
+        ):
+            raise ContextCommandRefused(
+                "A progress reminder requires its running CodeRun"
+            )
+        return queue
+    if isinstance(fact, CodeRunCancelRequested):
+        submission = queue.submission(fact.code_run_id)
+        if fact.context_id != state.record.context_id or submission is None:
+            raise ContextCommandRefused("Only an unsettled CodeRun can be cancelled")
+        if submission.cancel_reason is not None:
+            return queue
+        return _replace_submission(
+            queue, submission.model_copy(update={"cancel_reason": fact.reason})
+        )
+    if isinstance(fact, CodeRunSettlement):
+        if fact.claim not in queue.running:
+            raise ContextCommandRefused(
+                "Code settlement does not match a running claim"
             )
         return queue.model_copy(
             update={
-                "pending": queue.pending[1:],
-                "active": None,
+                "pending": tuple(
+                    item
+                    for item in queue.pending
+                    if item.code_run_id != fact.claim.code_run_id
+                ),
+                "running": tuple(
+                    claim for claim in queue.running if claim != fact.claim
+                ),
                 "settled": (*queue.settled, fact),
             }
         )
@@ -241,15 +347,23 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
 def _reduce(state: BaseModel, message: Message) -> BaseModel:
     if not isinstance(state, ContextState):
         raise ValueError("Code run reducer requires Context state")
-    queue = _transition(state, message.data)
     data = message.data
+    submission = (
+        state.code_runs.submission(data.claim.code_run_id)
+        if isinstance(data, CodeRunSettlement)
+        else None
+    )
+    queue = _transition(state, data)
+    if isinstance(data, CodeRunSettlement):
+        state = _hold_stalled_subscription(state, submission, data)
     if isinstance(data, CodeRunSettlement) and data.namespace_commit is not None:
         committed = data.namespace_commit
         if (
             committed.generation.step_terminal_message_id != message.meta.id
             or committed.predecessor != state.namespace_head
             or data.claim.goal_revision != state.code_runs.goal_revision.value
-            or state.code_runs.pending[0].maintenance_input is not None
+            or submission is None
+            or submission.maintenance_input is not None
         ):
             raise ContextCommandRefused(
                 "CodeRun namespace must extend its current Context head at settlement"
@@ -264,36 +378,28 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             }
         )
     state = state.model_copy(update={"code_runs": queue})
-    if not isinstance(data, (CodeRunSubmitted, InferenceReplyRecorded)):
+    if isinstance(data, CodeRunSubmitted):
+        origin = data.inference_origin
+        if origin is None:
+            return state
+        run = _require_open_inference(state, origin)
+        if data.inference_turn is not None:
+            # A code tool call inside an inference's tool loop: the inference
+            # goes on and ends with its reply.
+            return state
+        # A submission without a turn ended its inference: maintenance, and
+        # every submission committed before inferences ran a tool loop.
+    elif isinstance(data, InferenceReplyRecorded):
+        origin = data.inference_origin
+        if origin is None:
+            return state
+        if data.inference_id != origin.operation_id:
+            raise ContextCommandRefused(
+                "Inference result requires its exact queued execution and input"
+            )
+        run = _require_open_inference(state, origin)
+    else:
         return state
-    origin = data.inference_origin
-    if origin is None:
-        return state
-    run = state.run(origin.run_id)
-    invocation = run.invocation
-    communication = invocation.communication_origin
-    expected_input = (
-        communication.message_id
-        if communication is not None
-        else invocation.wake_message_id
-    )
-    if (
-        run.phase is not RunPhase.QUEUED
-        or run.step_ids
-        or invocation.operation_id != origin.operation_id
-        or expected_input != origin.input_message_id
-        or (
-            isinstance(data, InferenceReplyRecorded)
-            and data.inference_id != origin.operation_id
-        )
-        or (
-            not is_idle_maintenance(invocation)
-            and not state.inbox.has_frame(origin.input_message_id)
-        )
-    ):
-        raise ContextCommandRefused(
-            "Inference result requires its exact queued execution and input"
-        )
     settled = run.model_copy(
         update={
             "phase": RunPhase.SUCCEEDED,
@@ -309,6 +415,81 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     )
 
 
+def _inference_still_awaits(
+    state: ContextState, submission: CodeRunSubmission | None
+) -> bool:
+    """Whether the inference that waits for this CodeRun inline is still open."""
+
+    if submission is None or not submission.awaited_inline:
+        return False
+    origin = submission.inference_origin
+    if origin is None or state.run_position(origin.run_id) is None:
+        return False
+    run = state.run(origin.run_id)
+    # A Run asked to stop will not read the result: it wakes instead.
+    return (
+        run.phase is RunPhase.QUEUED
+        and run.invocation.operation_id == origin.operation_id
+        and run.cancellation_mode is None
+        and run.cancellation_reason is None
+        and not run.pause_requested
+    )
+
+
+def _require_open_inference(state: ContextState, origin: ContextInferenceOrigin):
+    """The queued execution an inference still answers, unchanged since it began."""
+
+    run = state.run(origin.run_id)
+    invocation = run.invocation
+    communication = invocation.communication_origin
+    expected_input = (
+        communication.message_id
+        if communication is not None
+        else invocation.wake_message_id
+    )
+    if (
+        run.phase is not RunPhase.QUEUED
+        or run.step_ids
+        or invocation.operation_id != origin.operation_id
+        or expected_input != origin.input_message_id
+        or (
+            not is_idle_maintenance(invocation)
+            and not state.inbox.has_frame(origin.input_message_id)
+            and not state.is_opening_input(origin.input_message_id)
+        )
+    ):
+        raise ContextCommandRefused(
+            "Inference result requires its exact queued execution and input"
+        )
+    return run
+
+
+def _hold_stalled_subscription(
+    state: ContextState,
+    submission: CodeRunSubmission | None,
+    settlement: CodeRunSettlement,
+) -> ContextState:
+    """Pause a subscription whose CodeRuns reached the no-progress limit."""
+
+    if (
+        submission is None
+        or submission.subscription_id is None
+        or settlement.progress is None
+        or not settlement.progress_limited
+    ):
+        return state
+    record = state.events.get(submission.subscription_id)
+    if record is None or record.cancelled or record.spawn_hold is not None:
+        return state
+    return state.model_copy(
+        update={
+            "events": state.events.replace(
+                record.model_copy(update={"spawn_hold": SpawnHoldReason.NO_PROGRESS})
+            )
+        }
+    )
+
+
 _SPECS = (
     (SUBMIT_CODE_RUN, SubmitCodeRun, "code_run.submitted", CodeRunSubmitted),
     (
@@ -318,6 +499,19 @@ _SPECS = (
         InferenceReplyRecorded,
     ),
     (CLAIM_CODE_RUN, ClaimCodeRun, "code_run.claimed", CodeRunClaim),
+    (RELEASE_CODE_RUN, ReleaseCodeRun, "code_run.released", CodeRunReleased),
+    (
+        REMIND_CODE_RUN,
+        RemindCodeRun,
+        "code_run.still_running",
+        CodeRunStillRunning,
+    ),
+    (
+        CANCEL_CODE_RUN,
+        CancelCodeRun,
+        "code_run.cancel_requested",
+        CodeRunCancelRequested,
+    ),
     (SETTLE_CODE_RUN, SettleCodeRun, "code_run.settled", CodeRunSettlement),
 )
 
@@ -373,18 +567,185 @@ def _operator_reply(
     )
 
 
+def _name_collisions(
+    queue: CodeRunState, submission: CodeRunSubmission
+) -> tuple[CodeRunNameCollision, ...]:
+    written = frozenset(submission.write_names)
+    return tuple(
+        CodeRunNameCollision(name=name, code_run_id=other.code_run_id)
+        for other in queue.pending
+        for name in sorted(written.intersection(other.write_names))
+    )
+
+
+def _progress_chain(submission: CodeRunSubmission | None) -> str | None:
+    if submission is None:
+        return None
+    if submission.subscription_id is not None:
+        return f"subscription:{submission.subscription_id}"
+    if submission.inference_origin is not None:
+        return f"inference:{submission.inference_origin.operation_id}"
+    return None
+
+
+def _settled_progress(
+    state: ContextState,
+    submission: CodeRunSubmission | None,
+    settlement: CodeRunSettlement,
+    operations: tuple[OperationRecord, ...],
+) -> tuple[str | None, StepProgress | None]:
+    chain = _progress_chain(submission)
+    if (
+        submission is None
+        or chain is None
+        or settlement.outcome is CodeRunOutcome.CANCELLED
+    ):
+        return chain, None
+    succeeded = settlement.outcome in {
+        CodeRunOutcome.SUCCEEDED,
+        CodeRunOutcome.NEEDS_DECISION,
+    }
+    digest = code_run_observation_digest(
+        code=submission.canonical_code,
+        outcome=settlement.outcome.value,
+        failed=not succeeded,
+        exception_type=settlement.exception_type,
+        failed_line=None
+        if settlement.stopped_at is None
+        else settlement.stopped_at.line,
+        printed=settlement.stdout_tail + settlement.stderr_tail,
+        value_excerpt=settlement.value_excerpt,
+        inputs_digest=text_sha256(submission.inputs.model_dump_json()),
+        operations=operations,
+    )
+    earlier = tuple(
+        item.progress
+        for item in reversed(state.code_runs.settled)
+        if item.progress_chain == chain
+    )
+    return chain, step_progress(
+        new_input=False,
+        state_changed=code_run_state_changed(
+            succeeded=succeeded,
+            namespace_written=settlement.namespace_commit is not None
+            and bool(submission.write_names),
+            operations=operations,
+        ),
+        observation_digest=digest,
+        earlier=earlier,
+    )
+
+
+def _settlement_fact(
+    state: ContextState, data: SettleCodeRun
+) -> tuple[CodeRunSettlement, CodeRunSubmission | None]:
+    claim = data.settlement.claim
+    submission = state.code_runs.submission(claim.code_run_id)
+    anchor = (
+        submission.conversation_reply_to
+        if submission is not None and submission.inference_origin is not None
+        else None
+    )
+    operations = tuple(
+        operation
+        for operation in state.operations.of_code_run(claim.claim_id)
+        if operation.request.name != TOOL_OUTCOME_SYSCALL
+    )
+    if (
+        anchor is not None
+        and data.settlement.outcome is CodeRunOutcome.SUCCEEDED
+        and data.settlement.result is None
+        and data.settlement.value_excerpt is None
+        and state.record.layer is AgentRole.PERSONAL
+    ):
+        latest = operations[-1] if operations else None
+        if (
+            latest is not None
+            and latest.request.name
+            in {WORKSPACE_HANDOFF_SYSCALL, ContextHostOperation.SEND}
+            and latest.outcome is OperationOutcome.SUCCEEDED
+        ):
+            # The target Workspace will reply on the durable handoff.
+            # Its dispatch receipt is not an answer to the user.
+            anchor = None
+    fact = data.settlement.model_copy(
+        update={
+            "conversation_reply_to": anchor,
+            "maintenance_output": None,
+            "operations": tuple(
+                CodeRunOperationSummary(
+                    operation_id=operation.operation_id,
+                    name=operation.request.name,
+                    outcome=operation.outcome,
+                    certainty=operation_outcome_certainty(
+                        operation.phase, operation.outcome
+                    ),
+                )
+                for operation in operations
+            ),
+        }
+    )
+    committed = fact.namespace_commit
+    if committed is not None and (
+        committed.predecessor != state.namespace_head
+        or claim.goal_revision != state.code_runs.goal_revision.value
+        or state.record.lifecycle is not ContextLifecycle.OPEN
+    ):
+        fact = fact.model_copy(
+            update={
+                "outcome": CodeRunOutcome.CANCELLED,
+                "namespace_commit": None,
+                "decision": None,
+                "detail": "The Context changed before its CodeRun namespace could commit",
+            }
+        )
+    chain, progress = _settled_progress(state, submission, fact, operations)
+    limited = progress is not None and progress.streak >= data.progress_limit
+    inline = _inference_still_awaits(state, submission)
+    if submission is not None and submission.awaited_inline and not inline:
+        # The inference that waited ended first (a Host stop, a Context
+        # cancel): nobody reads this result inline, so it wakes as a
+        # background CodeRun would.
+        submission = submission.model_copy(update={"awaited_inline": False})
+    fact = fact.model_copy(
+        update={
+            "progress_chain": chain,
+            "progress": progress,
+            "progress_limited": limited,
+            "claimed_inline": inline,
+        }
+    )
+    return (
+        fact.model_copy(
+            update={
+                "wakes": fact.claim.goal_revision == state.code_runs.goal_revision.value
+                and code_run_settlement_wakes(
+                    submission,
+                    outcome=fact.outcome,
+                    operations=fact.operations,
+                    progress_limited=limited,
+                )
+            }
+        ),
+        submission,
+    )
+
+
 def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     if not isinstance(state, ContextState):
         raise ValueError("Code run command requires Context state")
     edits: tuple[Message, ...] = ()
     if isinstance(data, SubmitCodeRun):
         name = "code_run.submitted"
+        submission = data.submission.model_copy(
+            update={
+                "name_collisions": _name_collisions(state.code_runs, data.submission)
+            }
+        )
         fact = CodeRunSubmitted(
-            **data.submission.model_dump(),
+            **submission.model_dump(),
             provider_completion=data.provider_completion,
         )
-        if data.occurred_at >= data.submission.deadline_at:
-            raise ContextCommandRefused("Code submission deadline already elapsed")
     elif isinstance(data, RecordInferenceReply):
         name = "inference.reply_recorded"
         fact = data.reply
@@ -395,57 +756,19 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
             raise ContextCommandRefused(
                 "Claim identity must match its committed message"
             )
+    elif isinstance(data, ReleaseCodeRun):
+        name = "code_run.released"
+        fact = data.release
+    elif isinstance(data, RemindCodeRun):
+        name = "code_run.still_running"
+        fact = data.reminder
+    elif isinstance(data, CancelCodeRun):
+        name = "code_run.cancel_requested"
+        fact = data.cancellation
     elif isinstance(data, SettleCodeRun):
         name = "code_run.settled"
-        head = next(iter(state.code_runs.pending), None)
-        anchor = (
-            head.conversation_reply_to
-            if head is not None and head.inference_origin is not None
-            else None
-        )
-        if (
-            anchor is not None
-            and data.settlement.outcome is CodeRunOutcome.SUCCEEDED
-            and data.settlement.result is None
-            and data.settlement.value_excerpt is None
-            and state.record.layer is AgentRole.PERSONAL
-        ):
-            latest = next(
-                (
-                    operation
-                    for operation in reversed(
-                        state.operations.of_code_run(data.settlement.claim.claim_id)
-                    )
-                    if operation.request.name != TOOL_OUTCOME_SYSCALL
-                ),
-                None,
-            )
-            if (
-                latest is not None
-                and latest.request.name
-                in {WORKSPACE_HANDOFF_SYSCALL, ContextHostOperation.SEND}
-                and latest.outcome is OperationOutcome.SUCCEEDED
-            ):
-                # The target Workspace will reply on the durable handoff.
-                # Its dispatch receipt is not an answer to the user.
-                anchor = None
         edit = data.settlement.maintenance_output
-        fact = data.settlement.model_copy(
-            update={"conversation_reply_to": anchor, "maintenance_output": None}
-        )
-        committed = fact.namespace_commit
-        if committed is not None and (
-            committed.predecessor != state.namespace_head
-            or data.settlement.claim.goal_revision
-            != state.code_runs.goal_revision.value
-            or state.record.lifecycle is not ContextLifecycle.OPEN
-        ):
-            fact = CodeRunSettlement(
-                claim=fact.claim,
-                outcome=CodeRunOutcome.CANCELLED,
-                conversation_reply_to=anchor,
-                detail="The Context changed before its CodeRun namespace could commit",
-            )
+        fact, head = _settlement_fact(state, data)
         if edit is not None:
             planned = None if head is None else head.maintenance_input
             try:

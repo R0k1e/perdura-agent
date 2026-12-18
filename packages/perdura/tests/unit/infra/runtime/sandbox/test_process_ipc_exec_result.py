@@ -68,6 +68,7 @@ class _Process:
         self._pending_exec = asyncio.get_running_loop().create_future()
         self._on_syscall = None
         self._pending_operation_ids: set[str] = set()
+        self._code_run_submissions: dict[str, object] = {}
         self.kill_reasons: list[str | None] = []
 
     def kill_process(self, *, reason: str | None = None) -> None:

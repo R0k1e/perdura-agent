@@ -222,7 +222,7 @@ def syscall_origin_is_active(
             )
         )
     if isinstance(origin, CodeRunOperationOrigin):
-        claim = context.code_runs.active
+        claim = context.code_runs.running_claim(origin.claim_message_id)
         return (
             isinstance(command, RecordSyscallRequest)
             and command.run_id is None

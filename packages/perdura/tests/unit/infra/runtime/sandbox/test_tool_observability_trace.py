@@ -37,6 +37,7 @@ class _Process:
         self._context_id = ContextId("context-1")
         self._run_id = RunId("run-1")
         self._pending_operation_ids = set()
+        self._code_run_submissions = {}
         self._on_syscall = handler
         self._exec_deadline_at = deadline
 

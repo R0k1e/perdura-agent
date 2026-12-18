@@ -235,15 +235,15 @@ def _code_execution(state: ContextState) -> DashboardCodeExecutionView | None:
     queue = state.code_runs
     if not queue.pending:
         return None
-    active = queue.active
+    running = {claim.claim_id for claim in queue.running}
     waits: set[DashboardCodeWait] = set()
-    if active is not None:
+    if running:
         current = state.current_operations
         for operation in current.operations:
             if (
                 operation.phase is not OperationPhase.EXECUTING
                 or not isinstance(operation.origin, CodeRunOperationOrigin)
-                or operation.origin.claim_message_id != active.claim_id
+                or operation.origin.claim_message_id not in running
             ):
                 continue
             if operation.request.name == AWAIT_MESSAGE_REPLY:
@@ -269,8 +269,8 @@ def _code_execution(state: ContextState) -> DashboardCodeExecutionView | None:
                     else DashboardCodeWait.OPERATION
                 )
     return DashboardCodeExecutionView(
-        active=active is not None,
-        queued=len(queue.pending) - int(active is not None),
+        active=bool(running),
+        queued=len(queue.pending) - len(running),
         waits=tuple(sorted(waits)),
     )
 

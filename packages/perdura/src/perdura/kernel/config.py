@@ -32,6 +32,9 @@ class ResidencyConfig(BaseModel, frozen=True, extra="forbid"):
     """Volatile Task child residency policy."""
 
     max_resident_tasks: int = Field(default=16, ge=1)
+    # How long a resident CodeRun process may sit with no CodeRun before the
+    # Host reclaims it; its namespace is already committed at each settlement.
+    code_idle_reclaim_seconds: float = Field(default=15 * 60, gt=0, allow_inf_nan=False)
     namespace_generation_keep: int = Field(default=2, ge=1)
     # Sealed runtimes an Instance-owned Task-environment cache keeps, the
     # current one included, and the bytes its rebuildable Task build inputs may hold.

@@ -252,7 +252,7 @@ def _is_user_defined_function(value: object) -> bool:
     return getattr(value, "__module__", None) in {None, "__main__"}
 
 
-def _sync_fn_registrations(
+def sync_fn_registrations(
     ns: dict[
         str, Any
     ],  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
@@ -510,7 +510,7 @@ class _AssertionMarker(KernelBoundIdentity):
         self._ctx.step_assert_executed = True
 
 
-class _LineTrackingInjector(ast.NodeTransformer):
+class LineTrackingInjector(ast.NodeTransformer):
     """Inject __track_line__(lineno) before each statement this Step executes.
 
     The marker is what attributes a tool call and an output chunk to the line
@@ -703,7 +703,7 @@ _COMPILE_FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 
 
 # Pipeline of AST transformers applied in order during _exec_block().
-# _LineTrackingInjector MUST come before the return rewrite so that
+# LineTrackingInjector MUST come before the return rewrite so that
 # line-tracking call injections happen before return→raise rewrites alter
 # statement structure and potentially shift line numbers. The last stage is
 # where the return's shape is settled: a return whose value may not be taken
@@ -714,7 +714,7 @@ def _ast_transformers(
     return_refusals: Mapping[ast.Return, ReturnNotTaken],
 ) -> tuple[ast.NodeTransformer, ...]:
     return (
-        _LineTrackingInjector(),
+        LineTrackingInjector(),
         _AssertionTrackingInjector(),
         _ReturnNotTakenTransformer(
             {node: index for index, node in enumerate(return_refusals)}
@@ -831,7 +831,7 @@ def _emit_normal(
     ],  # Type-boundary rationale: JSON-serialisable ToolCallRecord payloads crossing ZMQ
 ) -> None:
     """Write normal-exit exec_result and persist task-owned durable namespace state."""
-    _sync_fn_registrations(ns, ctx, tool_maps)
+    sync_fn_registrations(ns, ctx, tool_maps)
     if isinstance(ns, _SandboxNS):
         ns.drain_module_changes()
 
@@ -991,7 +991,7 @@ def _emit_suspend(
     ``not_ready_handle`` is unused: get() never parks. The field stays on the
     exec_result payload so historical Step reports remain readable.
     """
-    _sync_fn_registrations(ns, ctx, tool_maps)
+    sync_fn_registrations(ns, ctx, tool_maps)
     if isinstance(ns, _SandboxNS):
         ns.drain_module_changes()
     memory_report = _flush_variable_memory_guard(ns, ctx)
@@ -1043,7 +1043,7 @@ def _emit_suspend(
     )
 
 
-def _make_track_line(ctx: SandboxProcessContext) -> Callable[[int], None]:
+def make_track_line(ctx: SandboxProcessContext) -> Callable[[int], None]:
     """Build the __track_line__ callable injected into the sandbox namespace.
 
     Each call updates ctx.current_line so the output buffer can record which
@@ -1683,14 +1683,14 @@ def _install_step_instrumentation(
         ns.update_kernel(
             _AGENT_RETURN_NOT_TAKEN_FACTORY, _make_return_not_taken_factory(ctx)
         )
-        ns.update_kernel("__track_line__", _make_track_line(ctx))
+        ns.update_kernel("__track_line__", make_track_line(ctx))
         return
 
     ns["_FinishSignal"] = _FinishSignal
     ns[_AGENT_FINISH_FACTORY] = finish_factory
     ns[_AGENT_RETURN_NOT_TAKEN_FACTORY] = _make_return_not_taken_factory(ctx)
     ns["__perdura_assert__"] = _AssertionMarker(ctx)
-    ns["__track_line__"] = _make_track_line(ctx)
+    ns["__track_line__"] = make_track_line(ctx)
 
 
 async def _emit_unawaited_calls_failure(

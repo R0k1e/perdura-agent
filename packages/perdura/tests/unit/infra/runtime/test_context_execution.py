@@ -16,6 +16,7 @@ from helpers.context_execution import responsible_descriptor
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.native_run_execution import (
     NATIVE_EXECUTION_CONFIG,
+    CallbackCodeRuns,
     NativeExecutionConfigurationChecks,
     NativeExecutionProjection,
     build_native_execution_supervisor,
@@ -2723,11 +2724,10 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
         CodeRunSubmission(
             context_id=_OWNER,
             code_run_id=CodeRunId(identity),
-            canonical_code="return args['value']",
+            canonical_code="args['value']",
             inputs=CodeRuntimePreparation(
                 args=encoded_python_value({"value": identity})
             ),
-            deadline_at=OccurredAt(now + 60),
         )
         for identity in ("first", "second")
     )
@@ -2774,14 +2774,11 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
     async with _context(tmp_path) as contexts:
         recovered = (await contexts.snapshot(_OWNER)).code_runs
         assert recovered.pending == pending
-        assert recovered.active == claim
+        assert recovered.running == (claim,)
         retry = await contexts.submit(
             _OWNER, submissions[0], deadline=create_local_deadline(2)
         )
         assert retry == first
-        interruption = CodeRunSettlement(
-            claim=claim, outcome=CodeRunOutcome.INTERRUPTED
-        )
         executor = _Executor()
         factory = _ActorFactory(executor)
         completions = _Completions(executor)
@@ -2802,8 +2799,10 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
         )
         remaining = recovered_state.code_runs
         assert remaining.pending == pending[1:]
-        assert remaining.active is None
-        assert remaining.settled == (interruption,)
+        assert not remaining.running
+        (interruption,) = remaining.settled
+        assert interruption.claim == claim
+        assert interruption.outcome is CodeRunOutcome.INTERRUPTED
 
 
 async def test_code_transport_loss_settles_effects_before_restart(
@@ -2843,12 +2842,11 @@ async def test_code_transport_loss_settles_effects_before_restart(
                             ModelToolCall(
                                 name="code",
                                 call_id="lost",
-                                arguments={"code": "return 42"},
+                                arguments={"code": "42"},
                             ),
                         ),
                     ),
                     occurred_at=now,
-                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
                     admission_deadline=create_local_deadline(2),
                 )
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -2871,23 +2869,20 @@ async def test_code_transport_loss_settles_effects_before_restart(
             )
 
 
-async def test_a_running_code_claim_does_not_block_the_context_run_loop(
+async def test_code_runs_of_one_context_run_concurrently_beside_its_run_loop(
     tmp_path: Path,
 ) -> None:
     entered = anyio.Event()
     release = anyio.Event()
-    second_entered = anyio.Event()
     claims: list[CodeRunClaim] = []
 
     async def execute(
         submission: CodeRunSubmission, claim: CodeRunClaim
     ) -> CodeRunSettlement:
         claims.append(claim)
-        if submission.canonical_code.strip() == "return 1":
+        if submission.canonical_code.strip() == "1":
             entered.set()
             await release.wait()
-        else:
-            second_entered.set()
         return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
 
     async with _context(tmp_path) as contexts:
@@ -2911,7 +2906,7 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
                         ModelToolCall(
                             call_id="provider-call",
                             name="code",
-                            arguments={"code": f"return {value}"},
+                            arguments={"code": f"{value}"},
                         ),
                     ),
                 )
@@ -2923,7 +2918,6 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
                     goal_revision=0,
                     completion=completion,
                     occurred_at=now,
-                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
                 receipt = await submission(admission_deadline=create_local_deadline(2))
                 retry = await submission(admission_deadline=create_local_deadline(2))
@@ -2933,18 +2927,21 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 await entered.wait()
             await _admit(contexts)
-            state = await _wait_for_run_phase(
-                contexts, RunId("run"), RunPhase.SUCCEEDED
-            )
-            assert state.code_runs.active == claims[0]
-            assert state.record.permission_goal_epoch > 0
-            assert state.code_runs.goal_revision.value == 0
-            assert tuple(item.code_run_id for item in state.code_runs.pending) == tuple(
-                accepted
-            )
-            assert not second_entered.is_set()
+            await _wait_for_run_phase(contexts, RunId("run"), RunPhase.SUCCEEDED)
             subscription = contexts.subscribe(_OWNER)
             try:
+                # The second CodeRun settles while the first still runs.
+                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                    while True:
+                        queue = (await contexts.current(_OWNER)).code_runs
+                        if queue.settled:
+                            break
+                        await subscription.receive()
+                (second,) = queue.settled
+                assert second.claim.code_run_id == accepted[1]
+                assert tuple(claim.code_run_id for claim in queue.running) == (
+                    accepted[0],
+                )
                 release.set()
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     while True:
@@ -2954,9 +2951,9 @@ async def test_a_running_code_claim_does_not_block_the_context_run_loop(
                         await subscription.receive()
             finally:
                 await subscription.aclose()
-            assert second_entered.is_set()
-            assert tuple(item.claim for item in queue.settled) == tuple(claims)
+            assert {item.claim for item in queue.settled} == set(claims)
             assert not queue.pending
+            assert not queue.running
 
 
 @pytest.mark.parametrize("revise_goal", [False, True])
@@ -2976,7 +2973,6 @@ async def test_code_judgment_is_a_durable_context_input(
                 context_id=_OWNER,
                 canonical_code="raise NeedsDecision('Pick a revision')",
                 inputs=CodeRuntimePreparation(args=encoded_python_value({})),
-                deadline_at=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
             ),
         ),
     )
@@ -3108,12 +3104,11 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
                 usage=UsageMetrics(),
                 tool_calls=(
                     ModelToolCall(
-                        call_id="old-call", name="code", arguments={"code": "return 42"}
+                        call_id="old-call", name="code", arguments={"code": "42"}
                     ),
                 ),
             ),
             occurred_at=now,
-            code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
             admission_deadline=create_local_deadline(2),
         )
         if not revise_during_startup:
@@ -3130,7 +3125,7 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
             opened.append(submission.context_id)
             if revise_during_startup:
                 await revise(contexts)
-            yield execute
+            yield CallbackCodeRuns(execute)
 
         worker = _Executor()
         async with build_native_execution_supervisor(
@@ -3255,7 +3250,6 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                     ),
                 ),
                 occurred_at=now,
-                code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 admission_deadline=create_local_deadline(2),
             )
 
@@ -3347,14 +3341,11 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                                 ModelToolCall(
                                     name="code",
                                     call_id="handle-handoff",
-                                    arguments={"code": "return 42"},
+                                    arguments={"code": "42"},
                                 ),
                             ),
                         ),
                         occurred_at=now,
-                        code_deadline=OccurredAt(
-                            now + RUNTIME_OBSERVATION_BUDGET_SECONDS
-                        ),
                         admission_deadline=create_local_deadline(2),
                         reply_to=origin.input_message_id,
                     )

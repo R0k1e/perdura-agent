@@ -1,5 +1,6 @@
 """Translate a provider's native code call into a committed queue receipt."""
 
+import ast
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -21,7 +22,11 @@ from perdura.kernel.context.code_run_definitions import (
     SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_TITLE_CHARS,
+    DEFAULT_PROGRESS_REMINDER_SECONDS,
+    MIN_PROGRESS_REMINDER_SECONDS,
     CodeRunId,
+    CodeRunNotify,
     CodeRunSubmission,
     ContextInferenceOrigin,
     code_run_id_forms,
@@ -55,10 +60,109 @@ _SOURCE = RuntimeMessageSource(
 )
 
 
-class _CodeArguments(BaseModel):
+DEFAULT_CODE_WAIT_SECONDS = 30.0
+MAX_CODE_WAIT_SECONDS = 600.0
+
+
+class CodeToolArguments(BaseModel):
+    """The code tool's arguments, as a Bash tool's: a window, not a deadline."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     code: str = Field(min_length=1)
+    title: str | None = Field(default=None, max_length=CODE_RUN_TITLE_CHARS)
+    # How long this inference waits for the result before the CodeRun moves
+    # to the background and keeps running.
+    wait: float | None = Field(default=None, ge=0, le=MAX_CODE_WAIT_SECONDS)
+    background: bool = False
+    notify: CodeRunNotify | None = None
+    # Seconds until the first reminder that the CodeRun is still running;
+    # each next one comes after twice the previous interval. 0 turns it off.
+    progress_reminder: float | None = Field(default=None, ge=0)
+
+    @property
+    def wait_seconds(self) -> float:
+        if self.background:
+            return 0.0
+        return DEFAULT_CODE_WAIT_SECONDS if self.wait is None else self.wait
+
+    @property
+    def reminder_seconds(self) -> float | None:
+        if self.progress_reminder is None:
+            return DEFAULT_PROGRESS_REMINDER_SECONDS
+        if self.progress_reminder == 0:
+            return None
+        return max(MIN_PROGRESS_REMINDER_SECONDS, self.progress_reminder)
+
+
+def top_level_write_names(tree: ast.Module) -> tuple[str, ...]:
+    """The global names one program may bind, in source order.
+
+    Function and class bodies are skipped: their names are local. A comprehension
+    binds nothing outside itself.
+    """
+
+    names: dict[str, None] = {}
+
+    def bind(target: ast.AST) -> None:
+        for node in ast.walk(target):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                names.setdefault(node.id, None)
+            elif isinstance(node, ast.Starred):
+                continue
+
+    def visit(statements: list[ast.stmt]) -> None:
+        for statement in statements:
+            match statement:
+                case ast.Assign(targets=targets):
+                    for target in targets:
+                        bind(target)
+                case ast.AnnAssign(target=target) | ast.AugAssign(target=target):
+                    bind(target)
+                case (
+                    ast.FunctionDef(name=name)
+                    | ast.AsyncFunctionDef(name=name)
+                    | ast.ClassDef(name=name)
+                ):
+                    names.setdefault(name, None)
+                case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
+                    for alias in aliases:
+                        if alias.name != "*":
+                            bound = alias.asname or alias.name.split(".")[0]
+                            names.setdefault(bound, None)
+                case ast.For(target=target) | ast.AsyncFor(target=target):
+                    bind(target)
+                    visit(statement.body)
+                    visit(statement.orelse)
+                case ast.With(items=items) | ast.AsyncWith(items=items):
+                    for item in items:
+                        if item.optional_vars is not None:
+                            bind(item.optional_vars)
+                    visit(statement.body)
+                case ast.If() | ast.While():
+                    visit(statement.body)
+                    visit(statement.orelse)
+                case ast.Try() | ast.TryStar():
+                    visit(statement.body)
+                    for handler in statement.handlers:
+                        if handler.name:
+                            names.setdefault(handler.name, None)
+                        visit(handler.body)
+                    visit(statement.orelse)
+                    visit(statement.finalbody)
+                case ast.Global(names=declared):
+                    for name in declared:
+                        names.setdefault(name, None)
+                case _:
+                    pass
+            for node in ast.walk(statement):
+                if isinstance(node, ast.NamedExpr) and isinstance(
+                    node.target, ast.Name
+                ):
+                    names.setdefault(node.target.id, None)
+
+    visit(tree.body)
+    return tuple(names)
 
 
 class CodeSubmissionReceipt(BaseModel):
@@ -67,6 +171,8 @@ class CodeSubmissionReceipt(BaseModel):
     code_run_id: CodeRunId
     message_id: MessageId
     call_id: str
+    awaited_inline: bool = False
+    wait_seconds: float = 0.0
 
 
 class CodeSubmissionWriter(Protocol):
@@ -88,10 +194,21 @@ class RecordedInference:
 
 
 def _inference_submission_id(
-    context_id: ContextId, inference_id: OperationId
+    context_id: ContextId, inference_id: OperationId, turn: int | None = None
 ) -> CommandId:
+    """The one command an inference's turn commits: its reply or its code call.
+
+    Turn 0 keeps the identity every single-turn inference used.
+    """
+
+    if not turn:
+        return CommandId(
+            derive_intent_digest("code-run.submit", str(context_id), str(inference_id))
+        )
     return CommandId(
-        derive_intent_digest("code-run.submit", str(context_id), str(inference_id))
+        derive_intent_digest(
+            "code-run.submit", str(context_id), str(inference_id), str(turn)
+        )
     )
 
 
@@ -100,8 +217,9 @@ async def read_model_inference(
     *,
     context_id: ContextId,
     inference_id: OperationId,
+    turn: int | None = None,
 ) -> RecordedInference | None:
-    command_id = _inference_submission_id(context_id, inference_id)
+    command_id = _inference_submission_id(context_id, inference_id, turn)
     # A reply record keys its Message by the command slot; a code submission by
     # its CodeRun identity. Each is stored in the short form or, when recorded
     # before it, in the long one.
@@ -135,12 +253,15 @@ async def read_model_inference(
     completion = ModelCompletion.model_validate(fact.provider_completion)
     if len(completion.tool_calls) != 1:
         raise ValueError("Recorded code submission requires one provider call")
+    arguments = CodeToolArguments.model_validate(completion.tool_calls[0].arguments)
     return RecordedInference(
         completion=completion,
         receipt=CodeSubmissionReceipt(
             code_run_id=fact.code_run_id,
             message_id=message_id,
             call_id=completion.tool_calls[0].call_id,
+            awaited_inline=fact.awaited_inline,
+            wait_seconds=arguments.wait_seconds if fact.awaited_inline else 0.0,
         ),
     )
 
@@ -179,6 +300,7 @@ async def record_model_reply(
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
     reply_to: MessageId | None = None,
+    turn: int | None = None,
 ) -> None:
     if (
         completion.tool_calls
@@ -186,7 +308,7 @@ async def record_model_reply(
         or completion.additional_calls
     ):
         raise ValueError("A reply record requires a tool-free completion")
-    command_id = _inference_submission_id(context_id, inference_id)
+    command_id = _inference_submission_id(context_id, inference_id, turn)
     message_id = derive_message_id(command_id, 0)
     anchor = (
         InferenceReplyAnchor(
@@ -239,8 +361,8 @@ async def submit_model_code(
     reply_to: MessageId | None = None,
     maintenance_input: MaintainedContextHistory | None = None,
     occurred_at: OccurredAt,
-    code_deadline: OccurredAt,
     admission_deadline: LocalDeadline,
+    turn: int | None = None,
 ) -> CodeSubmissionReceipt:
     """Acknowledge an accepted native call as soon as the Context commits it."""
     if (
@@ -255,7 +377,7 @@ async def submit_model_code(
     call = completion.tool_calls[0]
     if call.name != CODE_TOOL_NAME:
         raise ValueError("Expected the code submission tool")
-    args = _CodeArguments.model_validate(call.arguments)
+    args = CodeToolArguments.model_validate(call.arguments)
     parsed = parse_agent_code(args.code)
     if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
         raise ValueError(parsed.error or "Code submission requires executable Python")
@@ -266,8 +388,9 @@ async def submit_model_code(
             arguments = {"history": list(maintenance_input.entries)}
         else:
             arguments = maintenance_input.edit.model_dump(mode="json")
-    command_id = _inference_submission_id(context_id, inference_id)
+    command_id = _inference_submission_id(context_id, inference_id, turn)
     code_run_id = code_run_id_forms(command_id)[0]
+    awaited_inline = turn is not None and args.wait_seconds > 0
     message_id = derive_message_id(CommandId(str(code_run_id)), 0)
     receipt = await writer.submit(
         context_id,
@@ -286,8 +409,13 @@ async def submit_model_code(
                     inputs=CodeRuntimePreparation(
                         args=PythonValueGraph(payload=dump_namespace(arguments))
                     ),
-                    deadline_at=code_deadline,
                     goal_revision=goal_revision,
+                    title=args.title,
+                    notify=args.notify,
+                    progress_reminder_seconds=args.reminder_seconds,
+                    write_names=top_level_write_names(parsed.tree),
+                    awaited_inline=awaited_inline,
+                    inference_turn=turn,
                     inference_origin=inference_origin,
                     maintenance_input=maintenance_input,
                     conversation_reply_to=reply_to,
@@ -301,5 +429,9 @@ async def submit_model_code(
     ):
         raise ValueError("Code submission returned another command's receipt")
     return CodeSubmissionReceipt(
-        code_run_id=code_run_id, message_id=message_id, call_id=call.call_id
+        code_run_id=code_run_id,
+        message_id=message_id,
+        call_id=call.call_id,
+        awaited_inline=awaited_inline,
+        wait_seconds=args.wait_seconds if awaited_inline else 0.0,
     )

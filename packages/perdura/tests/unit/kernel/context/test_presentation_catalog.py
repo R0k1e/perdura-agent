@@ -93,4 +93,7 @@ def test_native_catalog_closes_with_run_step_and_event_presentations() -> None:
         "detail": "",
         "decision": None,
         "value_excerpt": "42",
+        "stdout_tail": "",
+        "stderr_tail": "",
+        "traceback": None,
     }
