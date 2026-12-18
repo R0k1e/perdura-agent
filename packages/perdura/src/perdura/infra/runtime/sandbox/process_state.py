@@ -350,8 +350,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
     current_line = _Scoped[int]()
     _step_unawaited_calls = _Scoped[StepUnawaitedCalls | None]()
     in_agent_exec = _Scoped[bool]()
-    entropy_pool = _Scoped[bytes]()
-    entropy_offset = _Scoped[int]()
     trace_context = _Scoped[str | None]()
     _step_file_writes = _Scoped[list[CapturedFileWrite]]()
     _carried_write_operation_ids = _Scoped[set[OperationId]]()

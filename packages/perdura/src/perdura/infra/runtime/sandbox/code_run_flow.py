@@ -44,7 +44,6 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_STACKS_FILE,
 )
 from perdura.infra.runtime.sandbox.code_task_scope import TaskFactory, TaskOptions
-from perdura.infra.runtime.sandbox.entropy_bridge import refill_entropy_pool
 from perdura.infra.runtime.sandbox.exec_flow import (
     LineTrackingInjector,
     ToolMaps,
@@ -455,7 +454,6 @@ async def _run(
     ctx.begin_step_unawaited_calls()
     try:
         try:
-            await refill_entropy_pool(ctx)
             tree = ast.parse(code, filename=run.filename)
             body, expression = _split_value_expression(tree)
             body = LineTrackingInjector().visit(body)

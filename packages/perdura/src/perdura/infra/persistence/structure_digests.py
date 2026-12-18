@@ -594,7 +594,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="bd480efaf17828f2474cc987f37f69bc5d2f5ae339de17095ae68055fb1841de"
     ),
     MessageName("syscall.succeeded"): PersistedStructure(
-        digest="e71f753cf09c4a5a45793e1bc31fee28c413147f7aa0025d2b788792cc6cdf89"
+        digest="7601ea07633a463db7a8aefe48b203a086e7b6be4522d19dd228c3248ae06c52"
     ),
     MessageName("syscall.timed_out"): PersistedStructure(
         digest="011900f501694ec82e9bc12b08346fd60bd34155e0adcd4bedc2b2c3b95e3058"
