@@ -316,7 +316,11 @@ capability boundary.
 **Content:**
 
 - injected `me` with `get(id)`, `history(...)`, `capabilities()`, the editable
-  `context` and the filesystem roots
+  `context`, `dashboard`, `parent` when that Channel is open, `settings` and
+  the filesystem roots `workspace`, `agentdir` and `userdir`. One `me` serves every
+  CodeRun of the Agent's process; the Host sends the Context's binding with
+  each CodeRun start, so a parent Channel opened between two CodeRuns is
+  present in the second.
 - visible handle paths produced by tool return values, mailbox projections, or
   data-plane state
 - `await handle.state()` views for current handle identity and state: the
