@@ -44,6 +44,8 @@ cost does not depend on the size of any Context. Startup reconciliation of
 closed Contexts, workspace reclaim and Run filesystem projections decide from
 current state; a Context loads its history only for a Command, an interrupted
 Step to recover, or input whose wake cannot be decided from bounded evidence.
+A loaded history is dropped again once its owner has served nothing for a minute
+and the Context holds no unsettled Run or active Step.
 Current partitions hold snapshots: each object's current
 state, the latest namespace commit, the unclaimed Inbox, subscriptions,
 WorkItems, running CodeRuns and routing counts. A snapshot holds current

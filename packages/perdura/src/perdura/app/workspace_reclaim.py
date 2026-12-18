@@ -53,7 +53,11 @@ from perdura.kernel.context.lifecycle_commands import (
     RequestContextClose,
 )
 from perdura.kernel.context.scheduling.models import SchedulePhase
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.state import (
+    ContextHistoryNotLoaded,
+    ContextState,
+    CurrentContextState,
+)
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.delivery.attention import unread_failed_sends
 from perdura.kernel.delivery.models import DeliveryPhase
@@ -225,6 +229,18 @@ def _binds_inbound(gateways: InstanceGatewayState, members: frozenset[str]) -> b
     )
 
 
+def _needs_history(
+    state: ContextState, definitions: EffectiveMessageDefinitionRegistry
+) -> bool:
+    """Whether judging the pending input reads history current state lacks."""
+
+    try:
+        _quiet(state, definitions)
+    except ContextHistoryNotLoaded:
+        return True
+    return False
+
+
 class WorkspaceReclaim:
     def __init__(
         self,
@@ -305,7 +321,9 @@ class WorkspaceReclaim:
                             else None
                         )
                         evidence[member_id] = proof
-                        if proof is None:
+                        if proof is None and _needs_history(
+                            member, self._definitions(member_id)
+                        ):
                             member = await self._contexts.snapshot(member_id)
                     judged.append(member)
                 members = judged
