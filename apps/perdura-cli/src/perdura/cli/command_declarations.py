@@ -90,6 +90,13 @@ COMMAND_DECLARATIONS = (
         structured_output=True,
     ),
     CommandDeclaration(
+        "plugin-deps",
+        "perdura.cli.commands.plugin_deps",
+        "plugin_deps_app",
+        "Install or inspect the Python dependencies Builtin Plugins need on demand.",
+        True,
+    ),
+    CommandDeclaration(
         "uninstall",
         "perdura.cli.commands.uninstall",
         "uninstall_command",
