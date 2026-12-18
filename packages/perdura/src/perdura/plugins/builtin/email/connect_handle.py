@@ -127,7 +127,7 @@ class ConnectTool(Tool):
             kernel_ops=frozenset({_CONNECT_OPERATION}),
         ),
         description="Start connecting a saved account and return EmailConnectHandle at once. Pass only name; repeated connection to that name reuses its saved account. Obtain the EmailHandle with account = await connect_handle.",
-        signature="await comms.email.connect(name: str) -> EmailConnectHandle",
+        signature="comms.email.connect(name: str) -> EmailConnectHandle",
         tier=ToolTier.NAMED,
         call_kind=ToolCallKind.HANDLE_FACTORY,
         return_kind=ToolReturnKind.ASYNC_HANDLE,

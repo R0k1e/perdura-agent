@@ -69,16 +69,16 @@ def _build_start_program() -> ExecutePythonTurn:
     return execute_python_turn(
         "Start shell commands and read only some of them.",
         f"""session = await shell.new_session()
-long_job = await session.spawn({_LONG_COMMAND!r})
-counterpart_job = await session.spawn({_LONG_COMMAND!r})
+long_job = session.spawn({_LONG_COMMAND!r})
+counterpart_job = session.spawn({_LONG_COMMAND!r})
 counterpart = await counterpart_job
 observed = await counterpart_job.observe()
 output_lines = await counterpart_job.history(limit=40)
-denied_job = await session.spawn(
+denied_job = session.spawn(
     ["bash", "-c", "printf x > /etc/perdura-readiness-denied.txt"]
 )
-plain = await (await session.spawn(["bash", "-c", "exit 3"]))
-await (await session.spawn(["bash", "-c", "sleep 0.5"]))
+plain = await (session.spawn(["bash", "-c", "exit 3"]))
+await (session.spawn(["bash", "-c", "sleep 0.5"]))
 invocations = await session.history()
 observation_report = {{
     "counterpart": counterpart,

@@ -55,7 +55,7 @@ async def test_create_returns_message_identity_handle_after_one_syscall(
         title="Profile",
         body="Provide values",
         fields=[{"key": "name", "label": "Name"}],
-    )
+    ).handle()
 
     assert request == InputRequestHandle(
         message_id="message-request-1",

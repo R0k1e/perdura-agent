@@ -64,6 +64,10 @@ from perdura.abi.tool.specification import (
     ToolReturnKind,
     ToolSpec,
 )
+from perdura.abi.tool.submitted_handle import (
+    resolve_submitted,
+    submitting_or_awaitable,
+)
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
     call_label_scope,
@@ -571,6 +575,11 @@ async def invoke_visible_tool_async(
         call_label_scope(_masked_call_label(tool_name, fn, call_args, call_kwargs)),
     ):
         try:
+            call_args = tuple([await resolve_submitted(arg) for arg in call_args])
+            call_kwargs = {
+                key: await resolve_submitted(value)
+                for key, value in call_kwargs.items()
+            }
             result = fn(*call_args, **call_kwargs)
             if inspect.isawaitable(result):
                 raw_result = await result
@@ -1075,16 +1084,20 @@ class Module(_types.ModuleType):
         visible_tool_name = f"{self._short_name}.{tool_name}"
         contract_payload = tool_contract_payload(spec)
 
-        async def _bound(*args: object, **kwargs: object) -> object:
-            return await invoke_visible_tool_async(
-                self._ctx,
-                tool_name=visible_tool_name,
-                signature=sig_str,
-                description=full_doc,
-                contract_payload=contract_payload,
-                fn=tool_invoker,
-                call_args=args,
-                call_kwargs=kwargs,
+        def _bound(*args: object, **kwargs: object) -> Awaitable[object]:
+            return submitting_or_awaitable(
+                lambda: invoke_visible_tool_async(
+                    self._ctx,
+                    tool_name=visible_tool_name,
+                    signature=sig_str,
+                    description=full_doc,
+                    contract_payload=contract_payload,
+                    fn=tool_invoker,
+                    call_args=args,
+                    call_kwargs=kwargs,
+                ),
+                return_kind=contract_payload["return_kind"],
+                handle_type=contract_payload["handle_type"],
             )
 
         _bound.__name__ = tool_name

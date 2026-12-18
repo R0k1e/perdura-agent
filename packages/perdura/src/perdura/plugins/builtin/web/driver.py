@@ -317,7 +317,7 @@ class WebSearchTool(Tool):
             "into multiple calls."
         ),
         signature=(
-            "await web.search(query: str, num_results: int = 10, *, "
+            "web.search(query: str, num_results: int = 10, *, "
             f"timeout: float = {DEFAULT_WEB_SEARCH_TIMEOUT_S:g}) -> WebSearchHandle"
         ),
         tier=ToolTier.SIGNED,
@@ -620,7 +620,7 @@ class WebRequestTool(Tool):
             "one, including URL paths and query values, but never a key, method, scheme, host or port. Perdura substitutes it when sending and masks it as *** in responses."
         ),
         signature=(
-            "await web.request(method: str, url: str, *, "
+            "web.request(method: str, url: str, *, "
             "params: dict[str, object] | list[tuple[str, object]] | str | None = None, "
             "data: dict[str, object] | list[tuple[str, object]] | str | bytes | None = None, "
             "json: object | None = None, "
@@ -782,7 +782,7 @@ class WebDownloadTool(Tool):
             "Handle that awaits to the absolute path under me.agentdir/downloads/. Secret references follow web.request rules."
         ),
         signature=(
-            "await web.download(url: str, *, filename: str | None = None, "
+            "web.download(url: str, *, filename: str | None = None, "
             f"timeout: float = {DEFAULT_WEB_DOWNLOAD_TIMEOUT_S:g}, max_bytes: int | None = None, "
             "headers: dict[str, str] | None = None) -> WebDownloadHandle"
         ),

@@ -305,7 +305,7 @@ def _once_script():
     return (
         execute_python_turn(
             "Connect the mailbox after its card.",
-            _START + 'connecting = await comms.email.connect("vendor")\n' + _PARK,
+            _START + 'connecting = comms.email.connect("vendor")\n' + _PARK,
         ),
         execute_python_turn(
             "Send after the recipient card.",
@@ -410,7 +410,7 @@ def _revocation_script(attempts: str):
     return (
         execute_python_turn(
             "Connect and send once.",
-            _START + 'connecting = await comms.email.connect("vendor")\n'
+            _START + 'connecting = comms.email.connect("vendor")\n'
             "account = await connecting\n"
             "original = await account.open('INBOX', '7')\n"
             "await original\n" + _send("Granted") + _PARK,

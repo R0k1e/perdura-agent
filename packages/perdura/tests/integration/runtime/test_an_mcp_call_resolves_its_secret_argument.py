@@ -29,7 +29,7 @@ _CONNECT_AND_CALL = execute_python_turn(
     f"""
 ref = await workspace.secrets.store("collected_token", {_TOKEN!r})
 server = await mcp.connect({_SERVER_NAME!r})
-handle = await server.call("echo", text=ref)
+handle = server.call("echo", text=ref)
 blocks = await handle
 """,
 )

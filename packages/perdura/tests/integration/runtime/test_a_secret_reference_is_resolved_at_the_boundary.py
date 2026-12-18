@@ -75,7 +75,7 @@ def _telegram_setup(arguments: str) -> object:
         "Storing a bot token and starting Telegram setup.",
         f"""ref = await workspace.secrets.store({_SECRET_NAME!r}, {_BOT_TOKEN!r})
 try:
-    handle = await comms.telegram.setup.begin(name="main", scope="context", {arguments})
+    handle = comms.telegram.setup.begin(name="main", scope="context", {arguments})
     state = await handle
     outcome = {{"status": state["status"]}}
 except BaseException as exc:
@@ -172,7 +172,7 @@ async def test_a_secret_reference_in_a_web_header_and_url_reaches_the_origin_as_
             tmp_path,
             monkeypatch,
             origin,
-            'handle = await web.request("GET", {url!r} + "?token=" + str(ref), '
+            'handle = web.request("GET", {url!r} + "?token=" + str(ref), '
             'headers={{"Authorization": ref}})\n    await handle',
         )
         received = origin.only_request_for("/get")
@@ -190,7 +190,7 @@ async def test_a_secret_reference_in_the_web_method_is_refused_and_nothing_is_se
             tmp_path,
             monkeypatch,
             origin,
-            "handle = await web.request(str(ref), {url!r})\n    await handle",
+            "handle = web.request(str(ref), {url!r})\n    await handle",
         )
 
         assert outcome["refused"] is not None

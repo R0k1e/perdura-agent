@@ -185,26 +185,26 @@ def _start_turn(base_url: str):
         "Starting requests that carry the stored secret by reference.",
         f"""token = {secret_placeholder(_SECRET_NAME)!r}
 base = {base_url!r}
-report_handle = await web.request(
+report_handle = web.request(
     "GET",
     f"{{base}}/v1/{{token}}/report",
     params={{"key": token}},
     headers={{"Authorization": f"Bearer {{token}}"}},
     timeout=(5, 30),
 )
-echo_handle = await web.request(
+echo_handle = web.request(
     "POST",
     f"{{base}}/echo",
     json={{"nested": [{{"token": token}}]}},
     auth=("ada", token),
 )
-redirect_handle = await web.request(
+redirect_handle = web.request(
     "GET",
     f"{{base}}/redirect",
     headers={{"Authorization": f"Bearer {{token}}", "X-Api-Key": token}},
     cookies={{"session": token}},
 )
-bounce_handle = await web.request(
+bounce_handle = web.request(
     "GET",
     f"{{base}}/bounce",
     headers={{"Authorization": f"Bearer {{token}}", "X-Api-Key": token}},

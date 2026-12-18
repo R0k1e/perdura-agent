@@ -53,7 +53,7 @@ _PROTECTED = "/protected/instance/file"
 _REFUSALS_PROGRAM = execute_python_turn(
     "Run commands that meet a refusal and read how each ended.",
     f"""async def read(argv):
-    invocation = await session.spawn(argv)
+    invocation = session.spawn(argv)
     try:
         result = await invocation
         return {{

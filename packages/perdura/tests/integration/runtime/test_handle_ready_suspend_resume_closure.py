@@ -117,7 +117,7 @@ print(json.dumps({"result": int(call["left"]) * int(call["right"])}))
 _SHELL_INSPECTION_PROGRAM = execute_python_turn(
     "Inspecting the workspace before authoring.",
     """session = await shell.new_session()
-inspection = await session.spawn(
+inspection = session.spawn(
     ["bash", "-lc", "sleep 6; printf workbench"],
     timeout=None)
 await suspend()""",
@@ -151,7 +151,7 @@ def _plugin_authoring_program() -> ExecutePythonTurn:
 (draft_root / "plugin.json").write_text({_MANIFEST!r}, encoding="utf-8")
 (command_root / "compute.py").write_text({_COMPUTE_COMMAND!r}, encoding="utf-8")
 
-confirmation_request = await me.dashboard.request_confirmation(
+confirmation_request = me.dashboard.request_confirmation(
     title="Create calculator-workbench@0.1.0?",
     body=(
         "Plugin proposal\\n\\n"
@@ -216,7 +216,7 @@ _SPAWN_PENDING_COMMAND_PROGRAM = execute_python_turn(
 
 release_marker = str(Path(me.agentdir) / {_COMMAND_MAY_FINISH_MARKER!r})
 session = await shell.new_session()
-pending = await session.spawn(
+pending = session.spawn(
     [
         "bash",
         "-c",
@@ -255,7 +255,7 @@ _SPAWN_AND_SUSPEND_PROGRAM = execute_python_turn(
 
 release_marker = str(Path(me.agentdir) / {_BARE_RELEASE_MARKER!r})
 session = await shell.new_session()
-pending = await session.spawn(
+pending = session.spawn(
     [
         "bash",
         "-c",

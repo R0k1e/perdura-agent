@@ -133,7 +133,7 @@ def _completion_wake_turns() -> tuple[ExecutePythonTurn, ...]:
         execute_python_turn(
             "Starting a short command and waiting.",
             "session = await shell.new_session()\n"
-            "job = await session.spawn("
+            "job = session.spawn("
             '["bash", "-lc", "sleep 0.3; printf workbench"], timeout=None)\n'
             "await suspend()\n",
         ),

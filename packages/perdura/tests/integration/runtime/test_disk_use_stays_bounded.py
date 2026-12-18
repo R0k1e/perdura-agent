@@ -57,7 +57,7 @@ pytestmark = pytest.mark.contract_family("runtime.namespace")
 _RUN_LONG_STDOUT = execute_python_turn(
     "Keep a stdout longer than the observation bound.",
     """session = await shell.new_session()
-spawned = await session.spawn(
+spawned = session.spawn(
     ["python", "-c", "import sys; sys.stdout.write('y' * 33001)"]
 )
 completed = await spawned

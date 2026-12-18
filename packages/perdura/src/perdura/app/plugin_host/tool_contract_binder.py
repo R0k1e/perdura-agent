@@ -36,6 +36,7 @@ from perdura.abi.tool.specification import (
     ToolResultEmission,
     ToolSpec,
 )
+from perdura.abi.tool.submitted_handle import submits_on_call
 from perdura.primitive.identities import ContextId, PluginName
 from perdura.primitive.secret_input import SecretInput
 
@@ -259,8 +260,13 @@ def _require_declared_call_form_matches_implementation(
     method_name: str,
     declared_signature: str,
     implementation: Callable[..., object],
+    submits: bool,
 ) -> None:
     """Refuse a Handle method whose declared ``async def``/``def`` disagrees.
+
+    A method that submits work with an end is called without ``await`` and
+    returns its Handle at once, so it is declared ``def`` over an
+    asynchronous implementation.
 
     This is the comparison ``register_tool`` already makes for a Tool's
     ``await`` prefix (CAP-009), extended to Handle-method registration, which
@@ -274,10 +280,11 @@ def _require_declared_call_form_matches_implementation(
     target = _implementation_call_target(implementation)
     implementation_is_async = inspect.iscoroutinefunction(target)
     signature_is_async = declared_signature.startswith("async def ")
-    if implementation_is_async is not signature_is_async:
-        expected_form = (
-            "async def <name>(...)" if implementation_is_async else "def <name>(...)"
-        )
+    expected_async = implementation_is_async and not submits
+    if signature_is_async is not expected_async or (
+        submits and not implementation_is_async
+    ):
+        expected_form = "async def <name>(...)" if expected_async else "def <name>(...)"
         raise ValueError(
             "PluginRegistry.register_handle_class callable syntax mismatch: "
             f"handle={handle_type!r}, method={method_name!r}, "
@@ -965,10 +972,14 @@ def validated_tool_class_spec(tool_type: type[Tool], *, module: str) -> ToolClas
     spec = contract.model_copy(update={"module": module})
     implementation_is_async = inspect.iscoroutinefunction(tool_type.__call__)
     signature_is_async = spec.signature.startswith("await ")
-    if implementation_is_async is not signature_is_async:
-        expected_form = (
-            "await callable(...)" if implementation_is_async else "callable(...)"
-        )
+    # A Tool that submits work with an end is called without await and
+    # returns its Handle at once.
+    submits = submits_on_call(spec.return_kind.value)
+    expected_await = implementation_is_async and not submits
+    if signature_is_async is not expected_await or (
+        submits and not implementation_is_async
+    ):
+        expected_form = "await callable(...)" if expected_await else "callable(...)"
         raise ValueError(
             "PluginRegistry.register_tool callable syntax mismatch: "
             f"tool={spec.qualified_name!r}, implementation_async="
@@ -1019,6 +1030,7 @@ def handle_class_spec(handle_type: type) -> PluginHandleClassSpec:
             method_name=method.name,
             declared_signature=method.signature,
             implementation=implementation,
+            submits=submits_on_call(method.return_kind.value),
         )
         _require_declared_calls_bind(
             location="PluginRegistry.register_handle_class",

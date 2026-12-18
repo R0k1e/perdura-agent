@@ -177,8 +177,7 @@ async def test_a_web_request_result_is_an_external_record_that_cannot_be_answere
     with WireRecordingOrigin() as origin:
         inference = lane_inference.load(
             _probing_turns(
-                f"page = await web.request('GET', {origin.url('/page')!r})\n"
-                "await suspend()",
+                f"page = web.request('GET', {origin.url('/page')!r})\nawait suspend()",
                 "body = await page\n",
             )
         )
@@ -229,7 +228,7 @@ async def test_shell_output_is_a_runtime_record(
     inference = lane_inference.load(
         _probing_turns(
             "session = await shell.new_session()\n"
-            "job = await session.spawn(['bash', '-c', 'printf shell-output'])\n"
+            "job = session.spawn(['bash', '-c', 'printf shell-output'])\n"
             "await suspend()",
             "output = await job\nawait session.close()\n",
         )

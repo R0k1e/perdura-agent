@@ -58,14 +58,12 @@ def _poll_until_stop(port: int) -> str:
 )
 def _spawn_and_park(port: int, *, then_a_short_spawn: bool):
     short = (
-        "short = await session.spawn(['true'], timeout=30)\n"
-        if then_a_short_spawn
-        else ""
+        "short = session.spawn(['true'], timeout=30)\n" if then_a_short_spawn else ""
     )
     return execute_python_turn(
         "Spawning the poller, then waiting.",
         "session = await shell.new_session()\n"
-        f"invocation = await session.spawn(['sh', '-c', {_poll_until_stop(port)!r}], "
+        f"invocation = session.spawn(['sh', '-c', {_poll_until_stop(port)!r}], "
         "timeout=120)\n"
         f"{short}"
         "await suspend()",

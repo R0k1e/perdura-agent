@@ -109,19 +109,19 @@ class PackagesHandle(BaseHandle):
             _package_command(
                 "install",
                 description="Install a distribution spec, never an interpreter path, into this Context's Python environment. Await the returned Handle before importing; it raises OperationFailed on installation failure.",
-                signature="async def install(spec: str) -> PackageHandle",
+                signature="def install(spec: str) -> PackageHandle",
                 effect=ToolEffect.MUTATE,
             ),
             _package_command(
                 "list",
                 description="List installed Python distributions in this Context's environment. The ready Handle returns the command output with a JSON list in stdout.",
-                signature="async def list() -> PackageHandle",
+                signature="def list() -> PackageHandle",
                 effect=ToolEffect.MUTATE,
             ),
             _package_command(
                 "remove",
                 description="Remove a Python distribution from this Context's environment. Already imported modules remain in the live interpreter.",
-                signature="async def remove(spec: str) -> PackageHandle",
+                signature="def remove(spec: str) -> PackageHandle",
                 effect=ToolEffect.MUTATE,
             ),
         ),

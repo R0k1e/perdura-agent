@@ -88,8 +88,8 @@ _START_PROGRAM = execute_python_turn(
     f"""from pathlib import Path
 session = await shell.new_session()
 release = str(Path(me.workspace) / {_SLOW_RELEASE_NAME!r})
-quick_job = await session.spawn(["bash", "-c", "printf quick"])
-slow_job = await session.spawn(
+quick_job = session.spawn(["bash", "-c", "printf quick"])
+slow_job = session.spawn(
     [
         "bash",
         "-c",
@@ -149,7 +149,7 @@ _START_A_LIST_PROGRAM = execute_python_turn(
     await session.spawn(["bash", "-c", "printf b"]),
 ]
 probes["held"] = {"commands": len(batch)}
-settle_job = await session.spawn(["bash", "-c", "sleep 0.5"])
+settle_job = session.spawn(["bash", "-c", "sleep 0.5"])
 probes["list_operation_ids"] = [
     str(job.operation_id) for job in (*batch, settle_job)
 ]

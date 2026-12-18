@@ -92,7 +92,7 @@ async def test_a_stopped_await_leaves_the_operation_running_for_the_next_await(
                     "Stop waiting once, then wait for the download again.",
                     "import asyncio\n"
                     "from pathlib import Path\n"
-                    f"download = await web.download({url!r})\n"
+                    f"download = web.download({url!r})\n"
                     "try:\n"
                     # The origin holds the body until the test sees this wait
                     # end, so this bound always expires first.

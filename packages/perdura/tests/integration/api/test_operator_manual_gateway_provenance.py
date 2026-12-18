@@ -86,7 +86,7 @@ async def test_manual_liveness_does_not_authenticate_an_account(
     )
     code = """report = {"refused": False}
 try:
-    handle = await comms.weixin.setup.begin(
+    handle = comms.weixin.setup.begin(
         name="main", scope="context", account_id="operator-configured-bot",
         token="isolated-manual-weixin-token", base_url="https://weixin.example.test/api/"
     )

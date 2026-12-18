@@ -70,7 +70,7 @@ def _reach_and_read(url: str, outside: Path | None = None) -> str:
     return (
         f"""report = {{"read": None, "status": None, "refused": None, "category": None, "asked": False}}
 try:
-    page = await (await web.request("GET", {url!r}))
+    page = await (web.request("GET", {url!r}))
     report["status"] = page["status_code"]
 except OperationFailure as failure:
     report["refused"] = failure.error.code
@@ -87,7 +87,7 @@ except OperationFailure as failure:
     reason="Emit one repr-quoted loopback GET whose refusal is left uncaught; no process or package operation is generated.",
 )
 def _reach_uncaught(url: str) -> str:
-    return f'page = await (await web.request("GET", {url!r}))\n'
+    return f'page = await (web.request("GET", {url!r}))\n'
 
 
 @local_launch_effect(

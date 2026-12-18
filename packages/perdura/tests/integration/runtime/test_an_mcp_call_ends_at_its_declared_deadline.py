@@ -90,7 +90,7 @@ def _build_start_program() -> ExecutePythonTurn:
     return execute_python_turn(
         "Start a call the server will not answer in time and park on it.",
         f"""server = await mcp.connect({_SERVER_NAME!r})
-stalled = await server.call("stall")
+stalled = server.call("stall")
 await suspend()""",
     )
 
@@ -109,7 +109,7 @@ except Exception as exc:
         "category": None if error is None else str(error.category.value),
         "code": None if error is None else str(error.code),
     }}
-later = await server.call("echo", message={_ECHOED!r})
+later = server.call("echo", message={_ECHOED!r})
 deadline_report = {{
     "operation_id": str(stalled.operation_id),
     "outcome": outcome,

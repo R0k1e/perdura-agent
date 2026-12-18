@@ -48,7 +48,7 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 
 _READ_CAPABILITIES_AND_RETURN = execute_python_turn(
     "Reading the current capabilities after the operator edit.",
-    """capabilities = await me.context.capabilities()
+    """capabilities = await me.capabilities()
 names = sorted(capabilities)
 return names""",
 )

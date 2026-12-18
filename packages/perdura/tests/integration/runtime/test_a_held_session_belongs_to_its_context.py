@@ -31,7 +31,7 @@ pytestmark = pytest.mark.contract_family("runtime.handles")
 _OPENS = execute_python_turn(
     "Open a session, use it once and finish.",
     "session = await shell.new_session()\n"
-    'first = await session.spawn(["true"], timeout=30)\n'
+    'first = session.spawn(["true"], timeout=30)\n'
     "await first\n"
     'return "opened"',
 )

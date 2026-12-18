@@ -1044,7 +1044,7 @@ class ShellSessionHandle(SessionHandle):
                 "injects the value into the subprocess environment or stdin, never "
                 "onto argv, and masks the value if the command echoes it back.",
                 signature=(
-                    f"async def spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle"
+                    f"def spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle"
                 ),
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1418,7 +1418,7 @@ class ShellSudoTool(_OneShotShellTool):
             "the Mailbox whether or not the Handle was kept."
         ),
         signature=(
-            "await shell.sudo(command: list[str], justification: str, "
+            "shell.sudo(command: list[str], justification: str, "
             f"timeout: int | None = {DEFAULT_SHELL_TIMEOUT_SECONDS}, "
             "cwd: str | None = None, "
             "env: dict[str, str | OpaqueSecretRef] | None = None, "
@@ -1488,7 +1488,7 @@ class ShellExternalTool(_OneShotShellTool):
             "the Mailbox whether or not the Handle was kept."
         ),
         signature=(
-            "await shell.external(command: list[str], justification: str, "
+            "shell.external(command: list[str], justification: str, "
             f"timeout: int | None = {DEFAULT_SHELL_TIMEOUT_SECONDS}, "
             "cwd: str | None = None, "
             "env: dict[str, str | OpaqueSecretRef] | None = None, "

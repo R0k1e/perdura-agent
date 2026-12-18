@@ -45,7 +45,7 @@ async def test_email_handles_continue_across_executions_and_refuse_a_replaced_le
         configure = _configure_program(imap_port=imap.port, smtp_port=smtp.port)
         connect = execute_python_turn(
             "Reading exact email capabilities without execution identities.",
-            'connecting = await comms.email.connect("default")\n'
+            'connecting = comms.email.connect("default")\n'
             "account = await connecting\n"
             "messages = await account.list()\n"
             'execution_fields = {"run_id", "owner_run_id", "lease_run_id"}\n'
@@ -56,12 +56,12 @@ async def test_email_handles_continue_across_executions_and_refuse_a_replaced_le
         )
         reconnect = execute_python_turn(
             "Reading a retained connection, then explicitly replacing it.",
-            'new_connecting = await comms.email.connect("default")\n'
+            'new_connecting = comms.email.connect("default")\n'
             "current_account = await new_connecting\n"
             "assert current_account.connection_id == account.connection_id\n"
             'assert await account.list_folders() == ["INBOX", "Archive"]\n'
             "await account.disconnect()\n"
-            'replacement_connecting = await comms.email.connect("default")\n'
+            'replacement_connecting = comms.email.connect("default")\n'
             "replacement_account = await replacement_connecting\n"
             "assert replacement_account.connection_id != account.connection_id\n"
             "refused = False\n"

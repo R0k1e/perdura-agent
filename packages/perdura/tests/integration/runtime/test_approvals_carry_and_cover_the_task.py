@@ -136,7 +136,7 @@ class _ByAgentServer(QueuedInferenceServer):
 def _fetch(base_url: str, path: str) -> str:
     """Read once: the same request waits for any necessary approval."""
 
-    return f"""page = await (await web.request("GET", {base_url!r} + {path!r}))
+    return f"""page = await (web.request("GET", {base_url!r} + {path!r}))
 status = page["status_code"]
 assert status == 200, page
 """
@@ -724,7 +724,7 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                 _turn(
                     "Start the native command and wait on its original Handle.",
                     "session = await shell.new_session()\n"
-                    f"invocation = await session.spawn({command!r}, timeout=60)\n"
+                    f"invocation = session.spawn({command!r}, timeout=60)\n"
                     "await suspend()",
                 ),
                 _turn(

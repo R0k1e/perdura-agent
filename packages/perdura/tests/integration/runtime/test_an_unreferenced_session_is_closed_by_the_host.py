@@ -66,7 +66,7 @@ _KEEPS_A_SESSION = execute_python_turn(
 )
 _USES_THE_KEPT_SESSION = execute_python_turn(
     "Using the session an earlier Step kept.",
-    'check = await session.spawn(["true"], timeout=30)\nawait check',
+    'check = session.spawn(["true"], timeout=30)\nawait check',
 )
 _ENDS = execute_python_turn("Returning.", 'return "done"')
 
@@ -74,14 +74,14 @@ _OPENS_A_SESSION_AND_DIES = execute_python_turn(
     "Opening a session, starting a command, then losing the process.",
     """import os, signal
 lost = await shell.new_session()
-job = await lost.spawn(["sleep", "300"], timeout=600)
+job = lost.spawn(["sleep", "300"], timeout=600)
 os.kill(os.getpid(), signal.SIGKILL)""",
 )
 
 _DROPS_ITS_SESSION = execute_python_turn(
     "Opening a session, starting a command, then dropping the session.",
     """dropped = await shell.new_session()
-job = await dropped.spawn(["sleep", "300"], timeout=600)
+job = dropped.spawn(["sleep", "300"], timeout=600)
 del dropped""",
 )
 

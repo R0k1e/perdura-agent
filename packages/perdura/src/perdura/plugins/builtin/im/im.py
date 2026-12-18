@@ -201,7 +201,7 @@ class IMConfiguredProfileHandle(BaseHandle):
                     "For send_first_message, briefly ask the person in the current request "
                     "language to message the bot, then keep waiting on the same activation."
                 ),
-                signature="async def activate_for_context(*, greeting: str, chat_id: str | None = None) -> IMActivationHandle",
+                signature="def activate_for_context(*, greeting: str, chat_id: str | None = None) -> IMActivationHandle",
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
                 gist=ToolGist.VALUE,

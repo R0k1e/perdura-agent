@@ -135,14 +135,14 @@ _SHELL_LIFECYCLE_PROGRAM = execute_python_turn(
     "Executing the requested step.",
     """session = await shell.new_session()
 session_state_before = await session.state()
-stdout_job = await session.spawn(["bash", "-c", "printf out"])
-stderr_job = await session.spawn(["bash", "-c", "printf err >&2"])
-nonzero_job = await session.spawn(["bash", "-c", "exit 7"])
+stdout_job = session.spawn(["bash", "-c", "printf out"])
+stderr_job = session.spawn(["bash", "-c", "printf err >&2"])
+nonzero_job = session.spawn(["bash", "-c", "exit 7"])
 job_state = await stdout_job.state()
-env_job = await session.spawn(
+env_job = session.spawn(
     ["bash", "-c", "printf '%s' \\"${LC_PERDURA_PROBE-unset}\\""]
 )
-control_env_job = await session.spawn(
+control_env_job = session.spawn(
     ["bash", "-c", "printf '%s' \\"${PERDURA_INSTANCE_DIR-unset}\\""]
 )
 # The sleep is what keeps this Job running long enough to be observed mid-flight,
@@ -151,7 +151,7 @@ control_env_job = await session.spawn(
 # answered, and the assertion below read a terminal status instead of a pending
 # one. Five seconds is slack for that scheduling, not a guess about how long the
 # command takes.
-stream_job = await session.spawn(
+stream_job = session.spawn(
     ["bash", "-c", "printf started; sleep 5; printf done"]
 )
 observation = await stream_job.observe()
@@ -185,7 +185,7 @@ except BaseException as exc:
 # `/etc` is part of the approved read-only host baseline. Keep the denial
 # fixture outside that baseline so this test exercises the boundary-request
 # lifecycle rather than system configuration access.
-denied_job = await session.spawn(
+denied_job = session.spawn(
     ["bash", "-c", "cat /home/perdura-unreachable/secret"]
 )
 await suspend()""",
@@ -258,7 +258,7 @@ _READ_A_DENIAL_PROGRAM = execute_python_turn(
     """from pathlib import Path
 session = await shell.new_session()
 denied_target = Path(me.context.args["boundary-input"])
-denied_job = await session.spawn(
+denied_job = session.spawn(
     ["bash", "-c", 'cat "$1/readable"; printf refused > "$1/proof"', "probe", str(denied_target)]
 )
 try:
@@ -293,32 +293,32 @@ observation_report = {
 _EXTENDED_LIFECYCLE_PROGRAM = execute_python_turn(
     "Executing the requested step.",
     """session = await shell.new_session()
-mkdir_job = await session.spawn(["mkdir", "-p", "nested"])
+mkdir_job = session.spawn(["mkdir", "-p", "nested"])
 await mkdir_job
-cd_job = await session.spawn(["cd", "nested"])
+cd_job = session.spawn(["cd", "nested"])
 await cd_job
-pwd_job = await session.spawn(["pwd"])
+pwd_job = session.spawn(["pwd"])
 pwd_result = await pwd_job
-export_job = await session.spawn(["export", "PERSISTED_VALUE=session-value"])
+export_job = session.spawn(["export", "PERSISTED_VALUE=session-value"])
 await export_job
-overlay_job = await session.spawn(
+overlay_job = session.spawn(
     ["bash", "-c", "printf '%s|%s' \\"$PERSISTED_VALUE\\" \\"$ONE_SHOT_VALUE\\""],
     env={"ONE_SHOT_VALUE": "overlay-value"})
 overlay_result = await overlay_job
-persisted_job = await session.spawn(
+persisted_job = session.spawn(
     ["bash", "-c", "printf '%s|%s' \\"$PERSISTED_VALUE\\" \\"${ONE_SHOT_VALUE-unset}\\""],)
 persisted_result = await persisted_job
-stdin_job = await session.spawn([
+stdin_job = session.spawn([
     "bash", "-c", "printf 'alpha\\nbeta\\n' | { read first; read second; printf '%s:%s' \\"$first\\" \\"$second\\"; }",
 ])
 stdin_result = await stdin_job
-timeout_job = await session.spawn(
+timeout_job = session.spawn(
     ["bash", "-c", "sleep 60 & echo $! > grandchild.pid; wait"], timeout=1
 )
-queued_behind_timeout_job = await session.spawn(["bash", "-c", "printf queued"])
-slow_unbounded_job = await session.spawn(["bash", "-c", "sleep 2"], timeout=None)
-bounded_behind_slow_job = await session.spawn(["true"], timeout=1)
-grandchild_probe = await session.spawn([
+queued_behind_timeout_job = session.spawn(["bash", "-c", "printf queued"])
+slow_unbounded_job = session.spawn(["bash", "-c", "sleep 2"], timeout=None)
+bounded_behind_slow_job = session.spawn(["true"], timeout=1)
+grandchild_probe = session.spawn([
     "bash", "-c",
     "p=$(cat grandchild.pid); for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 $p 2>/dev/null || { printf gone; break; }; sleep 0.2; done",
 ])
@@ -351,14 +351,14 @@ try:
 except BaseException as exc:
     bounded_behind_slow = f"{type(exc).__name__}: {str(exc)[:300]}"
 try:
-    after_job = await session.spawn(["bash", "-c", "printf after"])
+    after_job = session.spawn(["bash", "-c", "printf after"])
     after_result = await after_job
     after_timeout_in_same_session = after_result["stdout"]
 except BaseException as exc:
     after_timeout_in_same_session = f"{type(exc).__name__}: {str(exc)[:300]}"
 await session.close()
 none_timeout_session = await shell.new_session()
-none_timeout_job = await none_timeout_session.spawn(
+none_timeout_job = none_timeout_session.spawn(
     ["bash", "-c", "sleep 3"], timeout=None)
 await suspend()""",
 )
@@ -1025,7 +1025,7 @@ def _a_refused_write_program() -> ExecutePythonTurn:
 session = await shell.new_session()
 target_directory = Path(me.context.args["read-admitted"])
 target = target_directory / "probe"
-writer = await session.spawn(["bash", "-c", 'echo x > "$1"', "probe", str(target)])
+writer = session.spawn(["bash", "-c", 'echo x > "$1"', "probe", str(target)])
 try:
     await writer
     refusal = {"raised": None}
@@ -1133,7 +1133,7 @@ async def test_public_shell_state_and_timeout_behaviors_have_one_scenario_owner(
 _HISTORY_READBACK_PROGRAM = execute_python_turn(
     "Executing the requested step.",
     """session = await shell.new_session()
-spawned = await session.spawn(["bash", "-c", "printf ok"])
+spawned = session.spawn(["bash", "-c", "printf ok"])
 result = await spawned
 try:
     session_history = await session.history()
@@ -1238,7 +1238,7 @@ _EXTERNAL_REQUEST_PROGRAM = _shell_approval_request_program("external")
 _PREAUTHORIZED_EXTERNAL_PROGRAM = execute_python_turn(
     "Asking before a host command.",
     """try:
-    external = await shell.external(
+    external = shell.external(
         ["bash", "-c", "printf external"],
         justification="Run this exact host command.")
     result = await external
@@ -1263,7 +1263,7 @@ _NESTED_SANDBOX_EXTERNAL_PROGRAM = execute_python_turn(
     "Running a command that installs its own sandbox, outside and inside the Task.",
     """nested = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/bin/echo", "nested"]
 try:
-    external = await shell.external(
+    external = shell.external(
         nested,
         justification="Run this exact command that establishes its own sandbox.")
     external_result = await external
@@ -1275,7 +1275,7 @@ except OperationFailed:
     external_stdout = ""
     external_asked = True
 session = await shell.new_session()
-inside_job = await session.spawn(nested)
+inside_job = session.spawn(nested)
 try:
     inside_result = await inside_job
     inside_exit = inside_result["exit_code"]
@@ -1295,7 +1295,7 @@ observation_report = {
 _DANGEROUS_SKIP_EXTERNAL_PROGRAM = execute_python_turn(
     "Asking before a host command under full-access.",
     """try:
-    external = await shell.external(
+    external = shell.external(
         ["bash", "-c", "printf external"],
         justification="Run this host command.")
     result = await external
@@ -2019,7 +2019,7 @@ def _build_apt_repository(root: Path) -> None:
     )
 
 
-_APT_SETUP_CODE = 'apt_root = str(me.workspace / "apt-root")\napt_options = [\n    "-o", f"Dir={apt_root}",\n    "-o", f"Dir::Etc::sourcelist={apt_root}/sources.list",\n    "-o", "Dir::Etc::sourceparts=-",\n    "-o", "APT::Get::List-Cleanup=0",\n    "-o", "APT::Sandbox::User=root",\n    "-o", "Acquire::Languages=none",\n    "-o", "Acquire::CompressionTypes::Order::=uncompressed",\n]\nsession = await shell.new_session()\nsetup = await session.spawn([\n    "bash", "-c",\n    \'set -eu; root=$1; sources=$2; \'\n    \'mkdir -p "$root/etc/apt" "$root/var/lib/apt/lists/partial" \'\n    \'"$root/var/cache/apt/archives/partial" "$root/var/lib/dpkg" "$root/var/log/apt"; \'\n    \'printf "%s" "$sources" >"$root/sources.list"; \'\n    \': >"$root/var/lib/dpkg/status"\',\n    "apt-fixture", apt_root, __APT_SOURCES__,\n])\nsetup_result = await setup\nif setup_result["exit_code"] != 0:\n    diagnostic = await session.spawn(["bash", "-c", \'id; namei -l "$1"; stat -c "%a %u %g %n" .; true\', "apt-diagnostic", apt_root])\n    try:\n        diagnostic_result = await diagnostic\n    except OperationFailed as error:\n        diagnostic_result = error.error.details\n    raise RuntimeError(f"controlled apt setup failed: {setup_result[\'stderr\']}; {diagnostic_result}")\n'
+_APT_SETUP_CODE = 'apt_root = str(me.workspace / "apt-root")\napt_options = [\n    "-o", f"Dir={apt_root}",\n    "-o", f"Dir::Etc::sourcelist={apt_root}/sources.list",\n    "-o", "Dir::Etc::sourceparts=-",\n    "-o", "APT::Get::List-Cleanup=0",\n    "-o", "APT::Sandbox::User=root",\n    "-o", "Acquire::Languages=none",\n    "-o", "Acquire::CompressionTypes::Order::=uncompressed",\n]\nsession = await shell.new_session()\nsetup = session.spawn([\n    "bash", "-c",\n    \'set -eu; root=$1; sources=$2; \'\n    \'mkdir -p "$root/etc/apt" "$root/var/lib/apt/lists/partial" \'\n    \'"$root/var/cache/apt/archives/partial" "$root/var/lib/dpkg" "$root/var/log/apt"; \'\n    \'printf "%s" "$sources" >"$root/sources.list"; \'\n    \': >"$root/var/lib/dpkg/status"\',\n    "apt-fixture", apt_root, __APT_SOURCES__,\n])\nsetup_result = await setup\nif setup_result["exit_code"] != 0:\n    diagnostic = session.spawn(["bash", "-c", \'id; namei -l "$1"; stat -c "%a %u %g %n" .; true\', "apt-diagnostic", apt_root])\n    try:\n        diagnostic_result = await diagnostic\n    except OperationFailed as error:\n        diagnostic_result = error.error.details\n    raise RuntimeError(f"controlled apt setup failed: {setup_result[\'stderr\']}; {diagnostic_result}")\n'
 
 
 _LIFT_THE_READ_DENIAL = execute_python_turn(
@@ -2162,7 +2162,7 @@ async def _build_brew_fixture(
     return bottle_name, bottle_digest
 
 
-_BREW_SETUP_CODE = 'brew_prefix = str(me.context.args["controlled-brew"])\nbrew = f"{brew_prefix}/bin/brew"\nformula = "perdura/controlled/perdura-brew-proof"\nbrew_env = {\n    "HOMEBREW_NO_AUTO_UPDATE": "1",\n    "HOMEBREW_NO_INSTALL_FROM_API": "1",\n    "HOMEBREW_NO_ANALYTICS": "1",\n    "HOMEBREW_CURL_RETRIES": "0",\n    "HOMEBREW_CURL_VERBOSE": "1",\n    "HOME": f"{brew_prefix}/home",\n    "HOMEBREW_CACHE": f"{brew_prefix}/cache",\n    "HOMEBREW_TEMP": f"{brew_prefix}/temp",\n    "HOMEBREW_DEVELOPER": "1",\n    "XDG_CONFIG_HOME": f"{brew_prefix}/config",\n}\nsession = await shell.new_session()\nprepared_job = await session.spawn([\n    "mkdir", "-p", brew_env["HOME"], brew_env["HOMEBREW_TEMP"]\n])\nprepared = await prepared_job\nif prepared["exit_code"] != 0:\n    raise RuntimeError(f"controlled Homebrew setup failed: {prepared[\'stderr\']}")\n'
+_BREW_SETUP_CODE = 'brew_prefix = str(me.context.args["controlled-brew"])\nbrew = f"{brew_prefix}/bin/brew"\nformula = "perdura/controlled/perdura-brew-proof"\nbrew_env = {\n    "HOMEBREW_NO_AUTO_UPDATE": "1",\n    "HOMEBREW_NO_INSTALL_FROM_API": "1",\n    "HOMEBREW_NO_ANALYTICS": "1",\n    "HOMEBREW_CURL_RETRIES": "0",\n    "HOMEBREW_CURL_VERBOSE": "1",\n    "HOME": f"{brew_prefix}/home",\n    "HOMEBREW_CACHE": f"{brew_prefix}/cache",\n    "HOMEBREW_TEMP": f"{brew_prefix}/temp",\n    "HOMEBREW_DEVELOPER": "1",\n    "XDG_CONFIG_HOME": f"{brew_prefix}/config",\n}\nsession = await shell.new_session()\nprepared_job = session.spawn([\n    "mkdir", "-p", brew_env["HOME"], brew_env["HOMEBREW_TEMP"]\n])\nprepared = await prepared_job\nif prepared["exit_code"] != 0:\n    raise RuntimeError(f"controlled Homebrew setup failed: {prepared[\'stderr\']}")\n'
 
 
 def _approval_endpoints(message: ChannelMessageView) -> set[tuple[str, int]]:
@@ -2346,7 +2346,7 @@ def _controlled_apt_program(sources: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Update once and install through the original approved sudo call.",
         setup
-        + """update_job = await session.spawn(["apt-get", *apt_options, "update"], timeout=20)
+        + """update_job = session.spawn(["apt-get", *apt_options, "update"], timeout=20)
 updated = await update_job
 assert updated["exit_code"] == 0, updated
 sudo_arguments = {
@@ -2354,10 +2354,10 @@ sudo_arguments = {
     "justification": "Install the exact controlled apt package in the Task sandbox.",
     "env": {"DEBIAN_FRONTEND": "noninteractive"}, "timeout": 30,
 }
-elevated = await shell.sudo(**sudo_arguments)
+elevated = shell.sudo(**sudo_arguments)
 installed = await elevated
 assert installed["exit_code"] == 0, installed
-verification_job = await session.spawn(["bash", "-c", 'id -u; exec "$1"', "apt-verification", f"{apt_root}/usr/bin/perdura-apt-proof"])
+verification_job = session.spawn(["bash", "-c", 'id -u; exec "$1"', "apt-verification", f"{apt_root}/usr/bin/perdura-apt-proof"])
 verification = await verification_job
 lines = verification["stdout"].splitlines()
 observation_report = {"install_exit": installed["exit_code"], "ordinary_uid": lines[0], "proof": lines[1]}
@@ -2372,14 +2372,14 @@ def _controlled_brew_program() -> ExecutePythonTurn:
     return execute_python_turn(
         "Fetch once and install through the original approved external call.",
         setup
-        + """fetch_job = await session.spawn(["bash", "-c", '\"$1\" fetch --force-bottle \"$2\" && \"$1\" --cache --force-bottle \"$2\"', "brew-fetch", brew, formula], env=brew_env, timeout=30)
+        + """fetch_job = session.spawn(["bash", "-c", '\"$1\" fetch --force-bottle \"$2\" && \"$1\" --cache --force-bottle \"$2\"', "brew-fetch", brew, formula], env=brew_env, timeout=30)
 fetched = await fetch_job
 assert fetched["exit_code"] == 0, fetched
 bottle_path = fetched["stdout"].splitlines()[-1]
-installed_job = await shell.external(command=[brew, "install", "--formula", bottle_path], justification="Install this verified local bottle with Homebrew's own sandbox.", env=brew_env, timeout=30)
+installed_job = shell.external(command=[brew, "install", "--formula", bottle_path], justification="Install this verified local bottle with Homebrew's own sandbox.", env=brew_env, timeout=30)
 installed = await installed_job
 assert installed["exit_code"] == 0, installed
-verification_job = await session.spawn(["bash", "-c", 'id -u; exec "$1"', "brew-verification", f"{brew_prefix}/bin/perdura-brew-proof"])
+verification_job = session.spawn(["bash", "-c", 'id -u; exec "$1"', "brew-verification", f"{brew_prefix}/bin/perdura-brew-proof"])
 verification = await verification_job
 lines = verification["stdout"].splitlines()
 observation_report = {"install_exit": installed["exit_code"], "ordinary_uid": lines[0], "proof": lines[1]}
@@ -2720,12 +2720,12 @@ _NETWORK_OFF_PROXY_APPLIES = (
 _NETWORK_OFF_REQUEST_PROGRAM = execute_python_turn(
     "Fetch the routed endpoint and try one direct connection.",
     """session = await shell.new_session()
-routed_job = await session.spawn(
+routed_job = session.spawn(
     ["curl", "--fail", "--silent", "--show-error", me.context.args["routed"]],
     timeout=None,
 )
 routed = await routed_job
-direct_job = await session.spawn(
+direct_job = session.spawn(
     ["curl", "--verbose", "--silent", "--show-error", "--noproxy", "*", me.context.args["direct"]],
     timeout=None,
 )

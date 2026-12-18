@@ -26,7 +26,7 @@ from perdura.infra.runtime.sandbox.shell_runtime_ports import ManagedPackageComm
 
 _INSTALL = execute_python_turn(
     "Install pypdf and read the install.",
-    """installing = await me.packages.install("pypdf")
+    """installing = me.packages.install("pypdf")
 try:
     value = await installing
     report = {"raised": None, "keys": sorted(value)}

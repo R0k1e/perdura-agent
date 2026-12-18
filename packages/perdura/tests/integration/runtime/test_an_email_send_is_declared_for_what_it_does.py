@@ -96,7 +96,7 @@ def _configure_mailbox_then_stop(*, imap_port: int, smtp_port: int):
 
 _CONNECT_PROGRAM = execute_python_turn(
     "Starting to connect the committed mailbox.",
-    """connecting = await comms.email.connect(name="default")
+    """connecting = comms.email.connect(name="default")
 await suspend()""",
 )
 

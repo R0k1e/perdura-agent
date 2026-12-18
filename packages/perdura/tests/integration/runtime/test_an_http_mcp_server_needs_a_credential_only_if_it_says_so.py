@@ -64,7 +64,7 @@ except OperationFailed as error:
         "details": error.error.details,
     }}
 else:
-    handle = await server.call("add_one", value=41)
+    handle = server.call("add_one", value=41)
     report["blocks"] = await handle
 """
 

@@ -55,8 +55,8 @@ async def test_search_preserves_every_valid_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rows = [
-        {"step": 3, "code": "await mcp.call('logs')"},
-        {"step": 5, "code": "await mcp.call('invoice')"},
+        {"step": 3, "code": "mcp.call('logs')"},
+        {"step": 5, "code": "mcp.call('invoice')"},
     ]
     tool, _sys_call = _search_tool({"items": rows}, monkeypatch)
 
@@ -84,7 +84,7 @@ async def test_search_rejects_a_blank_query_before_calling_the_host(
                 "step_id": "step-1",
                 "step": 3,
                 "intent": "fetch logs",
-                "code": "await mcp.call('logs')",
+                "code": "mcp.call('logs')",
                 "mailbox": [],
             },
         ),
@@ -95,7 +95,7 @@ async def test_search_rejects_a_blank_query_before_calling_the_host(
                 "step_id": "step-1",
                 "step": 3,
                 "intent": "fetch logs",
-                "code": "await mcp.call('logs')",
+                "code": "mcp.call('logs')",
                 "mailbox": [
                     {
                         "meta": {
@@ -114,7 +114,7 @@ async def test_search_rejects_a_blank_query_before_calling_the_host(
                 "step_id": "step-1",
                 "step": 3,
                 "intent": "fetch logs",
-                "code": "await mcp.call('logs')",
+                "code": "mcp.call('logs')",
                 "mailbox": [],
                 "observation": [{"at": 40, "text": "logs rotated"}],
             },

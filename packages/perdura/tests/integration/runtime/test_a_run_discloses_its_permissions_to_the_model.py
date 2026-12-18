@@ -64,7 +64,7 @@ async def test_configured_model_search_uses_no_object_approval_card(
     probe = execute_python_turn(
         "Search with the configured provider and report its public result.",
         "import json\n"
-        'handle = await web.search("permission disclosure probe", timeout=10)\n'
+        'handle = web.search("permission disclosure probe", timeout=10)\n'
         "result = await handle\n"
         f"await me.dashboard.send({_REPORT!r} + json.dumps(result))\n"
         "return True",
@@ -164,7 +164,7 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
     monkeypatch.setenv("HOME", str(home))
     retry = execute_python_turn(
         "Start the configured search and wait for its actual result.",
-        'search_handle = await web.search("approved private failure", timeout=30)\n'
+        'search_handle = web.search("approved private failure", timeout=30)\n'
         "await suspend()",
     )
     collect = execute_python_turn(

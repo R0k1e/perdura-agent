@@ -168,7 +168,7 @@ async def test_every_list_row_has_the_same_five_keys() -> None:
     descriptors = TypeAdapter(list[JsonObject]).validate_python(raw_descriptors)
     assert descriptors[0]["name"] == "release_status"
     assert descriptors[0]["signature"] == (
-        "await server.call('release_status', verbose: bool) -> MCPCallHandle"
+        "server.call('release_status', verbose: bool) -> MCPCallHandle"
     )
     row_keys = {"name", "description", "signature", "structured", "annotations"}
     assert [set(row) for row in descriptors] == [row_keys, row_keys]
@@ -262,8 +262,8 @@ async def test_explicit_repeated_calls_get_distinct_handle_identities() -> None:
     set_sandbox_ctx(context)
     set_tool_invoker(direct_tool_invoker())
     try:
-        first_result = await handle.call("release_status")
-        second_result = await handle.call("release_status")
+        first_result = await handle.call("release_status").handle()
+        second_result = await handle.call("release_status").handle()
     finally:
         set_sandbox_ctx(None)
         set_tool_invoker(None)

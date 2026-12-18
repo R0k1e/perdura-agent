@@ -593,7 +593,7 @@ skills_after = await skill.list()
 namespace_value = "a value whose rendered excerpt may need widening"
 
 session = await shell.new_session()
-launched = await session.spawn(["true"])
+launched = session.spawn(["true"])
 report = {
     "skill_name": inactive_skill["name"],
     "activated_skill": activated_skill,

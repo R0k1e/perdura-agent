@@ -36,6 +36,7 @@ from typing import IO, Any, Unpack
 import greenback
 from loguru import logger
 from perdura.abi.tool.handle import BaseHandle
+from perdura.abi.tool.submitted_handle import CURRENT_SUBMISSIONS, SubmittedHandle
 from perdura.infra.runtime.sandbox.blob_store import read_shm
 from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe
 from perdura.infra.runtime.sandbox.code_run_protocol import (
@@ -122,6 +123,7 @@ class CodeRunTask:
     tasks: set[asyncio.Task[object]] = field(default_factory=set)
     main: asyncio.Task[None] | None = None
     cancel_requested: bool = False
+    submissions: list[SubmittedHandle] = field(default_factory=list)
 
     def line_text(self, line: int) -> str | None:
         if 1 <= line <= len(self.source_lines):
@@ -346,6 +348,7 @@ def start_code_run(
     scope.trace_context = raw_trace if isinstance(raw_trace, str) else None
     context = contextvars.copy_context()
     context.run(CURRENT_SUBMISSION_SCOPE.set, scope)
+    context.run(CURRENT_SUBMISSIONS.set, run.submissions)
     host.runs[token] = run
     _SCOPES[token] = scope
     run.main = loop.create_task(
@@ -437,6 +440,27 @@ async def _await_scope(run: CodeRunTask) -> None:
         await asyncio.wait(pending)
 
 
+def _unobserved_submission_failure(run: CodeRunTask) -> BaseException | None:
+    """A submission that failed while no code of the CodeRun looked at it."""
+
+    return next(
+        (
+            failure
+            for submitted in run.submissions
+            if (failure := submitted.unobserved_failure()) is not None
+        ),
+        None,
+    )
+
+
+def _bind_submitted_handles(ns: dict[str, Any]) -> None:
+    """Name each committed submission's Handle itself in the shared namespace."""
+
+    for name, value in tuple(ns.items()):
+        if isinstance(value, SubmittedHandle) and value.submitted:
+            ns[name] = value.resolved()
+
+
 async def _settle_failure(
     run: CodeRunTask, error: BaseException, report: dict[str, Any]
 ) -> None:
@@ -493,6 +517,9 @@ async def _run(
                     # value is: a maintenance pass returns its edited `args`.
                     value = run.args
             await _await_scope(run)
+            failed_submission = _unobserved_submission_failure(run)
+            if failed_submission is not None:
+                raise failed_submission
         except NeedsDecision as decision:
             await _await_scope(run)
             report["exit"] = "needs_decision"
@@ -529,6 +556,7 @@ async def _run(
         host.runs.pop(run.token, None)
         _SCOPES.pop(run.token, None)
     try:
+        _bind_submitted_handles(ns)
         sync_fn_registrations(ns, ctx, tool_maps)
         drain = getattr(ns, "drain_module_changes", None)
         if callable(drain):

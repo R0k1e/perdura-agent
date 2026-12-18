@@ -771,7 +771,7 @@ async def _spawn_never_finishing_invocation(
     set_sandbox_ctx(sandbox)
     session = ShellSessionHandle(session_id=session_id, workdir=str(tmp_path))
     session.mark_session_live()
-    handle = await session.spawn(["sleep", "600"])
+    handle = await session.spawn(["sleep", "600"]).handle()
     if not isinstance(handle, ShellInvocationHandle) or sandbox.last_executor is None:
         raise AssertionError(
             "spawn must return a Handle backed by a recorded operation"

@@ -142,7 +142,7 @@ _SETUP_SECRET_NAME = "plugin.weixin.context.main.token"  # pragma: allowlist sec
 
 _BEGIN_SETUP = execute_python_turn(
     "Start Weixin onboarding in this Context and wait for confirmation.",
-    """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
+    """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
 challenge = await setup_handle
 setup_report = {
     "handle_type": type(setup_handle).__name__,
@@ -162,7 +162,7 @@ _BEGIN_SETUP_THEN_REBIND_PYTHON_RESIDENCY = execute_python_turn(
 import signal
 from pathlib import Path
 
-setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
+setup_handle = comms.weixin.setup.begin(name="main", scope="context")
 await setup_handle
 residency_report = {"session_id": setup_handle.session_id}
 (Path(me.agentdir) / f"step-report-{me.step}.json").write_text(
@@ -185,11 +185,11 @@ await suspend()""",
 
 _REFRESH_SETUP = execute_python_turn(
     "Refresh the expired Weixin setup using its Context-owned setup resource.",
-    """refresh_handle = await comms.weixin.setup.refresh(
+    """refresh_handle = comms.weixin.setup.refresh(
     session_id=setup_handle.session_id
 )
 refresh_challenge = await refresh_handle
-refresh_settlement = await refresh_handle.settle()
+refresh_settlement = refresh_handle.settle()
 await suspend()""",
 )
 

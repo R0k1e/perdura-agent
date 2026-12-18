@@ -40,7 +40,7 @@ _REQUEST_BODY = "Release the prepared artifact?"
 _CONTEXT_GOAL = "Keep one release confirmation pending for the operator."
 _REQUEST_PROGRAM = execute_python_turn(
     "Preparing one pending release confirmation.",
-    f"""pending_request = await me.dashboard.request_confirmation(
+    f"""pending_request = me.dashboard.request_confirmation(
     {_REQUEST_TITLE!r},
     {_REQUEST_BODY!r},
 )
@@ -358,7 +358,7 @@ async def test_approval_from_home_wakes_the_requesting_workspace(
 ) -> None:
     ask = execute_python_turn(
         "Request permission to control an optional connection.",
-        """approval = await me.dashboard.request_approval(
+        """approval = me.dashboard.request_approval(
     permissions=[{"requirements": [{"object": {
         "kind": "plugin_binding", "instance_id": "local",
         "context_id": me.context.context_id, "package_name": "email",

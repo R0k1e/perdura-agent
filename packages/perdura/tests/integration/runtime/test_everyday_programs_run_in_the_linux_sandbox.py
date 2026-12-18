@@ -232,7 +232,7 @@ _CORPUS_RUN = (
     + """inputs = str(me.context.args["corpus-inputs"])
 session = await shell.new_session()
 async def corpus_run(name, timeout=120):
-    job = await session.spawn(["bash", f"{inputs}/{name}.sh", inputs], timeout=timeout)
+    job = session.spawn(["bash", f"{inputs}/{name}.sh", inputs], timeout=timeout)
     try:
         await job
     except Exception:
@@ -262,7 +262,7 @@ def _corpus_turns() -> tuple[ExecutePythonTurn, ...]:
         _CORPUS_OUTCOME
         + """import base64
 inputs = str(me.context.args["corpus-inputs"])
-external = await shell.external(
+external = shell.external(
     command=["bash", f"{inputs}/installers.sh", inputs],
     justification="Install the corpus system packages with apt and dpkg at their default paths.",
     timeout=300,
@@ -668,14 +668,14 @@ async def refusal_of(job):
 session = await shell.new_session()
 ordinary = await refusal_of(await session.spawn(["touch", "/usr/share/perdura-corpus-probe"]))
 await session.close()
-elevated = await shell.sudo(
+elevated = shell.sudo(
     command=["dpkg", "-i", f"{inputs}/perdura-corpus-dpkg.deb"],
     justification="Install a local package from inside the Task's view.",
     timeout=120,
 )
 installed = await refusal_of(elevated)
 try:
-    external = await shell.external(
+    external = shell.external(
         command=["dpkg", "-i", f"{inputs}/perdura-corpus-dpkg.deb"],
         justification="Install a local package as the Host identity.",
         timeout=120,

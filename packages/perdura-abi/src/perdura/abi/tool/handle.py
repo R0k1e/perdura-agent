@@ -39,6 +39,10 @@ from perdura.abi.tool.specification import (
     HandleStateResult,
     HandleVectorSummaryProjection,
 )
+from perdura.abi.tool.submitted_handle import (
+    register_handle_root,
+    submitting_or_awaitable,
+)
 from perdura.primitive.identities import ContextId, OperationId, RunId
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -262,7 +266,11 @@ class HandleToolMeta(ABCMeta):
             )
 
         def _bound(*args: object, **kwargs: object) -> Awaitable[object]:
-            return _dispatch(*args, **kwargs)
+            return submitting_or_awaitable(
+                lambda: _dispatch(*args, **kwargs),
+                return_kind=method_contract.return_kind.value,
+                handle_type=method_contract.return_handle_type,
+            )
 
         _bound.__name__ = cls.__name__
         _bound.__qualname__ = f"{type(obj).__name__}.{cls.__name__}"
@@ -442,6 +450,9 @@ class BaseHandle(BaseModel):
             **({"consumed": True} if self.consumed else {}),
             **self.identity_data(),
         }
+
+
+register_handle_root(BaseHandle)
 
 
 class SessionHandle(BaseHandle):

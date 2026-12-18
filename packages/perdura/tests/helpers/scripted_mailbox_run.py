@@ -94,7 +94,7 @@ def setup_program(*, imap_port: int, smtp_port: int) -> ExecutePythonTurn:
 
     return execute_python_turn(
         "Committing the mailbox profile.",
-        f"""setup = await comms.email.setup.begin(
+        f"""setup = comms.email.setup.begin(
     name="default",
     scope="context",
     email_address="agent@example.test",

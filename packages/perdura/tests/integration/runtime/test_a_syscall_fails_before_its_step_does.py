@@ -127,12 +127,12 @@ def _too_late_program(port: int) -> ExecutePythonTurn:
 
     return execute_python_turn(
         "Starting two stalled requests, then reading state.",
-        f"""first = await web.request(
+        f"""first = web.request(
     "GET",
     "http://{_ORIGIN_HOST}:{port}/stall",
     timeout=30,
 )
-second = await web.request(
+second = web.request(
     "GET",
     "http://{_ORIGIN_HOST}:{port}/stall",
     timeout=30,

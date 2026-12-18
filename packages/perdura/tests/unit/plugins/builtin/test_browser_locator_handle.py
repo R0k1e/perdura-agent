@@ -214,7 +214,7 @@ async def test_an_async_browser_wait_answer_becomes_a_durable_handle() -> None:
         }
     )
 
-    waited = await _page().locator("#late").wait_for(state="visible")
+    waited = await _page().locator("#late").wait_for(state="visible").handle()
 
     assert isinstance(waited, BrowserWaitHandle)
     assert waited.operation_id == "handle:browser:job-1:wait-1"

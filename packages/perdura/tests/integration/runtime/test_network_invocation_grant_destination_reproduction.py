@@ -74,13 +74,13 @@ async def test_an_approved_network_grant_holds_its_destination_while_its_goal_li
         turns = grounded_programs(
             execute_python_turn(
                 "Read the requested target through its actual pending approval.",
-                f"first = await web.request('GET', {origin.url('/first')!r})\n"
+                f"first = web.request('GET', {origin.url('/first')!r})\n"
                 "await suspend()",
             ),
             execute_python_turn(
                 "Reuse the allowed target within the same task.",
                 "await first\n"
-                f"second = await web.request('GET', {origin.url('/second')!r})\n"
+                f"second = web.request('GET', {origin.url('/second')!r})\n"
                 "await suspend()",
             ),
             execute_python_turn(

@@ -65,7 +65,7 @@ def setup_begin_contract(platform: str, *, secret_fields: tuple[str, ...]) -> To
             "or a link) or the final state."
         ),
         signature=(
-            f"await {gateway_setup_tool(platform, GatewaySetupMember.BEGIN)}(name: str, *, scope: {RENDERED_OWNER_SCOPES}, force_new_login: bool = False, **fields: object) -> IMSetupHandle"
+            f"{gateway_setup_tool(platform, GatewaySetupMember.BEGIN)}(name: str, *, scope: {RENDERED_OWNER_SCOPES}, force_new_login: bool = False, **fields: object) -> IMSetupHandle"
         ),
         tier=ToolTier.NAMED,
         call_kind=ToolCallKind.HANDLE_FACTORY,
@@ -111,7 +111,7 @@ def setup_refresh_contract(platform: str, *, challenge_login: bool) -> ToolSpec:
             )
         ),
         signature=(
-            f"await {gateway_setup_tool(platform, GatewaySetupMember.REFRESH)}(session_id: str) -> IMSetupHandle"
+            f"{gateway_setup_tool(platform, GatewaySetupMember.REFRESH)}(session_id: str) -> IMSetupHandle"
         ),
         tier=ToolTier.NAMED,
         call_kind=ToolCallKind.HANDLE_FACTORY,

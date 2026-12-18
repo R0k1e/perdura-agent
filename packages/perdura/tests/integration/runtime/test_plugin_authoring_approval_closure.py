@@ -147,7 +147,7 @@ _REQUEST_CONFIRMATION_PROGRAM = execute_python_turn(
     refs=[],
     done_when=["the Requester answered the confirmation"])
 await confirmation_work.start()
-confirmation_request = await me.dashboard.request_confirmation(
+confirmation_request = me.dashboard.request_confirmation(
     title="Create calculator-workbench@0.1.0?",
     body=(
         "Plugin proposal\\n\\n"
@@ -319,7 +319,7 @@ authoring_report = {{
 
 _VERIFY_PLUGIN_UI_PROGRAM = execute_python_turn(
     "Verify the child can operate its inherited Plugin app in its browser.",
-    f"""capabilities = await me.context.capabilities()
+    f"""capabilities = await me.capabilities()
 plugin = next(
     item
     for item in capabilities["plugins"]

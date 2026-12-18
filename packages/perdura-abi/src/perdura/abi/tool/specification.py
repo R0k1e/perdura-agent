@@ -1057,7 +1057,7 @@ class InteractionEndpointProtocol(BaseModel):
                 gist=ToolGist.VALUE,
                 description=(_REQUEST_APPROVAL_DESCRIPTION),
                 signature=(
-                    "async def request_approval("
+                    "def request_approval("
                     f"permissions: list[{_PERMISSION_REQUEST_UNION}]) -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.APPROVAL]}"
                 ),
@@ -1076,7 +1076,7 @@ class InteractionEndpointProtocol(BaseModel):
                     f"{_REQUEST_WRITING_GUIDANCE} Ask about decisions the instruction leaves open."
                 ),
                 signature=(
-                    "async def request_confirmation(title: str, body: str, *, "
+                    "def request_confirmation(title: str, body: str, *, "
                     f"comment_placeholder: str = '') -> {INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.CONFIRMATION]}"
                 ),
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1094,7 +1094,7 @@ class InteractionEndpointProtocol(BaseModel):
                     "instruction and observations. Use request_confirmation for a yes/no question."
                 ),
                 signature=(
-                    "async def request_input(title: str, body: str, "
+                    "def request_input(title: str, body: str, "
                     f"fields: list[{input_field_type}]) -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.COLLECT_INPUT]}"
                 ),
@@ -1111,7 +1111,7 @@ class InteractionEndpointProtocol(BaseModel):
                     "Request secret values on this channel and return opaque secret refs."
                 ),
                 signature=(
-                    "async def request_secret(title: str, body: str, "
+                    "def request_secret(title: str, body: str, "
                     f"fields: list[str | {opaque_ref_field_type}], *, "
                     f"scope: {rendered_scope_literal(OwnerScopeKind.CONTEXT)}) -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.COLLECT_SECRET]}"
@@ -1132,7 +1132,7 @@ class InteractionEndpointProtocol(BaseModel):
                     "selection or on its own."
                 ),
                 signature=(
-                    "async def request_choice(title: str, body: str, "
+                    "def request_choice(title: str, body: str, "
                     f"question: str, options: list[{choice_option_type}]) -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.CHOOSE_ONE]}"
                 ),
@@ -1152,7 +1152,7 @@ class InteractionEndpointProtocol(BaseModel):
                     "selections or on its own."
                 ),
                 signature=(
-                    "async def request_choices(title: str, body: str, "
+                    "def request_choices(title: str, body: str, "
                     f"question: str, options: list[{choice_option_type}]) -> "
                     f"{INTERACTION_REQUEST_HANDLE_TYPES[InteractionIntent.CHOOSE_MANY]}"
                 ),

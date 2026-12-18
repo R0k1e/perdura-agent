@@ -59,7 +59,7 @@ def _items(value, key):
         return value[key]
     return getattr(value, key)
 
-catalog = await me.context.capabilities()
+catalog = await me.capabilities()
 tools = catalog["tools"]
 tool_names = sorted(
     (str(row["module"]) + "." + str(row["name"])) if row.get("module") else str(row["name"])

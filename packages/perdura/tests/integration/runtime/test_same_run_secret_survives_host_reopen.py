@@ -34,7 +34,7 @@ await suspend()""",
 _READ_AFTER_REOPEN = execute_python_turn(
     "Consume the persisted reference in the recovered Context.",
     """session = await shell.new_session()
-held = await (await session.spawn(
+held = await (session.spawn(
     ["bash", "-c", 'printf %s "$HELD"'],
     env={"HELD": stored}, timeout=30,
 ))

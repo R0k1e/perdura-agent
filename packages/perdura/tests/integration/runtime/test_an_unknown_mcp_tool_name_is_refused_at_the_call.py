@@ -100,7 +100,7 @@ _ECHOED = "hello"
 _ATTEMPT = """
 async def attempt(server, tool, *args, **arguments):
     try:
-        handle = await server.call(tool, *args, **arguments)
+        handle = server.call(tool, *args, **arguments)
     except Exception as exc:
         return {"refused_at_call": True, "is_type_error": type(exc) is TypeError}
     try:
@@ -380,7 +380,7 @@ async def read_catalog(candidate):
             "code": error.code if error is not None else None,
             "requirements": error.details.get("requirements") if error is not None else None}}
 async def operator_checkpoint():
-    pending = await me.dashboard.request_confirmation(
+    pending = me.dashboard.request_confirmation(
         title="Continue the MCP scenario?", body="Update access before the next operation.")
     return pending
 unknown = type(server)(server_name=server.server_name, session_id="never-acquired")

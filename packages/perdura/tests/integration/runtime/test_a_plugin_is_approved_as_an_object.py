@@ -189,7 +189,7 @@ import json
 path = (Path(me.agentdir) / "draft-path.txt").read_text(encoding="utf-8")
 installed = await workspace.plugins.install(path)
 assert (installed["name"], installed["version"]) == ({_NAME!r}, {_VERSION!r}), installed
-plugins = (await me.context.capabilities())["plugins"]
+plugins = (await me.capabilities())["plugins"]
 assert [(item["name"], item["version"]) for item in plugins if item["name"] == {_NAME!r}] == [({_NAME!r}, {_VERSION!r})], plugins
 again = await workspace.plugins.install(path)
 assert again["status"] == "already_installed", again
@@ -206,7 +206,7 @@ for source in Path(path).rglob("*"):
         target.write_bytes(content)
 upgraded = await workspace.plugins.install(str(later))
 assert upgraded["version"] == {_LATER!r}, upgraded
-plugins = (await me.context.capabilities())["plugins"]
+plugins = (await me.capabilities())["plugins"]
 assert [(item["name"], item["version"]) for item in plugins if item["name"] == {_NAME!r}] == [({_NAME!r}, {_LATER!r})], plugins""",
                 )
             )

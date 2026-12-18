@@ -81,7 +81,7 @@ from .email_test_support import (
 # KEEP: named_wake — setup.begin parks on the Handle; the next Provider turn is a new Step.
 _NO_PROFILE_WEIXIN_PROGRAM = execute_python_turn(
     "Starting the requested Weixin setup.",
-    """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
+    """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
 await suspend()""",
 )
 
@@ -107,7 +107,7 @@ _OWNED_SETUP_PERMISSIONS = PermissionRulesDraft()
 def _email_setup_program(fields: dict[str, object]) -> ExecutePythonTurn:
     return execute_python_turn(
         "Starting the requested Email setup.",
-        f"""setup_handle = await comms.email.setup.begin(
+        f"""setup_handle = comms.email.setup.begin(
     name="default", scope="context", **{fields!r},
     **{{"pass" + "word": "agent-passphrase"}})
 await suspend()""",
@@ -162,7 +162,7 @@ email_setup_report = {
 # KEEP: named_wake — setup.begin parks on the Handle; the next Provider turn is a new Step.
 _WEIXIN_WIRE_PROGRAM = execute_python_turn(
     "Starting the requested Weixin setup.",
-    """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
+    """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
 await suspend()""",
 )
 
@@ -1035,14 +1035,14 @@ async def test_microsoft_mailbox_setup_uses_a_browser_challenge(
 
     begin = execute_python_turn(
         "Starting mailbox setup.",
-        f"""setup_handle = await comms.email.setup.begin(
+        f"""setup_handle = comms.email.setup.begin(
     name="default", scope="context", **{fields!r})
 await suspend()""",
     )
     settle = execute_python_turn(
         "Reading the browser challenge and waiting for sign-in.",
         """challenge = await setup_handle
-settling = await setup_handle.settle()
+settling = setup_handle.settle()
 await suspend()""",
     )
     read_connection_failure = """try:
@@ -1066,7 +1066,7 @@ report = {"challenge": challenge, "setup": setup, "folders": await account.list_
     )
     if terminal == "invalid_grant":
         connected_program += """try:
-    await (await comms.email.connect(name="default"))
+    await (comms.email.connect(name="default"))
 except OperationFailed as failure:
     report["unavailable_sign_in"] = {
         "code": str(failure.error.code),
@@ -1079,7 +1079,7 @@ except OperationFailed as failure:
             execute_python_turn(
                 "Connecting the configured mailbox.",
                 """setup = await settling
-connecting = await comms.email.connect(name="default")
+connecting = comms.email.connect(name="default")
 await suspend()""",
             ),
             execute_python_turn(
@@ -1103,7 +1103,7 @@ await suspend()""",
                 "Starting a new sign-in for the same mailbox.",
                 read_connection_failure
                 + f"""legacy_connection = outcome
-setup_handle = await comms.email.setup.begin(
+setup_handle = comms.email.setup.begin(
     name="default", scope="context", force_new_login=True, **{fields!r})
 await suspend()""",
             ),
@@ -1111,7 +1111,7 @@ await suspend()""",
             execute_python_turn(
                 "Refreshing the expired sign-in for the same mailbox.",
                 """expired_setup = await settling
-setup_handle = await comms.email.setup.refresh(setup_handle.session_id)
+setup_handle = comms.email.setup.refresh(setup_handle.session_id)
 await suspend()""",
             ),
             settle,

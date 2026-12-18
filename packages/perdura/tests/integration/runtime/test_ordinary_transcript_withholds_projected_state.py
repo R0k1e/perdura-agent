@@ -297,7 +297,7 @@ def _park_turns() -> tuple[ExecutePythonTurn, ...]:
             _BIND_VALUE
             + _OPEN_WORK
             + "session = await shell.new_session()\n"
-            + "job = await session.spawn("
+            + "job = session.spawn("
             + '["bash", "-lc", "sleep 0.3; printf workbench"], timeout=None)\n'
             + 'print("seen-history")\n'
             + "await suspend()\n",

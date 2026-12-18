@@ -253,7 +253,7 @@ class TestToolDocProvider:
         }
         install = render_info("PackagesHandle.install")
         assert install.kind == "handle_method"
-        assert install.text.startswith("async def install(")
+        assert install.text.startswith("def install(")
 
     @pytest.mark.parametrize("target", ("packages", "me.packages"))
     def test_receiver_only_module_is_a_navigable_manual(self, target: str) -> None:

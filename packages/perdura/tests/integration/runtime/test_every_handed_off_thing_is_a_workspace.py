@@ -143,7 +143,7 @@ async def test_no_agent_closes_itself_and_personal_reopens_an_archived_workspace
             inference.enqueue_response(
                 execute_python_turn(
                     "Hand the reminder to its own workspace.",
-                    """names = {row['module'] + '.' + row['name'] for row in (await me.context.capabilities())['tools']['tool_specs']}
+                    """names = {row['module'] + '.' + row['name'] for row in (await me.capabilities())['tools']['tool_specs']}
 assert not {name for name in names if name.startswith('events.')}, names
 try:
     await me.context.close()
@@ -751,7 +751,7 @@ _SHELL_LISTENER_TURN = execute_python_turn(
     "Start a listener and exercise the requested shell lifecycle.",
     """stop = me.context.args["stop"]
 session = await shell.new_session()
-job = await session.spawn([
+job = session.spawn([
     "bash", "-c",
     'python listener.py "$1" & '
     'if [ "$1" = reclaim ]; then '
@@ -769,7 +769,7 @@ _SHELL_CANCEL_TURN = execute_python_turn(
     "Cancel the listener and try the system process inspection program.",
     """await job.cancel()
 pid = (me.workspace / "listening").read_text().split()[0]
-inspection = await session.spawn(["/bin/ps", "-p", pid, "-o", "pid=,command="])
+inspection = session.spawn(["/bin/ps", "-p", pid, "-o", "pid=,command="])
 return "finished"
 """,
 )

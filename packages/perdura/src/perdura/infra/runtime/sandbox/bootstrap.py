@@ -100,6 +100,7 @@ from perdura.abi.tool.handle import (
     restore_handle_states,
 )
 from perdura.abi.tool.specification import ToolSpec
+from perdura.abi.tool.submitted_handle import submitting_or_awaitable
 from perdura.infra.config.host_environment import (
     COVERAGE_PROCESS_START_ENV,
     PERDURA_BLOB_NAMESPACE_ENV,
@@ -2080,16 +2081,20 @@ def _make_top_level_async_bound(
 ) -> object:
     contract_payload = tool_contract_payload(spec)
 
-    async def _async(*args: object, **kwargs: object) -> object:
-        return await invoke_visible_tool_async(
-            ctx,
-            tool_name=tool_name,
-            signature=sig_str,
-            description=full_doc,
-            contract_payload=contract_payload,
-            fn=tool_call,
-            call_args=(bus, *args) if pass_ctx_arg else args,
-            call_kwargs=kwargs,
+    def _async(*args: object, **kwargs: object) -> Awaitable[object]:
+        return submitting_or_awaitable(
+            lambda: invoke_visible_tool_async(
+                ctx,
+                tool_name=tool_name,
+                signature=sig_str,
+                description=full_doc,
+                contract_payload=contract_payload,
+                fn=tool_call,
+                call_args=(bus, *args) if pass_ctx_arg else args,
+                call_kwargs=kwargs,
+            ),
+            return_kind=contract_payload["return_kind"],
+            handle_type=contract_payload["handle_type"],
         )
 
     return BoundToolMethod(

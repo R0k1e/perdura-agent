@@ -96,7 +96,7 @@ def _quick_program(origin: _Origin):
     # and a loaded machine can take longer than that to finish a transfer.
     return execute_python_turn(
         "Download the quick file and wait for it.",
-        f"""quick = await web.download({origin.url("quick")!r}, filename="quick.bin")
+        f"""quick = web.download({origin.url("quick")!r}, filename="quick.bin")
 await suspend()""",
     )
 

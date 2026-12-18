@@ -153,7 +153,7 @@ def _programs() -> tuple[ExecutePythonTurn, ...]:
     return grounded_programs(
         execute_python_turn(
             "Start one native selected-model search.",
-            f"search = await web.search({_QUERY!r}, num_results=1, timeout=60)\n"
+            f"search = web.search({_QUERY!r}, num_results=1, timeout=60)\n"
             "await suspend()",
         ),
         execute_python_turn(

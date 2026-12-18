@@ -106,7 +106,7 @@ class _TricklingOrigin:
 def _start_program(origin: _TricklingOrigin):
     return execute_python_turn(
         "Start the download and park until it is ready.",
-        f"""slow = await web.download(
+        f"""slow = web.download(
     {origin.url!r},
     filename={_FILENAME!r},
     timeout={_DECLARED_SECONDS!r},

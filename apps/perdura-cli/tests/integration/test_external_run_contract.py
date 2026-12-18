@@ -106,7 +106,7 @@ _SCRIPTED_PATH_AGENT_CODE = execute_python_turn(
 )
 _SCRIPTED_CONFIRMATION_REQUEST_CODE = execute_python_turn(
     "Requesting the booking confirmation.",
-    """handle = await me.dashboard.request_confirmation(
+    """handle = me.dashboard.request_confirmation(
     'Confirm booking',
     'Book the selected room.',
 )

@@ -156,7 +156,7 @@ for index, url in enumerate({busy_urls!r}):
 distinct = len({{str(handle.operation_id) for handle in handles}})
 streams_started = False
 if not {measure!r}:
-    ready = await web.download({origin.url("ready")!r}, filename="ready.bin", timeout=120)
+    ready = web.download({origin.url("ready")!r}, filename="ready.bin", timeout=120)
     await suspend()""",
     )
 

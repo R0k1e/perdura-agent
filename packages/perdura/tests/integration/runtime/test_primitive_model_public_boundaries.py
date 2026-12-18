@@ -64,7 +64,7 @@ try:
     unsupported_scope = "accepted"
 except TypeError:
     unsupported_scope = "refused before any call"
-lineage = (await me.context.capabilities())["lineage"]
+lineage = (await me.capabilities())["lineage"]
 foreign = type(me.context)(context_id=lineage[-2]["context_id"])
 try:
     await foreign.store_secret("foreign-secret", "foreign-value")

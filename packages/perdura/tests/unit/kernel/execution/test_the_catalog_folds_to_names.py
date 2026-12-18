@@ -130,7 +130,7 @@ def test_handle_summaries_never_exclude_their_own_methods(depth: int) -> None:
 def test_man_of_a_listed_name_returns_its_signature(depth: int) -> None:
     snapshot = _snapshot(depth)
     listed = {
-        "PackagesHandle.install": "async def install(",
+        "PackagesHandle.install": "def install(",
         "UserChannelReplyHandle.reply": "async def reply(",
         "workspace.plugins.dev.pack": "await workspace.plugins.dev.pack(",
         "workspace.plugins.list": "await workspace.plugins.list(",
@@ -153,7 +153,7 @@ def test_the_rendering_defects_are_fixed() -> None:
     assert "requirements" in approval_signature and "level" in approval_signature
     assert "requested_source" not in approval_signature
     confirmation_signature = confirmation.text.splitlines()[0]
-    assert confirmation_signature.startswith("async def request_confirmation(")
+    assert confirmation_signature.startswith("def request_confirmation(")
     assert "title: str" in confirmation_signature
     assert "body: str" in confirmation_signature
     assert "attached_by_first_message" in activation.text

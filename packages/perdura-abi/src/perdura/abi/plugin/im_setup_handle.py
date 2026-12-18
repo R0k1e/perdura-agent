@@ -90,7 +90,7 @@ class IMSetupHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
                 description=(
                     "Return a Handle for the next browser challenge or final state."
                 ),
-                signature="async def settle() -> IMSetupHandle",
+                signature="def settle() -> IMSetupHandle",
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
                 gist=ToolGist.VALUE,

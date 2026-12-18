@@ -1255,7 +1255,7 @@ async def test_roles_share_catalog_admission_and_the_workspace_directory(
     turns = (
         execute_python_turn(
             "Opening work from Personal.",
-            """catalog = await me.context.capabilities()
+            """catalog = await me.capabilities()
 names = {row['module'] + '.' + row['name'] for row in catalog['tools']['tool_specs']}
 assert {'workspace.open', 'workspace.list'} <= names
 masked = {'agents.create', 'browser.create', 'shell.new_session'}
@@ -1271,7 +1271,7 @@ await suspend()""",
         execute_python_turn(
             "Creating a worker in the workspace.",
             """from pathlib import Path
-catalog = await me.context.capabilities()
+catalog = await me.capabilities()
 names = {row['module'] + '.' + row['name'] for row in catalog['tools']['tool_specs']}
 assert {'agents.create', 'events.subscribe', 'events.source.file.watch', 'shell.new_session'} <= names
 assert names.isdisjoint({'workspace.open', 'workspace.list'})

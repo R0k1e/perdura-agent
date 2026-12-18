@@ -35,7 +35,7 @@ with zipfile.ZipFile("agent_probe-1.0-py3-none-any.whl", "w") as wheel:
     wheel.writestr("agent_probe-1.0.dist-info/METADATA", "Metadata-Version: 2.1\\nName: agent-probe\\nVersion: 1.0\\n")
     wheel.writestr("agent_probe-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\\nGenerator: probe\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n")
     wheel.writestr("agent_probe-1.0.dist-info/RECORD", "")
-installing = await me.packages.install("agent_probe-1.0-py3-none-any.whl")
+installing = me.packages.install("agent_probe-1.0-py3-none-any.whl")
 await suspend()""",
 )
 
@@ -58,9 +58,9 @@ Path("child_script.py").write_text(
     "import os, agent_probe\\nprint(os.environ.get('PYTHONPATH', 'unset'), agent_probe.VERSION)\\n"
 )
 session = await shell.new_session()
-scripted = await (await session.spawn([sys.executable, "child_script.py"]))
+scripted = await (session.spawn([sys.executable, "child_script.py"]))
 
-removal = await (await session.spawn(["rm", "-rf", str(runtime_package)]))
+removal = await (session.spawn(["rm", "-rf", str(runtime_package)]))
 refusals = {}
 for name, attempt in (
     ("rmtree", lambda: shutil.rmtree(runtime_package)),

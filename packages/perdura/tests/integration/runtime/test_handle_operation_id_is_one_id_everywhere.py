@@ -40,8 +40,8 @@ pytestmark = [
 _START_PROGRAM = execute_python_turn(
     "Start one quick and one slow shell command.",
     """session = await shell.new_session()
-quick_job = await session.spawn(["bash", "-c", "printf quick"])
-slow_job = await session.spawn(["bash", "-c", "sleep 5; printf slow"])
+quick_job = session.spawn(["bash", "-c", "printf quick"])
+slow_job = session.spawn(["bash", "-c", "sleep 5; printf slow"])
 slow_operation_id = str(slow_job.operation_id)
 await suspend()""",
 )

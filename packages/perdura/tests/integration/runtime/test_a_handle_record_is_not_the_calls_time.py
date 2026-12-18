@@ -97,7 +97,7 @@ class _Origin:
 def _download_program(url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Starting one transfer.",
-        f"""transfer = await web.download({url!r}, filename={_FILENAME!r})
+        f"""transfer = web.download({url!r}, filename={_FILENAME!r})
 report = {{"download_id": transfer.download_id}}
 await transfer
 """

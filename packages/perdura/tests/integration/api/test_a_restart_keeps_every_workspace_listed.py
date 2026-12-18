@@ -36,7 +36,7 @@ _WAIT_FOR_COMMAND = execute_python_turn(
     """item = await work.create("Keep the reading list", done_when="The list is kept.")
 await item.start()
 session = await shell.new_session()
-job = await session.spawn(["bash", "-lc", "sleep 0.3; printf reading-list"], timeout=None)
+job = session.spawn(["bash", "-lc", "sleep 0.3; printf reading-list"], timeout=None)
 await suspend()""",
 )
 

@@ -83,7 +83,7 @@ _UNSETTLED_RUN_SECONDS = FILE_NOTIFICATION_BACKSTOP_SECONDS
 _SPAWN_PROGRAM = execute_python_turn(
     "Start a quick command and park on it.",
     """session = await shell.new_session()
-quick_job = await session.spawn(["bash", "-c", "printf done"])
+quick_job = session.spawn(["bash", "-c", "printf done"])
 await suspend()""",
 )
 
@@ -175,7 +175,7 @@ _MCP_SERVER_NAME = "answering"
 _CALL_PROGRAM = execute_python_turn(
     "Call a tool that answers at once and park on the call.",
     f"""server = await mcp.connect({_MCP_SERVER_NAME!r})
-answered_call = await server.call("echo", message="answered")
+answered_call = server.call("echo", message="answered")
 await suspend()""",
 )
 

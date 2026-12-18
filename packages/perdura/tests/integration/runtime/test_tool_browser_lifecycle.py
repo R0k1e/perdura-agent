@@ -491,7 +491,7 @@ def _browser_wait_program(port: int) -> ExecutePythonTurn:
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-page_event = await page.wait_for_event("load")
+page_event = page.wait_for_event("load")
 dom_change = await page.locator("#late").wait_for(state="visible")
 wait_handle_types = [type(item).__name__ for item in [page_event, dom_change]]
 await suspend()""",
@@ -575,7 +575,7 @@ report = None
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-items_wait = await page.wait_for_function(
+items_wait = page.wait_for_function(
     '(n) => document.querySelectorAll("li").length > n'
     ' && [...document.querySelectorAll("li")].map(e => e.textContent)',
     arg=2,
@@ -607,12 +607,12 @@ reload_wait = await watch.wait_for_function(
 )
 await watch.evaluate("sessionStorage.setItem('reloaded', '1')")
 await watch.reload()
-node_wait = await page.wait_for_function("() => document.body")
-oversized_wait = await page.wait_for_function(
+node_wait = page.wait_for_function("() => document.body")
+oversized_wait = page.wait_for_function(
     "(n) => Array.from({{length: n}}, (_, i) => i)", arg={BROWSER_READ_CHAR_BUDGET}
 )
-throwing_wait = await page.wait_for_function("() => null.missing")
-raf_wait = await page.wait_for_function("() => 'painted'", polling="raf")
+throwing_wait = page.wait_for_function("() => null.missing")
+raf_wait = page.wait_for_function("() => 'painted'", polling="raf")
 refusals = {{}}
 for name, options in [
     ("polling_below_100", {{"polling": 50}}),
@@ -774,7 +774,7 @@ def _delivered_waits_program(port: int):
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-load_wait = await page.wait_for_load_state()
+load_wait = page.wait_for_load_state()
 await page.locator("#never").wait_for(timeout=300)
 await page.wait_for_function("() => document.querySelector('#ready') !== null")
 await page.locator("#ready").wait_for_function("(el) => el.textContent === 'ready'")
@@ -2281,7 +2281,7 @@ _PLAYWRIGHT_WAIT_PROGRAM = execute_python_turn(
 session = await browser.create()
 page = await session.new_page()
 await page.goto("http://0.0.0.0:__PORT__/playwright.html")
-short_wait = await page.wait_for_function("window.never === true", timeout=1500)
+short_wait = page.wait_for_function("window.never === true", timeout=1500)
 await suspend()""",
 )
 
@@ -2888,7 +2888,7 @@ await page.goto("http://0.0.0.0:{fixture.port}/")""",
             execute_python_turn(
                 "Reuse the same page and park on a durable condition.",
                 """page_title = await page.title()
-condition = await page.wait_for_function("window.release === true", timeout=0)
+condition = page.wait_for_function("window.release === true", timeout=0)
 await suspend()""",
             ),
             # The page meets the condition after this call returns, on its own
@@ -3293,7 +3293,7 @@ return true;
             )
         )
         tail = (
-            'condition = await page.wait_for_function("window.probeDone", timeout=0)\nawait suspend()'
+            'condition = page.wait_for_function("window.probeDone", timeout=0)\nawait suspend()'
             if native_child
             else f"await step_page.evaluate({step_expression!r})\nawait suspend()"
         )

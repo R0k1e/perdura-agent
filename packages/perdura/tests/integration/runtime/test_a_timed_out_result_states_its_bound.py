@@ -30,7 +30,7 @@ _TIMEOUT_SECONDS = 2
 _SPAWN_PROGRAM = execute_python_turn(
     "Start a command that outlasts its timeout.",
     f"""session = await shell.new_session()
-slow_job = await session.spawn(
+slow_job = session.spawn(
     ["bash", "-c", "echo printed-out; echo printed-err >&2; sleep 60"],
     timeout={_TIMEOUT_SECONDS},
 )

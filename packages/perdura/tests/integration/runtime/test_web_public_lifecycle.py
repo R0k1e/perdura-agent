@@ -45,16 +45,16 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 def _web_success_code(base_url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Executing the requested step.",
-        f"""page = await web.request(
+        f"""page = web.request(
     "GET",
     {base_url + "/data.txt"!r},
 )
-response_handle = await web.request(
+response_handle = web.request(
     "GET",
     {base_url + "/api"!r},
     params={{"q": "sandbox"}},
 )
-download = await web.download(
+download = web.download(
     {base_url + "/file.txt"!r},
     filename="fixture.txt",
 )""",
@@ -136,7 +136,7 @@ accepted = True""",
 def _data_wins_start_code(base_url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Starting a request with both data and json.",
-        f"""handle = await web.request(
+        f"""handle = web.request(
     "POST",
     {base_url + "/echo"!r},
     json={{"a": 1}},
@@ -170,7 +170,7 @@ corrected = {"corrected": "unaddressable_url", "guard_held": guard_held}
 
 _UNCONFIGURED_SEARCH_START_CODE = execute_python_turn(
     "Starting the requested search.",
-    """search_handle = await web.search("Perdura event driven runtime", num_results=3)
+    """search_handle = web.search("Perdura event driven runtime", num_results=3)
 await search_handle""",
 )
 
@@ -192,7 +192,7 @@ report = {"search": search}
 
 _API_KEY_SEARCH_CODE = execute_python_turn(
     "Executing the requested step.",
-    """search_handle = await web.search("Perdura server-side search", num_results=1)
+    """search_handle = web.search("Perdura server-side search", num_results=1)
 results = await search_handle
 report = {"results": results}
 """
@@ -208,7 +208,7 @@ def _network_deny_probe_code(base_url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Executing the requested step.",
         f"""try:
-    handle = await web.request("GET", {base_url + "/data.txt"!r})
+    handle = web.request("GET", {base_url + "/data.txt"!r})
     await handle
     result = {{"reached": True}}
 except BaseException as exc:

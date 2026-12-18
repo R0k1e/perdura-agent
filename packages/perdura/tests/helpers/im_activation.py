@@ -224,7 +224,7 @@ SETTLED_MARKER = "settled-on-scan"
 
 TYPED_SETUP_TURN = execute_python_turn(
     "Set up the Feishu profile with typed credentials and wait for it.",
-    """setup = await comms.feishu.setup.begin(name="work", scope="context", app_id="cli_typed", app_secret="test-only")
+    """setup = comms.feishu.setup.begin(name="work", scope="context", app_id="cli_typed", app_secret="test-only")
 item = await work.create("Connect Feishu", refs=[me.context], done_when="A Feishu conversation is attached.")
 await item.start()
 await suspend()
@@ -248,7 +248,7 @@ for selection in ({{}}, {{"chat_id": "never-discovered"}}):
         activation_refusals.append("missing" if not selection else "unknown")
     else:
         raise AssertionError("Activation accepted a missing or undiscovered chat")
-activation = await profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
+activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
 (Path(me.agentdir) / "{PARKED_MARKER}").write_text("parked", encoding="utf-8")
 await suspend()
 """,
@@ -272,8 +272,8 @@ def typed_report_program() -> ExecutePythonTurn:
 TYPED_REPORT_TURN = typed_report_program()
 
 DELAYED_ACTIVATE_TURN = TYPED_ACTIVATE_TURN.replace(
-    'activation = await profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")',
-    """activation = await profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
+    'activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")',
+    """activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
 try:
     await activation
 except Exception:
@@ -292,7 +292,7 @@ DELAYED_REPORT_TURN = TYPED_REPORT_TURN.replace(
 SPARE_SETUP_TURN = execute_python_turn(
     "Set up a spare Feishu profile first, then wait for it.",
     """trace = []
-spare = await comms.feishu.setup.begin(name="spare", scope="context", app_id="cli_spare", app_secret="test-only")
+spare = comms.feishu.setup.begin(name="spare", scope="context", app_id="cli_spare", app_secret="test-only")
 item = await work.create("Connect Feishu", refs=[me.context], done_when="A Feishu conversation is attached.")
 await item.start()
 await suspend()
@@ -302,9 +302,9 @@ await suspend()
 SCAN_TURN = execute_python_turn(
     "Start the QR setup of the work profile and wait for the scan.",
     """trace.append(["spare", (await spare)["status"]])
-setup = await comms.feishu.setup.begin(name="work", scope="context")
+setup = comms.feishu.setup.begin(name="work", scope="context")
 trace.append(["challenge", (await setup)["status"]])
-settled = await setup.settle()
+settled = setup.settle()
 from pathlib import Path
 (Path(me.agentdir) / "settled-on-scan").write_text("settled", encoding="utf-8")
 await suspend()
@@ -328,7 +328,7 @@ try:
             activation_refusals.append("missing" if not selection else "unknown")
         else:
             raise AssertionError("Activation accepted a missing or undiscovered chat")
-    activation = await profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
+    activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
 except Exception as error:
     trace.append(["activate", type(error).__name__, str(error)[:300]])
 (Path(me.agentdir) / "{PARKED_MARKER}").write_text("parked", encoding="utf-8")
@@ -344,7 +344,7 @@ BOT_FIRST_ACTIVATE_TURN = execute_python_turn(
 trace.append(["setup", (await settled)["status"]])
 profile = next(p for p in await comms.list_configured() if p.name == "work")
 activation_refusals = []
-activation = await profile.activate_for_context(greeting="连接成功。")
+activation = profile.activate_for_context(greeting="连接成功。")
 (Path(me.agentdir) / "{PARKED_MARKER}").write_text("parked", encoding="utf-8")
 await suspend()
 """,

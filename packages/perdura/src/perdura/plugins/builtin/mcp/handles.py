@@ -303,7 +303,7 @@ def _named_tool_rows(
         {
             **row,
             "signature": str(row.get("signature", "")).replace(
-                "await server.call(", f"await {name}.call(", 1
+                "server.call(", f"{name}.call(", 1
             ),
         }
         for row in rows
@@ -497,7 +497,7 @@ class MCPHandle(SessionHandle):
                 "await call_handle for the result. The tool's output schema describes "
                 "the awaited result's structured block, not the call method's return.",
                 signature=(
-                    "async def call(tool: str, *args: object, **arguments: object) "
+                    "def call(tool: str, *args: object, **arguments: object) "
                     "-> MCPCallHandle"
                 ),
                 executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,

@@ -126,7 +126,7 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
     ask = execute_python_turn(
         "Activate the admitted Skill and retain a pending confirmation.",
         'await skill.activate("vendor-onboarding")\n'
-        "confirmation = await me.dashboard.request_confirmation(\n"
+        "confirmation = me.dashboard.request_confirmation(\n"
         '    title="Proceed?", body="Use the admitted package.")\n'
         "await suspend()",
     )

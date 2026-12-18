@@ -45,7 +45,7 @@ _CONNECT_AND_CALL = execute_python_turn(
     "Connect to the server and call it.",
     f"""
 server = await mcp.connect({_SERVER_NAME!r})
-handle = await server.call("add_one", value=41)
+handle = server.call("add_one", value=41)
 blocks = await handle
 assert {{"type": "text", "text": "42"}} in blocks["content"], blocks
 """,
@@ -246,7 +246,7 @@ async def test_without_a_stored_rule_the_connection_keeps_its_traffic_unprompted
 _CALL_AGAIN = execute_python_turn(
     "Call the server whose grant was revoked.",
     """
-handle = await server.call("add_one", value=1)
+handle = server.call("add_one", value=1)
 await handle
 """,
 )

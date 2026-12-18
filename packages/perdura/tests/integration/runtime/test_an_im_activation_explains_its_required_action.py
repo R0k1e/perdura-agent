@@ -53,7 +53,7 @@ _ACTIVATE = execute_python_turn(
     "Activate the verified setup person and wait for its actual outcome.",
     """trace.append(["setup", (await settled)["status"]])
 profile = next(p for p in await comms.list_configured() if p.name == "work")
-activation = await profile.activate_for_context(greeting="会话已就绪。")
+activation = profile.activate_for_context(greeting="会话已就绪。")
 await suspend()
 """,
 )

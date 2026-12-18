@@ -148,7 +148,7 @@ async def test_a_read_handle_notification_does_not_wake_a_settled_context(
     turn = execute_python_turn(
         "Read the shell result and end this work.",
         "session = await shell.new_session()\n"
-        'job = await session.spawn(["true"])\n'
+        'job = session.spawn(["true"])\n'
         "value = await job\n"
         "await session.close()\nreturn",
     )

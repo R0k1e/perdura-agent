@@ -123,7 +123,7 @@ def build_provider_declaration() -> IMProviderSpec:
         connect_description=(
             "Use a configured telegram profile. Inspect profile.sessions(), choose the conversation intended by the user, and call profile.activate_for_context(chat_id=chosen_session.session_id, greeting=short_localized_confirmation). Omit chat_id to try the verified setup person first. If neither a verified setup person nor a conversation is available, request an incoming message. Await actual provider acknowledgement; ordinary rejection or timeout does not establish a user-first requirement. Setup, account activation and counterpart sends retain their separate authorization boundaries."
         ),
-        connect_signature="async def activate_for_context(*, greeting: str, chat_id: str | None = None) -> IMActivationHandle",
+        connect_signature="def activate_for_context(*, greeting: str, chat_id: str | None = None) -> IMActivationHandle",
         capabilities=frozenset(
             {
                 IMCapability.INBOUND_EVENTS,

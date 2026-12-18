@@ -30,7 +30,7 @@ _SPAWN_PROGRAM = execute_python_turn(
     """probes = []
 for index in range(4):
     session = await shell.new_session()
-    running = await session.spawn(["sleep", "30"], timeout=None)
+    running = session.spawn(["sleep", "30"], timeout=None)
     cancelled = await running.cancel()
     assert cancelled["status"] == "cancelled"
     probes.append((session, await session.spawn(["bash", "-c", "ps -p $$"])))

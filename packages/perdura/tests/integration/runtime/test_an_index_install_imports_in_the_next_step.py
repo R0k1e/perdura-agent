@@ -21,7 +21,7 @@ from helpers.tool_sandbox_lane_support import (
 # install and reads its result in the Step that wakes.
 _INSTALL_PANDAS_AND_NUMPY = execute_python_turn(
     "Install pandas, with numpy, from the index.",
-    """installing = await me.packages.install("pandas")
+    """installing = me.packages.install("pandas")
 await suspend()""",
 )
 
@@ -95,7 +95,7 @@ async def test_an_install_into_the_own_environment_asks_for_no_approval(
         responses=(
             execute_python_turn(
                 "Install six from the index.",
-                """installing = await me.packages.install("six")
+                """installing = me.packages.install("six")
 await suspend()""",
             ),
             execute_python_turn(

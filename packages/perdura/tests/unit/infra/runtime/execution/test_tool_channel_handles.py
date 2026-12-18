@@ -760,7 +760,7 @@ async def test_input_request_commits_an_owner_visible_message(tmp_path: Path) ->
         title="Profile",
         body="Provide values",
         fields=[{"key": "name", "label": "Name"}],
-    )
+    ).handle()
 
     committed = access.state.communication.posted_message(MessageId(request.message_id))
     visible = await read_channel_messages(str(_OWNED_CHANNEL), limit=10)
@@ -797,7 +797,7 @@ async def test_secret_answer_is_normalized_to_an_opaque_reference(
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
     _post_secret_reference_response(access, request.message_id)
 
     assert isinstance(request, SecretRequestHandle)
@@ -820,7 +820,7 @@ async def test_secret_plaintext_is_never_persisted_in_a_committed_message(
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
     _post_secret_reference_response(access, request.message_id)
 
     committed = "".join(command.model_dump_json() for command in access.commands)
@@ -941,7 +941,7 @@ async def test_unattached_im_session_refuses_an_interaction_before_delivery(
             body="Provide token",
             fields=["api_token"],
             scope="context",
-        )
+        ).handle()
 
     assert access.commands == []
 
@@ -973,14 +973,14 @@ async def test_mailbox_reply_handle_carries_the_proposed_secret_scope(
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
     with pytest.raises(ValueError, match="operator-only"):
         await channel.request_secret(
             title="Credential",
             body="Provide token",
             fields=["api_token"],
             scope="instance",
-        )
+        ).handle()
 
     assert _committed_secret_scope(access, context_scoped.message_id) is (
         OwnerScopeKind.CONTEXT
@@ -1007,14 +1007,14 @@ async def test_attached_im_session_carries_the_proposed_secret_scope(
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
     with pytest.raises(ValueError, match="operator-only"):
         await session.request_secret(
             title="Credential",
             body="Provide token",
             fields=["api_token"],
             scope="instance",
-        )
+        ).handle()
 
     assert _committed_secret_scope(access, context_scoped.message_id) is (
         OwnerScopeKind.CONTEXT
@@ -1038,7 +1038,7 @@ async def test_dashboard_session_carries_the_proposed_secret_scope(
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
 
     assert _committed_secret_scope(access, context_scoped.message_id) is (
         OwnerScopeKind.CONTEXT
@@ -1101,7 +1101,7 @@ async def test_a_recorded_request_input_names_the_message_the_agent_received(
         title="Profile",
         body="Provide values",
         fields=[{"key": "name", "label": "Name"}],
-    )
+    ).handle()
 
     outcome = sandbox.outcomes[-1]
     assert isinstance(outcome, RecordedSyscallSuccess)
@@ -1329,20 +1329,22 @@ async def test_an_interaction_is_refused_on_a_channel_no_user_is_in(
     )
 
     with pytest.raises(PermissionError):
-        await among_tasks.request_confirmation(title="Proceed?", body="Deploy now")
+        await among_tasks.request_confirmation(
+            title="Proceed?", body="Deploy now"
+        ).handle()
     with pytest.raises(PermissionError):
         await among_tasks.request_input(
             title="Profile",
             body="Provide values",
             fields=[{"key": "name", "label": "Name"}],
-        )
+        ).handle()
     assert access.commands == []
 
     await with_a_user.request_input(
         title="Profile",
         body="Provide values",
         fields=[{"key": "name", "label": "Name"}],
-    )
+    ).handle()
     assert len(access.commands) == 1
 
 

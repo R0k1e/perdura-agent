@@ -58,7 +58,7 @@ _HANDLES = ("got", "page", "headed", "deleted", "posted_json", "posted_empty")
 def _get_turn(origin: WireRecordingOrigin):
     return execute_python_turn(
         "Start a read-only request.",
-        f'got = await web.request("GET", {origin.url("/get")!r})',
+        f'got = web.request("GET", {origin.url("/get")!r})',
     )
 
 
@@ -101,17 +101,17 @@ async def test_get_reaches_an_authorized_origin_without_tool_approval(
 def _start_turn(origin: WireRecordingOrigin):
     return execute_python_turn(
         "Starting every request.",
-        f"""got = await web.request("GET", {origin.url("/get")!r})
-page = await web.request(
+        f"""got = web.request("GET", {origin.url("/get")!r})
+page = web.request(
     "GET",
     {origin.url("/page")!r},
     timeout=60,
 )
-headed = await web.request("HEAD", {origin.url("/head")!r})
-deleted = await web.request("DELETE", {origin.url("/delete")!r})
-posted_json = await web.request("POST", {origin.url("/post-json")!r}, json={{"a": 1}})
-posted_empty = await web.request("POST", {origin.url("/post-empty")!r})
-download = await web.download({origin.url("/file")!r}, filename="framing.json")""",
+headed = web.request("HEAD", {origin.url("/head")!r})
+deleted = web.request("DELETE", {origin.url("/delete")!r})
+posted_json = web.request("POST", {origin.url("/post-json")!r}, json={{"a": 1}})
+posted_empty = web.request("POST", {origin.url("/post-empty")!r})
+download = web.download({origin.url("/file")!r}, filename="framing.json")""",
     )
 
 
