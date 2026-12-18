@@ -83,8 +83,8 @@ def test_print_writer_never_emits_kernel_operations() -> None:
         context_id=ContextId("context-1"),
         run_id=RunId("run-1"),
         runtime_identity="runtime-1",
-        current_line=7,
     )
+    ctx.current_line = 7
     ctx.begin_step_identity(
         step_id=StepId("step-1"),
         step_index=StepSeq(0),

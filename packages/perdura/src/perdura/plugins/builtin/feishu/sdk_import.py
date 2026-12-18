@@ -15,6 +15,10 @@ from types import ModuleType
 from typing import Protocol, runtime_checkable
 
 
+class FeishuSdkNotInstalledError(ImportError):
+    """The Feishu SDK is an on-demand Plugin dependency and is not installed."""
+
+
 class _Attempt:
     def __init__(self) -> None:
         self.event = threading.Event()
@@ -33,13 +37,25 @@ def _import_feishu_sdk() -> ModuleType:
     before = set(sys.modules)
     try:
         return importlib.import_module("lark_oapi")
+    except ModuleNotFoundError as error:
+        _forget_partial_import(before)
+        if error.name != "lark_oapi":
+            raise
+        raise FeishuSdkNotInstalledError(
+            "The Feishu SDK (lark-oapi) is not installed; install it with "
+            "`perdura plugin-deps install feishu` and restart the Host"
+        ) from error
     except BaseException:
-        for name in list(sys.modules):
-            if name not in before and (
-                name == "lark_oapi" or name.startswith("lark_oapi.")
-            ):
-                sys.modules.pop(name, None)
+        _forget_partial_import(before)
         raise
+
+
+def _forget_partial_import(before: set[str]) -> None:
+    for name in list(sys.modules):
+        if name not in before and (
+            name == "lark_oapi" or name.startswith("lark_oapi.")
+        ):
+            sys.modules.pop(name, None)
 
 
 def load_feishu_sdk() -> ModuleType:

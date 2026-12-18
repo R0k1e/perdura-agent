@@ -5977,7 +5977,8 @@
       "SpawnHoldReason": {
         "enum": [
           "consecutive_failures",
-          "outcome_unknown"
+          "outcome_unknown",
+          "no_progress"
         ],
         "title": "SpawnHoldReason",
         "type": "string"

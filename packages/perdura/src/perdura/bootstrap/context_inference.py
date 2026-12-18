@@ -22,6 +22,7 @@ from perdura.app.code_run_submission import (
     CodeSubmissionWriter,
     read_code_reply_anchor,
 )
+from perdura.app.code_tool_loop import CodeRunStateAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
@@ -164,6 +165,17 @@ class RunNamingInference:
         )
 
 
+def _inbox_input(state: ContextState, message_id: MessageId) -> dict[str, object]:
+    """One Inbox frame as the model reads it: its kind and committed body."""
+
+    frame = state.inbox.frame(message_id)
+    return {
+        "kind": str(frame.meta.name),
+        "message_id": str(message_id),
+        "body": frame.payload,
+    }
+
+
 def native_inference_prompt(
     state: ContextState,
     run: RunRecord,
@@ -232,9 +244,13 @@ def native_inference_prompt(
             else maintenance_input.edit.model_dump(mode="json")
         }
     elif run.invocation.communication_origin is not None:
-        if original is None or not isinstance(original.content, TextMessageContent):
-            raise ValueError("Native inference requires its owned text input")
-        current = {"user_message": original.content.text}
+        if original is not None and isinstance(original.content, TextMessageContent):
+            current = {"user_message": original.content.text}
+        else:
+            current = {"message": _inbox_input(state, origin.input_message_id)}
+    elif state.is_opening_input(origin.input_message_id):
+        # The Context was just opened: its goal, already above, is the input.
+        current = {"opening": {"message_id": str(origin.input_message_id)}}
     elif (
         state.inbox.frame(origin.input_message_id).meta.name == CONTEXT_METADATA_CHANGED
     ):
@@ -249,16 +265,31 @@ def native_inference_prompt(
         }
     else:
         frame = state.inbox.frame(origin.input_message_id)
-        if frame.meta.name != CODE_RUN_SETTLED:
-            raise ValueError("Native inference wake requires a CodeRun outcome")
-        settlement = CodeRunSettlement.model_validate(frame.payload)
-        if settlement.decision is not None:
+        settlement = (
+            CodeRunSettlement.model_validate(frame.payload)
+            if frame.meta.name == CODE_RUN_SETTLED
+            else None
+        )
+        if settlement is None:
+            # A handle result, a child's result, a cross-Agent message: one
+            # typed input, shown as it was committed.
+            current = {"input": _inbox_input(state, origin.input_message_id)}
+        elif settlement.decision is not None:
             current = {"code_decision": settlement.decision.model_dump(mode="json")}
         else:
             current = {
                 "code_outcome": settlement.model_dump(
                     mode="json",
-                    include={"outcome", "detail", "value_excerpt"},
+                    include={
+                        "outcome",
+                        "detail",
+                        "value_excerpt",
+                        "stdout_tail",
+                        "stderr_tail",
+                        "traceback",
+                        "stopped_at",
+                    },
+                    exclude_defaults=True,
                 )
             }
             if settlement.outcome in {
@@ -413,6 +444,7 @@ class ContextCodeInferenceExecutor:
     admission_deadline: Callable[[], LocalDeadline]
     execution: StepExecutionConfig
     workspace_routes: Callable[[ContextId], Awaitable[tuple[dict[str, str], ...]]]
+    state_access: CodeRunStateAccess | None = None
 
     async def __call__(
         self, state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
@@ -440,6 +472,7 @@ class ContextCodeInferenceExecutor:
             reader=self.reader,
             clock=self.clock,
             retry=configured.retry,
+            state_access=self.state_access,
         )
         goal_revision = state.code_runs.goal_revision.value
         maintenance_input = (
@@ -450,10 +483,16 @@ class ContextCodeInferenceExecutor:
         if maintenance_input is not None:
             reply_to = None
         elif run.invocation.communication_origin is not None:
-            reply_to = origin.input_message_id
+            # Only the owner's Dashboard and a parent handoff are answered in
+            # their own conversation; any other message is an input like the rest.
+            reply_to = (
+                origin.input_message_id
+                if inference_reply_input(state, origin.input_message_id) is not None
+                else None
+            )
         elif (
-            state.inbox.frame(origin.input_message_id).meta.name
-            == CONTEXT_METADATA_CHANGED
+            state.is_opening_input(origin.input_message_id)
+            or state.inbox.frame(origin.input_message_id).meta.name != CODE_RUN_SETTLED
         ):
             reply_to = None
         else:
@@ -485,15 +524,10 @@ class ContextCodeInferenceExecutor:
             ),
             inference_id=origin.operation_id,
             goal_revision=goal_revision,
-            deadline=create_local_deadline(
+            deadline=lambda: create_local_deadline(
                 self.execution.decision_phase_timeout_seconds
             ),
-            admission_deadline=self.admission_deadline(),
-            code_deadline=OccurredAt(
-                self.clock()
-                + self.execution.decision_phase_timeout_seconds
-                + self.execution.runtime_operation_timeout_seconds
-            ),
+            admission_deadline=self.admission_deadline,
             reply_to=reply_to,
             inference_origin=origin,
             maintenance_input=maintenance_input,

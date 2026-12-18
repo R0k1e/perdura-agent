@@ -111,6 +111,7 @@ export const events = {
   pauseReason: {
     consecutive_failures: "Paused after 3 failed runs in a row",
     outcome_unknown: "Paused because a run's outcome is unknown",
+    no_progress: "Paused because its runs stopped making progress",
   },
   timeline: {
     ruleSummary: "{source}: {sourceDetail} → {action}: {actionDetail}",

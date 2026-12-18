@@ -55,7 +55,7 @@ class OnSyscallCallback(Protocol):
         self,
         *,
         step_id: StepId,
-        deadline_at: OccurredAt,
+        deadline_at: OccurredAt | None,
         writes: tuple[CapturedFileWrite, ...],
     ) -> None:
         """Land already-resolved write-capture entries carried on this message.

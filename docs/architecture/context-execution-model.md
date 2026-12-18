@@ -245,6 +245,44 @@ told the source, the count and the latest error; a confirmation resumes it.
 One settlement with progress resets the count. A limit that is hit is
 reported as that limit, whatever kept failing.
 
+## Concurrent CodeRuns and the code tool
+
+With the asynchronous runtime, every queued Run is one inference over one
+Inbox input: a message, a CodeRun settlement or reminder, a Handle or child
+result, a goal revision, or the Context opening. No queued Run falls back to
+a Step. An inference is a tool loop. Each turn either replies, which settles
+the Run and consumes its input, or calls the code tool, which commits a
+`CodeRunSubmitted` carrying its turn and keeps the Run queued.
+
+The code tool behaves like a shell command. It waits for the CodeRun up to a
+window (30 seconds by default, `wait=` up to 600, `background=True` for none).
+A result inside the window is the tool result; its settlement records
+`claimed_inline` and wakes nobody. When the window ends the inference commits
+`code_run.released` and the CodeRun runs on; nothing is interrupted. If the
+waiting inference ended first, the settlement wakes as a background one would.
+`notify=` decides which background settlements wake the model, `title=` names
+the CodeRun, and `progress_reminder=` sets the first `code_run.still_running`
+reminder, which doubles from 10 minutes. A CodeRun has no absolute deadline;
+an Operation's own timeout raises `TimeoutError` inside the program.
+
+All CodeRuns of one Context run concurrently as asyncio tasks on the event
+loop of one resident Python process and share its global namespace. Each has
+its own output tails, `args`, task scope and cancellation, and settles once
+with its value (the last expression), output tails, traceback and Operation
+summaries. Top-level names a submission writes that a running CodeRun also
+writes are recorded on the submission at admission. The no-progress streak
+counts CodeRuns per source.
+
+Every settlement except an interrupted or cancelled one commits the
+namespace, serialized with the settlement so each commit names the head it
+replaces. A resident process idle for 15 minutes is reclaimed; when the Host-wide
+limit of resident processes is reached, the one idle longest closes first and
+one running code is never asked to. Name collisions are reported in the code
+tool result. A monitor
+thread records each CodeRun's current line every second, so after a Host
+restart each running CodeRun settles `interrupted` with the line it stopped
+at, its committed Operations, and the namespace restored from the last commit.
+
 ## Control and recovery
 
 Operator pause, resume and cancel carry `control_revision`, so a stale control

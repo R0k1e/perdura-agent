@@ -513,9 +513,8 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
             snapshot=_snapshot(),
             inference_id=OperationId("inference-a"),
             goal_revision=2,
-            deadline=create_local_deadline(60.0),
-            admission_deadline=create_local_deadline(60.0),
-            code_deadline=OccurredAt(180.0),
+            deadline=lambda: create_local_deadline(60.0),
+            admission_deadline=lambda: create_local_deadline(60.0),
         )
     ).unwrap()
     assert registry.service is not None
@@ -544,9 +543,8 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
             snapshot=_snapshot(),
             inference_id=OperationId("inference-a"),
             goal_revision=2,
-            deadline=create_local_deadline(60.0),
-            admission_deadline=create_local_deadline(60.0),
-            code_deadline=OccurredAt(200.0),
+            deadline=lambda: create_local_deadline(60.0),
+            admission_deadline=lambda: create_local_deadline(60.0),
         )
     ).unwrap()
     assert replay == result

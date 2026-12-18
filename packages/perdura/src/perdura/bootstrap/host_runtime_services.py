@@ -89,6 +89,7 @@ from perdura.infra.runtime.sandbox.shell_runtime_ports import (
 from perdura.infra.runtime.shutdown_debt import reclaim_shutdown_debt
 from perdura.infra.runtime.tree_discard import TreeDiscard
 from perdura.infra.setup.playwright_runtime_probe import (
+    CHROMIUM_INSTALL_ACTION,
     PlaywrightProbeResult,
     PlaywrightProbeStatus,
     SubprocessPlaywrightRuntimeProbe,
@@ -193,10 +194,13 @@ def log_browser_module_state(chromium: PlaywrightProbeResult) -> None:
     if chromium.status is not PlaywrightProbeStatus.FAILED:
         logger.info("[application_host] the browser module is ready")
         return
-    if chromium.executable_path and not Path(chromium.executable_path).exists():
+    if chromium.package_version == "not-installed" or (
+        chromium.executable_path and not Path(chromium.executable_path).exists()
+    ):
         logger.info(
             "[application_host] the browser module is not installed; run "
-            "`./scripts/install.sh --with-browser` to enable it."
+            "`{command}` to enable it.",
+            command=CHROMIUM_INSTALL_ACTION,
         )
         return
     logger.warning(

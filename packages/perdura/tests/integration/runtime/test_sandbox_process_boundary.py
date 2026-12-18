@@ -24,7 +24,10 @@ from typing import Any, Never
 import anyio
 import pytest
 from helpers.native_external_runs import native_external_runs
-from helpers.native_run_execution import build_native_execution_supervisor
+from helpers.native_run_execution import (
+    CallbackCodeRuns,
+    build_native_execution_supervisor,
+)
 from helpers.process_boundary import SHARED_LOOPBACK_BOUNDARY
 from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -1364,15 +1367,17 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
     @asynccontextmanager
     async def resident(
         first_submission: CodeRunSubmission, *, file_policy: CurrentFilePolicy
-    ) -> AsyncIterator[ResidentCodeRunExecutor]:
+    ) -> AsyncIterator[CallbackCodeRuns]:
         assert first_submission.context_id == file_policy.context_id == owner
         try:
             await sandbox.start()
-            yield ResidentCodeRunExecutor(
-                first_submission.context_id,
-                sandbox,
-                values,
-                lambda: OccurredAt(time.time()),
+            yield CallbackCodeRuns(
+                ResidentCodeRunExecutor(
+                    first_submission.context_id,
+                    sandbox,
+                    values,
+                    lambda: OccurredAt(time.time()),
+                )
             )
         finally:
             with anyio.CancelScope(shield=True):
@@ -1442,21 +1447,18 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                                     name="code",
                                     call_id="edit-history",
                                     arguments={
-                                        "code": "history = args['history']\nassert history\nhistory[:] = [dict(history[-1], text='The invoice is still under review.')]\nreturn args"
+                                        "code": "history = args['history']\nassert history\nhistory[:] = [dict(history[-1], text='The invoice is still under review.')]\nargs"
                                     },
                                 ),
                             ),
                         ),
                         occurred_at=now,
-                        code_deadline=OccurredAt(
-                            now + RUNTIME_OBSERVATION_BUDGET_SECONDS
-                        ),
                         admission_deadline=create_local_deadline(
                             RUNTIME_OBSERVATION_BUDGET_SECONDS
                         ),
                     )
                     return
-                assert state.code_runs.active is not None
+                assert state.code_runs.running
                 assert not release.is_set()
                 if origin.input_message_id == route_anchor:
                     now = OccurredAt(time.time())
@@ -1486,9 +1488,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                             ),
                         ),
                         occurred_at=now,
-                        code_deadline=OccurredAt(
-                            now + RUNTIME_OBSERVATION_BUDGET_SECONDS
-                        ),
                         admission_deadline=create_local_deadline(
                             RUNTIME_OBSERVATION_BUDGET_SECONDS
                         ),
@@ -1552,14 +1551,13 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                                         "from perdura.abi.tool.agent_handle import AgentHandle\n"
                                         f"target = AgentHandle(context_id={str(workspace)!r})\n"
                                         "await target.send('Prepare the invoice')\n"
-                                        "return 42"
+                                        "42"
                                     )
                                 },
                             ),
                         ),
                     ),
                     occurred_at=now,
-                    code_deadline=OccurredAt(now + RUNTIME_OBSERVATION_BUDGET_SECONDS),
                     admission_deadline=create_local_deadline(
                         RUNTIME_OBSERVATION_BUDGET_SECONDS
                     ),
@@ -1567,11 +1565,11 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     await entered.wait()
                 current = await contexts.current(owner)
-                assert current.code_runs.active is not None
-                assert current.code_runs.active.code_run_id == receipt.code_run_id
+                assert current.code_runs.running
+                assert current.code_runs.running[0].code_run_id == receipt.code_run_id
                 assert origins == [
                     CodeRunOperationOrigin(
-                        claim_message_id=current.code_runs.active.claim_id
+                        claim_message_id=current.code_runs.running[0].claim_id
                     )
                 ]
                 assert not current.code_runs.settled
@@ -1816,9 +1814,8 @@ async def test_managed_code_reuses_one_live_python_process(
             CodeRunSubmission(
                 context_id=_CONTEXT_ID,
                 code_run_id=identity,
-                canonical_code="return sum(values) * args['factor']",
+                canonical_code="sum(values) * args['factor']",
                 inputs=CodeRuntimePreparation(args=encoded_python_value({"factor": 2})),
-                deadline_at=deadline,
             ),
             CodeRunClaim(
                 context_id=_CONTEXT_ID,
@@ -1838,7 +1835,6 @@ async def test_managed_code_reuses_one_live_python_process(
                     "raise NeedsDecision('Choose an invoice', evidence=['invoice-v1'])"
                 ),
                 inputs=CodeRuntimePreparation(args=encoded_python_value({})),
-                deadline_at=deadline,
             ),
             CodeRunClaim(
                 context_id=_CONTEXT_ID,

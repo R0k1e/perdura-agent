@@ -12,7 +12,12 @@ from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunSettlement
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CODE_RUN_STILL_RUNNING,
+    CodeRunSettlement,
+    CodeRunStillRunning,
+)
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.state import ContextState
@@ -99,7 +104,16 @@ def context_input_wakes(
         return False
     if name == CODE_RUN_SETTLED:
         settlement = CodeRunSettlement.model_validate(frame.payload)
-        if settlement.claim.goal_revision != state.code_runs.goal_revision.value:
+        if (
+            not settlement.wakes
+            or settlement.claim.goal_revision != state.code_runs.goal_revision.value
+        ):
+            return False
+    if name == CODE_RUN_STILL_RUNNING:
+        # A reminder about a CodeRun that has since settled says nothing new.
+        reminder = CodeRunStillRunning.model_validate(frame.payload)
+        claim = state.code_runs.running_claim(reminder.claim_id)
+        if claim is None or claim.goal_revision != state.code_runs.goal_revision.value:
             return False
     if name == CONTEXT_MESSAGE_RECEIVED:
         received = next(

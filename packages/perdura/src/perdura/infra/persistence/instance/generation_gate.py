@@ -26,6 +26,7 @@ from perdura.infra.persistence.instance.store_layout import (
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
     instance_cache_root,
     instance_message_log_path,
+    instance_plugin_python_root,
     instance_superseded_root,
     instance_task_environments_root,
 )
@@ -472,6 +473,7 @@ def _runtime_content_roots(instance_root: Path, directory: Path) -> tuple[Path, 
             instance_superseded_root(instance_root),
             instance_task_environments_root(instance_root),
             instance_cache_root(instance_root),
+            instance_plugin_python_root(instance_root),
         )
     if is_context_store_directory(instance_root, directory):
         return context_runtime_content_roots(directory)

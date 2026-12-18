@@ -187,10 +187,12 @@ async def test_native_download_registration_checks_the_recorded_source_phase(
     )
     queue = state.code_runs.model_copy(
         update={
-            "active": CodeRunClaim(
-                code_run_id=CodeRunId("download"),
-                context_id=context_id,
-                claim_id=claim_id,
+            "running": (
+                CodeRunClaim(
+                    code_run_id=CodeRunId("download"),
+                    context_id=context_id,
+                    claim_id=claim_id,
+                ),
             )
         },
     )

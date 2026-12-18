@@ -26,7 +26,7 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.tool.docs import ToolDocProvider
 
-INSTALL = "./scripts/install.sh --with-browser"
+INSTALL = "perdura plugin-deps install tool-browser"
 
 
 def _snapshot(*, chromium_ready: bool) -> ToolDocsSnapshot:

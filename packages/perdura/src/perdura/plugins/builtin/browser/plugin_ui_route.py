@@ -15,8 +15,8 @@ from perdura.abi.plugin.ui import (
     parse_plugin_ui_url,
     plugin_ui_url,
 )
+from perdura.plugins.builtin.browser.playwright_api import PlaywrightError as Error
 from perdura.primitive.identities import ContextId, PluginName, PluginVersion, RunId
-from playwright.async_api import Error
 
 if TYPE_CHECKING:
     from playwright.async_api import Page, Route

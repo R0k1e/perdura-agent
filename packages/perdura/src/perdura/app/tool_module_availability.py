@@ -11,7 +11,7 @@ from perdura.abi.plugin.browser import BROWSER_TOOL_MODULE
 from perdura.abi.plugin.permission import PERMISSIONS_TOOL_MODULE
 from perdura.abi.tool.documentation_snapshot import AbsentModule, AbsentModuleReason
 
-BROWSER_INSTALLATION = "./scripts/install.sh --with-browser"
+BROWSER_INSTALLATION = "perdura plugin-deps install tool-browser"
 """The command a person runs to install the browser the Host cannot launch."""
 
 

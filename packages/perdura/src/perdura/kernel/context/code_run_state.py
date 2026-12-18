@@ -1,4 +1,9 @@
-"""Durable code queue owned by one Context."""
+"""Durable CodeRuns owned by one Context.
+
+A Context holds any number of CodeRuns at once. Each is submitted, claimed by
+the resident process that runs it and settled exactly once; the running set is
+not a queue, and a CodeRun never waits for another one to finish.
+"""
 
 from __future__ import annotations
 
@@ -7,8 +12,13 @@ from enum import StrEnum
 from typing import NewType
 
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
-from perdura.abi.execution.syscall import SyscallName
+from perdura.abi.execution.syscall import (
+    OperationOutcome,
+    OperationOutcomeCertainty,
+    SyscallName,
+)
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
@@ -19,9 +29,9 @@ from perdura.primitive.identities import (
     CommandName,
     ContextId,
     MessageId,
-    OccurredAt,
     OperationId,
     RunId,
+    SubscriptionId,
 )
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
@@ -48,7 +58,19 @@ def code_run_id_forms(command_id: CommandId) -> tuple[CodeRunId, CodeRunId]:
 
 
 CODE_RUN_SETTLED = parse_message_name("code_run.settled")
+CODE_RUN_STILL_RUNNING = parse_message_name("code_run.still_running")
 WORKSPACE_HANDOFF_SYSCALL = SyscallName("workspace.handoff")
+
+# A long-running CodeRun reminds its submitter after this much time without
+# progress, and then after twice the previous interval.
+DEFAULT_PROGRESS_REMINDER_SECONDS = 600.0
+# The shortest reminder interval a submitter may ask for: reminders wake the
+# model, so a smaller figure would only flood its context.
+MIN_PROGRESS_REMINDER_SECONDS = 60.0
+# The tail of each output stream a settlement keeps for its reader.
+OUTPUT_TAIL_CHARS = 4000
+TRACEBACK_CHARS = 8000
+CODE_RUN_TITLE_CHARS = 200
 
 
 def event_code_command_id(fired_message_id: MessageId) -> CommandId:
@@ -70,6 +92,22 @@ class ContextInferenceOrigin(BaseModel):
     input_message_id: MessageId
 
 
+class CodeRunOrigin(StrEnum):
+    """Who submitted a CodeRun; execution is identical for all three."""
+
+    INFERENCE = "inference"
+    SUBSCRIPTION = "subscription"
+    MAINTENANCE = "maintenance"
+
+
+class CodeRunNotify(StrEnum):
+    """Which settlements of a CodeRun wake the model."""
+
+    ALWAYS = "always"
+    ON_FAILURE = "on_failure"
+    NEVER = "never"
+
+
 class CodeRunSubmission(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -77,7 +115,6 @@ class CodeRunSubmission(BaseModel):
     context_id: ContextId
     canonical_code: str = Field(min_length=1)
     inputs: CodeRuntimePreparation
-    deadline_at: OccurredAt
     goal_revision: int = Field(default=0, ge=0)
     inference_origin: ContextInferenceOrigin | None = None
     maintenance_input: MaintainedContextHistory | None = None
@@ -85,6 +122,60 @@ class CodeRunSubmission(BaseModel):
         default=None,
         validation_alias=AliasChoices("conversation_reply_to", "dashboard_reply_to"),
     )
+    title: str | None = Field(
+        default=None, min_length=1, max_length=CODE_RUN_TITLE_CHARS
+    )
+    notify: CodeRunNotify | None = None
+    progress_reminder_seconds: float | None = Field(
+        default=DEFAULT_PROGRESS_REMINDER_SECONDS, ge=MIN_PROGRESS_REMINDER_SECONDS
+    )
+    # The top-level names this program assigns, read from its syntax tree.
+    write_names: tuple[str, ...] = ()
+    # Running CodeRuns that write one of the same top-level names when this
+    # one was admitted. Advisory: both run, sharing one namespace.
+    name_collisions: tuple[CodeRunNameCollision, ...] = ()
+    subscription_id: SubscriptionId | None = None
+    # Whether the submitting inference is waiting for this CodeRun inline. Its
+    # settlement then answers that inference and wakes nobody.
+    awaited_inline: bool = False
+    # The turn of its inference's tool loop that called the code tool. None
+    # for a submission that ended its inference, as maintenance does.
+    inference_turn: int | None = Field(default=None, ge=0)
+    # Set once someone asked to cancel this CodeRun; the resident process
+    # raises CancelledError in its tasks only.
+    cancel_reason: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_deadline(cls, data: object) -> object:
+        # Submissions committed before CodeRuns lost their absolute deadline
+        # still decode from history; the deadline no longer applies.
+        if isinstance(data, dict) and "deadline_at" in data:
+            return {key: value for key, value in data.items() if key != "deadline_at"}
+        return data
+
+    @property
+    def origin(self) -> CodeRunOrigin:
+        if self.maintenance_input is not None:
+            return CodeRunOrigin.MAINTENANCE
+        if self.inference_origin is not None:
+            return CodeRunOrigin.INFERENCE
+        return CodeRunOrigin.SUBSCRIPTION
+
+    @property
+    def effective_notify(self) -> CodeRunNotify:
+        if self.notify is not None:
+            return self.notify
+        if self.origin is CodeRunOrigin.SUBSCRIPTION:
+            return CodeRunNotify.ON_FAILURE
+        return CodeRunNotify.ALWAYS
+
+
+class CodeRunNameCollision(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str = Field(min_length=1)
+    code_run_id: CodeRunId
 
 
 class CodeRunClaim(BaseModel):
@@ -119,7 +210,54 @@ class NeedsDecision(Exception):
         super().__init__(self.request.reason)
 
 
+class CodeRunOperationSummary(BaseModel):
+    """One Operation a CodeRun committed, as its settlement reports it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    operation_id: OperationId
+    name: SyscallName
+    outcome: OperationOutcome | None
+    certainty: OperationOutcomeCertainty
+
+
+class CodeRunStopPoint(BaseModel):
+    """Where a CodeRun was when its process stopped running it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    line: int | None = Field(default=None, ge=1)
+    text: str | None = None
+    waiting_for: str | None = None
+
+
+class CodeRunStillRunning(BaseModel):
+    """A reminder that one CodeRun is still running, an Inbox input.
+
+    The first comes after the CodeRun's reminder interval; each next one
+    after twice the previous wait.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    code_run_id: CodeRunId
+    context_id: ContextId
+    claim_id: MessageId
+    ordinal: int = Field(ge=1)
+    elapsed_seconds: float = Field(ge=0)
+    title: str | None = None
+    stopped_at: CodeRunStopPoint | None = None
+
+
 class CodeRunSettlement(BaseModel):
+    """The one fact that ends a CodeRun.
+
+    It carries everything its reader needs: the value of the program's last
+    expression, the tail of what it printed, the traceback of an uncaught
+    failure and the Operations it committed, including any whose outcome is
+    unknown.
+    """
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     claim: CodeRunClaim
@@ -133,6 +271,37 @@ class CodeRunSettlement(BaseModel):
     namespace_commit: NamespaceGenerationCommit | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    stdout_tail: str = Field(default="", max_length=OUTPUT_TAIL_CHARS)
+    stderr_tail: str = Field(default="", max_length=OUTPUT_TAIL_CHARS)
+    traceback: str | None = Field(default=None, max_length=TRACEBACK_CHARS)
+    exception_type: str | None = None
+    stopped_at: CodeRunStopPoint | None = None
+    operations: tuple[CodeRunOperationSummary, ...] = ()
+    progress: StepProgress | None = None
+    # Whether this settlement reached the consecutive no-progress limit.
+    progress_limited: bool = False
+    # The chain the no-progress limit counts within: one subscription, or the
+    # CodeRuns one inference submitted.
+    progress_chain: str | None = None
+    # Whether the submitting inference was still waiting for this CodeRun and
+    # received this settlement as its code tool result.
+    claimed_inline: bool = False
+    # Whether this settlement is an Inbox input for the model, decided once by
+    # the wake table when the settlement commits.
+    wakes: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def _derive_retired_wake(cls, data: object) -> object:
+        # A settlement committed before the wake table woke its model exactly
+        # when it carried a judgment or a conversation anchor.
+        if isinstance(data, dict) and "wakes" not in data:
+            return {
+                **data,
+                "wakes": data.get("decision") is not None
+                or data.get("conversation_reply_to") is not None,
+            }
+        return data
 
     @model_validator(mode="after")
     def _validate_decision(self) -> CodeRunSettlement:
@@ -140,11 +309,13 @@ class CodeRunSettlement(BaseModel):
             self.decision is not None
         ):
             raise ValueError("A CodeRun judgment outcome requires its decision request")
-        if self.namespace_commit is not None and self.outcome not in {
-            CodeRunOutcome.SUCCEEDED,
-            CodeRunOutcome.NEEDS_DECISION,
-        }:
-            raise ValueError("Only completed CodeRuns can commit a namespace")
+        if (
+            self.namespace_commit is not None
+            and self.outcome is CodeRunOutcome.INTERRUPTED
+        ):
+            # The namespace of a process that stopped is gone; every CodeRun
+            # that ended in a live process commits what it left there.
+            raise ValueError("An interrupted CodeRun cannot commit a namespace")
         return self
 
 
@@ -159,6 +330,37 @@ class CodeRunState(BaseModel):
 
     goal_revision: CodeGoalRevision = CodeGoalRevision(value=0)
     uses_stored_goal_revision: bool = False
+    # Submitted and not yet settled, claimed or not.
     pending: tuple[CodeRunSubmission, ...] = ()
-    active: CodeRunClaim | None = None
+    # Claims of the CodeRuns a resident process is running now.
+    running: tuple[CodeRunClaim, ...] = ()
     settled: tuple[CodeRunSettlement, ...] = ()
+
+    def submission(self, code_run_id: CodeRunId) -> CodeRunSubmission | None:
+        return next(
+            (item for item in self.pending if item.code_run_id == code_run_id), None
+        )
+
+    def running_claim(self, claim_id: MessageId) -> CodeRunClaim | None:
+        return next((item for item in self.running if item.claim_id == claim_id), None)
+
+    def running_submission(self, claim_id: MessageId) -> CodeRunSubmission | None:
+        claim = self.running_claim(claim_id)
+        return None if claim is None else self.submission(claim.code_run_id)
+
+    def unclaimed(self) -> tuple[CodeRunSubmission, ...]:
+        running = {claim.code_run_id for claim in self.running}
+        return tuple(item for item in self.pending if item.code_run_id not in running)
+
+    def settlement(self, code_run_id: CodeRunId) -> CodeRunSettlement | None:
+        return next(
+            (
+                item
+                for item in reversed(self.settled)
+                if item.claim.code_run_id == code_run_id
+            ),
+            None,
+        )
+
+
+CodeRunSubmission.model_rebuild()
