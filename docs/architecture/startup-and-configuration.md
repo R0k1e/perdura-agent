@@ -442,7 +442,8 @@ resource scope opens. Domain layers never receive the dependency container.
 
 Persistence readiness holds the Instance lock, creates the Instance root and its
 fixed directories (`_instance`, `_instance/db`, `contexts`), inspects canonical Instance and
-Context stores, plans registered adjacent upgrades for the complete set, and
+Context stores (the root, the format identity and the metadata of each Context,
+never its other partitions), plans registered adjacent upgrades for the complete set, and
 validates the resulting current stores before opening services. Unknown
 revisions are refused before any upgrade.
 
