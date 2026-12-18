@@ -40,9 +40,6 @@ class ContextNetworkAdmission:
     contexts: ResidentContextStates
     live_permissions: ContextOwnedPermissions
     resource_is_open: Callable[[], bool]
-    # The scheduled command this admission serves: it reads the Allow once
-    # answered on that subscription's own card.
-    subscription: str | None = None
 
     def while_open(
         self, resource_is_open: Callable[[], bool]
@@ -55,7 +52,6 @@ class ContextNetworkAdmission:
             self.contexts,
             self.live_permissions,
             resource_is_open,
-            self.subscription,
         )
 
     async def require_permissions(
@@ -78,7 +74,6 @@ class ContextNetworkAdmission:
                     self.goal_grants,
                     str(self.context_id),
                     state.record.permission_goal_epoch,
-                    reads_subscription=self.subscription,
                 ):
                     decision = await self.live_permissions.resolve(
                         requirements, ownership=ownership

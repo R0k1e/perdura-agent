@@ -415,11 +415,9 @@ def _operation_origin_run_id(
     Both `None` answers are the stated outcome for their case rather than an
     unhandled one. An `operation_id` naming no record means Message history
     and operation state disagree, and giving that Message to every mailbox is
-    strictly worse than giving it to none. A `CodeOperationOrigin` or
-    `EventOperationOrigin` names no Step at all: a Code Resource is observed
-    through its own Handle and Operation records rather than as a Task Step,
-    and an event code action is autonomous code rather than a Step the Agent
-    is reading the mailbox of. Raising for an origin whose Step is absent is
+    strictly worse than giving it to none. A `CodeOperationOrigin` names no
+    Step at all: a Code Resource is observed through its own Handle and
+    Operation records rather than as a Task Step. Raising for an origin whose Step is absent is
     deliberate: `syscall_origin_is_active` makes that state unreachable at
     record time, and answering `None` would turn a genuine integrity break
     into a quietly empty mailbox.

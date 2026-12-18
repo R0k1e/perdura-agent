@@ -119,7 +119,6 @@ from perdura.kernel.context.metadata_commands import (
     metadata_message_definitions,
 )
 from perdura.kernel.context.operation_state import (
-    enrich_spawn_terminals,
     plugin_is_visible,
     reduce_context_operations,
     select_context_operations,
@@ -1071,7 +1070,6 @@ def context_command_definitions(
                 active_origin_validator=syscall_origin_is_active,
                 visible_plugin_validator=plugin_is_visible,
                 message_definitions=message_definitions,
-                enrich_terminal_records=enrich_spawn_terminals,
             )
         ),
         *work_command_definitions(

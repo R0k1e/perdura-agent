@@ -15,7 +15,6 @@ from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
-    EventOperationOrigin,
     OperationPhase,
 )
 from perdura.abi.notice.message import Message, MessageAuthority
@@ -23,7 +22,6 @@ from perdura.abi.observability import ContextUnavailableCause
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
-    SpawnActionSpec,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.provider import CostBasis
@@ -52,9 +50,7 @@ from perdura.app.context_receipt_period import (
 from perdura.app.context_receipt_projection import (
     ReceiptStepIndex,
     opening_receipt_item,
-    read_receipt_spawn_subscriptions,
     receipt_outcome,
-    receipt_spawn_subscriptions,
     receipt_step_groups,
 )
 from perdura.app.context_result_page import ResultSource, read_result_page
@@ -340,8 +336,6 @@ def _active_seconds(
     state: ContextState,
     now: float,
     elapsed: float | None,
-    *,
-    include_scheduled: bool = True,
 ) -> float:
     """Wall time the Steps spent executing, never beyond the job's elapsed time.
 
@@ -351,14 +345,6 @@ def _active_seconds(
     elapsed bound only matters if recorded clocks disagree.
     """
 
-    shell_spans = [
-        (float(span.started_at), float(span.started_at) + span.seconds)
-        for operation in state.operations.operations
-        if include_scheduled
-        and isinstance(operation.origin, EventOperationOrigin)
-        and (span := operation.shell_execution) is not None
-    ]
-    step_spans = []
     total = 0.0
     for step in state.steps:
         if step.terminal is None:
@@ -370,12 +356,6 @@ def _active_seconds(
             )
             seconds = sum(ms for ms in measured if ms is not None) / 1000
         total += seconds
-        if shell_spans and seconds > 0:
-            step_spans.append(
-                (float(step.started_at), float(step.started_at) + seconds)
-            )
-    if shell_spans:
-        total = _union_length([*shell_spans, *step_spans])
     return total if elapsed is None else min(total, elapsed)
 
 
@@ -871,10 +851,6 @@ class ContextDashboardQueries:
         single_opening = (
             len(state.work.items) == 1 and state.record.layer is AgentRole.WORKSPACE
         )
-        spawning = any(
-            isinstance(event.subscription.action, SpawnActionSpec)
-            for event in state.events.subscriptions
-        )
         source = state
         read_step = None
         if isinstance(state, CurrentContextState):
@@ -925,28 +901,10 @@ class ContextDashboardQueries:
         )
         if result is not None:
             identities.append(result.ref.version_id)
-        if spawning:
-            spawns = (
-                await read_receipt_spawn_subscriptions(
-                    source,
-                    owner,
-                    partial(self._read_operation, call, source.record.context_id),
-                    read_step,
-                )
-                if read_step is not None and self._read_operation is not None
-                else receipt_spawn_subscriptions(source, owner)
-            )
-            identities.extend(
-                event.last_fired_message_id
-                for event in source.events.subscriptions
-                if event.subscription.subscription_id in spawns
-                and event.last_fired_message_id is not None
-            )
         return await self._receipt_activity_queries().receipt_facts(
             call,
             source,
             tuple(identities),
-            frozenset(),
             kept=kept,
             read_operation=self._read_operation,
         )
@@ -1867,7 +1825,6 @@ class ContextDashboardQueries:
             call,
             state,
             ids if stop_id is None else (*ids, stop_id),
-            receipt_spawn_subscriptions(state, item_id),
         )
         record, counts = await receipt_step_groups(
             activity,

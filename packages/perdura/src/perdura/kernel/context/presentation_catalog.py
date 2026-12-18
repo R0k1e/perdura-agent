@@ -45,10 +45,6 @@ from perdura.kernel.context.events.source_failure import (
     SOURCE_FAILURE_VISIBILITY,
     SourceFailurePresentation,
 )
-from perdura.kernel.context.events.spawn_notice import (
-    SPAWN_TERMINAL_VISIBILITY,
-    SpawnTerminalPresentation,
-)
 from perdura.kernel.context.events.tool_guide import (
     EVENTS_TOOL_RESULT,
     events_subscribe_result_guide,
@@ -109,12 +105,6 @@ from perdura.kernel.operation.handle_ready import (
 )
 from perdura.kernel.run.special_request_transform import (
     install_special_run_presentations,
-)
-from perdura.kernel.syscall.messages import (
-    SYSCALL_FAILED,
-    SYSCALL_OUTCOME_UNKNOWN,
-    SYSCALL_SUCCEEDED,
-    SYSCALL_TIMED_OUT,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -515,15 +505,3 @@ def _install_event_fired_presentation(registry: MessageDefinitionRegistry) -> No
         owner="core.event-fired",
         visibility=EVENT_TIMER_MISSED_VISIBILITY,
     )
-    for name in (
-        SYSCALL_SUCCEEDED,
-        SYSCALL_FAILED,
-        SYSCALL_TIMED_OUT,
-        SYSCALL_OUTCOME_UNKNOWN,
-    ):
-        registry.register_presentation(
-            name,
-            MessagePresentation(projector=SpawnTerminalPresentation()),
-            owner="core.event-spawn",
-            visibility=SPAWN_TERMINAL_VISIBILITY,
-        )

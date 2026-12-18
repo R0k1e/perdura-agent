@@ -271,6 +271,9 @@ from perdura.infra.runtime.context_observer_supervisor import (
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.app_shell_executor import AppShellExecutor
+from perdura.infra.runtime.execution.context_shell_executor import (
+    ContextShellExecutor,
+)
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.network_routes import (
     RunSessionNetworkRouteResolver,
@@ -281,10 +284,6 @@ from perdura.infra.runtime.execution.run_sandbox_profile import (
 )
 from perdura.infra.runtime.execution.subscription_shell_launch import (
     SubscriptionShellLaunchFactory,
-)
-from perdura.infra.runtime.execution.subscription_spawn_executor import (
-    ContextShellExecutor,
-    SubscriptionSpawnExecutor,
 )
 from perdura.infra.runtime.execution.task_environment_cache import (
     shared_task_environment_cache,
@@ -1902,11 +1901,6 @@ async def _open_instance_runtime_capabilities(
                     completion_capture=completion_capture,
                     observer_quarantine=context.observer_quarantine,
                     owns_live_operation=app_shell.owns_operation,
-                    subscription_spawns=SubscriptionSpawnExecutor(
-                        runtime=context.runtime,
-                        coordinator=context.admission,
-                        shell=context_shell,
-                    ),
                 )
                 run_closing, residencies, context_deletion, webhook_deliveries = (
                     compose_context_lifecycle_services(

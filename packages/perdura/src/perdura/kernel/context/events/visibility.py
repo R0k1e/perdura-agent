@@ -1,12 +1,8 @@
-"""Deliver one event.fired fact to its subscription's owner Task.
+"""Deliver one event.fired fact to its subscription's owner.
 
-events.action.msg's own tool documentation has always promised this route;
-no visibility declaration ever implemented it (EFT-001).
-action.task and
-action.code are excluded: each already produces its own downstream notice (a
-created child Task, or an executed code dispatch), so admitting event.fired
-to their owner Tasks too would duplicate that notice rather than complete a
-missing one.
+Only a firing of a subscription without an action is delivered: a firing
+with an action runs that action as a CodeRun, whose settlement is its own
+input, so delivering the firing too would tell the owner twice.
 """
 
 from __future__ import annotations
@@ -34,7 +30,6 @@ from perdura.abi.notice.message_visibility import (
 )
 from perdura.abi.plugin.events import (
     EventSourceValue,
-    MsgActionSpec,
     SubscriptionId,
     event_firing_facts,
 )
@@ -44,13 +39,12 @@ from perdura.kernel.context.message_visibility_state import context_visibility_s
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
-def _msg_action_fire(
+def _wake_fire(
     message: Message, *, location: str
-) -> tuple[SubscriptionId, MsgActionSpec, EventSourceValue, bool] | None:
-    """The subscription, action and firing a msg-action event.fired carries, or None.
+) -> tuple[SubscriptionId, EventSourceValue, bool] | None:
+    """The subscription and firing an event.fired without an action carries.
 
-    Returns None for any other action kind, narrowing the return type instead
-    of leaving a caller to re-check ``isinstance`` with an ``assert``.
+    Returns None for a firing that runs an action.
     """
 
     payload = require_closed_frozen_model_instance(
@@ -58,11 +52,10 @@ def _msg_action_fire(
         model_type=EventFired,
         location=location,
     )
-    if not isinstance(payload.action, MsgActionSpec):
+    if payload.action is not None:
         return None
     return (
         payload.subscription_id,
-        payload.action,
         payload.source,
         payload.last_firing,
     )
@@ -72,7 +65,7 @@ def _addresses_owner_task(
     message: Message,
     context: MessageVisibilityContext,
 ) -> bool:
-    fired = _msg_action_fire(message, location="job.event_fired.admit")
+    fired = _wake_fire(message, location="job.event_fired.admit")
     if fired is None:
         return False
     subscription_id = fired[0]
@@ -88,10 +81,9 @@ EVENT_FIRED_VISIBILITY = MessageVisibility(
     admit=MessageVisibilityCondition(
         predicate=_addresses_owner_task,
         rule=(
-            "Admits the Task that owns the fired subscription, only when the "
-            "fired action is msg. action.task and action.code already produce "
-            "their own downstream notice (a created child Task, or an "
-            "executed code dispatch) and never admit here."
+            "Admits the Context that owns the fired subscription, only when "
+            "the subscription has no action. A firing with an action runs it "
+            "as a CodeRun, whose settlement is its own notice."
         ),
     ),
     wake=WakeAlways(),
@@ -99,14 +91,11 @@ EVENT_FIRED_VISIBILITY = MessageVisibility(
 
 
 class EventFiredNoticeProjection(BaseModel):
-    """The Agent-visible shape of one msg-action event.fired.
+    """The Agent-visible shape of one event.fired without an action.
 
     The fired subscription's id, the value its handle carries as
-    ``subscription_id``; the action's text; and the facts of the firing as
-    ``event_firing_facts`` states them. No action-kind discriminator reaches
-    this projection -- the admit predicate above already narrowed delivery to
-    the msg case. A wait condition names the subscription through this id
-    (``message.gist.subscription_id``). ``subscription_ended`` is present, and
+    ``subscription_id``, and the facts of the firing as
+    ``event_firing_facts`` states them. ``subscription_ended`` is present, and
     true, only on the firing after which the subscription never fires again.
     """
 
@@ -114,7 +103,6 @@ class EventFiredNoticeProjection(BaseModel):
 
     subscription_id: SubscriptionId
     subscription: str | None = None
-    text: str
     event: Annotated[
         JsonValue,
         ExternalProtocolData(protocol="event.firing.facts"),
@@ -128,14 +116,14 @@ class EventFiredNoticePresentation:
         message: Message,
         context: AgentViewContext,
     ) -> AgentVisibleMessageProjection:
-        fired = _msg_action_fire(message, location="job.event_fired.projection")
+        fired = _wake_fire(message, location="job.event_fired.projection")
         if fired is None:
             raise ValueError(
-                "EventFiredNoticePresentation: expected a msg-action event.fired "
-                "-- EVENT_FIRED_VISIBILITY's admit predicate should have refused "
-                "any other action kind before this projector ever runs"
+                "EventFiredNoticePresentation: expected an event.fired without "
+                "an action -- EVENT_FIRED_VISIBILITY's admit predicate refuses "
+                "any other firing before this projector runs"
             )
-        subscription_id, action, source, last_firing = fired
+        subscription_id, source, last_firing = fired
         facts = event_firing_facts(source)
         timezone = context.timezone_policy
         for key in ("fired_at", "occurred_at"):
@@ -158,7 +146,6 @@ class EventFiredNoticePresentation:
                 ),
                 None,
             ),
-            text=action.text,
             event=facts,
             subscription_ended=last_firing,
         )

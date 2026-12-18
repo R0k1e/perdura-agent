@@ -8,7 +8,6 @@ from perdura.abi.execution.context_operations import (
 )
 from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.syscall import OperationOutcome, SyscallRequest
-from perdura.abi.plugin.events import CodeActionSpec
 from perdura.abi.tool.handle_ready import CodeHandleIdentity, ContextGoalIdentity
 from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.state import ContextState
@@ -78,11 +77,6 @@ def retained_python_value_refs(
             and isinstance(terminal.output.value, PythonValueRef)
         ):
             retained.add(terminal.output.value)
-    for record in state.events.subscriptions:
-        action = record.subscription.action
-        if not isinstance(action, CodeActionSpec):
-            continue
-        retained.add(action.arguments_ref)
     for operation in state.operations.operations:
         retained.update(invocation_request_value_refs(operation.request))
         retained.update(collect_long_text_refs(operation.request.arguments))

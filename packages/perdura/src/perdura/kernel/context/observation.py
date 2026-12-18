@@ -98,6 +98,7 @@ def active_agent_subscriptions(
             subscription_id=record.subscription.subscription_id,
             source=record.subscription.source,
             action=record.subscription.action,
+            notify=record.subscription.notify,
             origin=record.subscription.origin,
             fire_count=record.fire_count,
             name=record.subscription.name,

@@ -28,7 +28,6 @@ from perdura.primitive.identities import (
     RequestId,
     RunId,
     StepId,
-    SubscriptionId,
 )
 from perdura.primitive.identity_span import IdentitySpan
 from perdura.primitive.operation_identity import (
@@ -106,7 +105,6 @@ class OperationOriginKind(StrEnum):
     STEP = "step"
     CODE = "code"
     CODE_RUN = "code_run"
-    EVENT = "event"
     APP_PORT = "app_port"
 
 
@@ -131,14 +129,6 @@ class CodeRunOperationOrigin(BaseModel):
     claim_message_id: MessageId
 
 
-class EventOperationOrigin(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[OperationOriginKind.EVENT] = OperationOriginKind.EVENT
-    subscription_id: SubscriptionId
-    fired_message_id: MessageId
-
-
 class AppPortOperationOrigin(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -157,7 +147,6 @@ OperationOrigin = Annotated[
     StepOperationOrigin
     | CodeOperationOrigin
     | CodeRunOperationOrigin
-    | EventOperationOrigin
     | AppPortOperationOrigin,
     Field(discriminator="kind"),
 ]
@@ -168,10 +157,7 @@ def validate_operation_run_owner(origin: OperationOrigin, run_id: RunId | None) 
     if isinstance(origin, StepOperationOrigin) and run_id is None:
         raise ValueError("Step operation requires its exact Run owner")
     if (
-        isinstance(
-            origin,
-            (EventOperationOrigin, AppPortOperationOrigin, CodeRunOperationOrigin),
-        )
+        isinstance(origin, (AppPortOperationOrigin, CodeRunOperationOrigin))
         and run_id is not None
     ):
         raise ValueError("A Context-owned operation cannot claim a Run owner")
@@ -896,17 +882,14 @@ class _OperationIndex:
     def origin_step_id(self, operation: OperationRecord) -> StepId | None:
         """The Step an operation was submitted from, directly or through Code.
 
-        An event-dispatched Code action has no running Step behind it, which is
-        an answer rather than a failure.
+        An App port or CodeRun operation has no running Step behind it, which
+        is an answer rather than a failure.
         """
 
         origin = operation.origin
         if isinstance(origin, StepOperationOrigin):
             return origin.step_id
-        if isinstance(
-            origin,
-            (EventOperationOrigin, AppPortOperationOrigin, CodeRunOperationOrigin),
-        ):
+        if isinstance(origin, (AppPortOperationOrigin, CodeRunOperationOrigin)):
             return None
         if not isinstance(origin, CodeOperationOrigin):
             raise TypeError(
@@ -921,17 +904,10 @@ class _OperationIndex:
                 f"parent_operation_id={origin.code_operation_id!r}"
             )
         parent = self._operations[parent_position]
-        if isinstance(parent.origin, EventOperationOrigin):
-            if (parent.context_id, parent.run_id) != (
-                operation.context_id,
-                operation.run_id,
-            ):
-                raise ValueError("Event Code operation must retain its parent's owner")
-            return None
         if not isinstance(parent.origin, StepOperationOrigin):
             raise ValueError(
                 "OperationState index: a Code Operation parent must originate "
-                "from a Task Step or an Event; "
+                "from a Task Step; "
                 f"operation_id={operation.operation_id!r} "
                 f"parent_operation_id={parent.operation_id!r} "
                 f"parent_origin={parent.origin!r}"

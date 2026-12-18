@@ -11,7 +11,6 @@ from perdura.abi.notice.message_visibility import WakeNever
 from perdura.abi.plugin.events import (
     EventSourceKind,
     EventSubscriptionStatus,
-    MsgActionSpec,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.attention_queries import pending_owned_interaction
@@ -89,7 +88,7 @@ def holds_a_declared_waker(
         if (
             record.status is EventSubscriptionStatus.ACTIVE
             and subscription.source.kind is EventSourceKind.TIMER
-            and isinstance(subscription.action, MsgActionSpec)
+            and subscription.action is None
         ):
             return True
     if not operation_results_wake:

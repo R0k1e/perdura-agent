@@ -53,7 +53,6 @@ from perdura.infra.runtime.sandbox.exec_flow import (
     sync_fn_registrations,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
-from perdura.infra.runtime.sandbox.native_code_events import native_code_events
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
     SandboxProcessContext,
@@ -237,7 +236,6 @@ class CodeRunHost:
             "args": ScopedArguments(),
             "NeedsDecision": NeedsDecision,
             "me": self.me,
-            "events": native_code_events(self.ctx),
             "__track_line__": make_track_line(self.ctx),
         }
         for name, value in bindings.items():

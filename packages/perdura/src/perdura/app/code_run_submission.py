@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from perdura.abi.execution.canonical_code import parse_agent_code
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -25,7 +26,6 @@ from perdura.kernel.context.code_run_state import (
     DEFAULT_PROGRESS_REMINDER_SECONDS,
     MIN_PROGRESS_REMINDER_SECONDS,
     CodeRunId,
-    CodeRunNotify,
     CodeRunSubmission,
     ContextInferenceOrigin,
     code_run_id_forms,

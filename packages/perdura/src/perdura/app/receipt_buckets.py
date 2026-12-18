@@ -18,12 +18,10 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from math import ceil, floor, inf
 
-from perdura.abi.execution.syscall import EventOperationOrigin
 from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.app.receipt_step_facts import ReceiptCharge, ReceiptStepFact
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.usage import ModelPriceLookup, price_recorded_usage
-from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.primitive.identities import RunId, StepId, StepSeq, WorkItemId
 from pydantic import BaseModel, ConfigDict
 
@@ -46,13 +44,6 @@ _TOKEN_FIELDS = (
     "reasoning_tokens",
 )
 _NO_TOKENS = (0, 0, 0, 0, 0, 0)
-
-
-def scheduled_shell_span(operation: NativeOperationRecord) -> Span | None:
-    shell = operation.shell_execution
-    if not isinstance(operation.origin, EventOperationOrigin) or shell is None:
-        return None
-    return float(shell.started_at), float(shell.started_at) + shell.seconds
 
 
 def bucket_start(at: float) -> int:
@@ -511,12 +502,7 @@ class ReceiptBuckets:
         steps = ReceiptStepFact.from_steps(
             state, (step for step in state.steps if step.terminal_at is not None)
         )
-        shells = tuple(
-            span
-            for operation in state.operations.operations
-            if (span := scheduled_shell_span(operation)) is not None
-        )
-        return cls.from_rows(cls().adding(steps, shells))
+        return cls.from_rows(cls().adding(steps))
 
     @classmethod
     def from_rows(cls, rows: Iterable[tuple[int, ReceiptBucket]]) -> ReceiptBuckets:

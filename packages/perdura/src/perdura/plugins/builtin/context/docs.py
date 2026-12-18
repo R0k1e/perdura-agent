@@ -177,7 +177,8 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             descriptions={
                 "subscription_id": "Canonical subscription identity.",
                 "source": "Configured event source.",
-                "action": "Committed event action.",
+                "action": "The action function's {name, code}, or None when a firing wakes the Agent.",
+                "notify": "When a firing's run wakes the Agent: always, on_failure or never.",
                 "origin": "Agent subscription or runtime instruction watch.",
                 "fire_count": "Number of committed firings.",
                 "next_fire_at": "Next pending timer instant in Unix seconds, or None.",
@@ -186,7 +187,8 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             type_text={
                 "subscription_id": "str",
                 "source": "RuntimeEventSourceSpec",
-                "action": "EventActionSpec",
+                "action": "{name: str, code: str} | None",
+                "notify": "Literal['always', 'on_failure', 'never']",
                 "origin": "Literal['agent', 'runtime']",
                 "fire_count": "int",
                 "next_fire_at": "float | None",

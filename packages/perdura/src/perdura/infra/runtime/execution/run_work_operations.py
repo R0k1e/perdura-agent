@@ -12,9 +12,6 @@ from perdura.abi.execution.run_owned_operations import (
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.execution.work_operations import WorkRequest, require_work_request
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
-from perdura.abi.plugin.events import (
-    SubscriptionId,
-)
 from perdura.abi.plugin.host_ports import PreparedEffect, PreparedEffectPort
 from perdura.abi.plugin.permission import (
     ContextPermissionObject,
@@ -94,10 +91,6 @@ class RunMessageContext(Protocol):
 class RunWorkOperationContext(RunMessageContext, Protocol):
     @property
     def operation_id(self) -> OperationId: ...
-
-    async def subscription_spawn_history(
-        self, subscription_id: SubscriptionId, limit: int
-    ) -> JsonValue: ...
 
     async def work_result_files(
         self, files: tuple[str, ...], command_id: CommandId

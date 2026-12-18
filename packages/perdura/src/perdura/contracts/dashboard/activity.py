@@ -11,10 +11,9 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.observability import ObservedStepTerminalKind
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.abi.plugin.events import (
-    EventActionKind,
+    EventExecutionKind,
     EventSourceKind,
     FileEventSource,
-    SpawnHoldReason,
     SubscriptionId,
     TimerEventSource,
 )
@@ -420,29 +419,6 @@ class DashboardWorkActivityInteractionResponse(_ActivityItem):
     answered_by_policy: bool = False
 
 
-@unique
-class DashboardSpawnActivityStatus(StrEnum):
-    PENDING = "pending"
-    RUNNING = "running"
-    COMPLETED = "completed"
-    FAILED = "failed"
-    TIMED_OUT = "timed_out"
-    CANCELLED = "cancelled"
-    OUTCOME_UNKNOWN = "outcome_unknown"
-    COALESCED = "coalesced"
-
-
-class DashboardSpawnActivity(_ActivityView):
-    subscription_name: str | None = None
-    occurrence_count: int = Field(ge=1)
-    attempted_count: int = Field(ge=0)
-    coalesced_count: int = Field(ge=0)
-    latest_status: DashboardSpawnActivityStatus
-    pause_reason: SpawnHoldReason | None = None
-    executing_seconds: float = Field(ge=0, allow_inf_nan=False)
-    model_calls: int = Field(default=0, ge=0, le=0)
-
-
 class DashboardWorkActivityEventFired(_ActivityItem):
     kind: Literal[DashboardWorkActivityKind.EVENT_FIRED] = (
         DashboardWorkActivityKind.EVENT_FIRED
@@ -453,10 +429,7 @@ class DashboardWorkActivityEventFired(_ActivityItem):
     event_id: SubscriptionId
     source_kind: EventSourceKind
     source: DashboardWorkActivityEventSource = None
-    action_kind: EventActionKind
-    spawn: DashboardSpawnActivity | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    action_kind: EventExecutionKind
     detail: DashboardWorkActivityEventDetail
 
 

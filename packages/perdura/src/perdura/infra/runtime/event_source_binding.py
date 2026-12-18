@@ -41,7 +41,6 @@ from perdura.abi.plugin.events import (
     FileEventSource,
     FileEventValue,
     FilesystemWatchSource,
-    MsgActionSpec,
     RecordExternalEventFire,
     RegisterEventSubscription,
     SubscriptionId,
@@ -156,12 +155,6 @@ _CHANGE_KINDS: Final[Mapping[Change, FileChangeKind]] = {
 # beside Agent Events and stated as the runtime's by their origin, so an Agent
 # cannot cancel one. They are registered once per Context root; only a live
 # execution holds the corresponding file watcher.
-_DEFAULT_INSTRUCTION_MESSAGE: Final = (
-    "Resident content you were given has changed on disk. The next Step reads "
-    "it again; nothing else is required of you."
-)
-
-
 def default_watch_id(
     root: DataPlaneContentRoot, source: FilesystemWatchSource
 ) -> SubscriptionId:
@@ -1385,7 +1378,6 @@ class _Binding:
                         changes=(FileChangeKind.MODIFIED, FileChangeKind.CREATED),
                         recursive=False,
                     ),
-                    action=MsgActionSpec(text=_DEFAULT_INSTRUCTION_MESSAGE),
                     origin=EventSubscriptionOrigin.RUNTIME,
                     filesystem_source=filesystem_source,
                 ),

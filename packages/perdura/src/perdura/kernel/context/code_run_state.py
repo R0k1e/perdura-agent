@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from enum import StrEnum
 from typing import Annotated, NewType
 
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.python_value import HandleResultRef, PythonValueRef
 from perdura.abi.execution.syscall import (
     OperationOutcome,
@@ -111,14 +112,6 @@ class CodeRunOrigin(StrEnum):
     INFERENCE = "inference"
     SUBSCRIPTION = "subscription"
     MAINTENANCE = "maintenance"
-
-
-class CodeRunNotify(StrEnum):
-    """Which settlements of a CodeRun wake the model."""
-
-    ALWAYS = "always"
-    ON_FAILURE = "on_failure"
-    NEVER = "never"
 
 
 class CodeRunSubmission(BaseModel):

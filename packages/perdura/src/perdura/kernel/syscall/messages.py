@@ -7,7 +7,6 @@ from typing import Annotated
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
 from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
     OperationAuthorization,
     OperationAuthorizationState,
     OperationOrigin,
@@ -27,7 +26,6 @@ from perdura.abi.notice.message import (
     require_closed_frozen_model_instance,
 )
 from perdura.abi.notice.message_name import MessageName, parse_message_name
-from perdura.abi.plugin.events import SpawnHoldReason
 from perdura.abi.tool.handle_ready import HandlePublicIdentity
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
@@ -111,16 +109,6 @@ class SyscallRequested(BaseModel):
         return self
 
 
-class SpawnTerminalNotice(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    context_id: ContextId
-    origin: EventOperationOrigin
-    fired_at: OccurredAt
-    paused: SpawnHoldReason | None = None
-    subscription_ended: bool = Field(default=False, exclude_if=lambda value: not value)
-
-
 class SettledHandleReadiness(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -140,9 +128,6 @@ class SyscallSucceeded(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
     handle_ready: SettledHandleReadiness | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    spawn_notice: SpawnTerminalNotice | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     value_ref: ResultValueRef | None = Field(
@@ -180,9 +165,6 @@ class SyscallSettledInError(BaseModel):
         default=None, exclude_if=lambda value: value is None
     )
     handle_ready: SettledHandleReadiness | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-    spawn_notice: SpawnTerminalNotice | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

@@ -262,10 +262,7 @@ def capture_turn(key: CaseKey, sample: CaseKey) -> ExecutePythonTurn:
         code += "except Exception:\n    pass\n"
         if key.role != "Personal":
             # Personal holds no events module; the check wakes it by speaking.
-            code += (
-                "await events.subscribe(source=events.source.timer.after(1.0), "
-                'action=events.action.msg("Continue the reference check."))\n'
-            )
+            code += "await events.subscribe(source=events.source.timer.after(1.0), )\n"
         code += "await suspend()\n"
     return ExecutePythonTurn(summary="Check the available references.", code=code)
 

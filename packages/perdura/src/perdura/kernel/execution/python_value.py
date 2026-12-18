@@ -10,7 +10,6 @@ from perdura.abi.execution.python_value import (
     PythonValueId,
     PythonValueRef,
 )
-from perdura.abi.json import JsonObject
 from perdura.primitive.identities import OccurredAt, OperationId
 from pydantic import (
     BaseModel,
@@ -38,15 +37,6 @@ class PythonValueGraph(BaseModel):
     )
 
     payload: Annotated[bytes, Field(min_length=1)]
-
-
-class EventActionArguments(BaseModel):
-    """Opaque static input paired with non-executable firing facts."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    static_arguments: PythonValueGraph
-    event: JsonObject
 
 
 class ReturnedHandleTransfer(BaseModel):
@@ -202,7 +192,6 @@ class PythonValueRepository(Protocol):
 __all__ = [
     "PYTHON_VALUE_FORMAT_ID",
     "PYTHON_VALUE_FORMAT_REVISION",
-    "EventActionArguments",
     "PythonValueChecksum",
     "PythonValueCorrupt",
     "PythonValueEncoding",

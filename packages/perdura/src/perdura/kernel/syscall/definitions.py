@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import weakref
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -109,10 +108,6 @@ class SyscallCommandDependencies:
     active_origin_validator: ActiveOperationOriginValidator
     visible_plugin_validator: SyscallVisiblePluginValidator
     message_definitions: EffectiveMessageDefinitionRegistry
-    enrich_terminal_records: (
-        Callable[[BaseModel, OperationState, tuple[Message, ...]], tuple[Message, ...]]
-        | None
-    ) = None
 
 
 @dataclass(frozen=True)
@@ -141,12 +136,6 @@ class _Decision:
             for message in decided:
                 if message.meta.name in _SYSCALL_MESSAGE_NAMES:
                     operations = reduce_syscall_message(operations, message)
-            if not isinstance(data, _TERMINAL_COMMAND_MODELS):
-                return decided
-            if self.dependencies.enrich_terminal_records is not None:
-                decided = self.dependencies.enrich_terminal_records(
-                    state, operations, decided
-                )
             return decided
         except (ValueError, LookupError) as error:
             raise ContextCommandRefused(str(error)) from error

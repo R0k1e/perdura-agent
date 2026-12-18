@@ -38,7 +38,6 @@ from perdura.abi.notice.message_transform import (
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.events import (
     FireOrdinal,
-    MsgActionSpec,
     SubscriptionId,
     TimerEventValue,
 )
@@ -423,7 +422,6 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                         fired_at=OccurredAt(2),
                         fire_ordinal=FireOrdinal(1),
                     ),
-                    action=MsgActionSpec(text="Continue the reference check."),
                     last_firing=True,
                 ),
             )

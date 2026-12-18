@@ -7,34 +7,22 @@ from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
     CodeRunOperationOrigin,
-    EventOperationOrigin,
     OperationPhase,
     OperationState,
     StepOperationOrigin,
 )
 from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
-from perdura.abi.plugin.events import CodeActionSpec
 from perdura.kernel.context.app_shell import (
     app_shell_request_matches,
     binding_for_app_origin,
-)
-from perdura.kernel.context.events.spawn import (
-    SHELL_INVOCATION,
-    reduce_spawn_operation,
-    spawn_ends_subscription,
-    spawn_is_claimable,
-    spawn_request_matches,
-    spawn_terminal_policy,
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_prompt_record import definition_segment_digest
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.syscall.commands import RecordSyscallRequest
 from perdura.kernel.syscall.messages import (
-    SpawnTerminalNotice,
     SyscallRequested,
-    SyscallSettledInError,
     SyscallSucceeded,
     reduce_syscall_message,
     requested_prompt_definition,
@@ -49,51 +37,6 @@ def select_context_operations(state: BaseModel) -> OperationState:
     return require_closed_frozen_model_instance(
         state, model_type=ContextState, location="context.operations.select"
     ).operations
-
-
-def _spawn_notice(
-    context: ContextState, operations: OperationState, message: Message
-) -> SpawnTerminalNotice | None:
-    data = message.data
-    if not isinstance(data, (SyscallSucceeded, SyscallSettledInError)):
-        return None
-    operation = operations.require(data.operation_id)
-    origin = operation.origin
-    if (
-        not isinstance(origin, EventOperationOrigin)
-        or operation.request.name != SHELL_INVOCATION
-    ):
-        return None
-    subscription = context.events.require(origin.subscription_id)
-    _, hold, notify = spawn_terminal_policy(subscription, operation)
-    if not notify:
-        return None
-    fired_at = subscription.active_spawn_fired_at
-    if fired_at is None:
-        raise ValueError("Spawn terminal has no admitted firing time")
-    return SpawnTerminalNotice(
-        context_id=operation.context_id,
-        origin=origin,
-        fired_at=fired_at,
-        paused=hold,
-        subscription_ended=spawn_ends_subscription(subscription),
-    )
-
-
-def enrich_spawn_terminals(
-    state: BaseModel, operations: OperationState, batch: tuple[Message, ...]
-) -> tuple[Message, ...]:
-    context = require_closed_frozen_model_instance(
-        state, model_type=ContextState, location="context.operations.spawn_terminal"
-    )
-    return tuple(
-        message
-        if (notice := _spawn_notice(context, operations, message)) is None
-        else message.model_copy(
-            update={"data": message.data.model_copy(update={"spawn_notice": notice})}
-        )
-        for message in batch
-    )
 
 
 def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
@@ -111,18 +54,6 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
                 "CodeRun download does not match its live source operation"
             )
     operations = reduce_syscall_message(context.operations, message)
-    events, schedules = context.events, context.schedules
-    if isinstance(message.data, (SyscallSucceeded, SyscallSettledInError)):
-        if message.data.spawn_notice != _spawn_notice(context, operations, message):
-            raise ValueError(
-                "Spawn terminal input differs from its invocation and firing"
-            )
-    if isinstance(
-        message.data, (SyscallRequested, SyscallSucceeded, SyscallSettledInError)
-    ):
-        events, schedules = reduce_spawn_operation(
-            events, schedules, operations.require(message.data.operation_id)
-        )
     history_blobs = context.history_blobs
     if (
         isinstance(message.data, SyscallSucceeded)
@@ -148,8 +79,6 @@ def reduce_context_operations(state: BaseModel, message: Message) -> BaseModel:
     return context.model_copy(
         update={
             "operations": operations,
-            "events": events,
-            "schedules": schedules,
             "history_blobs": history_blobs,
             "step_prompts": step_prompts,
             "prompt_definitions": prompt_definitions,
@@ -200,25 +129,6 @@ def syscall_origin_is_active(
                 and record.origin.name == origin.name
                 and record.outcome is None
                 for record in context.operations.operations
-            )
-        )
-    if isinstance(origin, EventOperationOrigin):
-        subscription = context.events.get(origin.subscription_id)
-        if subscription is None:
-            return False
-        if isinstance(subscription.subscription.action, CodeActionSpec):
-            return subscription.subscription.owner_context_id == command.context_id
-        return (
-            isinstance(command, RecordSyscallRequest)
-            and command.run_id is None
-            and command.host_handle_source_operation_id is None
-            and spawn_is_claimable(subscription, origin)
-            and spawn_request_matches(
-                subscription,
-                command.context_id,
-                origin,
-                command.operation_id,
-                command.request,
             )
         )
     if isinstance(origin, CodeRunOperationOrigin):

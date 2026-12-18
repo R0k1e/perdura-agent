@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
+import keyword
 from enum import StrEnum
 from typing import Annotated, Literal, NewType, NoReturn
 
 from perdura.abi.deferred_model import DeferredBoundaryModel
 from perdura.abi.execution.agent_failure import OperationRefused
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.done_when import CelCondition, referenced_names
 from perdura.abi.execution.filesystem_identity import FilesystemIdentity
-from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.plugin.data_plane import DataPlaneContentRoot
 from perdura.abi.plugin.webhook import WebhookHeaders
-from perdura.abi.tool.shell_arguments import ShellSpawnArguments
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -90,14 +90,6 @@ def registered_subscription_id(operation_id: str) -> SubscriptionId:
     return SubscriptionId(f"{_REGISTERED_SUBSCRIPTION_PREFIX}{operation_id}")
 
 
-def subscription_registration_key(subscription_id: SubscriptionId) -> str | None:
-    """Recover the registration key from a canonical subscription identity."""
-    prefix, separator, key = str(subscription_id).partition(":")
-    return (
-        key if prefix + separator == _REGISTERED_SUBSCRIPTION_PREFIX and key else None
-    )
-
-
 WEBHOOK_ENDPOINT_NOT_REGISTERED = "event_webhook_endpoint_not_registered"
 """The error code of a subscription refused for naming an unregistered endpoint."""
 
@@ -155,13 +147,13 @@ class FileWatchDirectoryMissing(Exception):
 class InertEventSpec:
     """Mixin: mark a constructor's return value inert until subscribed.
 
-    Every ``events.source.*``/``events.action.*`` constructor returns a plain
-    data spec, not a coroutine (API-SHAPE-002). Awaiting such a value directly
-    -- a common mistake once a caller starts writing ``await`` before every
-    Event call -- must fail immediately with a message naming the one correct
-    next call, ``events.subscribe(source=..., action=...)``, rather than the
-    opaque interpreter default ("object ... can't be used in 'await'
-    expression") or silently doing nothing.
+    Every ``events.source.*`` constructor returns a plain data spec, not a
+    coroutine (API-SHAPE-002). Awaiting such a value directly -- a common
+    mistake once a caller starts writing ``await`` before every Event call --
+    must fail immediately with a message naming the one correct next call,
+    ``events.subscribe(source, action)``, rather than the opaque interpreter
+    default ("object ... can't be used in 'await' expression") or silently
+    doing nothing.
     """
 
     __slots__ = ()
@@ -169,8 +161,8 @@ class InertEventSpec:
     def __await__(self) -> NoReturn:
         raise TypeError(
             f"{type(self).__name__} is an inert Event spec, not a coroutine; it "
-            "never fires on its own. Pass it to events.subscribe(source=..., "
-            "action=...) to activate it."
+            "never fires on its own. Pass it to events.subscribe(source, action) "
+            "to activate it."
         )
 
 
@@ -196,9 +188,10 @@ class TimerScheduleKind(StrEnum):
     CRON = "cron"
 
 
-class EventActionKind(StrEnum):
-    MSG = "msg"
-    SPAWN = "spawn"
+class EventExecutionKind(StrEnum):
+    """What one firing did: woke the owner's model, or ran its action's code."""
+
+    WAKE = "wake"
     CODE = "code"
 
 
@@ -222,9 +215,9 @@ class EventSubscriptionStatus(StrEnum):
     PAUSED = "paused"
 
 
-class SpawnHoldReason(StrEnum):
-    CONSECUTIVE_FAILURES = "consecutive_failures"
-    OUTCOME_UNKNOWN = "outcome_unknown"
+class SubscriptionHoldReason(StrEnum):
+    """Why a subscription stopped firing until it is resumed."""
+
     NO_PROGRESS = "no_progress"
 
 
@@ -462,42 +455,28 @@ RuntimeEventSourceSpec = Annotated[
 ]
 
 
-class MsgActionSpec(InertEventSpec, DeferredBoundaryModel, frozen=True):
+class EventFunctionAction(DeferredBoundaryModel, frozen=True):
+    """The ``async def`` function each firing of a subscription calls.
+
+    ``code`` is the function's definition as it was registered. A firing's
+    CodeRun calls ``name`` in the Agent's namespace, and defines it from
+    ``code`` first when the namespace no longer holds that name.
+    """
+
     model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[EventActionKind.MSG] = EventActionKind.MSG
-    text: str
 
-    @model_validator(mode="after")
-    def _validate_msg_action(self) -> MsgActionSpec:
-        if not self.text:
-            raise ValueError("MsgActionSpec.text must be non-empty")
-        return self
-
-
-class CodeActionSpec(DeferredBoundaryModel, frozen=True):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[EventActionKind.CODE] = EventActionKind.CODE
     name: str
-    program: str
-    arguments_ref: PythonValueRef
-    arguments_excerpt: str | None = None
+    code: str
 
     @model_validator(mode="after")
-    def _validate_code_action(self) -> CodeActionSpec:
-        if not self.name:
-            raise ValueError("CodeActionSpec.name must be non-empty")
-        if not self.program:
-            raise ValueError("CodeActionSpec.program must be non-empty")
+    def _validate_function(self) -> EventFunctionAction:
+        if not self.name.isidentifier() or keyword.iskeyword(self.name):
+            raise ValueError(
+                f"EventFunctionAction.name must be a Python name; name={self.name!r}"
+            )
+        if not self.code.strip():
+            raise ValueError("EventFunctionAction.code must be non-empty")
         return self
-
-
-class SpawnActionSpec(InertEventSpec, DeferredBoundaryModel, frozen=True):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    kind: Literal[EventActionKind.SPAWN] = EventActionKind.SPAWN
-    call: ShellSpawnArguments
-
-
-EventActionSpec = MsgActionSpec | SpawnActionSpec | CodeActionSpec
 
 
 class FilesystemWatchSource(DeferredBoundaryModel):
@@ -517,15 +496,16 @@ class FilesystemWatchSource(DeferredBoundaryModel):
 
 
 class EventSubscription(DeferredBoundaryModel):
-    """One Task's retained subscription to an event source outside the system.
+    """One Context's retained subscription to an event source.
 
-    ``EventSourceKind`` names only external sources. ``owner_task_id`` is the
-    sole action owner and the sole mailbox destination for ``msg`` actions.
-    ``origin`` states who set the subscription up: its owner Task may cancel
-    one an Agent's call registered and not one the runtime registered for it.
-    ``name`` is an optional short label for people. It is not part of the
-    subscription's identity and does not change the source, the action, or
-    when it fires. A record written before names existed leaves it unset.
+    ``action`` is the function each firing runs as a CodeRun of the owner
+    Context; without one, each firing is an input that wakes the owner's
+    model. ``notify`` says which of those CodeRuns' settlements wake the
+    model. ``origin`` states who set the subscription up: its owner may
+    cancel one an Agent's call registered and not one the runtime registered
+    for it. ``name`` is an optional short label for people. It is not part of
+    the subscription's identity and does not change the source, the action,
+    or when it fires.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -535,20 +515,15 @@ class EventSubscription(DeferredBoundaryModel):
     registered_by_run_id: RunId | None = None
     source: RuntimeEventSourceSpec
     filesystem_source: FilesystemWatchSource | None
-    action: EventActionSpec = Field(discriminator="kind")
+    action: EventFunctionAction | None = None
+    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
     origin: EventSubscriptionOrigin
     name: SubscriptionName = None
 
     @model_validator(mode="after")
     def _require_file_origin(self) -> EventSubscription:
-        if isinstance(self.source, WorkItemEventSource) and not isinstance(
-            self.action, CodeActionSpec
-        ):
-            raise ValueError("A WorkItem event requires a Code action")
-        if isinstance(self.action, SpawnActionSpec) and not isinstance(
-            self.source, TimerEventSource
-        ):
-            raise ValueError("events.action.spawn requires a timer source")
+        if self.action is None and self.notify is not CodeRunNotify.ON_FAILURE:
+            raise ValueError("notify applies only to a subscription with an action")
         if (
             isinstance(self.source, FileEventSource)
             and self.registered_by_run_id is None
@@ -620,7 +595,7 @@ EventSourceValue = Annotated[
 
 
 def event_task_argument(source: EventSourceValue) -> JsonObject:
-    """One firing as a task action's child reads it in `me.task.args["event"]`."""
+    """One firing as the subscription's action receives it."""
 
     return _FIRING_JSON.validate_python(source.model_dump(mode="json"))
 
@@ -628,8 +603,8 @@ def event_task_argument(source: EventSourceValue) -> JsonObject:
 def event_firing_facts(source: EventSourceValue) -> JsonObject:
     """One firing as its owner's `event.fired` item states it.
 
-    The task argument without the sender-written fields, so the two cannot
-    name one fact differently.
+    The same facts the action receives, so the two cannot name one fact
+    differently.
     """
 
     return event_task_argument(source)
@@ -724,10 +699,9 @@ __all__ = [
     "UPDATE_EVENT_SUBSCRIPTION",
     "WEBHOOK_ENDPOINT_NOT_REGISTERED",
     "CancelEventSubscription",
-    "CodeActionSpec",
-    "EventActionKind",
-    "EventActionSpec",
     "EventActivityKind",
+    "EventExecutionKind",
+    "EventFunctionAction",
     "EventSourceKind",
     "EventSourceRuntimeStatus",
     "EventSourceValue",
@@ -740,13 +714,12 @@ __all__ = [
     "FileWatchDirectoryMissing",
     "FireEventTimer",
     "FireOrdinal",
-    "MsgActionSpec",
     "RecordExternalEventFire",
     "RecurringTimerEventSource",
     "RegisterEventSubscription",
     "ResumeEventSubscription",
     "RuntimeEventSourceSpec",
-    "SpawnActionSpec",
+    "SubscriptionHoldReason",
     "SubscriptionId",
     "TimerAtSource",
     "TimerCronSource",
@@ -764,6 +737,5 @@ __all__ = [
     "event_firing_facts",
     "event_task_argument",
     "registered_subscription_id",
-    "subscription_registration_key",
     "watched_patterns",
 ]

@@ -88,7 +88,6 @@ from perdura.abi.execution.sandbox_policy import (
     stdin_digest,
 )
 from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
     OperationFailed,
     OperationOutcome,
     OperationPhase,
@@ -2884,7 +2883,6 @@ class ShellDriver(ResourceDriver):
             request = PreparedShellResource.model_validate(arguments)
         session = self._sessions.get(request.session_id)
         record_identity = None
-        invocation_origin = None
         history_proof = None
         if invocation_call:
             operations = require_run_owned_operations(ctx)
@@ -2895,9 +2893,6 @@ class ShellDriver(ResourceDriver):
                 raise PermissionError("Shell invocation belongs to another Context")
             if not isinstance(record.request.arguments, dict):
                 raise PermissionError("Shell invocation has no canonical identity")
-            if isinstance(record.origin, EventOperationOrigin):
-                await operations.require_subscription_spawn(record.operation_id)
-                invocation_origin = record.origin
             record_identity = ShellInvocationIdentity.model_validate(
                 record.request.arguments.get("identity")
             )
@@ -2985,7 +2980,6 @@ class ShellDriver(ResourceDriver):
                 frozen.session_id
                 and session is not None
                 and self._sessions.get(frozen.session_id) is not session
-                and invocation_origin is None
             ):
                 raise PermissionError("Prepared Shell session has been replaced")
             if history_proof is not None:
@@ -3016,10 +3010,6 @@ class ShellDriver(ResourceDriver):
                     != record_identity
                 ):
                     raise PermissionError("Prepared Shell invocation has been replaced")
-                if invocation_origin is not None and live.origin != invocation_origin:
-                    raise PermissionError(
-                        "Prepared Shell invocation belongs to another firing"
-                    )
             async with current.authorized_execution(
                 (requirement,), ownership=(requirement,)
             ):
@@ -3648,17 +3638,7 @@ class ShellDriver(ResourceDriver):
         if invocation is None or invocation.completion.done():
             return {"cancelled": False, "invocation_id": invocation_id}
         if session_id:
-            if isinstance(record.origin, EventOperationOrigin):
-                session = self._sessions.get(session_id)
-                shell = (
-                    session.shell
-                    if session is not None and session.context_owner == record.origin
-                    else None
-                )
-            else:
-                shell = self._require_held_session(session_id, ctx).shell
-            if shell is None:
-                return {"cancelled": False, "invocation_id": invocation_id}
+            shell = self._require_held_session(session_id, ctx).shell
             outcome = await shell.cancel_invocation(invocation.invocation_id)
             if outcome is ShellCancelOutcome.RUNS_IN_SESSION_SHELL:
                 raise ShellInvocationRunsInSessionShell(
@@ -3818,7 +3798,7 @@ class ShellDriver(ResourceDriver):
                 ),
                 limit=limit,
             )
-        if session_id and not isinstance(record.origin, EventOperationOrigin):
+        if session_id:
             self._require_held_session(session_id, ctx)
         live = self._invocations.get(invocation_id)
         invocation = None if live is None else live.invocation

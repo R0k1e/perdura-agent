@@ -11,7 +11,6 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
-    EventOperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
@@ -20,7 +19,7 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCode,
     SyscallResult,
 )
-from perdura.kernel.context.events.spawn import SHELL_INVOCATION
+from perdura.kernel.context.app_shell import SHELL_INVOCATION
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -162,7 +161,7 @@ class SyscallReconciliationUseCases:
             return None
         occurred_at = runtime.command_time()
         context_shell = (
-            isinstance(operation.origin, (EventOperationOrigin, AppPortOperationOrigin))
+            isinstance(operation.origin, AppPortOperationOrigin)
             and operation.request.name == SHELL_INVOCATION
         )
         if (

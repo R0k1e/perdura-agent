@@ -1,15 +1,17 @@
 """Open the independent Context Python residency with the Host's sandbox policy."""
 
+import ast
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from secrets import token_hex
-from typing import TYPE_CHECKING, Annotated, Never
+from typing import TYPE_CHECKING, Never
 
 from anyio import CancelScope, Lock, move_on_after, to_thread
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context_operations import (
     ContextHistoryRequest,
@@ -19,9 +21,17 @@ from perdura.abi.execution.context_operations import (
 )
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.entropy import EntropyRequest
+from perdura.abi.execution.event_operations import (
+    EventCancelRequest,
+    EventRegisterRequest,
+    EventResumeRequest,
+)
 from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
-from perdura.abi.execution.run_owned_operations import InteractionOperation
+from perdura.abi.execution.run_owned_operations import (
+    EventOperation,
+    InteractionOperation,
+)
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOrigin,
@@ -42,12 +52,18 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.channel import ChannelOperation, ChannelSendIntent
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
+    CANCEL_EVENT_SUBSCRIPTION,
     REGISTER_EVENT_SUBSCRIPTION,
-    CodeActionSpec,
+    RESUME_EVENT_SUBSCRIPTION,
+    CancelEventSubscription,
     EventSubscription,
     EventSubscriptionOrigin,
+    EventSubscriptionStatus,
     RegisterEventSubscription,
-    SubscriptionName,
+    ResumeEventSubscription,
+    SubscriptionId,
+    TimerAtSource,
+    TimerCronSource,
     TimerEverySource,
     WorkItemEventSource,
     registered_subscription_id,
@@ -174,6 +190,20 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
 )
 from perdura.kernel.context.conversation_projection import pending_code_reply
+from perdura.kernel.context.events.commands import (
+    first_event_timer_due,
+    resumed_timer_due,
+)
+from perdura.kernel.context.events.models import (
+    EventSubscriptionNotOwned,
+    EventSubscriptionRecord,
+    RuntimeSubscriptionNotCancellable,
+)
+from perdura.kernel.context.events.registration import (
+    refuse_personal_source,
+    subscription_list_row,
+    subscription_row,
+)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.observation import active_agent_subscriptions
 from perdura.kernel.context.state import ContextState
@@ -286,14 +316,14 @@ class WorkUpdateRequest(WorkCompletionRequest):
     waiting_for: str | None = Field(default=None, min_length=1)
 
 
-class NativeCodeRegistration(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+_TIMER_SOURCES = (TimerAtSource, TimerEverySource, TimerCronSource)
+# The events surface a CodeRun can register: subscriptions and the sources
+# the CodeRun path watches. File and webhook sources stay on the Step path.
+_CODE_RUN_EVENT_MODULES = frozenset({"events", "events.source.timer"})
 
-    source: Annotated[
-        TimerEverySource | WorkItemEventSource, Field(discriminator="kind")
-    ]
-    action: CodeActionSpec
-    name: SubscriptionName = None
+_SUBSCRIPTION_CONTROLS = frozenset(
+    {EventOperation.LIST, EventOperation.CANCEL, EventOperation.RESUME}
+)
 
 
 class CodeHandleRead(BaseModel):
@@ -634,13 +664,31 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=result))
-        if request.name == "event.register_subscription":
+        if request.name == EventOperation.REGISTER:
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
                     raise PermissionError("Event registration requires a CodeRun claim")
-                registration = NativeCodeRegistration.model_validate(request.arguments)
+                registration = EventRegisterRequest.model_validate(request.arguments)
                 value = await self._register_event_code(
                     registration, origin, operation_id, deadline
+                )
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name in _SUBSCRIPTION_CONTROLS:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("Subscriptions are read from a CodeRun")
+                value = await self._control_subscription(
+                    EventOperation(str(request.name)),
+                    request.arguments,
+                    origin,
+                    operation_id,
+                    deadline,
                 )
             except (PermissionError, ValueError) as refusal:
                 return RecordedSyscallFailure(
@@ -1478,16 +1526,34 @@ class ContextCodeEffects:
 
     async def _register_event_code(
         self,
-        registration: NativeCodeRegistration,
+        registration: EventRegisterRequest,
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
         deadline: LocalDeadline,
-    ) -> str:
-        parsed = parse_agent_code(registration.action.program)
-        if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
-            raise ValueError(
-                parsed.error or "Event Code action requires executable Python"
+    ) -> JsonObject:
+        source = registration.source
+        if not isinstance(source, (*_TIMER_SOURCES, WorkItemEventSource)):
+            raise OperationRefused(
+                "Code here subscribes to timer and WorkItem sources; a file or "
+                "webhook source is not watched for it, so nothing was "
+                "subscribed.",
+                details={"source": source.kind.value},
             )
+        action = registration.action
+        if action is not None:
+            parsed = parse_agent_code(action.code)
+            if (
+                parsed.error is not None
+                or parsed.tree is None
+                or not any(
+                    isinstance(node, ast.AsyncFunctionDef) and node.name == action.name
+                    for node in parsed.tree.body
+                )
+            ):
+                raise ValueError(
+                    parsed.error
+                    or "An event action must be the definition of its async function"
+                )
         runtime = self.runtime
         async with runtime.coordinator.hold():
             state = await runtime.contexts.current(self.context_id)
@@ -1502,33 +1568,32 @@ class ContextCodeEffects:
                 raise PermissionError(
                     "Event registration requires a live CodeRun claim"
                 )
-            running = state.code_runs.running_submission(origin.claim_message_id)
-            inference = None if running is None else running.inference_origin
-            if inference is None:
-                raise PermissionError(
-                    "Event registration requires an originating conversation"
-                )
-            policy = await runtime.configurations.runtime_file_policy(state)
-            write = PermissionRequirement(
-                object=ContextPermissionObject(
-                    instance_id=policy.instance_id, context_id=self.context_id
-                ),
-                level=PermissionLevel.READ_WRITE,
+            refuse_personal_source(state.record.layer, source)
+            await self._require_subscription_access_held(
+                state, PermissionLevel.READ_WRITE
             )
-            decision = policy.resolve((write,), ownership=(write,))
-            if decision.denied:
-                raise PermissionDeniedError(
-                    decision.denied,
-                    writable_roots_only=decision.writable_roots_only,
-                    refusal=decision.refusal,
-                )
-            if isinstance(registration.source, WorkItemEventSource):
-                item = state.work.get(registration.source.work_item_id)
+            if isinstance(source, WorkItemEventSource):
+                item = state.work.get(source.work_item_id)
                 if item is None or item.phase.is_terminal:
                     raise ValueError(
                         "The WorkItem event requires a live local WorkItem"
                     )
-            subscription_id = registered_subscription_id(str(operation_id))
+            running = state.code_runs.running_submission(origin.claim_message_id)
+            inference = None if running is None else running.inference_origin
+            occurred_at = runtime.clock()
+            if isinstance(source, _TIMER_SOURCES):
+                first_event_timer_due(source, occurred_at)
+            subscription = EventSubscription(
+                subscription_id=registered_subscription_id(str(operation_id)),
+                owner_context_id=self.context_id,
+                registered_by_run_id=None if inference is None else inference.run_id,
+                source=source,
+                filesystem_source=None,
+                action=action,
+                notify=registration.notify,
+                origin=EventSubscriptionOrigin.AGENT,
+                name=registration.name,
+            )
             command_id = CommandId(
                 derive_intent_digest("native-code.register-timer", str(operation_id))
             )
@@ -1538,31 +1603,150 @@ class ContextCodeEffects:
                     command_id=command_id,
                     name=REGISTER_EVENT_SUBSCRIPTION,
                     data=RegisterEventSubscription(
-                        subscription=EventSubscription(
-                            subscription_id=subscription_id,
-                            owner_context_id=self.context_id,
-                            registered_by_run_id=inference.run_id,
-                            source=registration.source,
-                            filesystem_source=None,
-                            action=registration.action.model_copy(
-                                update={"program": parsed.canonical_code}
-                            ),
-                            origin=EventSubscriptionOrigin.AGENT,
-                            name=registration.name,
-                        ),
+                        subscription=subscription,
                         event_message_id=derive_message_id(command_id, 0),
                         schedule_message_id=(
                             derive_message_id(command_id, 1)
-                            if isinstance(registration.source, TimerEverySource)
+                            if isinstance(source, _TIMER_SOURCES)
                             else None
                         ),
                         code_goal_revision=active.goal_revision,
-                        occurred_at=runtime.clock(),
+                        occurred_at=occurred_at,
                     ),
                 ),
                 deadline=deadline,
             )
-            return str(subscription_id)
+            return subscription_row(subscription)
+
+    async def _require_subscription_access_held(
+        self, state: ContextState, level: PermissionLevel
+    ) -> None:
+        policy = await self.runtime.configurations.runtime_file_policy(state)
+        requirement = PermissionRequirement(
+            object=ContextPermissionObject(
+                instance_id=policy.instance_id, context_id=self.context_id
+            ),
+            level=level,
+        )
+        decision = policy.resolve((requirement,), ownership=(requirement,))
+        if decision.denied:
+            raise PermissionDeniedError(
+                decision.denied,
+                writable_roots_only=decision.writable_roots_only,
+                refusal=decision.refusal,
+            )
+
+    async def _control_subscription(
+        self,
+        operation: EventOperation,
+        arguments: object,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> JsonValue:
+        """List, cancel or resume this Context's subscriptions from a CodeRun."""
+
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            if state.code_runs.running_claim(origin.claim_message_id) is None:
+                raise PermissionError("A subscription call requires its live CodeRun")
+            await self._require_subscription_access_held(
+                state,
+                PermissionLevel.READ
+                if operation is EventOperation.LIST
+                else PermissionLevel.READ_WRITE,
+            )
+            if operation is EventOperation.LIST:
+                return [
+                    subscription_list_row(record)
+                    for record in state.events.subscriptions
+                    if record.subscription.owner_context_id == self.context_id
+                ]
+            command_id = CommandId(
+                derive_intent_digest(
+                    "native-code.subscription-control", str(operation_id)
+                )
+            )
+            occurred_at = runtime.clock()
+            if operation is EventOperation.CANCEL:
+                cancel = EventCancelRequest.model_validate(arguments)
+                record = self._owned_subscription(state, cancel.subscription_id)
+                if record.subscription.origin is EventSubscriptionOrigin.RUNTIME:
+                    raise RuntimeSubscriptionNotCancellable(cancel.subscription_id)
+                if record.status not in {
+                    EventSubscriptionStatus.ACTIVE,
+                    EventSubscriptionStatus.PAUSED,
+                }:
+                    return {
+                        "subscription_id": str(cancel.subscription_id),
+                        "cancelled": False,
+                    }
+                command = Command(
+                    command_id=command_id,
+                    name=CANCEL_EVENT_SUBSCRIPTION,
+                    data=CancelEventSubscription(
+                        subscription_id=cancel.subscription_id,
+                        event_message_id=derive_message_id(command_id, 0),
+                        schedule_message_id=derive_message_id(command_id, 1),
+                        occurred_at=occurred_at,
+                    ),
+                )
+                await runtime.contexts.submit(
+                    self.context_id, command, deadline=deadline
+                )
+                return {"subscription_id": str(cancel.subscription_id)}
+            resume = EventResumeRequest.model_validate(arguments)
+            record = self._owned_subscription(state, resume.subscription_id)
+            if record.status is not EventSubscriptionStatus.PAUSED:
+                raise OperationRefused(
+                    "Only a paused subscription resumes, and this one is not "
+                    "paused, so nothing changed.",
+                    details={
+                        "subscription_id": str(resume.subscription_id),
+                        "status": record.status.value,
+                    },
+                )
+            source = record.subscription.source
+            has_next = isinstance(source, _TIMER_SOURCES) and (
+                resumed_timer_due(
+                    source,
+                    record.fire_count,
+                    state.schedules,
+                    resume.subscription_id,
+                    occurred_at,
+                )
+                is not None
+            )
+            await runtime.contexts.submit(
+                self.context_id,
+                Command(
+                    command_id=command_id,
+                    name=RESUME_EVENT_SUBSCRIPTION,
+                    data=ResumeEventSubscription(
+                        subscription_id=resume.subscription_id,
+                        event_message_id=derive_message_id(command_id, 0),
+                        schedule_message_id=(
+                            derive_message_id(command_id, 1) if has_next else None
+                        ),
+                        occurred_at=occurred_at,
+                    ),
+                ),
+                deadline=deadline,
+            )
+            current = await runtime.contexts.current(self.context_id)
+            return {
+                "subscription_id": str(resume.subscription_id),
+                "status": current.events.require(resume.subscription_id).status.value,
+            }
+
+    def _owned_subscription(
+        self, state: ContextState, subscription_id: SubscriptionId
+    ) -> EventSubscriptionRecord:
+        record = state.events.get(subscription_id)
+        if record is None or record.subscription.owner_context_id != self.context_id:
+            raise EventSubscriptionNotOwned(subscription_id)
+        return record
 
     async def _mutate_work_item(
         self,
@@ -2047,6 +2231,8 @@ class ContextCodeRuntimeFactory:
                 for tool in tools
                 if (tool.module, tool.name)
                 in {("work", "create"), ("web", "download"), ("web", "download_file")}
+                or tool.module in _CODE_RUN_EVENT_MODULES
+                or (tool.module, tool.name) == ("events.source", "work_item")
             )
             modules = registry.build_module_specs_for(link_map_for_tools(native_tools))
             for directory in (artifacts, media, runtime_root / "package-cache"):

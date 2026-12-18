@@ -7,17 +7,11 @@ from perdura.abi.execution.python_value import (
     require_python_return_contract,
 )
 from perdura.kernel.execution.namespace_generation import load_namespace
-from perdura.kernel.execution.python_value import EventActionArguments, PythonValueGraph
+from perdura.kernel.execution.python_value import PythonValueGraph
 
 
 def materialize_python_value(graph: PythonValueGraph) -> object:
-    value = load_namespace(graph.payload)
-    if isinstance(value, EventActionArguments):
-        return {
-            "input": materialize_python_arguments(value.static_arguments),
-            "event": value.event,
-        }
-    return value
+    return load_namespace(graph.payload)
 
 
 def materialize_python_arguments(graph: PythonValueGraph | None) -> dict[str, object]:

@@ -56,7 +56,7 @@ from typing import (
 
 from anyio import to_thread
 from loguru import logger
-from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
+from perdura.abi.execution.python_value import PythonValueTransfer
 from perdura.abi.execution.sandbox import SuspendSignal
 from perdura.abi.execution.syscall import (
     AUTHORIZATION_WAIT_DEFERRED,
@@ -89,7 +89,6 @@ from perdura.infra.runtime.sandbox.step_verdict import (
 )
 from perdura.kernel.execution.handle_registry import (
     decode_declared_handle,
-    restore_declared_handle_result,
 )
 from perdura.kernel.execution.namespace_state import StepRuntimeBinding
 from perdura.kernel.execution.observation_render import (
@@ -473,9 +472,6 @@ class SandboxCtxBus:
         self, op: str, args: dict[str, Any] | None = None
     ) -> SyscallBoundaryValue:
         return await sys_call(self._inner, op, args)
-
-    def restore_local_handle(self, reference: HandleResultRef) -> BaseHandle:
-        return restore_declared_handle_result(reference, source_operation_id=None)
 
     def export_python_value(self, value: object) -> PythonValueTransfer:
         shared_memory_uid = write_python_value_shm(

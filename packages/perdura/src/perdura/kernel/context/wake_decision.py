@@ -7,7 +7,6 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
-    EventActionKind,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
 )
@@ -70,7 +69,7 @@ def event_firings_held(state: ContextState) -> bool:
     return settled_goal_holds_input(state) and any(
         record.status is EventSubscriptionStatus.ACTIVE
         and record.subscription.origin is EventSubscriptionOrigin.AGENT
-        and record.subscription.action.kind is EventActionKind.MSG
+        and record.subscription.action is None
         for record in state.events.subscriptions
     )
 

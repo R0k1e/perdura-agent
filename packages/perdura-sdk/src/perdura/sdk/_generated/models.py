@@ -70,10 +70,9 @@ class EventActivityKind(StrEnum):
     SOURCE_REJECTED = "source_rejected"
 
 
-class EventActionKind(StrEnum):
+class EventExecutionKind(StrEnum):
     CODE = "code"
-    MSG = "msg"
-    SPAWN = "spawn"
+    WAKE = "wake"
 
 
 class EventSourceKind(StrEnum):
@@ -533,6 +532,16 @@ class ChooseOneResponse(BaseModel):
     )
 
 
+class CodeRunNotify(StrEnum):
+    """
+    Which settlements of a CodeRun wake the model.
+    """
+
+    ALWAYS = "always"
+    ON_FAILURE = "on_failure"
+    NEVER = "never"
+
+
 class ScopeEnum(StrEnum):
     CONTEXT = "context"
 
@@ -772,9 +781,13 @@ class EscalationKind(StrEnum):
     NETWORK = "network"
 
 
-class EventMsgExecutionView(BaseModel):
+class EventFunctionAction(BaseModel):
     """
-    The Context a message action addresses through canonical input admission.
+    The ``async def`` function each firing of a subscription calls.
+
+    ``code`` is the function's definition as it was registered. A firing's
+    CodeRun calls ``name`` in the Agent's namespace, and defines it from
+    ``code`` first when the namespace no longer holds that name.
     """
 
     model_config = ConfigDict(
@@ -782,10 +795,8 @@ class EventMsgExecutionView(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    kind: Annotated[Literal[EventActionKind.MSG], Field(title="Kind")] = (
-        EventActionKind.MSG
-    )
-    owner_context_id: Annotated[str, Field(min_length=1, title="Owner Context Id")]
+    code: Annotated[str, Field(title="Code")]
+    name: Annotated[str, Field(title="Name")]
 
 
 class EventScheduleOccurrenceView(BaseModel):
@@ -828,6 +839,22 @@ class EventSubscriptionStatus(StrEnum):
     EXHAUSTED = "exhausted"
     CANCELLED = "cancelled"
     PAUSED = "paused"
+
+
+class EventWakeExecutionView(BaseModel):
+    """
+    A firing with no action: it wakes its owner's model with the event.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    kind: Annotated[Literal[EventExecutionKind.WAKE], Field(title="Kind")] = (
+        EventExecutionKind.WAKE
+    )
+    owner_context_id: Annotated[str, Field(min_length=1, title="Owner Context Id")]
 
 
 class ExecutionEnvironmentBoundary(StrEnum):
@@ -1196,18 +1223,6 @@ class MessagingCounterpartKind(StrEnum):
     CHAT = "chat"
 
 
-class MsgActionSpec(BaseModel):
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Annotated[Literal[EventActionKind.MSG], Field(title="Kind")] = (
-        EventActionKind.MSG
-    )
-    text: Annotated[str, Field(title="Text")]
-
-
 class NetworkNamespace(StrEnum):
     HOST = "host"
     TASK = "task"
@@ -1490,21 +1505,6 @@ class PythonEnvironmentPermissionObject(BaseModel):
     ] = PermissionObjectKind.PYTHON_ENVIRONMENT
 
 
-class PythonValueRef(BaseModel):
-    """
-    Opaque durable identity stored by canonical state and Messages.
-    """
-
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    python_value_id: Annotated[
-        str, Field(pattern="^[0-9a-f]{64}$", title="Python Value Id")
-    ]
-
-
 class RemoteProblemBudget(StrEnum):
     WORK = "work"
     STREAM = "stream"
@@ -1634,29 +1634,20 @@ class SecretReferenceAnswer(BaseModel):
     secret_revision: Annotated[str, Field(min_length=1, title="Secret Revision")]
 
 
-class SpawnActionView(BaseModel):
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    kind: Annotated[Literal[EventActionKind.SPAWN], Field(title="Kind")] = (
-        EventActionKind.SPAWN
-    )
-
-
-class SpawnHoldReason(StrEnum):
-    CONSECUTIVE_FAILURES = "consecutive_failures"
-    OUTCOME_UNKNOWN = "outcome_unknown"
-    NO_PROGRESS = "no_progress"
-
-
 class Subscription(RootModel[str]):
     model_config = ConfigDict(
         defer_build=True,
         frozen=True,
     )
     root: Annotated[str, Field(min_length=1, title="Subscription")]
+
+
+class SubscriptionHoldReason(StrEnum):
+    """
+    Why a subscription stopped firing until it is resumed.
+    """
+
+    NO_PROGRESS = "no_progress"
 
 
 class SubscriptionSourceKind(StrEnum):
@@ -2095,21 +2086,6 @@ class ChannelMessageReplyParentView(BaseModel):
     sender_identity: ChannelSenderIdentity
 
 
-class CodeActionSpec(BaseModel):
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    arguments_excerpt: Annotated[str | None, Field(title="Arguments Excerpt")] = None
-    arguments_ref: PythonValueRef
-    kind: Annotated[Literal[EventActionKind.CODE], Field(title="Kind")] = (
-        EventActionKind.CODE
-    )
-    name: Annotated[str, Field(title="Name")]
-    program: Annotated[str, Field(title="Program")]
-
-
 class CollectInputRequest(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -2188,6 +2164,48 @@ class CommandScript(BaseModel):
     text: Annotated[str, Field(min_length=1, title="Text")]
 
 
+class ContextEvent(BaseModel):
+    """
+    One retained source-to-action rule with disposable runtime readiness.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    action: EventFunctionAction | None = None
+    event_id: Annotated[str, Field(min_length=1, title="Event Id")]
+    fire_count: Annotated[int, Field(ge=0, title="Fire Count")]
+    last_fired_at: Annotated[float | None, Field(title="Last Fired At")] = None
+    name: Annotated[Name | None, Field(title="Name")] = None
+    next_fire_at: Annotated[float | None, Field(title="Next Fire At")] = None
+    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
+    origin: EventSubscriptionOrigin
+    owner_context_id: Annotated[str, Field(min_length=1, title="Owner Context Id")]
+    pause_reason: SubscriptionHoldReason | None = None
+    registered_at: Annotated[float, Field(title="Registered At")]
+    source: Annotated[
+        TimerAtSource
+        | TimerEverySource
+        | TimerCronSource
+        | WebhookEventSourceView
+        | FileEventSource
+        | WorkItemEventSource,
+        Field(title="Source"),
+    ]
+    source_runtime: EventSourceRuntimeStatus
+    status: EventSubscriptionStatus
+
+
+class ContextEventListResponse(RootModel[list[ContextEvent]]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[list[ContextEvent], Field(title="ContextEventListResponse")]
+
+
 class ContextFileWrite(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -2264,7 +2282,7 @@ class EventCancellation(BaseModel):
 
 class EventCodeExecutionView(BaseModel):
     """
-    The durable Operation this fire started.
+    A firing that ran its action as a background CodeRun.
     """
 
     model_config = ConfigDict(
@@ -2273,29 +2291,10 @@ class EventCodeExecutionView(BaseModel):
         frozen=True,
     )
     error: Annotated[str | None, Field(title="Error")] = None
-    kind: Annotated[Literal[EventActionKind.CODE], Field(title="Kind")] = (
-        EventActionKind.CODE
+    kind: Annotated[Literal[EventExecutionKind.CODE], Field(title="Kind")] = (
+        EventExecutionKind.CODE
     )
-    operation_id: Annotated[str | None, Field(title="Operation Id")] = None
     phase: OperationPhase | None = None
-
-
-class EventLastRunView(BaseModel):
-    """
-    The latest run a spawn subscription started.
-
-    ``outcome`` is absent while the run has not ended; ``exit_code`` is the
-    command's exit status when it ran to an end.
-    """
-
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    exit_code: Annotated[int | None, Field(title="Exit Code")] = None
-    fired_at: Annotated[float, Field(title="Fired At")]
-    outcome: OperationOutcome | None = None
 
 
 class EventScheduleListResponse(RootModel[list[EventScheduleOccurrenceView]]):
@@ -2306,30 +2305,6 @@ class EventScheduleListResponse(RootModel[list[EventScheduleOccurrenceView]]):
     root: Annotated[
         list[EventScheduleOccurrenceView], Field(title="EventScheduleListResponse")
     ]
-
-
-class EventSpawnExecutionView(BaseModel):
-    """
-    The command a spawn fire ran.
-
-    ``exit_code`` is the command's exit status once it ran to an end, and
-    ``stderr_line`` the first non-empty line it wrote to standard error.
-    """
-
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    error: Annotated[str | None, Field(title="Error")] = None
-    exit_code: Annotated[int | None, Field(title="Exit Code")] = None
-    kind: Annotated[Literal[EventActionKind.SPAWN], Field(title="Kind")] = (
-        EventActionKind.SPAWN
-    )
-    operation_id: Annotated[str | None, Field(title="Operation Id")] = None
-    phase: OperationPhase | None = None
-    selected: Annotated[bool, Field(title="Selected")]
-    stderr_line: Annotated[str | None, Field(title="Stderr Line")] = None
 
 
 class FileTreeNode(BaseModel):
@@ -2826,57 +2801,12 @@ class ContextCompletionReport(BaseModel):
     usage: UsageMetrics
 
 
-class ContextEvent(BaseModel):
-    """
-    One retained source-to-action rule with disposable runtime readiness.
-    """
-
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    action: Annotated[
-        MsgActionSpec | CodeActionSpec | SpawnActionView,
-        Field(discriminator="kind", title="Action"),
-    ]
-    event_id: Annotated[str, Field(min_length=1, title="Event Id")]
-    fire_count: Annotated[int, Field(ge=0, title="Fire Count")]
-    last_fired_at: Annotated[float | None, Field(title="Last Fired At")] = None
-    last_run: EventLastRunView | None = None
-    name: Annotated[Name | None, Field(title="Name")] = None
-    next_fire_at: Annotated[float | None, Field(title="Next Fire At")] = None
-    origin: EventSubscriptionOrigin
-    owner_context_id: Annotated[str, Field(min_length=1, title="Owner Context Id")]
-    pause_reason: SpawnHoldReason | None = None
-    registered_at: Annotated[float, Field(title="Registered At")]
-    source: Annotated[
-        TimerAtSource
-        | TimerEverySource
-        | TimerCronSource
-        | WebhookEventSourceView
-        | FileEventSource
-        | WorkItemEventSource,
-        Field(title="Source"),
-    ]
-    source_runtime: EventSourceRuntimeStatus
-    status: EventSubscriptionStatus
-
-
-class ContextEventListResponse(RootModel[list[ContextEvent]]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[list[ContextEvent], Field(title="ContextEventListResponse")]
-
-
 class EventFiredView(BaseModel):
     """
-    One fire and its effect outcome when a canonical Operation owns one.
+    One fire and, for an action, the outcome of the CodeRun it ran.
 
-    A message action has no Operation outcome. Its fire, input delivery and
-    consumption remain separate facts from the Context's goal result.
+    A firing with no action has no outcome: it is input to its owner's model,
+    a fact separate from the Context's goal result.
     """
 
     model_config = ConfigDict(
@@ -2887,7 +2817,7 @@ class EventFiredView(BaseModel):
     activity_id: Annotated[str, Field(min_length=1, title="Activity Id")]
     event_id: Annotated[str, Field(min_length=1, title="Event Id")]
     execution: Annotated[
-        EventMsgExecutionView | EventCodeExecutionView | EventSpawnExecutionView,
+        EventWakeExecutionView | EventCodeExecutionView,
         Field(discriminator="kind", title="Execution"),
     ]
     kind: Annotated[Literal[EventActivityKind.FIRED], Field(title="Kind")] = (

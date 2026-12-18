@@ -8,6 +8,7 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.observability import ObservedStepTerminalKind
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.abi.plugin.events import (
+    EventExecutionKind,
     EventSourceKind,
     FileEventSource,
     SubscriptionId,
@@ -643,7 +644,9 @@ def _project_event_fired(
         event_id=payload.subscription_id,
         source_kind=payload.source.kind,
         source=_event_source_of(facts, payload.subscription_id),
-        action_kind=payload.action.kind,
+        action_kind=EventExecutionKind.WAKE
+        if payload.action is None
+        else EventExecutionKind.CODE,
         detail=DashboardWorkActivityEventDetail(
             context_id=context_id,
             event_id=payload.subscription_id,

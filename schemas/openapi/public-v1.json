@@ -1761,45 +1761,15 @@
         "title": "ChooseOneResponse",
         "type": "object"
       },
-      "CodeActionSpec": {
-        "additionalProperties": false,
-        "properties": {
-          "arguments_excerpt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Arguments Excerpt"
-          },
-          "arguments_ref": {
-            "$ref": "#/components/schemas/PythonValueRef"
-          },
-          "kind": {
-            "const": "code",
-            "default": "code",
-            "title": "Kind",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "program": {
-            "title": "Program",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "program",
-          "arguments_ref"
+      "CodeRunNotify": {
+        "description": "Which settlements of a CodeRun wake the model.",
+        "enum": [
+          "always",
+          "on_failure",
+          "never"
         ],
-        "title": "CodeActionSpec",
-        "type": "object"
+        "title": "CodeRunNotify",
+        "type": "string"
       },
       "CollectInputRequest": {
         "additionalProperties": false,
@@ -2558,26 +2528,14 @@
         "description": "One retained source-to-action rule with disposable runtime readiness.",
         "properties": {
           "action": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/components/schemas/CodeActionSpec",
-                "msg": "#/components/schemas/MsgActionSpec",
-                "spawn": "#/components/schemas/SpawnActionView"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
+            "anyOf": [
               {
-                "$ref": "#/components/schemas/MsgActionSpec"
+                "$ref": "#/components/schemas/EventFunctionAction"
               },
               {
-                "$ref": "#/components/schemas/CodeActionSpec"
-              },
-              {
-                "$ref": "#/components/schemas/SpawnActionView"
+                "type": "null"
               }
-            ],
-            "title": "Action"
+            ]
           },
           "event_id": {
             "minLength": 1,
@@ -2599,16 +2557,6 @@
               }
             ],
             "title": "Last Fired At"
-          },
-          "last_run": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/EventLastRunView"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "name": {
             "anyOf": [
@@ -2634,6 +2582,10 @@
             ],
             "title": "Next Fire At"
           },
+          "notify": {
+            "$ref": "#/components/schemas/CodeRunNotify",
+            "default": "on_failure"
+          },
           "origin": {
             "$ref": "#/components/schemas/EventSubscriptionOrigin"
           },
@@ -2645,7 +2597,7 @@
           "pause_reason": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/SpawnHoldReason"
+                "$ref": "#/components/schemas/SubscriptionHoldReason"
               },
               {
                 "type": "null"
@@ -2703,7 +2655,6 @@
           "owner_context_id",
           "origin",
           "source",
-          "action",
           "status",
           "source_runtime",
           "fire_count",
@@ -3101,7 +3052,7 @@
       },
       "EventCodeExecutionView": {
         "additionalProperties": false,
-        "description": "The durable Operation this fire started.",
+        "description": "A firing that ran its action as a background CodeRun.",
         "properties": {
           "error": {
             "anyOf": [
@@ -3120,17 +3071,6 @@
             "title": "Kind",
             "type": "string"
           },
-          "operation_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Operation Id"
-          },
           "phase": {
             "anyOf": [
               {
@@ -3147,7 +3087,7 @@
       },
       "EventFiredView": {
         "additionalProperties": false,
-        "description": "One fire and its effect outcome when a canonical Operation owns one.\n\nA message action has no Operation outcome. Its fire, input delivery and\nconsumption remain separate facts from the Context's goal result.",
+        "description": "One fire and, for an action, the outcome of the CodeRun it ran.\n\nA firing with no action has no outcome: it is input to its owner's model,\na fact separate from the Context's goal result.",
         "properties": {
           "activity_id": {
             "minLength": 1,
@@ -3163,20 +3103,16 @@
             "discriminator": {
               "mapping": {
                 "code": "#/components/schemas/EventCodeExecutionView",
-                "msg": "#/components/schemas/EventMsgExecutionView",
-                "spawn": "#/components/schemas/EventSpawnExecutionView"
+                "wake": "#/components/schemas/EventWakeExecutionView"
               },
               "propertyName": "kind"
             },
             "oneOf": [
               {
-                "$ref": "#/components/schemas/EventMsgExecutionView"
+                "$ref": "#/components/schemas/EventWakeExecutionView"
               },
               {
                 "$ref": "#/components/schemas/EventCodeExecutionView"
-              },
-              {
-                "$ref": "#/components/schemas/EventSpawnExecutionView"
               }
             ],
             "title": "Execution"
@@ -3238,62 +3174,24 @@
         "title": "EventFiredView",
         "type": "object"
       },
-      "EventLastRunView": {
+      "EventFunctionAction": {
         "additionalProperties": false,
-        "description": "The latest run a spawn subscription started.\n\n``outcome`` is absent while the run has not ended; ``exit_code`` is the\ncommand's exit status when it ran to an end.",
+        "description": "The ``async def`` function each firing of a subscription calls.\n\n``code`` is the function's definition as it was registered. A firing's\nCodeRun calls ``name`` in the Agent's namespace, and defines it from\n``code`` first when the namespace no longer holds that name.",
         "properties": {
-          "exit_code": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exit Code"
-          },
-          "fired_at": {
-            "title": "Fired At",
-            "type": "number"
-          },
-          "outcome": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperationOutcome"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "fired_at"
-        ],
-        "title": "EventLastRunView",
-        "type": "object"
-      },
-      "EventMsgExecutionView": {
-        "additionalProperties": false,
-        "description": "The Context a message action addresses through canonical input admission.",
-        "properties": {
-          "kind": {
-            "const": "msg",
-            "default": "msg",
-            "title": "Kind",
+          "code": {
+            "title": "Code",
             "type": "string"
           },
-          "owner_context_id": {
-            "minLength": 1,
-            "title": "Owner Context Id",
+          "name": {
+            "title": "Name",
             "type": "string"
           }
         },
         "required": [
-          "owner_context_id"
+          "name",
+          "code"
         ],
-        "title": "EventMsgExecutionView",
+        "title": "EventFunctionAction",
         "type": "object"
       },
       "EventScheduleListResponse": {
@@ -3404,81 +3302,6 @@
         "title": "EventSourceRuntimeStatus",
         "type": "string"
       },
-      "EventSpawnExecutionView": {
-        "additionalProperties": false,
-        "description": "The command a spawn fire ran.\n\n``exit_code`` is the command's exit status once it ran to an end, and\n``stderr_line`` the first non-empty line it wrote to standard error.",
-        "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "exit_code": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exit Code"
-          },
-          "kind": {
-            "const": "spawn",
-            "default": "spawn",
-            "title": "Kind",
-            "type": "string"
-          },
-          "operation_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Operation Id"
-          },
-          "phase": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperationPhase"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "selected": {
-            "title": "Selected",
-            "type": "boolean"
-          },
-          "stderr_line": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Stderr Line"
-          }
-        },
-        "required": [
-          "selected"
-        ],
-        "title": "EventSpawnExecutionView",
-        "type": "object"
-      },
       "EventSubscriptionOrigin": {
         "description": "Who set a subscription up: an Agent's own call, or the runtime for it.",
         "enum": [
@@ -3498,6 +3321,28 @@
         ],
         "title": "EventSubscriptionStatus",
         "type": "string"
+      },
+      "EventWakeExecutionView": {
+        "additionalProperties": false,
+        "description": "A firing with no action: it wakes its owner's model with the event.",
+        "properties": {
+          "kind": {
+            "const": "wake",
+            "default": "wake",
+            "title": "Kind",
+            "type": "string"
+          },
+          "owner_context_id": {
+            "minLength": 1,
+            "title": "Owner Context Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner_context_id"
+        ],
+        "title": "EventWakeExecutionView",
+        "type": "object"
       },
       "ExecutionEnvironmentBoundary": {
         "enum": [
@@ -4715,26 +4560,6 @@
         "title": "MessagingCounterpartPermissionObject",
         "type": "object"
       },
-      "MsgActionSpec": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "msg",
-            "default": "msg",
-            "title": "Kind",
-            "type": "string"
-          },
-          "text": {
-            "title": "Text",
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "title": "MsgActionSpec",
-        "type": "object"
-      },
       "NetworkEndpointPermissionObject": {
         "additionalProperties": false,
         "properties": {
@@ -5547,22 +5372,6 @@
         "title": "PythonEnvironmentPermissionObject",
         "type": "object"
       },
-      "PythonValueRef": {
-        "additionalProperties": false,
-        "description": "Opaque durable identity stored by canonical state and Messages.",
-        "properties": {
-          "python_value_id": {
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Python Value Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "python_value_id"
-        ],
-        "title": "PythonValueRef",
-        "type": "object"
-      },
       "RemoteProblem": {
         "additionalProperties": false,
         "properties": {
@@ -5961,28 +5770,6 @@
         "title": "ServicePermissionObject",
         "type": "object"
       },
-      "SpawnActionView": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "spawn",
-            "default": "spawn",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "title": "SpawnActionView",
-        "type": "object"
-      },
-      "SpawnHoldReason": {
-        "enum": [
-          "consecutive_failures",
-          "outcome_unknown",
-          "no_progress"
-        ],
-        "title": "SpawnHoldReason",
-        "type": "string"
-      },
       "SubscriptionAction": {
         "additionalProperties": false,
         "description": "The subscription a card asks for, named by what it observes or runs.\n\nA file watch asks at registration. A scheduled command asks when one of\nits firings is refused, and the card's items name the refused access.\nAllow once on it covers that subscription's observations and actions\nuntil it is cancelled or the current goal settles.",
@@ -6020,6 +5807,14 @@
         ],
         "title": "SubscriptionAction",
         "type": "object"
+      },
+      "SubscriptionHoldReason": {
+        "description": "Why a subscription stopped firing until it is resumed.",
+        "enum": [
+          "no_progress"
+        ],
+        "title": "SubscriptionHoldReason",
+        "type": "string"
       },
       "SubscriptionSourceKind": {
         "description": "What a subscription a card asks for observes.",

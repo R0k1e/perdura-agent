@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
-from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
+from perdura.abi.execution.python_value import PythonValueTransfer
 from perdura.abi.execution.syscall import SandboxSyscallReply, SandboxSyscallRequest
 from perdura.abi.plugin.capability import (
     AccessScope,
@@ -40,7 +40,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 if TYPE_CHECKING:
     from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-    from perdura.abi.tool.handle import BaseHandle
 
 
 class OnSyscallCallback(Protocol):
@@ -784,10 +783,6 @@ class ISandboxCtx(Protocol):
         transfer: PythonValueTransfer,
     ) -> object:
         """Materialize one Host-projected runtime value graph."""
-        ...
-
-    def restore_local_handle(self, reference: HandleResultRef) -> BaseHandle:
-        """Bind a Host-returned local identity to the sandbox's declared Handle."""
         ...
 
     def record_suspend_request(self) -> None:

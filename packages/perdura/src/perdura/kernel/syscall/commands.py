@@ -13,7 +13,6 @@ from typing import Annotated
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
 from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
     OperationAuthorization,
     OperationOrigin,
     OperationRecord,
@@ -309,12 +308,7 @@ def decide_record_request(
             host_source_operation_id=command.host_source_operation_id,
             host_handle_source_operation_id=command.host_handle_source_operation_id,
         ),
-        caused_by=(
-            command.origin.fired_message_id
-            if isinstance(command.origin, EventOperationOrigin)
-            and command.request.name == "shell.invocation"
-            else None
-        ),
+        caused_by=None,
         content_authority=MessageAuthority.RUNTIME,
     )
     return (message,)

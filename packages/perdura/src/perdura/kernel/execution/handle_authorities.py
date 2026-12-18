@@ -386,7 +386,10 @@ class EventSubscriptionAuthority:
                 "fire_count": found.fire_count,
                 "subscription_id": raw_id,
                 "source": subscription.source.model_dump(mode="json"),
-                "action": subscription.action.model_dump(mode="json"),
+                "action": None
+                if subscription.action is None
+                else subscription.action.model_dump(mode="json"),
+                "notify": subscription.notify.value,
             },
         )
 

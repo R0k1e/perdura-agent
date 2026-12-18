@@ -65,7 +65,6 @@ from perdura.infra.runtime.sandbox.exec_output import (
 from perdura.infra.runtime.sandbox.exec_output import (
     validate_inline as _validate_inline,
 )
-from perdura.infra.runtime.sandbox.native_code_events import native_code_events
 from perdura.infra.runtime.sandbox.process_state import (
     SandboxProcessContext,
     resource_usage_snapshot,
@@ -1648,7 +1647,6 @@ def _install_step_instrumentation(
                 "me",
                 types.SimpleNamespace(context=AgentHandle(context_id=ctx.context_id)),
             )
-            ns.update_kernel("events", native_code_events(ctx))
         ns.update_kernel("_FinishSignal", _FinishSignal)
         ns.update_kernel(_AGENT_FINISH_FACTORY, finish_factory)
         ns.update_kernel(
@@ -2228,9 +2226,6 @@ async def exec_step_flow(
     """
 
     ctx.exec_result_sent = False
-    original_events = (
-        ns._kernel_ns.get("events") if isinstance(ns, _SandboxNS) else None
-    )
     try:
         await _run_step_flow(msg, ns, ctx, tool_maps)
     except BaseException as exc:
@@ -2255,7 +2250,3 @@ async def exec_step_flow(
         ) == SandboxSubmissionKind.CODE_RESOURCE.value and isinstance(ns, _SandboxNS):
             ns.delete_kernel("args")
             ns.delete_kernel("NeedsDecision")
-            if original_events is None:
-                ns.delete_kernel("events")
-            else:
-                ns.update_kernel("events", original_events)

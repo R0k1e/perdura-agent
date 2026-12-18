@@ -8,19 +8,12 @@ from typing import Protocol
 
 from anyio import to_thread
 from anyio.lowlevel import checkpoint
-from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
-    OperationOutcome,
-    OperationPhase,
-)
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.abi.plugin.events import (
     EventSourceKind,
     FileEventSource,
-    SpawnActionSpec,
-    SpawnHoldReason,
     SubscriptionId,
     TimerEventSource,
 )
@@ -43,8 +36,6 @@ from perdura.contracts.dashboard.activity import (
     DashboardActivitySource,
     DashboardGlobalActivityCursor,
     DashboardGlobalActivityPage,
-    DashboardSpawnActivity,
-    DashboardSpawnActivityStatus,
     DashboardWorkActivityCategory,
     DashboardWorkActivityCreationEvidence,
     DashboardWorkActivityEventFired,
@@ -67,8 +58,7 @@ from perdura.kernel.context.events.messages import (
     EVENT_FIRED,
     EVENT_SOURCE_CONDITION_FAILED,
 )
-from perdura.kernel.context.events.models import EventFired, SpawnFireReference
-from perdura.kernel.context.events.spawn import spawn_operation_id
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.messages import (
     CONTEXT_OPENED,
     ContextOpened,
@@ -89,19 +79,13 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.messaging.idempotency import (
-    derive_downstream_command_id,
-    derive_message_id,
-)
 from perdura.kernel.messaging.message_log import PositionedMessage
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.display_name import run_displays
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED, STEP_STARTED
 from perdura.kernel.run.models import RunInvocation
-from perdura.kernel.syscall.commands import RECORD_SYSCALL_EXECUTION_STARTED
 from perdura.kernel.syscall.messages import (
     SYSCALL_SUCCEEDED,
-    SyscallSettledInError,
     SyscallSucceeded,
 )
 from perdura.primitive.identities import (
@@ -146,17 +130,6 @@ class _MergedPage:
     items: tuple[DashboardWorkActivityItem, ...]
     before: DashboardActivityPosition | None
     more: bool
-
-
-@dataclass
-class _SpawnFold:
-    latest: PositionedMessage
-    count: int = 0
-    attempted: int = 0
-    coalesced: int = 0
-    executing: float = 0
-    status: DashboardSpawnActivityStatus = DashboardSpawnActivityStatus.PENDING
-    hold: SpawnHoldReason | None = None
 
 
 class ContextActivityQueries:
@@ -204,7 +177,6 @@ class ContextActivityQueries:
         call: BoundaryCallContext,
         state: ContextState,
         identities: tuple[MessageId, ...],
-        spawn_subscriptions: frozenset[SubscriptionId],
         *,
         kept: tuple[PositionedMessage, ...] = (),
         read_operation: Callable[
@@ -232,32 +204,6 @@ class ContextActivityQueries:
             )
             if item is not None:
                 items.append(item)
-        if spawn_subscriptions:
-            source = DashboardActivitySource(
-                context_id=context_id, high_water=state.log_position
-            )
-            fires, summaries = await self._fold_event_stream(
-                call,
-                state,
-                source,
-                before=None,
-                since=None,
-                until=None,
-                subscriptions=spawn_subscriptions,
-            )
-            for fire in fires:
-                item = await project_activity_fact(
-                    fire,
-                    context_id=context_id,
-                    high_water=state.log_position,
-                    facts=facts,
-                )
-                if isinstance(item, DashboardWorkActivityEventFired):
-                    items.append(
-                        item.model_copy(
-                            update={"spawn": summaries[context_id, item.message_id]}
-                        )
-                    )
         return tuple(
             sorted(items, key=lambda item: (item.recorded_at, item.source_seq))
         )
@@ -499,17 +445,7 @@ class ContextActivityQueries:
         until: float | None,
     ) -> _MergedPage:
         candidates: list[tuple[DashboardActivityPosition, PositionedMessage]] = []
-        spawn_rows: dict[tuple[ContextId, MessageId], DashboardSpawnActivity] = {}
         for source in sources:
-            state = states[source.context_id]
-            fold_spawns = (
-                event_id is None
-                and EVENT_FIRED in _candidate_names(filter)
-                and any(
-                    isinstance(record.subscription.action, SpawnActionSpec)
-                    for record in state.events.subscriptions
-                )
-            )
             streams = await self._candidate_streams(
                 call,
                 source,
@@ -518,14 +454,7 @@ class ContextActivityQueries:
                 include_creation=source.context_id in creation_owners,
                 since=since,
                 until=until,
-                omit_fires=fold_spawns,
             )
-            if fold_spawns:
-                fire_stream, summaries = await self._fold_event_stream(
-                    call, state, source, before=before, since=since, until=until
-                )
-                streams = (*streams, fire_stream)
-                spawn_rows.update(summaries)
             for stream in streams:
                 for position, schema, message in stream:
                     key = DashboardActivityPosition(
@@ -575,10 +504,6 @@ class ContextActivityQueries:
             if projected is not None and _matches(
                 projected, filter, work_item_id, event_id
             ):
-                if isinstance(projected, DashboardWorkActivityEventFired):
-                    aggregate = spawn_rows.get((owner, projected.message_id))
-                    if aggregate is not None:
-                        projected = projected.model_copy(update={"spawn": aggregate})
                 items.append(
                     projected
                     if key.source_subposition is None
@@ -587,167 +512,6 @@ class ContextActivityQueries:
                     )
                 )
         return _MergedPage(tuple(items), last, consumed < len(remaining))
-
-    async def _fold_event_stream(
-        self,
-        call: BoundaryCallContext,
-        state: ContextState,
-        source: DashboardActivitySource,
-        *,
-        before: DashboardActivityPosition | None,
-        since: float | None,
-        until: float | None,
-        subscriptions: frozenset[SubscriptionId] | None = None,
-    ) -> tuple[
-        tuple[PositionedMessage, ...],
-        dict[tuple[ContextId, MessageId], DashboardSpawnActivity],
-    ]:
-        """Fold the frozen time window before merging any candidate page."""
-        cursor = None if until is None else (OccurredAt(until), LogPosition(1))
-        high_water = LogPosition(source.high_water)
-        groups: dict[SubscriptionId, _SpawnFold] = {}
-        ordinary: list[PositionedMessage] = []
-        page_size = self._candidate_budget + 1
-        while True:
-            page = await self._port.named_time_page(
-                call,
-                source.context_id,
-                name=EVENT_FIRED,
-                high_water=high_water,
-                before=cursor,
-                not_before=None if since is None else OccurredAt(since),
-                limit=page_size,
-            )
-            if not page:
-                break
-            for entry in page:
-                position, _, message = entry
-                fire = message.data
-                if not isinstance(fire, EventFired):
-                    raise ValueError("Event Activity requires its committed occurrence")
-                if subscriptions is not None and (
-                    fire.subscription_id not in subscriptions
-                    or not isinstance(fire.action, SpawnFireReference)
-                ):
-                    continue
-                if not isinstance(fire.action, SpawnFireReference):
-                    if len(ordinary) < page_size and (
-                        before is None
-                        or DashboardActivityPosition(
-                            recorded_at=float(message.meta.at),
-                            context_id=source.context_id,
-                            source_seq=int(position),
-                        ).key()
-                        < before.key()
-                    ):
-                        ordinary.append(entry)
-                    continue
-                group = groups.get(fire.subscription_id)
-                if group is None:
-                    group = groups[fire.subscription_id] = _SpawnFold(entry)
-                group.count += 1
-                if not fire.action.selected:
-                    group.coalesced += 1
-                    if group.latest is entry:
-                        group.status = DashboardSpawnActivityStatus.COALESCED
-                    continue
-                origin = EventOperationOrigin(
-                    subscription_id=fire.subscription_id,
-                    fired_message_id=message.meta.id,
-                )
-                operation = state.operations.get(
-                    spawn_operation_id(source.context_id, origin)
-                )
-                if operation is None:
-                    continue
-                if state.log_position != high_water:
-                    requested = await self._port.message(
-                        call, source.context_id, operation.request_message_id
-                    )
-                    if requested is None or requested[0] > high_water:
-                        continue
-                group.attempted += 1
-                terminal = operation.outcome is not None
-                if (
-                    terminal
-                    and state.log_position != high_water
-                    and operation.terminal_message_id is not None
-                ):
-                    committed = await self._port.message(
-                        call, source.context_id, operation.terminal_message_id
-                    )
-                    terminal = committed is not None and committed[0] <= high_water
-                    if terminal and committed is not None:
-                        value = committed[2].data
-                        if (
-                            isinstance(value, (SyscallSucceeded, SyscallSettledInError))
-                            and value.spawn_notice is not None
-                            and value.spawn_notice.paused is not None
-                        ):
-                            group.hold = value.spawn_notice.paused
-                if (
-                    terminal
-                    and isinstance(operation, NativeOperationRecord)
-                    and operation.shell_execution is not None
-                ):
-                    group.executing += operation.shell_execution.seconds
-                if group.latest is entry:
-                    if terminal and operation.outcome is OperationOutcome.SUCCEEDED:
-                        value = (
-                            operation.result.value
-                            if operation.result is not None
-                            else None
-                        )
-                        group.status = (
-                            DashboardSpawnActivityStatus.COMPLETED
-                            if isinstance(value, dict) and value.get("exit_code") == 0
-                            else DashboardSpawnActivityStatus.FAILED
-                        )
-                    elif terminal and operation.outcome is not None:
-                        group.status = DashboardSpawnActivityStatus(
-                            operation.outcome.value
-                        )
-                    elif (
-                        state.log_position == high_water
-                        and operation.phase is OperationPhase.EXECUTING
-                    ):
-                        group.status = DashboardSpawnActivityStatus.RUNNING
-                    elif state.log_position != high_water:
-                        start_command = derive_downstream_command_id(
-                            operation.request_message_id,
-                            RECORD_SYSCALL_EXECUTION_STARTED,
-                        )
-                        started = await self._port.message(
-                            call, source.context_id, derive_message_id(start_command, 0)
-                        )
-                        if started is not None and started[0] <= high_water:
-                            group.status = DashboardSpawnActivityStatus.RUNNING
-            position, _, last = page[-1]
-            cursor = last.meta.at, position
-            if len(page) < page_size:
-                break
-        summaries = {
-            (
-                source.context_id,
-                group.latest[2].meta.id,
-            ): DashboardSpawnActivity(
-                occurrence_count=group.count,
-                subscription_name=state.events.require(
-                    subscription_id
-                ).subscription.name,
-                attempted_count=group.attempted,
-                coalesced_count=group.coalesced,
-                latest_status=group.status,
-                pause_reason=(
-                    state.events.require(subscription_id).spawn_hold
-                    if state.log_position == high_water
-                    else group.hold
-                ),
-                executing_seconds=group.executing,
-            )
-            for subscription_id, group in groups.items()
-        }
-        return (*ordinary, *(group.latest for group in groups.values())), summaries
 
     async def _candidate_streams(
         self,
@@ -759,7 +523,6 @@ class ContextActivityQueries:
         include_creation: bool,
         since: float | None,
         until: float | None,
-        omit_fires: bool = False,
     ) -> tuple[tuple[PositionedMessage, ...], ...]:
         page_limit = self._candidate_budget + 1
         before_position = None
@@ -787,8 +550,6 @@ class ContextActivityQueries:
         ):
             names = (*names, CONTEXT_OPENED)
         for name in names:
-            if omit_fires and name == EVENT_FIRED:
-                continue
             stream_before = before_position
             stream = await self._port.named_time_page(
                 call,

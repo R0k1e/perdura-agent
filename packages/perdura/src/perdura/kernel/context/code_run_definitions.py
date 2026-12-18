@@ -19,7 +19,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
-from perdura.abi.plugin.events import SpawnHoldReason
+from perdura.abi.plugin.events import SubscriptionHoldReason
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.context_opening import (
@@ -56,6 +56,13 @@ from perdura.kernel.context.maintenance_history import (
     MAINTAINED_HISTORY_COMMITTED,
     apply_maintained_history,
 )
+from perdura.kernel.context.scheduling.models import (
+    EventTimerTarget,
+    ScheduleCancelled,
+    ScheduleCancelReason,
+    SchedulePhase,
+)
+from perdura.kernel.context.scheduling.reducer import reduce_schedule_cancelled
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_table import code_run_settlement_wakes
 from perdura.kernel.execution.models import StepProgress, text_sha256
@@ -576,7 +583,10 @@ def _hold_stalled_subscription(
     submission: CodeRunSubmission | None,
     settlement: CodeRunSettlement,
 ) -> ContextState:
-    """Pause a subscription whose CodeRuns reached the no-progress limit."""
+    """Pause a subscription whose CodeRuns reached the no-progress limit.
+
+    A held timer keeps no pending schedule: resuming it arms the next one.
+    """
 
     if (
         submission is None
@@ -586,13 +596,28 @@ def _hold_stalled_subscription(
     ):
         return state
     record = state.events.get(submission.subscription_id)
-    if record is None or record.cancelled or record.spawn_hold is not None:
+    if record is None or record.cancelled or record.hold is not None:
         return state
+    schedules = state.schedules
+    for schedule in schedules.schedules:
+        if (
+            schedule.phase is SchedulePhase.PENDING
+            and isinstance(schedule.target, EventTimerTarget)
+            and schedule.target.subscription_id == submission.subscription_id
+        ):
+            schedules = reduce_schedule_cancelled(
+                schedules,
+                ScheduleCancelled(
+                    schedule_id=schedule.schedule_id,
+                    reason=ScheduleCancelReason.OWNER_CANCELLED,
+                ),
+            )
     return state.model_copy(
         update={
             "events": state.events.replace(
-                record.model_copy(update={"spawn_hold": SpawnHoldReason.NO_PROGRESS})
-            )
+                record.model_copy(update={"hold": SubscriptionHoldReason.NO_PROGRESS})
+            ),
+            "schedules": schedules,
         }
     )
 

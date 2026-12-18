@@ -30,7 +30,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.events import CodeActionSpec, EventSubscriptionOrigin
+from perdura.abi.plugin.events import EventSubscriptionOrigin, event_task_argument
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -91,6 +91,7 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.control import CONTEXT_CONTROLLED, ContextControlled
 from perdura.kernel.context.events.messages import EVENT_FIRED
 from perdura.kernel.context.events.models import EventFired
+from perdura.kernel.context.events.registration import action_program
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalSignature
@@ -121,7 +122,6 @@ from perdura.kernel.execution.opening_brief import opening_brief_message_ids
 from perdura.kernel.execution.opening_facts import RunOpeningFacts
 from perdura.kernel.execution.python_runtime_actor import PythonRuntimeActor
 from perdura.kernel.execution.python_value import (
-    EventActionArguments,
     PythonValueCorrupt,
     PythonValueGraph,
 )
@@ -1623,39 +1623,27 @@ class ContextRunLoop:
     async def enqueue_event_code(
         self, state: ContextState, *, after: LogPosition
     ) -> LogPosition:
-        native_runs = {
-            run.invocation.run_id
-            for run in state.runs
-            if run.phase is RunPhase.SUCCEEDED
-            and not run.step_ids
-            and run.invocation.communication_origin is not None
-        }
         subscriptions = {
             record.subscription.subscription_id: record.subscription
             for record in state.events.subscriptions
             if not record.cancelled
+            and record.hold is None
             and (record.code_goal_revision or 0) == state.code_runs.goal_revision.value
             and record.subscription.origin is EventSubscriptionOrigin.AGENT
             and record.subscription.owner_context_id == self.context_id
-            and record.subscription.registered_by_run_id in native_runs
-            and isinstance(record.subscription.action, CodeActionSpec)
+            and record.subscription.action is not None
         }
         if not subscriptions or state.record.paused:
             return after
         admitted = {item.code_run_id for item in state.code_runs.pending} | {
             item.claim.code_run_id for item in state.code_runs.settled
         }
-        values = FilesystemPythonValueRepository(
-            context_store_root(self._instance_root, self.context_id)
-        )
         page = await self._contexts.read_by_name(
             self.context_id, EVENT_FIRED, after=after, limit=64
         )
         for _, _, message in page:
             fire = message.data
-            if not isinstance(fire, EventFired) or not isinstance(
-                fire.action, CodeActionSpec
-            ):
+            if not isinstance(fire, EventFired) or fire.action is None:
                 continue
             subscription = subscriptions.get(fire.subscription_id)
             if subscription is None or fire.action != subscription.action:
@@ -1664,13 +1652,9 @@ class ContextRunLoop:
             code_run_id, legacy_code_run_id = code_run_id_forms(command_id)
             if code_run_id in admitted or legacy_code_run_id in admitted:
                 continue
-            parsed = parse_agent_code(fire.action.program)
-            arguments = EventActionArguments(
-                static_arguments=await to_thread.run_sync(
-                    values.read, fire.action.arguments_ref
-                ),
-                event=fire.source.model_dump(mode="json"),
-            )
+            program = action_program(fire.action)
+            parsed = parse_agent_code(program)
+            arguments = {"event": event_task_argument(fire.source)}
             now = self._clock()
             message_id = derive_message_id(CommandId(str(code_run_id)), 0)
             await self._submit_retry(
@@ -1686,11 +1670,13 @@ class ContextRunLoop:
                             context_id=self.context_id,
                             canonical_code=parsed.canonical_code
                             if parsed.error is None
-                            else fire.action.program,
+                            else program,
                             inputs=CodeRuntimePreparation(
                                 args=PythonValueGraph(payload=dump_namespace(arguments))
                             ),
                             goal_revision=state.code_runs.goal_revision.value,
+                            notify=subscription.notify,
+                            title=subscription.name,
                             subscription_id=subscription.subscription_id,
                         ),
                     ),

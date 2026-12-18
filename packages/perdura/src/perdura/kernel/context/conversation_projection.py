@@ -12,7 +12,6 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.plugin.events import MsgActionSpec
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.kernel.communication.models import (
@@ -51,7 +50,7 @@ from perdura.kernel.run.delivered_result import interaction_answer_reads
 from perdura.kernel.run.inbox_models import RunInboxDelivery, RunInboxState
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
-from perdura.kernel.syscall.messages import SyscallSettledInError, SyscallSucceeded
+from perdura.kernel.syscall.messages import SyscallSucceeded
 from perdura.primitive.identities import LogPosition, MessageId
 
 
@@ -264,10 +263,6 @@ def project_conversation_input(
         return _own_input(state, position=position, message=message)
     if isinstance(message.data, SyscallSucceeded):
         state = _consume_code_reply(state, message.data)
-    if isinstance(message.data, (SyscallSucceeded, SyscallSettledInError)):
-        notice = message.data.spawn_notice
-        if notice is not None and notice.context_id == state.record.context_id:
-            return _own_input(state, position=position, message=message)
     if message.meta.name in SOURCE_FAILURE_MESSAGE_NAMES:
         # A source stated refused, unavailable or restored is news the Agent
         # acts on, so it opens an execution the way a directed message does.
@@ -276,7 +271,7 @@ def project_conversation_input(
         return _own_input(state, position=position, message=message)
     if message.meta.name == EVENT_TIMER_MISSED:
         # Missed timer firings are told to the owner whatever the action, so
-        # they open an execution the way a firing of a message action does.
+        # they open an execution the way a firing without an action does.
         missed = require_closed_frozen_model_instance(
             message.data, model_type=EventTimerMissed, location="context.input.missed"
         )
@@ -288,7 +283,7 @@ def project_conversation_input(
             message.data, model_type=EventFired, location="context.input.event"
         )
         if (
-            not isinstance(fired.action, MsgActionSpec)
+            fired.action is not None
             or state.events.require(fired.subscription_id).subscription.owner_context_id
             != state.record.context_id
         ):
