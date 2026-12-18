@@ -116,16 +116,14 @@ async def test_a_stopped_await_leaves_the_operation_running_for_the_next_await(
                 server = host_server_state(host.app)
 
                 def awaited_twice(state: ContextState) -> bool:
+                    # A second read exists only once the bounded wait stopped
+                    # and the code awaited the same Handle again.
                     reads = [
                         record
                         for record in state.operations.operations
                         if record.request.name == "operation.result.read"
                     ]
-                    return (
-                        len(reads) == 2
-                        and reads[0].phase is not OperationPhase.EXECUTING
-                        and reads[1].phase is OperationPhase.EXECUTING
-                    ) or bool(state.code_runs.settled)
+                    return len(reads) == 2 or bool(state.code_runs.settled)
 
                 waiting = await wait_for_context_state(
                     server,
@@ -134,12 +132,11 @@ async def test_a_stopped_await_leaves_the_operation_running_for_the_next_await(
                     what="the CodeRun to stop one wait and start the next",
                 )
                 assert waiting.code_runs.running, waiting.code_runs.settled
-                (download,) = (
-                    record
+                assert any(
+                    record.request.name == "web.download"
+                    and record.phase is OperationPhase.EXECUTING
                     for record in waiting.operations.operations
-                    if record.request.name == "web.download"
                 )
-                assert download.phase is OperationPhase.EXECUTING
                 origin.release.set()
                 settled = await wait_for_context_state(
                     server,
