@@ -17,8 +17,8 @@ approved_base = "b916ad63eb906c983d2da1b8bbbbabc825800a39" # pragma: allowlist s
 
 [[change.contract.requirements]]
 id = "REQ-001"
-outcome = "New Message, WorkItem, Context, Channel, Operation, file, subscription, context entry and CodeRun identifiers are a kind prefix plus 12 random base32 characters, regenerated on a primary-key collision inside the creating transaction; existing long identifiers stay valid."
-acceptance = ["Newly created objects carry the short form; stored long identifiers still resolve.", "A forced collision regenerates instead of failing or overwriting."]
+outcome = "New Message, WorkItem, Context, Channel, Operation, file, subscription, context entry and CodeRun identifiers are a kind prefix plus 12 base32 characters of the existing derivation digest; the same digest is an idempotent retry, a different digest that meets the same characters extends deterministically to 13, 14 and more characters of that digest, and lookup by full digest keeps identifiers minted before the upgrade resolving to their existing long-identifier rows."
+acceptance = ["Newly created objects carry the short form; a retry returns the same object.", "A forced prefix collision with a different digest extends deterministically instead of failing or overwriting.", "A stored long-identifier row with the same intent is returned, not duplicated."]
 
 [change.contract.autonomy]
 allowed = ["Change identifier generation and validation"]
