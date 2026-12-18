@@ -1569,21 +1569,6 @@ async def test_a_timed_suspend_carries_its_timeout_to_the_exit(tmp_path: Path) -
     assert exec_result["timeout_seconds"] == 1.0
 
 
-@pytest.mark.parametrize(
-    ("code", "step_id"),
-    [
-        (
-            "result = 5\nprobe.increment(1)\nreturn result\n",
-            "step-unawaited-before-return",
-        ),
-        (
-            "from perdura.abi.execution.sandbox import SuspendSignal\n"
-            "probe.increment(1)\n"
-            "raise SuspendSignal()\n",
-            "step-unawaited-before-suspend",
-        ),
-    ],
-)
 async def test_an_uncaught_typed_operation_failure_crosses_with_its_code(
     tmp_path: Path,
 ) -> None:
