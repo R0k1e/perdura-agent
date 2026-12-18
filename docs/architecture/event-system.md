@@ -6,9 +6,11 @@ One primitive registers continuing work: a source plus a piece of code.
 await events.subscribe(source, action=None, *, notify="on_failure", name=None) -> EventSubscriptionHandle
 ```
 
-`source` is a timer, a file, a webhook, or a message this Agent receives:
-`messages(channel=..., sender=..., reply_to=...)` matches by equality. `action`
-is an `async def` taking the occurrence or message. On a match the Runtime
+`source` is a timer, a file, a webhook, the end of a WorkItem, or a message
+this Agent receives: `messages(channel=..., sender=..., reply_to=...)` matches
+by equality. `action` is a top-level `async def` taking the occurrence or
+message; a lambda, a plain function, a nested function or one whose source
+cannot be read is refused before anything is registered. On a match the Runtime
 submits one CodeRun with `origin=subscription` whose body is
 `await action(event)`, run in the Agent's resident process against the
 namespace as it is then. Registration records the function's name and source;
@@ -27,8 +29,8 @@ A message source claims a received message in the second place of the
 awaiting it and before the wake table. A message an action claimed does not
 wake the model; an action that raises `NeedsDecision` hands the message and its
 reason to the model. Personal subscribes only to messages it receives, which is
-how it routes them by rule; timer, file and webhook sources belong to
-workspaces and their children. A wait that must resume by itself after a Host
+how it routes them by rule, and to the end of its own WorkItems; timer, file
+and webhook sources belong to workspaces and their children. A wait that must resume by itself after a Host
 restart subscribes to its answer, such as
 `messages(reply_to=card.id)`, instead of awaiting it in a coroutine.
 
@@ -321,25 +323,21 @@ the exact terminal message ID, phase, and any immutable result attachments.
 Reopening the WorkItem preserves that occurrence. After a restart the action
 runs from the committed firing without a waiting Python coroutine.
 
-A program an action runs through `shell` uses current Context authority. A
-permission refusal raises one card for the subscription naming it, its command
-and the exact path, host or command refused; no second card is raised while one
-waits or after a denial for that subscription. Allow once on that card
-covers the one refused Operation; allow for this workspace covers the
-subscription's later firings, and a granted path outside the writable roots
-becomes writable to them. The
+A program an action runs through `shell` uses current Context authority, and
+a refusal is that Operation's result inside the action like in any other
+CodeRun. The
 consecutive no-progress ceiling, counted per subscription, pauses a
 subscription whose action keeps settling without progress and tells the person
 the source, the count and the latest error. One occurrence can wait while an
-action CodeRun runs. `subscription.history()` reads the action CodeRuns'
-settlements in firing order.
+action CodeRun runs. The Context's CodeRun records keep each action
+settlement.
 
 A paused subscription resumes by its owner's
 `EventSubscriptionHandle.resume()`, the `event.resume_subscription` operation,
 or by the person through the Dashboard's
 `POST /ui-api/v1/contexts/{context_id}/events/{event_id}/resume`, which submits
-the same Command. The Command commits `event.subscription_resumed`, which clears the hold and the failure
-streak, and arms the next regular time in the same transaction: an
+the same Command. The Command commits `event.subscription_resumed`, which clears the hold
+and arms the next regular time in the same transaction: an
 interval counts on from the last time it was scheduled for, a cron takes its
 next time after the resume. A subscription with no firing left arms nothing
 and reads as exhausted. Either way, a subscription that is not paused is
@@ -356,8 +354,7 @@ Public `ContextEvent` and `EventActivity` values are disposable Public HTTP read
 views consumed by the remote SDK. They are not execution events or persistence
 records. `ContextEvent` exposes structured `source`, `action`, the optional
 short `name`, runtime status, `registered_at`, `next_fire_at`,
-`last_fired_at`, fire count, and for a subscription with an action its latest
-action CodeRun (its firing time and terminal state) and any pause reason. The name is
+`last_fired_at`, fire count, `notify`, and any pause reason. The name is
 presentation metadata on the
 subscription. An unnamed subscription leaves it unset; the Dashboard then
 labels the row by the source kind and does not derive a name from the action.
@@ -366,16 +363,14 @@ A fired activity presents committed fire identity and its consumer: the Inbox
 input, or the action CodeRun and its settlement. Source rejection admits no
 action. A pending consumer is not success or failure, and no activity infers a
 WorkItem result from a CodeRun terminal. Dashboard CodeRun attribution is
-read-only evidence; Public/SDK event views expose no execution id. A firing
-whose action ran a program to an end also states the program's exit status and
-the first non-empty line it wrote to standard error.
+read-only evidence; Public/SDK event views expose no execution id.
 
 Activity is read through one Context-scoped operation whose `event_id`, `since`,
 and `until` filters are applied to a single walk. That walk selects the Event
 Message names over the log's `(name, seq)` index rather than reading the Context
 log in full. The Dashboard rule detail does not call this walk when it opens.
-It states the subscription's recorded count, last firing, latest run, pause
-reason and source readiness,
+It states the subscription's recorded count, last firing, pause reason and
+source readiness,
 and links to the bounded Records history. A selected activity reads that one
 record.
 
