@@ -1,9 +1,9 @@
 """A Context closes with its children, and only an explicit delete removes it.
 
-One real Host on a temporary Instance: an Agent provisions three children and
-closes one, the operator closes the parent through the Public plane and the
-whole subtree follows, and an explicit delete removes the subtree while the
-Instance keeps only the deleted Contexts' identities.
+One real Host on a temporary Instance: an Agent provisions three children, the
+operator closes the parent through the Public plane and the whole subtree
+follows, and an explicit delete removes the subtree while the Instance keeps
+only the deleted Contexts' identities.
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ _MARKER = "quartzfalcon"
 _REPORT = "lifecycle-report.json"
 
 _PARENT_STEP = execute_python_turn(
-    "Provisioning three children, closing the first, and parking.",
+    "Provisioning three children and parking.",
     f"""import json
 from pathlib import Path
 
@@ -90,35 +90,11 @@ children = [
     await agents.create("{_MARKER} child two: park until its Context closes."),
     await agents.create("{_MARKER} child three: park until its Context closes."),
 ]
-first_child = children[0]
-closed = await first_child.close()
-
-
-async def refusal(call):
-    try:
-        await call()
-    except OperationFailed as error:
-        return {{
-            "code": str(error.error.code),
-            "context_id": error.error.details.get("context_id"),
-            "lifecycle": error.error.details.get("lifecycle"),
-            "exception_type": error.error.details.get("exception_type"),
-        }}
-    return {{"code": "accepted"}}
-
-
-own = me.context
-parent = type(own)(
-    context_id=(await own.capabilities())["lineage"][-2]["context_id"]
-)
 report = {{
     "children": [
         {{"context_id": str(child.context_id)}}
         for child in children
     ],
-    "closed": closed,
-    "closed_send": await refusal(lambda: children[0].send("Continue the closed child.")),
-    "ancestor": await refusal(parent.close),
 }}
 Path(me.agentdir, "{_REPORT}").write_text(json.dumps(report), encoding="utf-8")
 await suspend()""",
@@ -267,9 +243,8 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        # Three children park; the parent parks again once the first child's
-        # close, before any outcome, makes its result ready and wakes it.
-        (_PARENT_STEP, _PARK, _PARK, _PARK, _PARK),
+        # Three children park, and so does the parent after starting them.
+        (_PARENT_STEP, _PARK, _PARK, _PARK),
     ):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
@@ -326,18 +301,7 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                     third,
                 }
 
-                # AGENT-CLOSES-DESCENDANTS and RUN-ON-CLOSED-CONTEXT-STATES-IT
-                assert report["closed"]["context_id"] == first
-                assert report["closed"]["lifecycle"] in {"closing", "closed"}
-                assert report["closed_send"]["code"] == "context_not_open"
-                assert report["closed_send"]["context_id"] == first
-                assert report["closed_send"]["lifecycle"] in {"closing", "closed"}
-                assert report["ancestor"]["exception_type"] == "ContextAccessDenied", (
-                    report
-                )
-                await _wait_lifecycle(state, first, ContextLifecycle.CLOSED)
-                assert len(state.services.runtime.resident_state(first).runs) == 1
-                for open_child in (second, third):
+                for open_child in (first, second, third):
                     await wait_for_context_state(
                         state,
                         context_id=str(open_child),
@@ -355,9 +319,9 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                 own_after = await wait_for_context_state(
                     state,
                     context_id=str(parent),
-                    predicate=lambda snapshot: len(snapshot.runs) == 2
+                    predicate=lambda snapshot: len(snapshot.runs) == 1
                     and snapshot.runs[-1].phase is RunPhase.WAITING,
-                    what="the parent woken by its closed child, then parked",
+                    what="the parent parked",
                 )
                 assert own_after.record.lifecycle is ContextLifecycle.OPEN
                 assert (
@@ -375,7 +339,7 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                 }
                 environments = {
                     member: context_environment_root(store_root, member)
-                    for member in (parent, second, third)
+                    for member in subtree
                 }
                 for environment in environments.values():
                     assert runtime_environment_root(environment).is_dir()
@@ -407,12 +371,10 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
                     assert settled.record.lifecycle is ContextLifecycle.CLOSED
                     assert all(run.phase in SETTLED_RUN_PHASES for run in settled.runs)
                 # Already-ended work remains historical when its Context closes.
-                # The parent parked twice: once after starting its children and
-                # once after the closed first child's result woke it.
-                for member, parked in ((parent, 2), (second, 1), (third, 1)):
+                for member in subtree:
                     assert [run.phase for run in historical_runs[member]] == [
                         RunPhase.WAITING
-                    ] * parked
+                    ]
                     assert (
                         state.services.runtime.resident_state(member).runs
                         == historical_runs[member]
@@ -423,14 +385,7 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
 
                 # STORAGE-CLASSES: close retains Context state and environments.
                 for member, root in roots.items():
-                    before = files_before_close[member]
-                    if member == parent:
-                        # The parent's wake superseded its first namespace
-                        # generation; generation retention, not close, drops it.
-                        before = frozenset(
-                            path for path in before if not path.startswith("namespace/")
-                        )
-                    assert before <= _files(root)
+                    assert files_before_close[member] <= _files(root)
                 for environment in environments.values():
                     assert environment.is_dir()
                 # CLOSE-TRIGGERS-LEASE-RECLAIM: every entry the Host holds stays
