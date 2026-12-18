@@ -154,9 +154,9 @@ MessageId. `ReplyAnchorProtocol` marks Handles that can supply that identity,
 including `CommunicationMessageHandle` and the per-intent interaction request
 Handles (`ApprovalRequestHandle` and its five siblings), whose
 sole public identity field is `message_id`. A received communication message,
-held by its id through `me.get(id)`, is the other accepted anchor form: its `ChannelReplyHandle` or
-`UserChannelReplyHandle` fixes that MessageId and routes `reply()` through the
-same canonical send/delivery path. Destination Handles retain `send()` for new
+held by its id through `me.get(id)`, is the other accepted anchor form: its
+`ChannelHandle` carries that MessageId as `reply_to_message_id`, fixes it and
+routes `reply()` through the same canonical send/delivery path. Destination Handles retain `send()` for new
 communication, while reply Handles cannot choose a new destination or
 anchor. Only a communication Message posted through a Channel carries reply
 capability or serves as a reply anchor; a runtime record has no reply member,

@@ -12,8 +12,8 @@ An agent-visible callable is declared by one `ToolSpec` or `HandleSpec`. Its
 execution provider is registered on the same plugin tool surface, so the public
 contract and executable implementation cannot drift into separate registries.
 
-The Dashboard user channel uses the native `UserChannelHandle` declared by
-primitives. Its identity is the actual channel and owning Context; the Host
+The Dashboard user channel uses the native `ChannelHandle` declared by
+primitives, with `person_present` set. Its identity is the actual channel and owning Context; the Host
 checks the execution's responsible endpoint and channel membership when executing a
 send or interaction. Sandbox bootstrap resolves that declared Handle through
 the same registry as other native Handles. It does not require an optional IM

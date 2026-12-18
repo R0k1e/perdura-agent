@@ -22,11 +22,12 @@ external provider
 
 EndpointId names a sender or receiver address. ChannelId names a Context-owned
 conversation. MessageId names one immutable fact. These identities are never
-interchanged. Explicit `ChannelHandle` remains a channel-bound destination
-capability. A mailbox-origin Message instead binds to an anchored
-`ChannelReplyHandle`, or to `UserChannelReplyHandle` when the canonical sender
-is an IM or Dashboard user; the latter adds the existing interaction methods
-without inheriting destination `send()`.
+interchanged. `ChannelHandle` is the one channel-bound capability. A
+mailbox-origin Message binds to a `ChannelHandle` anchored on that Message
+(`reply_to_message_id`), which admits `reply()`; when the canonical sender is an
+IM or Dashboard user the Handle also carries `person_present`, which admits the
+interaction methods. The mailbox item itself does not expose destination
+`send()`.
 
 All IM providers, including Email, Telegram, Feishu, and Weixin, converge on
 this same canonical Message and reply binding. Provider adapters and transport

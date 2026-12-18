@@ -89,24 +89,23 @@ The signed set is the calls Agents make without looking them up: `work.create`
 and `WorkItemHandle`'s `start`, `complete`, `cancel` and `update`;
 `wiki.read`, `wiki.search` and `wiki.write`; `mcp.connect`, `mcp.list`,
 `MCPHandle.call` and `MCPHandle.list`;
-`send` on `ChannelHandle` and `UserChannelHandle`; and `reply` on
-`ChannelReplyHandle` and `UserChannelReplyHandle`; `web.request`, `web.search`
+`send` and `reply` on `ChannelHandle`; `web.request`, `web.search`
 and `web.download`; `shell.new_session` and `ShellSessionHandle.spawn`;
 `agents.create` when `subagents_enabled` is true; and `AgentHandle.send` and
 `AgentHandle.delegate` either way.
-The user Channel also signs `request_confirmation`, `request_input`,
+`ChannelHandle` also signs `request_confirmation`, `request_input`,
 `request_secret`, `request_choice` and `request_choices`. A Handle type whose
 printed signature names its state Shape states that Shape once above its methods.
 Each signature is written once: a signed method whose signature and
 description an earlier entry already wrote stays a name, as
-`UserChannelReplyHandle.reply` does after `ChannelReplyHandle.reply`. Every
+`IMSessionHandle.request_choice` does after `ChannelHandle.request_choice`. Every
 other entry is a name. A module is one line, `module <name>: <summary>`, then
 the comma-separated names of its available unsigned Tools, then its signed
 Tools, then its nested submodules, then one `<HandleType>: m1, m2, ...` line
 for each Handle type it introduces, naming its available unsigned methods and
 attributes, with its signed methods beneath. The catalog starts with primitives, then `me`
 bindings pointing to their module's types: `me.dashboard` to
-`comms.UserChannelHandle`, `me.parent` (when set) to `comms.ChannelHandle`,
+`comms.ChannelHandle`, `me.parent` (when set) to `comms.ChannelHandle`,
 and `me.packages` to `packages.PackagesHandle`; `me.context` is the editable
 context (`standing`, `history`, `tail` and `state` as plain lists), and
 `me.get(id)` returns the Handle for an object id. Bindings do not repeat methods. The Channel family
@@ -300,15 +299,23 @@ reconnectable control surfaces whose methods are declared by
 Communication destination selection keeps the canonical identity boundary
 visible to the Agent. An Endpoint is one sender or recipient address; a
 Channel is one conversation whose membership determines its
-participants. A communication mailbox item exposes a `ChannelReplyHandle` or,
-for a user-facing IM or Dashboard origin, a `UserChannelReplyHandle`. Each is
-anchored to that exact Message and exposes `reply()` with the original
-MessageId fixed internally, plus bounded Channel history; it does not expose
-`send()` or accept a replacement `reply_to`. A new communication selects an
-explicit destination Handle such as `ChannelHandle`, `UserChannelHandle`,
-`EmailHandle`, or `IMSessionHandle`, which retain their existing
-`send()` contracts; only `UserChannelHandle.send` takes `alert`, which marks
-the posted Message as an alert for its Dashboard reader. This distinction is
+participants. Every Channel capability is one `ChannelHandle` whose two
+capability flags, both part of its identity, decide which methods it admits.
+`reply_to_message_id` names the received Message the Handle answers: `reply()`
+is admitted only when it is set, keeps that MessageId fixed and accepts no
+replacement `reply_to`, and `thread()` defaults to it. `person_present` says a
+person reads the Channel: `send(alert=True)`, which marks the posted Message as
+an alert for its Dashboard reader, and the `request_*` cards are admitted only
+then. A method the flags do not admit raises `PermissionError` naming the flag.
+`me.dashboard` and the Handle of a Message a person sent through an IM or
+Dashboard session carry `person_present`; `me.parent` and the Handle of a
+Message another Agent sent do not. A communication mailbox item exposes the
+anchored Handle's `reply()` and bounded Channel history, and a person's item
+also its `request_*` methods; it does not expose `send()`. A new communication
+selects a destination Handle such as `ChannelHandle`, `EmailHandle`, or
+`IMSessionHandle`. Stored data that names a retired channel Handle type
+(`ChannelReplyHandle`, `UserChannelHandle`, `UserChannelReplyHandle`) decodes
+as a `ChannelHandle` with the flags that type stood for. This distinction is
 provider-independent: Email, Telegram,
 Feishu, Weixin, Dashboard, and future IM ingress use the same mailbox reply
 capability boundary.
@@ -974,9 +981,10 @@ stays on that Context; a child created later starts with it, and it reaches no
 parent, sibling or already existing child. A continuing rule
 inherits through lineage and is not copied into a child. An explicit none remains until the operator changes it.
 
-`UserChannelHandle.request_approval(permissions)` remains an explicit typed
-request on a Channel the caller belongs to. The same interaction protocol serves
-reply and IM handles. Requests already decided by current policy receive the
+`ChannelHandle.request_approval(permissions)` remains an explicit typed
+request on a Channel the caller belongs to and a person reads. The same
+interaction protocol serves IM session handles. A CodeRun does not ask
+approvals: the operation that needs a permission asks for it. Requests already decided by current policy receive the
 policy answer; pending equivalent requirements reuse their existing request.
 The returned `ApprovalRequestHandle` exposes that request's recorded decision.
 Reasons explain canonical requirements; command output and private boundary
@@ -1094,8 +1102,8 @@ reads recorded evidence on the held Handle, paged, with `refs=` for exact
 items.
 
 Each catalog callable has one availability condition, projected before
-Capabilities/man and checked during structural admission before object authorization. Personal lacks ordinary child creation, the events module,
-browser automation and persistent shell sessions. Settings/plugins/secrets are grouped under workspace.settings, workspace.plugins
+Capabilities/man and checked during structural admission before object authorization. Personal lacks ordinary child creation, the timer, file and webhook
+event sources, browser automation and persistent shell sessions. Settings/plugins/secrets are grouped under workspace.settings, workspace.plugins
 and workspace.secrets and implicitly target the caller space. Personal/workspace Agents write execution
 settings, manage Plugins in their own space and list/store/delete their own
 secrets; children read settings and list/use refs. The instance module is
@@ -1207,8 +1215,11 @@ that keep arriving are received through a subscription. There is no `wait()`,
 
 A reply is awaited on the message that asked for it:
 `m = await me.parent.send(...)`, then `answer = await m.response()`. A card is
-awaited directly: `card = request_choice(...)` submits it and `await card`
-returns that intent's result dict. Each interaction intent returns its own
+awaited directly: `card = me.dashboard.request_choice(...)` submits it and
+`await card` returns that intent's result dict. A card a CodeRun asks belongs
+to its Context rather than to a Run. Its answer goes to the first live code
+awaiting the card and wakes no model; with no code awaiting it the answer
+reaches the model as an Inbox input, and a later `await card` still returns it. Each interaction intent returns its own
 Handle type -- `ApprovalRequestHandle`, `ConfirmationRequestHandle`,
 `InputRequestHandle`, `SecretRequestHandle`, `ChooseOneRequestHandle`, or
 `ChooseManyRequestHandle` -- read with mapping keys. A WorkItem that waits on
@@ -1228,17 +1239,23 @@ A time is a timer source (`events.source.timer.at`, `after` or `every`) or
 
 `events.subscribe(source, action=None, *, notify="on_failure", name=None)` is
 the one subscription primitive. `source` is a timer, a file watch, a webhook,
-or, for messages this Agent receives, `messages(channel=..., sender=...,
-reply_to=...)` matched by equality. `action` is an `async def` function taking
-the event or message: each firing submits a `subscription` CodeRun running
+the end of a WorkItem (`events.source.work_item(id)`) or, for messages this
+Agent receives, `messages(channel=..., sender=..., reply_to=...)` matched by
+equality. `action` is a top-level `async def` function taking the event or
+message; a lambda, a plain function or a function whose source cannot be read
+is refused: each firing submits a `subscription` CodeRun running
 `await action(event)` against the current namespace, and the registration keeps
 the function's name and source so a rebuilt process can define it again. With
 `action=None` the firing wakes the model through the wake table. A message a
 subscription claims does not wake the model; `raise NeedsDecision` in its
 action hands the message and the reason to the model. `notify` decides when the
 settlement wakes the model: `always`, `on_failure` (the default for
-subscriptions) or `never`. Personal subscribes only to its own messages; timer,
-file and webhook sources belong to workspaces and their children.
+subscriptions) or `never`. Personal subscribes only to its own messages and the
+end of its own WorkItems; timer, file and webhook sources belong to workspaces
+and their children. There are no message, spawn or program action builders:
+`handle.resume()` after a pause, `handle.unsubscribe()`,
+`events.unsubscribe(id)` and `events.list_subscriptions()` are the rest of the
+surface.
 
 Every communication `send` returns
 `CommunicationMessageHandle(message_id=...)`, not a receipt value. That Handle
@@ -1341,7 +1358,7 @@ items listed.
 
 Handle state reads return the declared flat fields. Messages include their text,
 reply count and delivery state; subscriptions include their status, firing count,
-source and action. Rendered Handle rows retain the same declared fields before
+source, action and notify. Rendered Handle rows retain the same declared fields before
 and after settlement. Session close is idempotent after either closure or loss.
 Agent calls expose public operation failures, `TimeoutError`, `StaleSource`,
 the documented verify.CheckFailed with its report, or built-in argument errors;
