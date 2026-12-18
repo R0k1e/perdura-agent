@@ -34,7 +34,7 @@ export const zhCNSettings = {
     },
     "fields": {
       "diagnosticsTraceEnabled": {"title": "记录执行追踪", "description": ""},
-      "diagnosticsRetentionMaxTraces": {"title": "保留追踪数量", "description": ""},
+      "diagnosticsRetentionMaxDiagnostics": {"title": "保留诊断记录数量", "description": ""},
       "diagnosticsEvaluationPreset": {"title": "评估记录", "description": "为评估采集额外的诊断记录。"},
       "userTimezone": {
         "title": "时区",

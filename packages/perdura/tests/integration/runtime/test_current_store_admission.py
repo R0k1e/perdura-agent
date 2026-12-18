@@ -49,6 +49,7 @@ from perdura.infra.persistence.message_log.generation_materialization import (
     materialize_current_message_log,
 )
 from perdura.infra.persistence.message_log.generation_upgrade import (
+    MESSAGE_LOG_MIGRATION_BASELINE,
     GenerationMigrator,
     build_generation_migrator_chain,
 )
@@ -135,7 +136,8 @@ async def test_fresh_store_is_already_at_the_release_revision(tmp_path: Path) ->
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "revision", (CURRENT_MESSAGE_LOG_GENERATION - 1, CURRENT_MESSAGE_LOG_GENERATION + 1)
+    "revision",
+    (MESSAGE_LOG_MIGRATION_BASELINE - 1, CURRENT_MESSAGE_LOG_GENERATION + 1),
 )
 async def test_a_revision_other_than_the_release_is_refused_without_a_source_write(
     tmp_path: Path,

@@ -173,7 +173,6 @@ class LocalExternalContextCreation:
                 str(call.call.principal_id),
                 str(call.idempotency_key),
             )
-            context_id = ContextId(identity)
             request_digest = derive_intent_digest(
                 "public.context.create.request",
                 dumps(
@@ -189,6 +188,8 @@ class LocalExternalContextCreation:
             )
             async with self.coordinator.hold():
                 directory = await self.reads.directory(call.call)
+                source_identity = (None, None, OperationId(identity))
+                context_id = directory.mint_context_id(identity, source_identity)
                 retained = directory.entry(context_id)
                 if retained is not None:
                     if retained.intent.source_request_digest != request_digest:
@@ -224,6 +225,7 @@ class LocalExternalContextCreation:
                         )
                     if request.spec.layer is AgentRole.CHILD:
                         container = self._container_intent(
+                            directory=directory,
                             principal_id=principal_id,
                             call=call,
                             personal_id=personal_id,
@@ -296,6 +298,7 @@ class LocalExternalContextCreation:
     def _container_intent(
         self,
         *,
+        directory: ContextDirectory,
         principal_id: PrincipalId,
         call: MutationCallContext,
         personal_id: ContextId,
@@ -310,7 +313,9 @@ class LocalExternalContextCreation:
             str(principal_id),
             str(call.idempotency_key),
         )
-        container_id = ContextId(identity)
+        container_id = directory.mint_context_id(
+            identity, (None, None, OperationId(identity))
+        )
         return ContextProvisioningIntent(
             context_id=container_id,
             parent_context_id=personal_id,

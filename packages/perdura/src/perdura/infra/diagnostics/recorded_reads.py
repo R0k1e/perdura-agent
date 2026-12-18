@@ -35,7 +35,7 @@ from perdura.infra.diagnostics.message_log_access import (
 from perdura.infra.diagnostics.store_usage import StoreUsageReader
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
-from perdura.infra.telemetry.trace_store import KernelTraceStore
+from perdura.infra.telemetry.span_file import SpanFileReader
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.change_coverage import (
     ContextChangeCoverage,
@@ -53,7 +53,7 @@ from perdura.primitive.identities import ContextId, RunId
 class RecordedObservabilityReads:
     instance_root: Path
     instance: InstanceState
-    trace_store: KernelTraceStore | None
+    span_reader: SpanFileReader | None
     diagnostic_store: SQLiteRuntimeDiagnosticStore | None
     store_usage: StoreUsageReader
     # The running Host run, when one holds the Instance; Host-level
@@ -143,9 +143,9 @@ class RecordedObservabilityReads:
     ) -> tuple[TraceSummary, ...]:
         return (
             ()
-            if self.trace_store is None
+            if self.span_reader is None
             else tuple(
-                await self.trace_store.list_recent_traces(
+                await self.span_reader.list_recent_traces(
                     limit,
                     context_id=context_id,
                     run_id=run_id,
@@ -156,8 +156,8 @@ class RecordedObservabilityReads:
     async def trace_detail(self, trace_id: str) -> tuple[SpanRecord, ...]:
         return (
             ()
-            if self.trace_store is None
-            else tuple(await self.trace_store.get_trace_spans(trace_id))
+            if self.span_reader is None
+            else tuple(await self.span_reader.get_trace_spans(trace_id))
         )
 
     async def run_spans(
@@ -165,9 +165,9 @@ class RecordedObservabilityReads:
     ) -> tuple[SpanRecord, ...]:
         return (
             ()
-            if self.trace_store is None
+            if self.span_reader is None
             else tuple(
-                await self.trace_store.list_run_spans(
+                await self.span_reader.list_run_spans(
                     context_id=context_id,
                     run_id=run_id,
                 )

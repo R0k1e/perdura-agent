@@ -49,9 +49,10 @@ from perdura.infra.runtime.instance_lock import (
     InstanceLockHolder,
     instance_lock_path,
 )
-from perdura.infra.telemetry.capture import resolve_trace_database_path
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
-from perdura.infra.telemetry.trace_store import KernelTraceStore
+from perdura.infra.telemetry.runtime_diagnostics import (
+    SQLiteRuntimeDiagnosticStore,
+    resolve_runtime_diagnostic_database_path,
+)
 from perdura.infra.transport.remote_access.backend_state import (
     build_local_only_backend_server_state,
 )
@@ -256,13 +257,7 @@ def test_recorded_observe_reads_while_execution_instance_is_owned(tmp_path, caps
     )
     anyio.run(_commit_recorded_context_directory, root, ContextProvisioningPhase.READY)
 
-    async def initialize_instance():
-        traces = KernelTraceStore(resolve_trace_database_path(root))
-        await traces.open()
-        await traces.close()
-
-    anyio.run(initialize_instance)
-    database = resolve_trace_database_path(root)
+    database = resolve_runtime_diagnostic_database_path(root)
     with closing(
         SQLiteRuntimeDiagnosticStore(database, retention_max_records=10)
     ) as diagnostics:

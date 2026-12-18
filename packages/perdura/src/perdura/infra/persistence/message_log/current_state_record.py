@@ -41,6 +41,7 @@ from perdura.primitive.identities import LogPosition, OperationId
 from perdura.primitive.json import canonical_json
 
 from .payload_bytes import decode_payload_bytes
+from .prompt_reference import is_prompt_reference, resolve_prompt_reference
 from .result_blobs import RESULT_BODY_PARTITIONS, hydrate_result_payload
 from .schema import readonly_uri, validate_existing_store
 
@@ -156,8 +157,24 @@ def _hydrate_record(
     *,
     path: Path,
     owner_database: Path | None,
+    connection: sqlite3.Connection,
     bodies: dict[HistoryBlob, bytes] | None = None,
 ) -> ActorStateStoredRecord:
+    if (
+        record.partition is ActorStatePartition.CONTEXT_STEP_PROMPT
+        and is_prompt_reference(record.payload_json)
+    ):
+        body = ActorStatePayload(
+            resolve_prompt_reference(connection, record.payload_json)
+        )
+        return record.model_copy(
+            update={
+                "payload_json": body,
+                "payload_sha256": ActorStateDigest(
+                    sha256(body.encode("utf-8")).hexdigest()
+                ),
+            }
+        )
     if (
         record.partition not in RESULT_BODY_PARTITIONS
         or '"value_ref":' not in record.payload_json
@@ -239,6 +256,7 @@ def read_current_state_on(
                 stored_record(tuple(row)),
                 path=path,
                 owner_database=owner_database,
+                connection=connection,
                 bodies=bodies,
             )
             for row in record_rows
@@ -361,6 +379,16 @@ def read_current_state_record(
             CURRENT_STATE_RECORD_QUERY,
             (partition.value, str(record_key)),
         ).fetchone()
+        hydrated = (
+            None
+            if record_row is None
+            else _hydrate_record(
+                stored_record(tuple(record_row)),
+                path=path,
+                owner_database=None,
+                connection=connection,
+            )
+        )
     finally:
         connection.close()
     if root_row is None:
@@ -386,12 +414,12 @@ def read_current_state_record(
             f"Actor; path={path} requested_owner={owner_id!r} "
             f"stored_owner={root.owner_id!r}"
         )
-    if record_row is None:
+    if record_row is None or hydrated is None:
         raise CurrentStateRecordMissing(
             "read_current_state_record: record is absent; "
             f"path={path} partition={partition.value!r} record_key={record_key!r}"
         )
-    record = stored_record(tuple(record_row))
+    record = hydrated
     descriptor = next(
         item for item in root.partitions if item.partition is record.partition
     )
@@ -408,7 +436,7 @@ def read_current_state_record(
             f"record_position={record.last_changed_position} "
             f"root_position={root.position}"
         )
-    return _hydrate_record(record, path=path, owner_database=None)
+    return record
 
 
 def read_result_read_records(

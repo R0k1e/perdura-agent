@@ -16,7 +16,7 @@ preserve the same correctness contract as an uncontended invocation.
 | Own resources at acquisition: bind port zero and retain the bound socket, retain the spawned process handle, and allocate unique per-invocation/per-process scratch and report paths. Release only resources that owner acquired. | Port pick-then-bind races, unrelated children treated as owned processes and concurrent report overwrites. |
 | Retain stable identities across observation and release: volume UUIDs and owned handles, rather than recyclable device numbers, process numbers or names alone. | Cleanup or assertions targeting a replacement resource after identity reuse. |
 | Scope shared mutable state to its execution context and lifetime. Distinguish task, thread, Context, Host and process scope; aggregate explicitly when a global value is required. Observation helpers obey the same rule. | Another task's work charged to this task, environment interference and cross-test observation contamination. |
-| Wait on a Host descriptor through a selector, `poll` or the event loop, never `select()`, and raise the Host's soft open-file limit at start toward its hard limit. Every open Context holds descriptors, so a busy Host numbers them past 1024. | A Step or shell failing once a Host holds more than `FD_SETSIZE` descriptors, and a launchd-started Host running out at 256. |
+| Wait on a Host descriptor through a selector, `poll` or the event loop, never `select()`, and raise the Host's soft open-file limit at start toward its hard limit. Every open Context holds descriptors, so a busy Host numbers them past 1024. | A CodeRun or shell failing once a Host holds more than `FD_SETSIZE` descriptors, and a launchd-started Host running out at 256. |
 | Hold a cache entry's lease lock once per process and key, counting holders in the process; never one descriptor per Context or caller. | Descriptors growing as Contexts times Plugin packages until the Host exhausts its open-file limit. |
 | Make cancellation and shutdown ordering explicit: stop admission, preserve or settle accepted work, await owned children/preparation, then release their dependencies. State who handles partial acquisition and replacement handoff. | Lost dispatch to a stopping child, orphaned work, teardown using closed stores and leaked resources. |
 
@@ -29,18 +29,17 @@ preserve the same correctness contract as an uncontended invocation.
 - Wait for public readiness, terminal events or committed observations. Reuse
   the public observation helpers; an intermediate snapshot or an unrelated
   child process is not evidence of completion or ownership.
-- Wait for the observation that ends the scenario, such as a changed goal
-  outcome, not for the first snapshot whose Step count matches: a Step's
-  terminal commits before a failing Run settles. A scripted Step that reads a
-  Handle's result parks first so the Handle's readiness wakes it; the Agent
-  Step's short settle window is not an ordering.
+- Wait for the observation that ends the scenario, such as a WorkItem's
+  terminal state or a CodeRun's settlement, not for the first snapshot whose
+  CodeRun count matches. A scripted CodeRun that reads an Operation's result
+  awaits its Handle; the `code` tool's wait window is not an ordering.
 - A browser frame attached before its first document commits has an empty URL.
   Code that inspects a page's frames treats it as holding no document; a loaded
   machine shows that state to an Agent acting right after `goto`.
-- A returned workspace is reclaimed in the background, and its release closes
-  the browser the Agent left open. A test finishes that release, by archiving
-  the workspace or joining the reclaim, before it stops the Host, so the short
-  test stop deadline does not absorb a loaded browser exit.
+- An idle resident process is reclaimed in the background, and its release
+  closes the browser the Agent left open. A test finishes that release, by
+  archiving the workspace or joining the reclaim, before it stops the Host, so
+  the short test stop deadline does not absorb a loaded browser exit.
 - An event handoff between a test thread and the product is bounded by the
   shared observation backstop. A wake that starts a sandbox process takes as
   long as the machine makes a process launch take.
@@ -65,11 +64,9 @@ preserve the same correctness contract as an uncontended invocation.
 and [Plugin system](plugin-system.md) own the resource-specific lifecycles.
 
 
-A registered Work wait belongs to its Context and survives suspension and a
-new execution. Both execution admission and in-execution delivery classify
-its conjunctive inputs through the same Agent-visible message projection.
-Partial arrivals remain delivered without creating an execution. At the next
-scheduling boundary, the current wait and its accumulated inputs decide whether
-it is satisfied or unsatisfiable and therefore wakes the Context. Matching retains committed
-progress across executions and deduplicates a fact delivered to several
-executions by Message identity.
+CodeRuns of one Agent run concurrently as tasks on one event loop and switch
+only at `await`. Each fact has one consumer, chosen by one atomic Inbox claim
+in a fixed order: a live awaiting coroutine, a matching message subscription,
+then the wake table. A fact delivered twice is deduplicated by its identity;
+a consumer lost to a restart passes the fact to the next consumer in that
+order.

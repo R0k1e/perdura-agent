@@ -25,7 +25,10 @@ from perdura.infra.persistence.instance.store_layout import (
     instance_superseded_root,
     store_db_dir,
 )
-from perdura.infra.telemetry.capture import resolve_trace_database_path
+from perdura.infra.telemetry.runtime_diagnostics import (
+    LEGACY_TRACE_DATABASE_NAME,
+    resolve_runtime_diagnostic_database_path,
+)
 
 
 def protected_storage_roots(
@@ -48,11 +51,16 @@ def protected_storage_roots(
 def _instance_root_host_files(root: Path) -> tuple[Path, ...]:
     """The Host's own state directly under the instance root."""
 
-    trace_database = resolve_trace_database_path(root)
+    # A pre-existing `traces.db` stays Host-private though nothing writes it.
+    databases = (
+        resolve_runtime_diagnostic_database_path(root),
+        root / LEGACY_TRACE_DATABASE_NAME,
+    )
     return (
-        trace_database,
+        *databases,
         *(
-            trace_database.with_name(f"{trace_database.name}{suffix}")
+            database.with_name(f"{database.name}{suffix}")
+            for database in databases
             for suffix in SQLITE_JOURNAL_SIDECAR_SUFFIXES
         ),
         instance_config_path(root),

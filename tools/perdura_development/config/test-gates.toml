@@ -480,7 +480,6 @@ paths = [
   "packages/perdura/src/perdura/infra/runtime/execution/agent_projection_binding.py",
   "packages/perdura/src/perdura/infra/runtime/execution/attachment_materialization.py",
   "packages/perdura/src/perdura/infra/runtime/execution/data_plane_resolution.py",
-  "packages/perdura/src/perdura/infra/runtime/execution/fresh_per_step_execution.py",
   "packages/perdura/src/perdura/infra/runtime/execution/invocation_grant_consumers.py",
   "packages/perdura/src/perdura/infra/runtime/execution/live_step_execution.py",
   "packages/perdura/src/perdura/infra/runtime/execution/production_factories.py",

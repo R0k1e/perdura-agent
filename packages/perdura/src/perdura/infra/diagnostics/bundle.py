@@ -14,6 +14,7 @@ from typing import NamedTuple
 from zipfile import BadZipFile, ZipFile
 
 import anyio
+import anyio.to_thread
 from perdura.abi.observability import SpanRecord
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
 from perdura.app.context_actor_access import require_context_store_owner
@@ -74,9 +75,11 @@ from perdura.infra.persistence.instance.store_layout import (
 from perdura.infra.runtime.actor_state_recovery import (
     read_committed_context_directory,
 )
-from perdura.infra.telemetry.capture import resolve_trace_database_path
-from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
-from perdura.infra.telemetry.trace_store import KernelTraceStore, TraceRetentionState
+from perdura.infra.telemetry.runtime_diagnostics import (
+    SQLiteRuntimeDiagnosticStore,
+    resolve_runtime_diagnostic_database_path,
+)
+from perdura.infra.telemetry.span_file import SpanFileReader, resolve_span_file_path
 from perdura.infra.update_surface import resolve_product_version
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
@@ -562,133 +565,108 @@ def _read_runtime_diagnostics(
     )
 
 
-async def _collect_subtree_spans(
-    store: KernelTraceStore,
-    context_ids: tuple[str, ...],
-) -> _SpanCollection:
-    """Read spans owned by each canonical Context, whatever the trace root.
+def _span_file_observation(
+    reader: SpanFileReader,
+) -> tuple[DiagnosticTruncationStatus, tuple[CollectorDiagnostic, ...]]:
+    """Say when the size-bounded span file already dropped its oldest spans."""
 
-    Ownership is the span projection's effective Context: the span's own
-    Context when that column is set, otherwise the trace root's Context.
-    A span of an unselected Context is omitted even on a shared trace. One
-    safety ceiling bounds the whole selection. Retention stays per Context.
-    """
-
-    selected_ids = {ContextId(context_id) for context_id in context_ids}
-    spans = await store.list_context_spans(
-        context_ids=tuple(ContextId(context_id) for context_id in context_ids),
-        limit=_GLOBAL_TRACE_LIMIT + 1,
+    if not reader.rotated:
+        return DiagnosticTruncationStatus.NOT_TRUNCATED, ()
+    return (
+        DiagnosticTruncationStatus.TRUNCATED,
+        (
+            CollectorDiagnostic(
+                code="spans_retention_pruned",
+                message=(
+                    "The span file is size-bounded and has already replaced "
+                    "its previous generation; the oldest spans are not exported."
+                ),
+            ),
+        ),
     )
-    seen_span_ids: set[str] = set()
+
+
+def _limit_traces(
+    spans: Sequence[SpanRecord],
+    scope_description: str,
+) -> tuple[
+    tuple[SpanRecord, ...], DiagnosticTruncationStatus, CollectorDiagnostic | None
+]:
+    """Keep the newest `_GLOBAL_TRACE_LIMIT` traces of `spans`, spans grouped by trace."""
+
     grouped: dict[str, list[SpanRecord]] = {}
     for span in spans:
-        if span.context_id not in selected_ids or span.span_id in seen_span_ids:
-            continue
-        seen_span_ids.add(span.span_id)
         grouped.setdefault(span.trace_id, []).append(span)
-    admitted_trace_ids = list(grouped)
-    ceiling_hit = len(admitted_trace_ids) > _GLOBAL_TRACE_LIMIT
-    if ceiling_hit:
-        admitted_trace_ids = admitted_trace_ids[:_GLOBAL_TRACE_LIMIT]
-    truncation_status = DiagnosticTruncationStatus.NOT_TRUNCATED
-    diagnostics: list[CollectorDiagnostic] = []
-    if ceiling_hit:
-        truncation_status = DiagnosticTruncationStatus.TRUNCATED
-        diagnostics.append(
-            CollectorDiagnostic(
-                code="spans_export_limit_reached",
-                message=(
-                    "Subtree span export reached its safety limit of "
-                    f"{_GLOBAL_TRACE_LIMIT} traces."
-                ),
-            )
+    if len(grouped) <= _GLOBAL_TRACE_LIMIT:
+        return (
+            tuple(span for members in grouped.values() for span in members),
+            DiagnosticTruncationStatus.NOT_TRUNCATED,
+            None,
         )
-    for context_id in context_ids:
-        retention_state = await store.retention_state(context_id=ContextId(context_id))
-        retention_status, retention_diagnostics = _retention_observation(
-            retention_state,
-            f"span export for context={context_id!r}",
-        )
-        truncation_status = _combine_truncation_status(
-            truncation_status, retention_status
-        )
-        diagnostics.extend(retention_diagnostics)
-    collected = [span for trace_id in admitted_trace_ids for span in grouped[trace_id]]
-    return _SpanCollection(tuple(collected), truncation_status, tuple(diagnostics))
+    newest = sorted(
+        grouped,
+        key=lambda trace_id: max(span.start_ns for span in grouped[trace_id]),
+        reverse=True,
+    )[:_GLOBAL_TRACE_LIMIT]
+    return (
+        tuple(span for trace_id in newest for span in grouped[trace_id]),
+        DiagnosticTruncationStatus.TRUNCATED,
+        CollectorDiagnostic(
+            code="spans_export_limit_reached",
+            message=(
+                f"{scope_description} reached its safety limit of "
+                f"{_GLOBAL_TRACE_LIMIT} traces."
+            ),
+        ),
+    )
 
 
 async def _collect_spans(
-    db_path: Path,
+    span_path: Path,
     scope: _ObservabilityScope,
 ) -> _SpanCollection:
-    """Read retained spans for the exported scope through the trace store.
+    """Read the retained spans for the exported scope from the span file.
 
-    A subtree reads ``list_context_spans`` for every canonical selected
-    Context, including one with no run id and one whose store cannot be
-    read, and reads ``retention_state(context_id=...)``. Selection follows
-    each span's effective Context and does not require the trace root to be
-    selected. An exact Context or Run reads one ``list_run_spans(context_id,
-    run_id)`` call per retained pair. An Instance has no Context filter, so
-    it lists retained traces and expands each one. An empty Context selection
-    reads nothing; it does not fall through to the Instance read.
+    A subtree keeps spans whose effective Context (the span's own, else its
+    trace root's) is one of the canonical selected Contexts, whatever the trace
+    root. An exact Context or Run keeps every span of the traces its pairs
+    opened. An Instance keeps every span. An empty Context selection reads
+    nothing; it does not fall through to the Instance read.
     """
 
     _reject_mixed_observability_scope(scope)
-    store = KernelTraceStore(db_path)
-    try:
-        await store.open()
-        if scope.context_ids is not None:
-            return await _collect_subtree_spans(store, scope.context_ids)
-        collected: list[SpanRecord] = []
-        truncation_status = DiagnosticTruncationStatus.NOT_TRUNCATED
-        diagnostics: list[CollectorDiagnostic] = []
-        if scope.run_pairs is None:
-            traces = await store.list_recent_traces(limit=_GLOBAL_TRACE_LIMIT + 1)
-            if len(traces) > _GLOBAL_TRACE_LIMIT:
-                traces = traces[:_GLOBAL_TRACE_LIMIT]
-                truncation_status = DiagnosticTruncationStatus.TRUNCATED
-                diagnostics.append(
-                    CollectorDiagnostic(
-                        code="spans_export_limit_reached",
-                        message=(
-                            "Global span export reached its safety limit of "
-                            f"{_GLOBAL_TRACE_LIMIT} traces."
-                        ),
-                    )
-                )
-            retention_state = await store.retention_state()
-            retention_status, retention_diagnostics = _retention_observation(
-                retention_state, "global span export"
-            )
-            truncation_status = _combine_truncation_status(
-                truncation_status, retention_status
-            )
-            diagnostics.extend(retention_diagnostics)
-            for trace in traces:
-                collected.extend(await store.get_trace_spans(trace.trace_id))
-            return _SpanCollection(
-                tuple(collected), truncation_status, tuple(diagnostics)
-            )
+    reader = SpanFileReader(span_path)
+    truncation_status, diagnostics = _span_file_observation(reader)
+    if scope.context_ids is not None:
+        selected = await reader.list_context_spans(
+            context_ids=tuple(
+                ContextId(context_id) for context_id in scope.context_ids
+            ),
+            limit=_GLOBAL_TRACE_LIMIT + 1,
+        )
+        description = "Subtree span export"
+    elif scope.run_pairs is not None:
+        selected = []
         for scoped_context_id, scoped_run_id in scope.run_pairs:
-            collected.extend(
-                await store.list_run_spans(
-                    context_id=ContextId(scoped_context_id), run_id=RunId(scoped_run_id)
+            selected.extend(
+                await reader.list_run_spans(
+                    context_id=ContextId(scoped_context_id),
+                    run_id=RunId(scoped_run_id),
                 )
             )
-            retention_state = await store.retention_state(
-                context_id=ContextId(scoped_context_id), run_id=RunId(scoped_run_id)
-            )
-            retention_status, retention_diagnostics = _retention_observation(
-                retention_state,
-                f"span export for context={scoped_context_id!r} run={scoped_run_id!r}",
-            )
-            truncation_status = _combine_truncation_status(
-                truncation_status, retention_status
-            )
-            diagnostics.extend(retention_diagnostics)
-        return _SpanCollection(tuple(collected), truncation_status, tuple(diagnostics))
-    finally:
-        await store.close()
+        description = "Run span export"
+    else:
+        selected = list(await anyio.to_thread.run_sync(reader.read_all))
+        description = "Global span export"
+    unique = {span.span_id: span for span in selected}
+    records, limited_status, limit_diagnostic = _limit_traces(
+        tuple(unique.values()), description
+    )
+    return _SpanCollection(
+        records,
+        _combine_truncation_status(truncation_status, limited_status),
+        (*diagnostics, *((limit_diagnostic,) if limit_diagnostic else ())),
+    )
 
 
 def _combine_truncation_status(
@@ -703,48 +681,12 @@ def _combine_truncation_status(
     return left if rank[left] >= rank[right] else right
 
 
-def _retention_observation(
-    state: TraceRetentionState,
-    scope_description: str,
-) -> tuple[DiagnosticTruncationStatus, tuple[CollectorDiagnostic, ...]]:
-    if not state.history_known:
-        return (
-            DiagnosticTruncationStatus.UNKNOWN,
-            (
-                CollectorDiagnostic(
-                    code="spans_retention_history_unknown",
-                    message=(
-                        "Trace retention history is unavailable for "
-                        f"{scope_description}; the span set may have been pruned "
-                        "before retention accounting was introduced."
-                    ),
-                ),
-            ),
-        )
-    if state.pruned_trace_count > 0:
-        return (
-            DiagnosticTruncationStatus.TRUNCATED,
-            (
-                CollectorDiagnostic(
-                    code="spans_retention_pruned",
-                    message=(
-                        f"Trace retention pruned {state.pruned_trace_count} "
-                        f"trace(s) from {scope_description}."
-                    ),
-                ),
-            ),
-        )
-    return DiagnosticTruncationStatus.NOT_TRUNCATED, ()
-
-
 def _read_spans(
-    db_path: Path,
+    span_path: Path,
     *,
     scope: _ObservabilityScope,
 ) -> _SpanCollection:
-    if not db_path.is_file():
-        return _SpanCollection((), DiagnosticTruncationStatus.NOT_TRUNCATED, ())
-    return anyio.run(_collect_spans, db_path, scope)
+    return anyio.run(_collect_spans, span_path, scope)
 
 
 def _observability_scope(
@@ -1247,16 +1189,17 @@ def build_diagnostic_bundle(
                     ),
                 )
             )
-    trace_database_path = resolve_trace_database_path(root)
+    diagnostic_database_path = resolve_runtime_diagnostic_database_path(root)
+    span_file_path = resolve_span_file_path(root)
     observability_scope = _observability_scope(
         selected_scope,
         run_pairs=tuple(run_scope_pairs),
         selection=selection,
     )
     diagnostic_collection = _read_runtime_diagnostics(
-        trace_database_path, scope=observability_scope
+        diagnostic_database_path, scope=observability_scope
     )
-    span_collection = _read_spans(trace_database_path, scope=observability_scope)
+    span_collection = _read_spans(span_file_path, scope=observability_scope)
     diagnostics.extend(diagnostic_collection.diagnostics)
     diagnostics.extend(span_collection.diagnostics)
     runtime_diagnostic_records = diagnostic_collection.records

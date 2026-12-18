@@ -131,6 +131,7 @@ from perdura.kernel.context.work.models import (
     StartWorkItem,
     WorkCancelled,
     WorkCompleted,
+    WorkState,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.projection import (
@@ -151,7 +152,11 @@ from perdura.kernel.execution.namespace_transport import (
 )
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
+from perdura.kernel.messaging.idempotency import (
+    derive_intent_digest,
+    derive_message_id,
+    work_item_id_forms,
+)
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
     project_operation_result,
@@ -182,6 +187,13 @@ if TYPE_CHECKING:
     from perdura.plugins.tool.download_files import DownloadDestination
 
 _WORK_ITEM_MUTATIONS = frozenset({CREATE_WORK, START_WORK, COMPLETE_WORK})
+
+
+def _created_work_item_id(work: WorkState, operation_id: str) -> WorkItemId:
+    """The WorkItem one create Operation owns, in the form already recorded."""
+
+    short, legacy = work_item_id_forms(operation_id)
+    return legacy if work.get(legacy) is not None else short
 
 
 class WorkCreationRequest(BaseModel):
@@ -1019,7 +1031,7 @@ class ContextCodeEffects:
                         )
                 name = CREATE_WORK
                 data = CreateWorkItem(
-                    work_item_id=WorkItemId(f"work:{operation_id}"),
+                    work_item_id=_created_work_item_id(state.work, str(operation_id)),
                     context_id=self.context_id,
                     goal=creation.goal,
                     done_when=validate_claim(creation.done_when),

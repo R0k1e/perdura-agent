@@ -1130,8 +1130,7 @@ class _SteadyLLM:
 
 def _capture(tmp_path, *, enabled: bool, char_limit: int = 8000) -> LocalTraceCapture:
     return LocalTraceCapture(
-        db_path=tmp_path / "traces.db",
-        retention_max_traces=50,
+        span_path=tmp_path / "spans.jsonl",
         capture_completion_content=enabled,
         completion_content_char_limit=char_limit,
     )

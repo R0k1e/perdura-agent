@@ -3,7 +3,7 @@
 Status: Accepted
 Review date: 2026-12-16
 Supersedes: None
-Superseded by: None
+Superseded by: ADR-0003 (in part: serialized top-level namespace writes)
 
 ## Context
 

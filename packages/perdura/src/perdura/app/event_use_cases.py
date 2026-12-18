@@ -70,6 +70,7 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -482,12 +483,12 @@ class EventUseCases:
         no firing left to arm left it exhausted.
         """
 
-        message_id = derive_message_id(command_id, 0)
+        message_id = stored_message_id(command_id, prior.receipt.message_ids)
+        if message_id is None:
+            raise RuntimeError("Resume receipt does not identify its resumed fact")
         positioned = await self._runtime.get_message(context_id, message_id)
-        if (
-            message_id not in prior.receipt.message_ids
-            or positioned is None
-            or not isinstance(positioned[2].data, EventSubscriptionResumed)
+        if positioned is None or not isinstance(
+            positioned[2].data, EventSubscriptionResumed
         ):
             raise RuntimeError("Resume receipt does not identify its resumed fact")
         if positioned[2].data.subscription_id != event_id:

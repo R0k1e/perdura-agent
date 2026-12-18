@@ -85,19 +85,20 @@ framework's declared error vocabulary. Raw framework messages, inputs and
 contexts are never serialized. Canonical client-problem response metadata owns
 OpenAPI and generated client error schemas.
 
-Public Context creation fixes one goal and arguments, then exposes Context state,
-goal-result observation and message send/reply through shared application use
-cases. Public goal output is JSON; the plane declares no Python return shape or
-JSON Schema. Agent-side Python type/TypeAdapter validation remains the typed
-creation boundary. The Remote SDK projects only Public contracts and has no
-runs/executions capability. Context pause/resume/cancel, and the Dashboard-only retry, use the observed operator-control
+The Public plane works in three steps through shared application use cases:
+create a Context with its `instructions`; delegate work to it (`task`,
+`returns`, `inputs`), which returns the receiver's WorkItem id; and read that
+WorkItem's result, optionally waiting for its terminal state. Context state and
+message send/reply remain. A Public result is JSON; `returns` declares its
+shape and completion validates against it. The Remote SDK projects only Public
+contracts and has no execution capability. Context pause/resume/cancel, and the Dashboard-only retry, use the observed operator-control
 revision; a stale operator mutation cannot override a later operator control.
 Automatic execution does not consume that revision.
 
-Only Dashboard read operations expose opaque execution keys for frozen
-authority, usage, diagnostics, files, applications and Step provenance. No plane
-creates/controls by execution id. Execution names are automatic, with no rename
-route/editor. Context title rename uses one application authority through each
+Only Dashboard read operations expose Inference and CodeRun ids for frozen
+authority, usage, diagnostics, files, applications and code provenance. No plane
+creates/controls by execution id. A CodeRun's title is the one its submitting
+model wrote, with no rename route/editor. Context title rename uses one application authority through each
 plane's own DTO. Channel communication and Dashboard invalidation streams keep
 their own framing; live hints never replace canonical Context/result reads.
 
@@ -172,17 +173,15 @@ remote mutation route starts authorization. Callback state is single-use and
 issuer-bound before the application exchanges a code.
 
 Context creation uses each plane's own closed DTO and idempotent shared
-provisioning authority. It records one goal and a fixed arguments/return
-signature, transfers authorized input/resources, and recovers first actionable
-input once. A reused idempotency key with different normalized inputs conflicts.
-A supplied Context title is manual metadata; otherwise first-execution naming
-can supply it asynchronously. Dashboard and Public creation may name an existing
+provisioning authority. It records the Context's instructions and carries no
+work, transfers authorized input/resources, and recovers its provisioning
+once. A reused idempotency key with different normalized inputs conflicts.
+A supplied Context title is manual metadata. Dashboard and Public creation may name an existing
 Host folder as the new workspace's directory, admitted by the same folder rule;
-the folder is part of the normalized input. Creation never uses a caller-supplied execution
-name. An existing Context receives messages, and the operator may revise its
-goal text through the metadata write. Any settled goal becomes pending
-again when that text changes or new actionable input arrives; earlier completion
-facts remain immutable history.
+the folder is part of the normalized input. An existing Context receives
+messages and delegations, and its creator may revise its instructions through
+the metadata write; the revision reaches the Agent as an Inbox input. Work and
+its settlement exist only as WorkItems.
 
 User workspace lifecycle uses explicit `:archive`, `:restore` and `:delete`
 mutations on `/ui-api/v1/workspaces/{workspace_id}` and
@@ -194,19 +193,18 @@ read that lists every Context, each with its parent and Agent layer
 (`personal`, `workspace` or `child`). A read or command addressed to a
 deleted Context answers `context_deleted` with HTTP 410. The application owns
 descendant admission, draining and lifecycle conditions; HTTP does not rename
-stores. Work pins are browser preferences, not a durable Instance Job-order
+stores. Work pins are browser preferences, not a durable Instance ordering
 mutation.
 
-Native namespace inspection reads one exact recorded Step through
-`GET /ui-api/v1/contexts/{context_id}/runs/{run_id}/steps/{step_id}/full-context`.
-execution detail supplies `observed_namespace_step`, retaining the latest recorded
-namespace even when a newer Step has no observation. The GUI uses that exact
-Context/execution/Step reference through `useContextStepFullContext`; it does not merge
-namespaces across executions or reconstruct them from transcript text.
+Native namespace inspection reads the Context's namespace snapshot as of one
+exact CodeRun settlement: the variable observation with each name's type,
+short value and writing CodeRun. The GUI uses that exact Context/CodeRun
+reference; it does not merge namespaces across Contexts or reconstruct them
+from transcript text.
 
 Diagnostics expose separate Context and exact execution reads at
 `GET /ui-api/v1/contexts/{context_id}/observability` and
-`GET /ui-api/v1/contexts/{context_id}/runs/{run_id}/observability`.
+the exact Inference or CodeRun observability read.
 System, usage, attention and trace reads live under `/ui-api/v1/diagnostics`;
 applicable queries accept explicit Context/execution filters. They project existing
 canonical execution and diagnostic evidence through application services.
@@ -354,7 +352,7 @@ state the totals). The read is a projection of the canonical Messages and the
 Channel read cursor, derived once per communication value and held in the
 per-Context directory rows, so a page never reads a Context's history. These are
 application projections, not Home-role execution authorities or automatic
-routing through a privileged Job. Exact Context and execution references remain
+routing through a privileged Context. Exact Context and execution references remain
 explicit in every scoped read and write.
 
 Activity has one application read authority for work, WorkItem, event and global
@@ -363,35 +361,39 @@ timeline scopes. GET `/ui-api/v1/contexts/{context_id}/activity` accepts `filter
 `event_id`. Read-only POST `/ui-api/v1/activity/query` accepts a typed body with
 `filter`, `limit` and a structured global `cursor`, using operator read authority
 without an Idempotency-Key or any durable write. Filters are `work` (default),
-`steps`, `events`, `results`, `decisions` and `all`. Work dynamics includes
+`executions`, `events`, `results`, `decisions` and `all`. Work dynamics includes
 canonical Work changes, interactions, submissions, event facts and unsuccessful
-Step outcomes; ordinary Steps remain in the separate execution filter.
-Each item carries what names its object: a Work change its plan item's current
-goal and, for a wait, the subjects its registration declared (a time, a person's
-answer to the exact request, a reply, a named event source, an awaited Handle or
-Operations); an interaction response its request's title and permissions; a Step
-outcome its Step number and summary; an event fact its timer or file source.
+CodeRun settlements; Inferences and ordinary CodeRuns remain in the separate
+execution filter.
+Each item carries what names its object: a Work change its WorkItem's title
+and, while it declares one, its `waiting_for` object (a card, a sent question,
+an Operation or a child WorkItem) with that object's current state; an
+interaction response its request's title and permissions; a CodeRun
+settlement its id, title and state; an event fact its timer or file source.
 These are read through the same scoped fact port, never from the loaded page.
 
-GET `/ui-api/v1/contexts/{context_id}/summary` returns one Context's job as
-totals read from its recorded facts, with no paging: `goal_status`, `created_at`,
-`outcome_at` (null while the goal has no outcome), `elapsed_seconds` (creation to
-the outcome, else to `observed_at`), `step_count` (settled Steps),
+GET `/ui-api/v1/contexts/{context_id}/summary` returns one Context's
+totals read from its snapshots, with no paging: `created_at`,
+`elapsed_seconds` (creation to `observed_at`), the counts of settled
+Inferences and CodeRuns, the counts of open and settled WorkItems,
 `request_count` and `open_request_count` (interaction requests made to the
 person and those still awaiting an answer by the attention rule),
 `waiting_on_person_seconds` (the union of the spans from each request to its
-answer, or to the end of the job for an open one), `active_seconds` (the measured inference and execution time of each settled Step, plus the time so far of a running Step, never above `elapsed_seconds`), `input_tokens` (cached
+answer, or to `observed_at` for an open one), `active_seconds` (the measured
+time of each settled Inference and CodeRun, plus the time so far of running
+ones, as a union never above `elapsed_seconds`), `input_tokens` (cached
 included), `output_tokens`, and the cost as `cost_basis` with `cost`. Tokens and
-cost sum every request that reached a provider and every Run naming inference.
+cost sum every request that reached a provider, Maintenance inferences
+included, from the usage buckets.
 `cost_basis` is `billed` when every cost is a price-table charge and `estimated`
 when any cost is a local estimate. The receipt and the usage panel keep recorded
 costs and estimate unpriced usage from the current settings for the recorded
 model IDs. If any request still has no cost, the receipt reports `unknown` with
 `cost` null. These reads leave usage records intact. General wait time is not
-reported because the Run phase history needed to determine it is not recorded.
+reported because no recorded fact separates it from active time.
 
 GET `/ui-api/v1/contexts/{context_id}/workspace-results` resolves any workspace
-member to its workspace root and reads the current file result versions from
+member to its workspace root and reads the current WorkItem result versions from
 that root and every descendant. It returns `workspace_context_id`, `observed_at`, the
 `sources` with each Context's own cursor, and newest-first `items` with their
 actual owner and submission identities. Detail and resource reads continue to

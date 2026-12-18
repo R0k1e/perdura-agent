@@ -183,7 +183,7 @@ def apply_instance_settings_patch(
     for field in reset_fields:
         if field.value in {
             "trace_enabled",
-            "retention_max_traces",
+            "retention_max_diagnostics",
             "evaluation_preset",
             "sandbox",
             "approval",

@@ -40,7 +40,6 @@ from perdura.kernel.instance.context_provisioning import (
 )
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import ContextId
 from pydantic import TypeAdapter
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
@@ -110,10 +109,11 @@ class ContextAgentCreation:
                 operation,
                 _JSON_OBJECT.validate_python(requested.model_dump(mode="json")),
             )
-            context_id = ContextId(
+            context_id = self._directory().mint_context_id(
                 derive_intent_digest(
                     operation.value, str(caller.context_id), str(caller.operation_id)
-                )
+                ),
+                (caller.context_id, caller.run_id, caller.operation_id),
             )
             retained = next(
                 (

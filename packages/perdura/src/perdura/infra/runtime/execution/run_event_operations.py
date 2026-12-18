@@ -127,6 +127,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
     derive_secret_binding_id,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.primitive.identities import (
@@ -1085,7 +1086,9 @@ class ContextWebhookSecrets:
         )
         replay = None
         if receipt is not None:
-            if receipt.receipt.message_ids != (derive_message_id(command_id, 0),):
+            if len(receipt.receipt.message_ids) != 1 or (
+                stored_message_id(command_id, receipt.receipt.message_ids) is None
+            ):
                 raise ValueError(
                     "Webhook credential creation requires its exact native receipt"
                 )

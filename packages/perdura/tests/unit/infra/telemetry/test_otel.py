@@ -113,30 +113,28 @@ def test_traceparent_roundtrip_preserves_remote_parent(
 def test_local_trace_capture_defaults_completion_content_capture_off(
     tmp_path: Path,
 ) -> None:
-    capture = LocalTraceCapture(db_path=tmp_path / "traces.db", retention_max_traces=50)
+    capture = LocalTraceCapture(span_path=tmp_path / "traces.jsonl")
     assert capture.capture_completion_content is False
     assert capture.completion_content_char_limit == 8000
 
 
 # EVAL-PRESET-SCENARIO-001: the named preset flips exactly one field.
 def test_evaluation_preset_enables_completion_content_only(tmp_path: Path) -> None:
-    db_path = tmp_path / "traces.db"
-    ordinary = LocalTraceCapture(db_path=db_path, retention_max_traces=50)
-    preset = LocalTraceCapture.evaluation_preset(db_path, 50)
+    span_path = tmp_path / "spans.jsonl"
+    ordinary = LocalTraceCapture(span_path=span_path)
+    preset = LocalTraceCapture.evaluation_preset(span_path)
 
     assert preset.capture_completion_content is True
     assert preset.completion_content_char_limit == 8000
-    assert preset.db_path == ordinary.db_path
-    assert preset.retention_max_traces == ordinary.retention_max_traces
+    assert preset.span_path == ordinary.span_path
+    assert preset.max_bytes == ordinary.max_bytes
 
 
 # EVAL-PRESET-SCENARIO-002: not selecting the preset matches today's default.
 def test_ordinary_construction_without_the_preset_matches_todays_default(
     tmp_path: Path,
 ) -> None:
-    ordinary = LocalTraceCapture(
-        db_path=tmp_path / "traces.db", retention_max_traces=50
-    )
+    ordinary = LocalTraceCapture(span_path=tmp_path / "traces.jsonl")
     assert ordinary.capture_completion_content is False
 
 
@@ -145,8 +143,7 @@ def test_evaluation_preset_honors_an_explicit_char_limit_override(
     tmp_path: Path,
 ) -> None:
     preset = LocalTraceCapture.evaluation_preset(
-        tmp_path / "traces.db",
-        50,
+        tmp_path / "spans.jsonl",
         completion_content_char_limit=4000,
     )
     assert preset.capture_completion_content is True
@@ -171,8 +168,7 @@ def test_bindable_capture_reads_through_to_the_bound_target(tmp_path: Path) -> N
     binding = BindableLocalTraceCapture()
     binding.bind(
         LocalTraceCapture(
-            db_path=tmp_path / "traces.db",
-            retention_max_traces=50,
+            span_path=tmp_path / "traces.jsonl",
             capture_completion_content=True,
             completion_content_char_limit=4000,
         )
@@ -184,9 +180,7 @@ def test_bindable_capture_reads_through_to_the_bound_target(tmp_path: Path) -> N
 
 def test_bindable_capture_rejects_a_second_bind(tmp_path: Path) -> None:
     binding = BindableLocalTraceCapture()
-    binding.bind(LocalTraceCapture(db_path=tmp_path / "a.db", retention_max_traces=50))
+    binding.bind(LocalTraceCapture(span_path=tmp_path / "a.jsonl"))
 
     with pytest.raises(ValueError, match="already bound"):
-        binding.bind(
-            LocalTraceCapture(db_path=tmp_path / "b.db", retention_max_traces=50)
-        )
+        binding.bind(LocalTraceCapture(span_path=tmp_path / "b.jsonl"))

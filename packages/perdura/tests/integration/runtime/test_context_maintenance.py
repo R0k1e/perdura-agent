@@ -1004,11 +1004,11 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Accepts one hex Context ID as data in a fixed sandbox handoff program.",
+    reason="Accepts one Context ID as data in a fixed sandbox handoff program.",
 )
 def _invoice_handoff_program(workspace_id: str, *, twice: bool = False) -> str:
-    if fullmatch(r"[0-9a-f]{64}", workspace_id) is None:
-        raise ValueError("Expected a hex Workspace Context ID")
+    if fullmatch(r"(?:[0-9a-f]{64}|a_[a-z2-7]{12,52})", workspace_id) is None:
+        raise ValueError("Expected a Workspace Context ID")
     invoice = (
         "from perdura.abi.tool.agent_handle import AgentHandle\n"
         f"workspace = AgentHandle(context_id={workspace_id!r})\n"
@@ -2355,11 +2355,11 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Accepts only a hex Context ID for a fixed WorkItem Handle await.",
+    reason="Accepts only a Context ID for a fixed WorkItem Handle await.",
 )
 def _operator_work_wait_program(context_id: str) -> str:
-    if fullmatch(r"[0-9a-f]{32,64}", context_id) is None:
-        raise ValueError("Expected a hex Context ID")
+    if fullmatch(r"(?:[0-9a-f]{32,64}|a_[a-z2-7]{12,52})", context_id) is None:
+        raise ValueError("Expected a Context ID")
     return (
         "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
         f"item = WorkItemHandle(context_id={context_id!r}, work_item_id='operator-review')\n"

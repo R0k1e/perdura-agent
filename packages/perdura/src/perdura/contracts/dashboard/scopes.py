@@ -63,7 +63,7 @@ class DashboardSettingsFieldKey(StrEnum):
 
     PROFILE_USER_TIMEZONE = "profile.user_timezone"
     DIAGNOSTICS_TRACE_ENABLED = "diagnostics.trace_enabled"
-    DIAGNOSTICS_RETENTION_MAX_TRACES = "diagnostics.retention_max_traces"
+    DIAGNOSTICS_RETENTION_MAX_DIAGNOSTICS = "diagnostics.retention_max_diagnostics"
     DIAGNOSTICS_EVALUATION_PRESET = "diagnostics.evaluation_preset"
     NOTIFICATIONS_INTERACTION_POPUP_ENABLED = "notifications.interaction_popup_enabled"
     NOTIFICATIONS_INTERACTION_SOUND_ENABLED = "notifications.interaction_sound_enabled"

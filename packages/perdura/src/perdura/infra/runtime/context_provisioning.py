@@ -26,6 +26,7 @@ from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.primitive.identities import ContextId, MessageId, OccurredAt
@@ -81,10 +82,11 @@ class LocalContextProvisioning:
                 ),
             )
         )
-        if receipt.message_ids != (message_id,):
+        stored_id = stored_message_id(command_id, receipt.message_ids)
+        if len(receipt.message_ids) != 1 or stored_id is None:
             raise ValueError("Instance provisioning returned another Command's receipt")
         entry = await self._entry(intent.context_id)
-        if entry.provisioning_message_id != message_id:
+        if entry.provisioning_message_id != stored_id:
             raise ValueError(
                 "Instance directory contains another provisioning identity"
             )
@@ -115,7 +117,9 @@ class LocalContextProvisioning:
                 ),
             )
         )
-        if receipt.message_ids != (message_id,):
+        if len(receipt.message_ids) != 1 or (
+            stored_message_id(command_id, receipt.message_ids) is None
+        ):
             raise ValueError("Instance readiness returned another Command's receipt")
         return await self._entry(entry.intent.context_id)
 

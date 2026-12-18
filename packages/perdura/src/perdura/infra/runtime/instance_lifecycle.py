@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import time
 from typing import Protocol
-from uuid import uuid4
 
 import anyio
 from anyio import to_thread
@@ -100,6 +99,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     RunId,
 )
+from perdura.primitive.object_identity import ObjectKind, new_object_id
 from perdura.primitive.setup_phase import SetupPhase
 
 
@@ -443,7 +443,7 @@ def new_change_setup_phase_command(
 ) -> Command:
     """Allocate one complete setup transition request at the composition boundary."""
 
-    operation_id = uuid4().hex
+    operation_id = new_object_id(ObjectKind.OPERATION)
     command_id = CommandId(f"setup:{operation_id}")
     return Command(
         command_id=command_id,
