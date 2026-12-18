@@ -106,7 +106,8 @@ Local CLI connections acquire the Instance operator token from its owner-only
 file; an explicit remote connection requires `--api-token-file`. The owner can
 locate that file with `perdura api-token path` and replace its credential with
 `perdura api-token rotate`, which calls the running Host's authenticated rotation
-operation and prints the path rather than the value. Normal request checks use
+operation and prints the path rather than the value. `perdura plugin-deps install <plugin>` installs a Builtin Plugin's on-demand
+Python dependencies into the Instance, and `perdura plugin-deps status` reports them. Normal request checks use
 the Host's resident credential without file I/O or thread/IPC hops.
 Host startup ensures this token exists before authenticated API admission.
 After HTTP readiness, `perdura start` obtains and prints a single-use Dashboard
@@ -140,8 +141,10 @@ The requesting resource scope waits for its worker before releasing package
 roots. [Plugin system](plugin-system.md) owns declaration admission and runtime
 factory scope.
 
-Host browser readiness still precedes catalog publication. The installed
-Playwright package discovers its Chromium path. Only successful launch results
+Host browser readiness still precedes catalog publication. The Playwright
+package, installed on demand into the Instance (`perdura plugin-deps install
+tool-browser`), discovers its Chromium path; a Host without the package starts,
+withdraws the browser module and logs that command. Only successful launch results
 may be reused within the process, after rechecking the executable, interpreter,
 package, platform and launch environment identities. Changes, missing files
 and failed probes are checked again; explicit diagnosis always launches afresh.

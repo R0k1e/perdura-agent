@@ -26,6 +26,7 @@ _TASK_ENVIRONMENTS = "task-environments"
 _CACHE = "cache"
 _MEMORY = "memory"
 _HOME = "home"
+_PLUGIN_PYTHON = "plugin-python"
 
 DOMAIN_DB_NAME = "domain.db"
 DOMAIN_DB_PROVISIONING_NAME = "domain.db.provisioning"
@@ -182,6 +183,19 @@ def instance_cache_root(instance_root: Path) -> Path:
     return instance_private_root(instance_root) / _CACHE
 
 
+def instance_plugin_python_root(instance_root: Path) -> Path:
+    """Return where on-demand Plugin Python dependencies are installed.
+
+    A Plugin whose dependency is not shipped with Perdura installs it here
+    with `perdura plugin-deps install`; the Host appends this directory to its
+    import path. It is Instance-owned because the shipped runtime may be
+    sealed, and outside the Instance cache because the cache is pruned to the
+    areas a Host keeps.
+    """
+
+    return instance_private_root(instance_root) / _PLUGIN_PYTHON
+
+
 def instance_shared_blob_owners_root(instance_root: Path) -> Path:
     """Return allocation ownership retained until POSIX segments are released."""
     return instance_private_root(instance_root) / "shared-blob-owners"
@@ -237,6 +251,7 @@ __all__ = [
     "instance_home_dir",
     "instance_memory_dir",
     "instance_message_log_path",
+    "instance_plugin_python_root",
     "instance_private_root",
     "instance_resources_root",
     "instance_shared_blob_owners_root",

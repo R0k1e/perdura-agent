@@ -53,7 +53,8 @@ required, its AppArmor profile. Without it a Linux host has no sandbox: jobs run
 unsandboxed under permission checks. Only preparation uses sudo, which must
 already be installed; remote-access service configuration remains separate
 administrator work.
---with-browser downloads and verifies Chromium after core CLI selection.
+--with-browser installs the browser Plugin's Playwright package into the Instance and
+downloads and verifies Chromium after core CLI selection.
 Failure exits 1 while the installed core CLI remains usable.
 --skip-dashboard skips the Dashboard and Node build. Build later with:
   npm ci && npm --workspace perdura-dashboard-web run build
@@ -588,10 +589,10 @@ install_dashboard() {
 }
 
 install_browser() {
+  local instance_dir="$1"
   log "Installing browser dependencies"
-  DEBUG=pw:install run_repo_cmd uv run --no-sync playwright install chromium || return 1
-  run_repo_cmd uv run --no-sync playwright install --list || return 1
-  run_repo_cmd uv run --no-sync python -m perdura.infra.setup.playwright_runtime_probe --launch || return 1
+  DEBUG=pw:install run_repo_cmd uv run --no-sync perdura --instance "${instance_dir}" plugin-deps install tool-browser || return 1
+  PYTHONPATH="${instance_dir}/_instance/plugin-python" run_repo_cmd uv run --no-sync python -m perdura.infra.setup.playwright_runtime_probe --launch || return 1
 }
 
 select_local_cli() {
@@ -720,7 +721,7 @@ install_local_source() {
   log "core_installed=true"
   local preparation_rc=0
   if [[ "${WITH_BROWSER}" == "1" ]]; then
-    if install_browser; then
+    if install_browser "${instance_dir}"; then
       log "browser_preparation=ready"
     else
       log "browser_preparation=failed; core_installed=true. Retry ./scripts/install.sh --with-browser."

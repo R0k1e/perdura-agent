@@ -19,6 +19,7 @@ from perdura.cli.context import (
     DiagnoseOperation,
     ExitCodeOperation,
     OpenRunningDashboard,
+    PluginDependencyOperation,
     ProductUpdateSummaryOperation,
     RunApplicationHost,
     StartApplicationHost,
@@ -55,6 +56,16 @@ API_TOKEN_ROTATE = CliCompositionReference(
     interface=ApiTokenOperation,
 )
 
+PLUGIN_DEPS_INSTALL = CliCompositionReference(
+    module="perdura.cli.composition.plugin_dependencies",
+    attribute="install_plugin_dependencies",
+    interface=PluginDependencyOperation,
+)
+PLUGIN_DEPS_STATUS = CliCompositionReference(
+    module="perdura.cli.composition.plugin_dependencies",
+    attribute="plugin_dependencies_status",
+    interface=PluginDependencyOperation,
+)
 START_APPLICATION_HOST = CliCompositionReference(
     module="perdura.cli.composition.startup",
     attribute="start_cli_application_host",
@@ -162,6 +173,8 @@ __all__ = [
     "DIAGNOSE",
     "OPEN_RECORDED_DIAGNOSTICS",
     "OPEN_RUNNING_DASHBOARD",
+    "PLUGIN_DEPS_INSTALL",
+    "PLUGIN_DEPS_STATUS",
     "READ_INSTANCE_SETTINGS",
     "REMOTE_ACCESS_DAEMON",
     "REMOTE_ACCESS_LOGIN",

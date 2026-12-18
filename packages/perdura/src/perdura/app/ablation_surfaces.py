@@ -61,7 +61,7 @@ HISTORY_RETRIEVAL_SURFACE = "runtime.history"
 STATE_PROJECTION_SURFACE = "runtime.state_projection"
 
 
-BROWSER_INSTALLATION = "./scripts/install.sh --with-browser"
+BROWSER_INSTALLATION = "perdura plugin-deps install tool-browser"
 """The command a person runs to install the browser the Host cannot launch."""
 
 

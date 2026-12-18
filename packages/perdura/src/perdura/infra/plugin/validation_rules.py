@@ -27,6 +27,7 @@ from perdura.app.plugin_host.validation.model import (
     ValidationTarget,
     Violation,
 )
+from perdura.infra.plugin.python_dependencies import install_command_for
 from perdura.primitive.identities import PluginName, PluginVersion
 from perdura.primitive.json import load_json
 from pydantic import ValidationError
@@ -154,8 +155,9 @@ def check_python_dependencies(manifest: PluginManifest) -> tuple[Violation, ...]
                             f"constraint={dependency.version!r} or is not importable"
                         ),
                         fix=(
-                            f"Install '{dependency.package}' to enable the optional "
-                            "feature, or leave it unset to run without it"
+                            f"Install '{dependency.package}' to enable the "
+                            f"feature with `{install_command_for(manifest.name)}`, "
+                            "or leave it uninstalled to run without it"
                         ),
                         location=f"{_MANIFEST_FILE}:python_dependencies",
                     ),
@@ -174,8 +176,9 @@ def check_python_dependencies(manifest: PluginManifest) -> tuple[Violation, ...]
                         f"constraint={dependency.version!r} or is not importable"
                     ),
                     fix=(
-                        f"Install '{dependency.package}' or mark the dependency "
-                        "optional in plugin.json"
+                        f"Install '{dependency.package}' with "
+                        f"`{install_command_for(manifest.name)}` (a Builtin Plugin), "
+                        "or mark the dependency optional in plugin.json"
                     ),
                     location=f"{_MANIFEST_FILE}:python_dependencies",
                 ),

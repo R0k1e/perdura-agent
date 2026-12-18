@@ -17,7 +17,7 @@ import base64
 import json
 import re
 from collections.abc import Awaitable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall_budget import SyscallBudget
@@ -66,9 +66,14 @@ from perdura.plugins.builtin.browser.operation_budget import (
     member_ceiling,
     not_finished,
 )
-from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import JSHandle, Locator, Page
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from perdura.plugins.builtin.browser.playwright_api import (
+    PlaywrightError,
+    PlaywrightTimeoutError,
+    async_api,
+)
+
+if TYPE_CHECKING:
+    from playwright.async_api import JSHandle
 
 _CHAIN_STEPS = frozenset(
     member.name for member in LOCATOR_MEMBERS if member.kind is LocatorMemberKind.CHAIN
@@ -252,7 +257,7 @@ def replay(root: object, steps: tuple[LocatorStep, ...]) -> object:
 
 def member_target(root: object, member: LocatorMember, chain: object) -> object:
     if member.input_device is not None:
-        if not isinstance(root, Page):
+        if not isinstance(root, async_api().Page):
             raise TypeError(f"{member.operation}: input requires an authorized Page")
         if chain:
             raise ValueError(
@@ -359,7 +364,7 @@ async def _not_finished(
     unknown rather than hiding the timeout it explains.
     """
 
-    on_locator = isinstance(target, Locator)
+    on_locator = isinstance(target, async_api().Locator)
     matched: int | None = None
     if on_locator:
         budget = SyscallBudget.of(deadline, member_ceiling(member))
