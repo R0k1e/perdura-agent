@@ -28,7 +28,7 @@ import sys
 import threading
 import traceback
 import types
-from collections.abc import Coroutine, Iterator, Mapping
+from collections.abc import Coroutine, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Unpack
@@ -453,7 +453,7 @@ def _unobserved_submission_failure(run: CodeRunTask) -> BaseException | None:
     )
 
 
-def _bind_submitted_handles(ns: dict[str, Any]) -> None:
+def _bind_submitted_handles(ns: MutableMapping[str, object]) -> None:
     """Name each committed submission's Handle itself in the shared namespace."""
 
     for name, value in tuple(ns.items()):

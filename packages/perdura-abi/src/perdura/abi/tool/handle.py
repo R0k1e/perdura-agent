@@ -39,10 +39,7 @@ from perdura.abi.tool.specification import (
     HandleStateResult,
     HandleVectorSummaryProjection,
 )
-from perdura.abi.tool.submitted_handle import (
-    register_handle_root,
-    submitting_or_awaitable,
-)
+from perdura.abi.tool.submitted_handle import submitting_or_awaitable
 from perdura.primitive.identities import ContextId, OperationId, RunId
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -450,9 +447,6 @@ class BaseHandle(BaseModel):
             **({"consumed": True} if self.consumed else {}),
             **self.identity_data(),
         }
-
-
-register_handle_root(BaseHandle)
 
 
 class SessionHandle(BaseHandle):

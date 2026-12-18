@@ -15,12 +15,9 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Generator
 from contextvars import ContextVar
 from inspect import isawaitable
-from typing import TYPE_CHECKING
 
 from perdura.abi.tool.specification import ToolReturnKind
-
-if TYPE_CHECKING:
-    from perdura.abi.tool.handle import BaseHandle
+from pydantic import BaseModel
 
 SUBMITTING_RETURN_KIND = ToolReturnKind.ASYNC_HANDLE
 
@@ -124,20 +121,12 @@ class SubmittedHandle:
         return f"<{self._handle_type} submitting>"
 
 
-_HANDLE_ROOTS: list[type[BaseHandle]] = []
-
-
-def register_handle_root(root: type[BaseHandle]) -> None:
-    """Name the base every Handle type derives from; the Handle module calls it."""
-
-    _HANDLE_ROOTS.append(root)
-
-
-def _handle_class(handle_type: str) -> type[BaseHandle] | None:
-    pending: list[type[BaseHandle]] = list(_HANDLE_ROOTS)
+def _handle_class(handle_type: str) -> type[BaseModel] | None:
+    # Every Handle type is a pydantic model declaring a Handle contract.
+    pending: list[type[BaseModel]] = [BaseModel]
     while pending:
         candidate = pending.pop()
-        if candidate.__name__ == handle_type:
+        if candidate.__name__ == handle_type and hasattr(candidate, "contract"):
             return candidate
         pending.extend(candidate.__subclasses__())
     return None
