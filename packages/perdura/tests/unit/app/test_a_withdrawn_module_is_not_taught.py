@@ -20,7 +20,6 @@ from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
 from perdura.abi.tool.module_documentation import ModuleDocs
 from perdura.abi.tool.specification import ModuleTier
 from perdura.abi.tool.taught_passage import SkillTaughtPassages, TaughtPassage
-from perdura.app.ablation_surfaces import WORK_TOOL_MODULE
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
@@ -32,6 +31,7 @@ from perdura.kernel.execution.agent_projection import (
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import PluginContentDigest
 
+WORK_TOOL_MODULE = "work"
 _PASSAGE = TaughtPassage(module=WORK_TOOL_MODULE, passage="\noptional")
 _DOCS = ModuleDocs(
     prompt_summary="core\noptional\ntrailer",

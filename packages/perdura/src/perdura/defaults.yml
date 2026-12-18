@@ -94,7 +94,6 @@ runtime:
     # Pre-booted sandbox interpreters a macOS Seatbelt launch binds instead of
     # starting one; 0 starts every sandbox itself. Linux always starts its own.
     sandbox_spare_processes: 1
-    entropy_pool_bytes: 4096
     rlimit_fsize_mb: 500.0
     rlimit_nofile: 512
     rlimit_as_mb: 0.0
@@ -129,13 +128,3 @@ runtime:
     sandbox: workspace-write
     approval: on-request
     network: true
-  # Which components of the runtime this run holds. `full` is the complete
-  # runtime; `minus_n`, `minus_l`, `minus_w` and `minus_pi` each withdraw one
-  # component of it: the persistent namespace, the retrievable execution
-  # record, the work lifecycle with its event wakes, and the bound on the
-  # retained-turn window. The component switches are derived from this name
-  # and cannot be stated here. The two non-component sub-ablations are
-  # reachable only through `ablation.research`, which requires a `reason` and
-  # is held at `full`.
-  ablation:
-    level: full

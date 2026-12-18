@@ -15,12 +15,14 @@ from perdura.abi.tool.documentation_snapshot import (
     AbsentModuleReason,
     ToolDocsSnapshot,
 )
-from perdura.app.ablation_surfaces import absent_tool_modules, withdrawn_tool_modules
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.tool_module_availability import (
+    absent_tool_modules,
+    withdrawn_tool_modules,
+)
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.ablation import AblationPolicy
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.tool.docs import ToolDocProvider
 
@@ -29,9 +31,7 @@ INSTALL = "perdura plugin-deps install tool-browser"
 
 def _snapshot(*, chromium_ready: bool) -> ToolDocsSnapshot:
     registry = PluginRegistry(
-        withdrawn_tool_modules=withdrawn_tool_modules(
-            AblationPolicy(), chromium_ready=chromium_ready
-        ),
+        withdrawn_tool_modules=withdrawn_tool_modules(chromium_ready=chromium_ready),
         absent_tool_modules=absent_tool_modules(chromium_ready=chromium_ready),
     )
     register_standard_plugins(

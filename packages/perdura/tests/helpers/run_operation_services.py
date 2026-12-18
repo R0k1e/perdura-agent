@@ -34,7 +34,6 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import InstanceState
-from perdura.kernel.communication.queries import ChannelHistoryResolution
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
@@ -246,6 +245,5 @@ def isolated_run_services(
         public_base_url="",
         endpoint_limit=8,
         deliveries_per_minute=60,
-        channel_history=ChannelHistoryResolution.RETRIEVED,
         sandbox_profile=profile,
     )

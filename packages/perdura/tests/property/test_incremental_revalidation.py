@@ -51,7 +51,7 @@ def _operation(identity: int, *, state: ContextState) -> NativeOperationRecord:
         run_id=step.run_id,
         origin=StepOperationOrigin(step_id=step.step_id),
         request=SyscallRequest(
-            name=SyscallName("entropy.bytes"),
+            name=SyscallName("shell.execute"),
             result_authority=MessageAuthority.RUNTIME,
             arguments={"count": identity},
         ),

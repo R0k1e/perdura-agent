@@ -26,7 +26,6 @@ class SecurityConfig(BaseModel, frozen=True, extra="forbid"):
     sandbox_silence_timeout: float = Field(default=30.0, gt=0)
     sandbox_zmq_hwm: int = Field(default=1000, ge=1)
     sandbox_spare_processes: int = Field(default=1, ge=0)
-    entropy_pool_bytes: int = Field(default=4096, ge=1)
     rlimit_fsize_mb: float = Field(default=500.0, ge=0)
     rlimit_nofile: int = Field(default=512, ge=0)
     rlimit_as_mb: float = Field(default=0.0, ge=0)

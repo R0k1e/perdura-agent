@@ -8,7 +8,6 @@ from pathlib import Path
 from types import ModuleType
 
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.app.ablation_surfaces import withdrawn_tool_modules
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.implementation import (
     PluginImplementations,
@@ -16,6 +15,7 @@ from perdura.app.plugin_host.implementation import (
 )
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.plugin_host.status import PluginLoadStatus, PluginStatus
+from perdura.app.tool_module_availability import withdrawn_tool_modules
 from perdura.infra.plugin.manager import PluginManager, PluginPackage
 from perdura.infra.plugin.message_definition_package import (
     LoadedPluginMessageArtifacts,
@@ -33,7 +33,6 @@ from perdura.infra.runtime.builtin_plugin_packages import (
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.ablation import AblationPolicy
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 
 from helpers.instance_cache import plugin_package_root_store_for_tests
@@ -201,18 +200,14 @@ def builtin_plugin_message_artifacts(name: str) -> LoadedPluginMessageArtifacts:
     return load_builtin_plugin_message_artifacts((package,), scope=MessageScope.CONTEXT)
 
 
-def builtin_registry(policy: AblationPolicy | None = None) -> PluginRegistry:
+def builtin_registry() -> PluginRegistry:
     """The effective builtin registry every standard Plugin registers into.
 
-    Under ``policy`` the registry declares only what that ablation configuration
-    declares, exactly as the composition root resolves it; with none, the
-    complete runtime. The permissions tool module is always withdrawn.
+    The permissions tool module is always withdrawn.
     """
 
     registry = PluginRegistry(
-        withdrawn_tool_modules=withdrawn_tool_modules(
-            policy or AblationPolicy(), chromium_ready=True
-        )
+        withdrawn_tool_modules=withdrawn_tool_modules(chromium_ready=True)
     )
     register_standard_plugins(
         PluginContext(

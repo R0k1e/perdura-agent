@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 
 import pytest
-from helpers.entropy_surface import preserved_entropy_surface
 from helpers.file_surface import restore_file_surface, snapshot_file_surface
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox import SandboxProfile, sandbox_profile_allows
@@ -33,12 +32,11 @@ _NATIVE_FILE_SURFACE = snapshot_file_surface()
 
 @pytest.fixture(autouse=True)
 def _restore_installed_access():
-    with preserved_entropy_surface():
-        surface = snapshot_file_surface()
-        try:
-            yield
-        finally:
-            restore_file_surface(surface)
+    surface = snapshot_file_surface()
+    try:
+        yield
+    finally:
+        restore_file_surface(surface)
 
 
 def _installed_file_access(
@@ -167,29 +165,28 @@ def test_managed_process_writes_only_its_own_environment(
         run_id=RunId("run"),
         runtime_identity="lease",
     )
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        try:
-            patches.install_patches(config, ctx)
-            package = environment / "installed.py"
-            with open(package, "w") as handle:
-                handle.write("VALUE = 42\n")
-            with open(package) as handle:
-                assert handle.read() == "VALUE = 42\n"
-            os.unlink(package)
-            for denied in (
-                runtime / "protected.txt",
-                artifacts / "boot" / "patch-config.json",
-                core_dump_path(artifacts, "lease"),
-                foreign / "installed.py",
-                escaped / "installed.py",
-                native_link,
-                native,
-            ):
-                with pytest.raises(PermissionError, match="Path escapes workdir"):
-                    open(denied, "w")
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    try:
+        patches.install_patches(config, ctx)
+        package = environment / "installed.py"
+        with open(package, "w") as handle:
+            handle.write("VALUE = 42\n")
+        with open(package) as handle:
+            assert handle.read() == "VALUE = 42\n"
+        os.unlink(package)
+        for denied in (
+            runtime / "protected.txt",
+            artifacts / "boot" / "patch-config.json",
+            core_dump_path(artifacts, "lease"),
+            foreign / "installed.py",
+            escaped / "installed.py",
+            native_link,
+            native,
+        ):
+            with pytest.raises(PermissionError, match="Path escapes workdir"):
+                open(denied, "w")
+    finally:
+        restore_file_surface(originals)
     assert native.read_bytes() == b"shared native bytes"
 
 

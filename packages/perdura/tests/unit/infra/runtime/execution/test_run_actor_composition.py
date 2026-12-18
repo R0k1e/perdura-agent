@@ -232,8 +232,6 @@ def test_resolver_binds_explicit_context_plan(
             user_root=(context_filesystem_roots(tmp_path, context_id)).workspace,
         ),
         shown_root_index_grants=_no_shown,
-        commitment_authority=True,
-        past_is_retrievable=True,
     )
 
     execution = _execution(run_id, arguments_ref).model_copy(
@@ -277,8 +275,6 @@ def test_resolver_does_not_bind_terminal_plan_items(
             user_root=(context_filesystem_roots(tmp_path, context_id)).workspace,
         ),
         shown_root_index_grants=_no_shown,
-        commitment_authority=True,
-        past_is_retrievable=True,
     )
 
     preparation = resolver.resolve(_execution(run_id, arguments_ref))
@@ -312,94 +308,11 @@ def test_the_complete_runtime_projects_the_active_work_items_it_reads(
             user_root=(context_filesystem_roots(tmp_path, context_id)).workspace,
         ),
         shown_root_index_grants=_no_shown,
-        commitment_authority=True,
-        past_is_retrievable=True,
     )
 
     preparation = resolver.resolve(_execution(run_id, arguments_ref))
 
     assert preparation.active_work_item_ids != ()
-
-
-def test_a_run_without_commitment_authority_projects_no_active_work_item(
-    tmp_path: Path,
-) -> None:
-    """A run with no commitment authority reads no WorkItem at all."""
-
-    run_id = RunId("run-1")
-    context_id = ContextId("context-1")
-    arguments_ref = _write_arguments(tmp_path, context_id)
-    resolver = BoundStepRuntimePreparationResolver(
-        access=_Access(
-            _state(
-                run_id=run_id,
-                context_id=context_id,
-                phase=WorkPhase.READY,
-                arguments_ref=arguments_ref,
-            )
-        ),
-        context_id=context_id,
-        instance_root=tmp_path,
-        filesystem=build_context_filesystem_projection(
-            user_namespace=FilesystemNamespace.TASK,
-            user_owner_context_id=context_id,
-            context_id=context_id,
-            run_id=run_id,
-            roots=context_filesystem_roots(tmp_path, context_id),
-            user_root=(context_filesystem_roots(tmp_path, context_id)).workspace,
-        ),
-        shown_root_index_grants=_no_shown,
-        commitment_authority=False,
-        past_is_retrievable=True,
-    )
-
-    preparation = resolver.resolve(_execution(run_id, arguments_ref))
-
-    assert preparation.active_work_item_ids == ()
-
-
-def test_a_run_without_commitment_authority_binds_no_work_item_handle(
-    tmp_path: Path,
-) -> None:
-    """The binding goes with the surface, or the Step cannot be prepared.
-
-    `WorkItemHandle` is declared into the sandbox's handle registry from
-    the effective module specs. With `work` withdrawn it is not declared
-    there, so binding the runtime's WorkItem would make
-    `resolve_declared_handle_class` raise and fail every Step of the root
-    Run.
-    """
-
-    run_id = RunId("run-1")
-    context_id = ContextId("context-1")
-    arguments_ref = _write_arguments(tmp_path, context_id)
-    resolver = BoundStepRuntimePreparationResolver(
-        access=_Access(
-            _state(
-                run_id=run_id,
-                context_id=context_id,
-                phase=WorkPhase.READY,
-                arguments_ref=arguments_ref,
-            )
-        ),
-        context_id=context_id,
-        instance_root=tmp_path,
-        filesystem=build_context_filesystem_projection(
-            user_namespace=FilesystemNamespace.TASK,
-            user_owner_context_id=context_id,
-            context_id=context_id,
-            run_id=run_id,
-            roots=context_filesystem_roots(tmp_path, context_id),
-            user_root=(context_filesystem_roots(tmp_path, context_id)).workspace,
-        ),
-        shown_root_index_grants=_no_shown,
-        commitment_authority=False,
-        past_is_retrievable=True,
-    )
-
-    preparation = resolver.resolve(_execution(run_id, arguments_ref))
-
-    assert preparation.work_item_bindings == ()
 
 
 def test_resolver_raises_when_the_arguments_blob_is_missing(
@@ -431,8 +344,6 @@ def test_resolver_raises_when_the_arguments_blob_is_missing(
             user_root=(context_filesystem_roots(tmp_path, context_id)).workspace,
         ),
         shown_root_index_grants=_no_shown,
-        commitment_authority=True,
-        past_is_retrievable=True,
     )
 
     with pytest.raises(PythonValueUnavailable) as captured:

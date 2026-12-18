@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -22,9 +23,12 @@ from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import run_and_record
 from helpers.sqlite_transaction import sqlite_transaction
+from helpers.tool_sandbox_lane_support import network_endpoint_rule
+from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.execution.file_write_capture import FILE_WRITE_OP_OPEN_WRITE
 from perdura.abi.execution.syscall import OperationOutcome, StepOperationOrigin
 from perdura.abi.notice.message_definition import MessageScope
+from perdura.abi.plugin.permission import PermissionRulesDraft
 from perdura.infra.persistence.context.layout import (
     context_resources_root,
     context_store_path,
@@ -35,6 +39,7 @@ from perdura.infra.persistence.instance.upgrade_snapshot import (
 )
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.infra.runtime.sandbox import process_ipc
+from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context import reduced_message
 from perdura.kernel.context.metadata_commands import CHANGE_CONTEXT_METADATA
 from perdura.kernel.context.scheduling.messages import SCHEDULE_REGISTERED
@@ -43,14 +48,11 @@ from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import CommandFingerprint
-from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
-from perdura.kernel.operation.result_storage import ResultValueCodec
 from perdura.kernel.resource.models import canonical_resource_locator
 from perdura.kernel.run.messages import RUN_IDLE, STEP_EXIT_RECORDED, StepExitRecorded
 from perdura.kernel.run.step_storage import StoredStepExit
-from perdura.kernel.syscall.identity import derive_syscall_command_id
 from perdura.kernel.syscall.messages import SyscallSucceeded
 from perdura.primitive.identities import (
     CommandId,
@@ -58,6 +60,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
 )
+from perdura.sdk._generated.models import NetworkNamespace
 from pydantic import BaseModel, ConfigDict
 
 pytestmark = pytest.mark.contract_family("runtime.storage")
@@ -73,6 +76,18 @@ with marker.open("a", encoding="utf-8") as stream:
 assert marker.read_text(encoding="utf-8")
 return True""",
 )
+
+
+def _web_request_step(origin: WireRecordingOrigin):
+    return execute_python_turn(
+        "Read one large body from the local origin.",
+        f"got = await web.request('GET', {origin.url('/large')!r})\n"
+        "response = await got.get()\n"
+        "assert response['status_code'] == 200\n"
+        "return True",
+    )
+
+
 _RECEIPT_STEP = execute_python_turn(
     "Append once and park after reporting it.",
     r"""from pathlib import Path
@@ -652,10 +667,7 @@ def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
 
     def publish_at_cut(store, fact: SyscallSucceeded) -> None:
         nonlocal published
-        if (
-            fact.value_ref is not None
-            and fact.value_ref.codec is ResultValueCodec.ENTROPY_BASE64
-        ):
+        if fact.value_ref is not None and published is None:
             if cut == "before-publish":
                 hold_host_at_cut(connection, fact.model_dump_json().encode())
             publish(store, fact)
@@ -669,11 +681,13 @@ def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
         if published is not None and await database.execute_fetchall(
             "SELECT 1 FROM sqlite_schema WHERE name = 'message_log'"
         ):
-            terminal = derive_message_id(
-                derive_syscall_command_id(published.operation_id, "success"), 0
+            settled = await database.execute_fetchall(
+                "SELECT data_json FROM message_log WHERE name = 'syscall.succeeded'"
             )
-            if await database.execute_fetchall(
-                "SELECT 1 FROM message_log WHERE message_id = ?", (terminal,)
+            if any(
+                json.loads(decode_payload_bytes(row[0]))["operation_id"]
+                == published.operation_id
+                for row in settled
             ):
                 evidence = published.model_dump_json().encode()
                 if cut == "before-commit":
@@ -686,9 +700,23 @@ def _result_body_writer(root: Path, connection: Connection, cut: str) -> None:
         with pytest.MonkeyPatch.context() as monkeypatch:
             monkeypatch.setattr(sqlite_adapter, "publish_result_body", publish_at_cut)
             monkeypatch.setattr(aiosqlite.Connection, "commit", commit_at_cut)
-            await run_and_record(
-                root, monkeypatch, (_CAPTURE_STEP,), task="settle a durable result body"
-            )
+            with WireRecordingOrigin() as origin:
+                await run_and_record(
+                    root,
+                    monkeypatch,
+                    (_web_request_step(origin),),
+                    task="settle a durable result body",
+                    permissions=PermissionRulesDraft(
+                        rules=[
+                            network_endpoint_rule(
+                                instance_id=str(LOCAL_INSTANCE_ID),
+                                namespace=NetworkNamespace.TASK,
+                                host=origin.host,
+                                port=origin.port,
+                            )
+                        ]
+                    ),
+                )
         raise AssertionError("Syscall settlement missed the result body cut")
 
     asyncio.run(run())

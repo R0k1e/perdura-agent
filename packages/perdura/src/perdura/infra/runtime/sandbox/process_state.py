@@ -153,17 +153,9 @@ class SubmissionScope:
     in_agent_exec: bool = False
     """True only while evaluating agent-authored code for the current step.
 
-    Sandbox infrastructure and C extensions run in the same subprocess, but
-    their entropy reads are not part of replayable agent state. Python entropy
-    patches consult this flag so infra uses real entropy while agent code reads
-    the recorded per-step pool.
+    Sandbox infrastructure and C extensions run in the same subprocess; patches
+    consult this flag to tell agent code from infrastructure.
     """
-    entropy_pool: bytes = b""
-    """Entropy for the current step, fetched once via ``entropy.bytes``.
-    Agent-exec Python entropy calls draw from this pool synchronously;
-    sandbox infrastructure and C libraries keep using host entropy."""
-    entropy_offset: int = 0
-    """Read cursor into ``entropy_pool`` for the current step."""
     trace_context: str | None = None
     """W3C traceparent for the host span that dispatched the current step.
 
@@ -358,8 +350,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
     current_line = _Scoped[int]()
     _step_unawaited_calls = _Scoped[StepUnawaitedCalls | None]()
     in_agent_exec = _Scoped[bool]()
-    entropy_pool = _Scoped[bytes]()
-    entropy_offset = _Scoped[int]()
     trace_context = _Scoped[str | None]()
     _step_file_writes = _Scoped[list[CapturedFileWrite]]()
     _carried_write_operation_ids = _Scoped[set[OperationId]]()

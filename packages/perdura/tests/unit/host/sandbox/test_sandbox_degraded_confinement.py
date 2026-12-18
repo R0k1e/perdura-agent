@@ -10,8 +10,8 @@ bare write outside the workdir. In both cases the patched
 surface (``builtins.open``, ``os.open``, ...) installs identically, because
 write capture and pre-write grounding are not boundary-conditional -- an OS
 namespace enforces a path but hands the interception layer no content and
-knows nothing about what the Agent has observed. The entropy patch installs
-in both cases. No YAML/spec is loaded at runtime.
+knows nothing about what the Agent has observed.
+No YAML/spec is loaded at runtime.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ import os
 from pathlib import Path
 
 import pytest
-from helpers.entropy_surface import preserved_entropy_surface
 from helpers.file_surface import restore_file_surface, snapshot_file_surface
 from perdura.abi.execution.process_boundary import ProcessBoundaryGuarantee
 from perdura.abi.execution.sandbox import SandboxProfile
@@ -92,21 +91,17 @@ def test_filesystem_isolation_installs_the_full_interception_layer(
         run_id=RunId("iso"),
         runtime_identity="sandbox-lease",
     )
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        real_urandom = os.__dict__["urandom"]
-        real_open = builtins.open
-        real_os_open = os.open
-        install_patches(_patch_config(tmp_path, "iso", (_FS_ISOLATION,)), ctx)
-        try:
-            # The interception layer installs identically to the degraded
-            # lane: only which confinement checker it received differs.
-            assert builtins.open is not real_open
-            assert os.open is not real_os_open
-            # Entropy patch still installs regardless of the boundary.
-            assert os.__dict__["urandom"] is not real_urandom
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    real_open = builtins.open
+    real_os_open = os.open
+    install_patches(_patch_config(tmp_path, "iso", (_FS_ISOLATION,)), ctx)
+    try:
+        # The interception layer installs identically to the degraded
+        # lane: only which confinement checker it received differs.
+        assert builtins.open is not real_open
+        assert os.open is not real_os_open
+    finally:
+        restore_file_surface(originals)
 
 
 def test_filesystem_isolation_confinement_checker_is_permissive(
@@ -125,14 +120,13 @@ def test_filesystem_isolation_confinement_checker_is_permissive(
         run_id=RunId("iso2"),
         runtime_identity="sandbox-lease",
     )
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        install_patches(_patch_config(tmp_path, "iso2", (_FS_ISOLATION,)), ctx)
-        try:
-            with pytest.raises(OSError):
-                builtins.open(_OUTSIDE, "w")
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    install_patches(_patch_config(tmp_path, "iso2", (_FS_ISOLATION,)), ctx)
+    try:
+        with pytest.raises(OSError):
+            builtins.open(_OUTSIDE, "w")
+    finally:
+        restore_file_surface(originals)
 
 
 def test_managed_process_installs_confinement(tmp_path: Path) -> None:
@@ -143,23 +137,19 @@ def test_managed_process_installs_confinement(tmp_path: Path) -> None:
         run_id=RunId("mp"),
         runtime_identity="sandbox-lease",
     )
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        real_open = builtins.open
-        real_urandom = os.__dict__["urandom"]
-        install_patches(_patch_config(tmp_path, "mp", ()), ctx)
-        try:
-            # Confinement installed (best-effort degraded boundary): open is wrapped.
-            assert builtins.open is not real_open
-            # A bare write outside every root is denied with the escape message
-            # -- this is the root denial that remains unique to the degraded
-            # lane; under FILESYSTEM_ISOLATION the kernel refuses it instead.
-            with pytest.raises(PermissionError, match="Path escapes workdir"):
-                builtins.open(_OUTSIDE, "w")
-            # Entropy patch still installs.
-            assert os.__dict__["urandom"] is not real_urandom
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    real_open = builtins.open
+    install_patches(_patch_config(tmp_path, "mp", ()), ctx)
+    try:
+        # Confinement installed (best-effort degraded boundary): open is wrapped.
+        assert builtins.open is not real_open
+        # A bare write outside every root is denied with the escape message
+        # -- this is the root denial that remains unique to the degraded
+        # lane; under FILESYSTEM_ISOLATION the kernel refuses it instead.
+        with pytest.raises(PermissionError, match="Path escapes workdir"):
+            builtins.open(_OUTSIDE, "w")
+    finally:
+        restore_file_surface(originals)
 
 
 def test_confinement_decision_is_sourced_from_guarantees(tmp_path: Path) -> None:
@@ -175,14 +165,13 @@ def test_confinement_decision_is_sourced_from_guarantees(tmp_path: Path) -> None
         runtime_identity="sandbox-lease",
     )
     other = ProcessBoundaryGuarantee.PROCESS_LIFECYCLE.value
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        install_patches(_patch_config(tmp_path, "other", (other,)), ctx)
-        try:
-            with pytest.raises(PermissionError, match="Path escapes workdir"):
-                builtins.open(_OUTSIDE, "w")
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    install_patches(_patch_config(tmp_path, "other", (other,)), ctx)
+    try:
+        with pytest.raises(PermissionError, match="Path escapes workdir"):
+            builtins.open(_OUTSIDE, "w")
+    finally:
+        restore_file_surface(originals)
 
 
 def test_the_degraded_lane_reads_a_read_only_runtime_path_and_never_writes_it(
@@ -210,17 +199,16 @@ def test_the_degraded_lane_reads_a_read_only_runtime_path_and_never_writes_it(
         run_id=RunId("ro"),
         runtime_identity="sandbox-lease",
     )
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        install_patches(
-            _patch_config(workdir, "ro", (), runtime_ro_paths=(str(build.resolve()),)),
-            ctx,
-        )
-        try:
-            with builtins.open(library, "rb") as handle:
-                read = handle.read()
-            with pytest.raises(PermissionError, match="Path escapes workdir"):
-                builtins.open(library, "ab")
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    install_patches(
+        _patch_config(workdir, "ro", (), runtime_ro_paths=(str(build.resolve()),)),
+        ctx,
+    )
+    try:
+        with builtins.open(library, "rb") as handle:
+            read = handle.read()
+        with pytest.raises(PermissionError, match="Path escapes workdir"):
+            builtins.open(library, "ab")
+    finally:
+        restore_file_surface(originals)
     assert read == b"native library bytes\n"

@@ -16,11 +16,6 @@ from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
-from perdura.app.ablation_surfaces import (
-    compactable_prefix_mode,
-    retained_turn_window,
-)
-from perdura.kernel.ablation import AblationLevel, AblationPolicy
 from perdura.kernel.execution.code_history import (
     CodeHistoryState,
     apply_compacted_prefix,
@@ -30,7 +25,6 @@ from perdura.kernel.execution.code_history_compaction import (
     CodeHistoryCompactionResult,
     CodeHistorySourceRange,
     CompactablePrefixMode,
-    CompactionReplacement,
     CompactionTarget,
 )
 from perdura.kernel.execution.code_history_state import (
@@ -114,36 +108,6 @@ def _normal_step(index: int) -> StepProjection:
             error=None,
         ),
     )
-
-
-@pytest.mark.parametrize("level", list(AblationLevel), ids=str)
-def test_the_code_history_index_needs_a_bounded_window_and_a_retrievable_past(
-    level: AblationLevel,
-) -> None:
-    policy = AblationPolicy(level=level)
-    mode = compactable_prefix_mode(
-        policy,
-        window=retained_turn_window(
-            policy, observation_window=10, observation_window_ceiling=30
-        ),
-    )
-
-    if policy.context_bounded and policy.past_is_retrievable:
-        assert mode is CompactablePrefixMode.CODE_HISTORY_INDEX
-        assert mode.target is CompactionTarget.CODE_HISTORY
-        assert mode.replacement is CompactionReplacement.RANGE_ANCHORED_INDEX
-    else:
-        assert mode is CompactablePrefixMode.RETAINED_TURNS_SUMMARY
-        assert mode.target is CompactionTarget.RETAINED_TURNS
-        assert mode.replacement is CompactionReplacement.SUMMARY_DISCARD
-
-
-def test_an_unbounded_window_never_selects_an_index_that_cannot_fill() -> None:
-    retrievable = compactable_prefix_mode(
-        AblationPolicy(), window=RetainedTurnWindow.unbounded()
-    )
-
-    assert retrievable is CompactablePrefixMode.RETAINED_TURNS_SUMMARY
 
 
 @pytest.mark.parametrize("mode", list(CompactablePrefixMode))

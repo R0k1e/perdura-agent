@@ -813,9 +813,8 @@ class TranscriptPresentation(StrEnum):
     ``STATE_PROJECTING`` renders the automatic directory: variable values,
     function and Handle inventories, subscription and memory indexes, Code
     History, and namespace-recovery notices. ``ORDINARY_TRANSCRIPT`` withholds
-    that directory. It is derived from the closed ablation configuration, not
-    a second user setting, and a record that does not state it keeps the
-    projecting presentation it was written under.
+    that directory. A record that does not state it keeps the projecting
+    presentation it was written under.
     """
 
     STATE_PROJECTING = "state_projecting"

@@ -120,7 +120,7 @@ def _request_command(
     operation_id: OperationId,
     step_id: StepId,
     command_id: str,
-    name: str = "entropy.bytes",
+    name: str = "shell.execute",
     occurred_at: float = 100.0,
 ) -> Command:
     arguments: dict[str, object] = {"count": 16}

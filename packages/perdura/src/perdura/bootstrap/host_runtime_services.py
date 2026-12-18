@@ -15,10 +15,13 @@ from perdura.abi.execution.process_environment import (
     select_inherited_environment,
 )
 from perdura.abi.observability import RuntimeStartupPhaseName
-from perdura.app.ablation_surfaces import absent_tool_modules, withdrawn_tool_modules
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.tool_module_availability import (
+    absent_tool_modules,
+    withdrawn_tool_modules,
+)
 from perdura.bootstrap.settings_command import InstanceStateProvider
 from perdura.infra.config.paths import (
     PerduraPaths,
@@ -223,7 +226,6 @@ def prepare_host_plugin_registry(
     plugin_registry = create_plugin_runtime_registries(
         withdrawn_tool_modules=(
             withdrawn_tool_modules(
-                bootstrap.runtime.ablation,
                 chromium_ready=chromium.status is PlaywrightProbeStatus.OK,
             )
         ),

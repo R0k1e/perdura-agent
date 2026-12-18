@@ -336,7 +336,6 @@ class _Fixture:
             clock=lambda: OccurredAt(4),
             deadline_factory=LocalDeadline.idle_only,
             user_timezone="UTC",
-            past_is_retrievable=True,
             secret_backend=backend,
             services=services,
         )

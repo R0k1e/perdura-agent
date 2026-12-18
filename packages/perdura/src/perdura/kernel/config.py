@@ -6,7 +6,6 @@ from typing import Self
 
 from perdura.abi.plugin.gateway import IngressQueuesConfig
 from perdura.abi.plugin.output_cap import DEFAULT_REPLY_OUTPUT_TOKENS
-from perdura.kernel.ablation import AblationPolicy
 from perdura.kernel.security_config import SecurityConfig
 from pydantic import BaseModel, Field, model_validator
 
@@ -211,9 +210,5 @@ class RuntimeConfig(BaseModel, frozen=True, extra="forbid"):
         default_factory=default_syscall_limits
     )
     security: SecurityConfig = Field(default_factory=SecurityConfig)
-    # Restart-required for the same reason every field above it is: a run that
-    # could change which tenses of state it holds mid-flight would produce a
-    # trajectory no single manifest describes.
-    ablation: AblationPolicy = Field(default_factory=AblationPolicy)
     webhook_endpoints_per_job: int = Field(default=8, ge=1)
     webhook_owned_deliveries_per_minute: int = Field(default=60, ge=1)

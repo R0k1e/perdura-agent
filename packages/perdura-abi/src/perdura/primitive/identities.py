@@ -74,8 +74,6 @@ _CanonicalPluginName = Annotated[str, BeforeValidator(_canonical_plugin_name)]
 
 CommandId = NewType("CommandId", _NonEmptyText)
 MessageId = NewType("MessageId", _NonEmptyText)
-JobId = NewType("JobId", str)
-TaskId = NewType("TaskId", str)
 ModelId = NewType("ModelId", str)
 LogPosition = NewType("LogPosition", _NonNegativePosition)
 InstanceId = NewType("InstanceId", _NonEmptyText)
@@ -145,7 +143,6 @@ __all__ = [
     "ExportId",
     "HealthCheckId",
     "InstanceId",
-    "JobId",
     "LogPosition",
     "MessageId",
     "ModelId",
@@ -165,7 +162,6 @@ __all__ = [
     "SecretRevision",
     "StepId",
     "StepSeq",
-    "TaskId",
     "TimelineGroupId",
     "WorkItemId",
     "normalized_model_id",

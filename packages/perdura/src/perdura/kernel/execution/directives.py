@@ -156,8 +156,8 @@ class StepExecutionReport(BaseModel):
     # `PublishedStepNamespaceGenerations.publish()`. Read alongside the
     # one-level `execution.namespace_observation.handles` by
     # `first_reachable_handle_types` -- a union, not a
-    # replacement, so a `FRESH_PER_STEP` residency that never populates this
-    # field still discloses a bare Handle the observation itself carries.
+    # replacement, so a Step that never populates this field still discloses a
+    # bare Handle the observation itself carries.
     namespace_handle_types: HandleTypeNames = ()
     # Whole-file write captures the sandbox's `_sandboxed_*` interceptors
     # ledgered for this Step attempt, flushed once with the Step's

@@ -88,11 +88,10 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import (
-    ChannelHistoryResolution,
     channel_by_id,
     context_operator_channel,
     message_by_id,
-    resolve_channel_history,
+    messages_for_channel,
 )
 from perdura.kernel.communication.reducer import (
     CommunicationState,
@@ -100,8 +99,6 @@ from perdura.kernel.communication.reducer import (
 )
 from perdura.kernel.communication.reply_queries import reply_thread_for_channel
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.admitted_history import retained_visible_message_ids
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.primitive.email_identity import canonical_email_mailbox
@@ -159,7 +156,6 @@ class RunCommunicationOperations:
     context: RunMessageContext
     filesystem_projection: ContextFilesystemProjection
     registered_files: tuple[ResourceId, ...]
-    channel_history: ChannelHistoryResolution
     im_admission: RunIMAdmission
     operation_origin: OperationCommunicationOrigin | None = None
 
@@ -360,15 +356,12 @@ class RunCommunicationOperations:
         state = self.context.snapshot()
         self.require_member(intent.channel_id)
         before = MessageId(intent.cursor) if intent.cursor else None
-        retained = self._retained_message_ids(state)
         if prepared.operation is ChannelOperation.MESSAGES:
-            page = resolve_channel_history(
+            page = messages_for_channel(
                 state.communication,
                 intent.channel_id,
                 limit=intent.limit,
                 before_message_id=before,
-                resolution=self.channel_history,
-                retained_message_ids=retained,
             )
             return {
                 "messages": [
@@ -390,7 +383,6 @@ class RunCommunicationOperations:
             MessageId(intent.reply_to_message_id),
             limit=intent.limit,
             cursor=before,
-            retained_message_ids=retained,
         )
         return {
             "root": agent_channel_message_view(
@@ -409,24 +401,6 @@ class RunCommunicationOperations:
             "has_more": page.has_more,
             "next_cursor": page.next_cursor,
         }
-
-    def _retained_message_ids(self, state: ContextState) -> frozenset[MessageId] | None:
-        """Identities recorded visible inside the reading Step's admitted window.
-
-        ``None`` is the retrievable past, which applies no filter. A withdrawn
-        past passes the recorded set, including the reading Step, and never a
-        timestamp threshold.
-        """
-
-        if self.channel_history is not ChannelHistoryResolution.WITHDRAWN:
-            return None
-        reading = state.step(self.context.step_id)
-        identities = retained_visible_message_ids(
-            state,
-            reading,
-            past_is_retrievable=False,
-        )
-        return frozenset() if identities is None else identities
 
     async def activation_binding(
         self,

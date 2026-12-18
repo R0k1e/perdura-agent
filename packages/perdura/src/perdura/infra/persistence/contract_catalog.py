@@ -1310,7 +1310,10 @@ def validate_persisted_structures(
 
 
 MESSAGE_MIGRATION_FIXTURE_VERSIONS: dict[MessageName, tuple[SchemaVersion, ...]] = {
-    parse_message_name("instance.run_manifest_recorded"): (SchemaVersion(1),),
+    parse_message_name("instance.run_manifest_recorded"): (
+        SchemaVersion(1),
+        SchemaVersion(2),
+    ),
 }
 
 

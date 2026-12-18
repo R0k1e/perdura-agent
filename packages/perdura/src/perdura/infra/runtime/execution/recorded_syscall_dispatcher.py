@@ -170,7 +170,6 @@ from perdura.kernel.context.permissions import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.state import WorkTransitionError, WorkWaitRefusal
-from perdura.kernel.execution.admitted_history import HistoryOutsideWindow
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.kernel.execution.python_value import PythonValueRepository
@@ -653,20 +652,6 @@ def _normalized_provider_error(
     operation_id: OperationId,
     tool: FailingTool | None,
 ) -> SyscallError:
-    if isinstance(error, HistoryOutsideWindow):
-        return build_syscall_error(
-            error,
-            category=SyscallErrorCategory.POLICY,
-            code=SyscallErrorCode("history_outside_window"),
-            summary=str(error),
-            agent_sentence=error.agent_sentence,
-            details={
-                "reading_step": error.reading_step,
-                "window_floor": error.floor,
-                "target_context_id": str(error.target_context_id),
-                "requested_step": error.requested_step,
-            },
-        )
     if isinstance(error, UnpublishedHostStorageError):
         # This refusal is structural, not a request for another File grant.
         # The Python adapter supplies the caller's path; never publish an

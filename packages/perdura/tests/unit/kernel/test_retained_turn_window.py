@@ -18,12 +18,6 @@ from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindow,
     RetainedTurnWindowMode,
 )
-from perdura.app.ablation_surfaces import (
-    channel_history_resolution,
-    retained_turn_window,
-)
-from perdura.kernel.ablation import AblationLevel, AblationPolicy
-from perdura.kernel.communication.queries import ChannelHistoryResolution
 from pydantic import ValidationError
 
 _TURNS = ("a", "b", "c", "d")
@@ -189,56 +183,3 @@ def test_a_recorded_policy_keeps_its_window_mode_and_sparse_turn_selection(
 
     assert restored == window
     assert restored.retain(prior) == window.retain(prior)
-
-
-def test_the_complete_runtime_keeps_the_configured_bound_and_ceiling() -> None:
-    window = retained_turn_window(
-        AblationPolicy(),
-        observation_window=10,
-        observation_window_ceiling=30,
-    )
-
-    assert window == RetainedTurnWindow.jumping(bound=10, ceiling=30, floor=0)
-
-
-@pytest.mark.parametrize("level", list(AblationLevel), ids=str)
-def test_only_the_context_bound_decides_whether_the_window_jumps(
-    level: AblationLevel,
-) -> None:
-    policy = AblationPolicy(level=level)
-    window = retained_turn_window(
-        policy,
-        observation_window=2,
-        observation_window_ceiling=6,
-    )
-
-    if policy.context_bounded:
-        assert window == RetainedTurnWindow.jumping(bound=2, ceiling=6, floor=0)
-    else:
-        assert window.is_unbounded
-        assert window.retain(_TURNS) == _TURNS
-
-
-def test_the_complete_runtime_retrieves_a_channel_s_history() -> None:
-    assert (
-        channel_history_resolution(AblationPolicy())
-        is ChannelHistoryResolution.RETRIEVED
-    )
-
-
-@pytest.mark.parametrize("level", list(AblationLevel), ids=str)
-def test_channel_history_is_withdrawn_exactly_without_a_retrievable_past(
-    level: AblationLevel,
-) -> None:
-    """The name stays, and the resolution is withdrawn exactly then.
-
-    A withdrawn page is the retained identity set, not an empty claim that the
-    channel posted nothing.
-    """
-
-    policy = AblationPolicy(level=level)
-    resolution = channel_history_resolution(policy)
-
-    assert (resolution is ChannelHistoryResolution.RETRIEVED) is (
-        policy.past_is_retrievable
-    )

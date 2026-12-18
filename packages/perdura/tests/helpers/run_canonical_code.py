@@ -158,7 +158,6 @@ def canonical_source_executor(
         deadline_factory=lambda: create_local_deadline(10),
         user_timezone="UTC",
         secret_backend=backend,
-        past_is_retrievable=True,
         services=isolated_run_services(state, root, backend),
     )
     return executor, ports

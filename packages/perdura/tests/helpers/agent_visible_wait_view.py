@@ -28,7 +28,7 @@ from perdura.abi.notice.message_transform import (
 )
 from perdura.abi.notice.message_visibility import AgentVisibleWaitBinding
 from perdura.abi.temporal import render_iso_timestamp
-from perdura.primitive.identities import TaskId
+from perdura.primitive.identities import RunId
 from pydantic import BaseModel
 
 
@@ -68,17 +68,17 @@ def never_shown_binding(meta: MessageMeta, data: object) -> JsonObject | None:
     return None
 
 
-def agent_visible_views(task_id: TaskId) -> AgentVisibleWaitBinding:
+def agent_visible_views(run_id: RunId) -> AgentVisibleWaitBinding:
     """Every Task sees each candidate as `agent_visible_binding` states it."""
 
-    del task_id
+    del run_id
     return agent_visible_binding
 
 
-def never_shown_views(task_id: TaskId) -> AgentVisibleWaitBinding:
+def never_shown_views(run_id: RunId) -> AgentVisibleWaitBinding:
     """No Task is shown any candidate."""
 
-    del task_id
+    del run_id
     return never_shown_binding
 
 

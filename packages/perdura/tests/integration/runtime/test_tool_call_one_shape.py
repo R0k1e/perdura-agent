@@ -12,7 +12,6 @@ contract failure in the internal outcome report.
 
 from __future__ import annotations
 
-import base64
 import json
 import sys
 import time
@@ -491,18 +490,6 @@ class _KernelOpBackend:
         del operation_id, origin, step_id, deadline, step_index
         name = str(request.name)
         self.requests.append(name)
-        if name == "entropy.bytes":
-            arguments = request.arguments
-            pool_size = int(arguments["n"]) if isinstance(arguments, dict) else 32
-            return RecordedSyscallSuccess(
-                result=SyscallResult(
-                    value={
-                        "data_b64": base64.b64encode(b"\x00" * pool_size).decode(
-                            "ascii"
-                        )
-                    },
-                )
-            )
         outcome = self.outcomes.get(name)
         if outcome is None:
             raise ValueError(f"unexpected syscall for this scenario name={name!r}")

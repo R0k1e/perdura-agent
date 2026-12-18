@@ -165,7 +165,6 @@ async def compose_instance_plugin_services(
     default_model = started_with.models.get(started_with.default_model_id)
     await record_run_manifest(
         runtime,
-        policy=bootstrap.runtime.ablation,
         bounds=RunContextBounds(
             observation_window=started_with.observation_window,
             observation_window_ceiling=started_with.observation_window_ceiling,

@@ -10,7 +10,6 @@ from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.provider_app_registry import (
     ProviderAppConfigEntry,
 )
-from perdura.kernel.ablation import AblationPolicy
 from perdura.kernel.config import (
     ResidencyConfig,
     RuntimeConfig,
@@ -26,7 +25,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 _RESIDENCY_DEFAULTS = ResidencyConfig()
 _INGRESS_QUEUE_DEFAULTS = IngressQueuesConfig()
 _SECURITY_DEFAULTS = SecurityConfig()
-_ABLATION_DEFAULTS = AblationPolicy()
 _MAILBOX_QUEUE_MAXSIZE_DEFAULT = 512
 
 
@@ -54,7 +52,6 @@ class FinalRuntimeBootstrapConfig(BaseModel, frozen=True, extra="forbid"):
         default_factory=_default_syscall_limits
     )
     security: SecurityConfig = _SECURITY_DEFAULTS
-    ablation: AblationPolicy = _ABLATION_DEFAULTS
     webhook_endpoints_per_job: int = 8
     webhook_owned_deliveries_per_minute: int = 60
 

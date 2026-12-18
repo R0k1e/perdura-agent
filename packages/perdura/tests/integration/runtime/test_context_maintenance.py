@@ -138,6 +138,15 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 
+# Committed progress from the live Python process: one recorded WorkItem creation,
+# then a wait that only a cancellation or a restart ends.
+_PROGRESS_THEN_WAIT = (
+    "import asyncio\n"
+    "await work.create('Progress item', done_when='It is recorded.')\n"
+    "await asyncio.Event().wait()"
+)
+
+
 @pytest.mark.anyio
 async def test_default_goal_edits_keep_the_legacy_partition_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -570,7 +579,8 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                     "Download a file and report its size.",
                     "import asyncio\n"
                     "from pathlib import Path\n"
-                    f"transfer = asyncio.create_task(web.download_file({url!r}, filename='sample.bin', timeout=45))\n"
+                    f"handle = await web.download({url!r}, filename='sample.bin', timeout=45)\n"
+                    "transfer = asyncio.ensure_future(handle)\n"
                     "path = await transfer\n"
                     "Path(path).stat().st_size",
                     background=True,
@@ -674,8 +684,9 @@ async def test_native_download_resolves_an_opaque_credential(
                     "from pathlib import Path\n"
                     "from perdura.abi.plugin.security import OpaqueSecretRef\n"
                     "reference = str(OpaqueSecretRef(name='download_token'))\n"
-                    f"path = await web.download_file({origin.url('/fixture')!r}, "
+                    f"handle = await web.download({origin.url('/fixture')!r}, "
                     "headers={'Authorization': reference})\n"
+                    "path = await handle\n"
                     "Path(path).stat().st_size",
                 ),
                 "The protected file was downloaded.",
@@ -1901,7 +1912,7 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
         (
             code_tool_turn(
                 "Record some progress and wait for more work.",
-                "import asyncio\nimport os\nos.urandom(7)\nawait asyncio.Event().wait()",
+                _PROGRESS_THEN_WAIT,
                 background=True,
             ),
             "The job is running.",
@@ -1918,7 +1929,7 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
                 context_id=context,
                 predicate=lambda snapshot: bool(snapshot.code_runs.running)
                 and any(
-                    str(operation.request.name) == "entropy.bytes"
+                    str(operation.request.name) == "work.create"
                     and operation.outcome is OperationOutcome.SUCCEEDED
                     for operation in snapshot.operations.operations
                 ),
@@ -1959,11 +1970,11 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
             (progress,) = running.operations.recent_of_code_run(
                 claim.claim_id, limit=16
             )
-            assert progress.request.name == "entropy.bytes"
+            assert progress.request.name == "work.create"
             assert progress.outcome is OperationOutcome.SUCCEEDED
             assert any(
                 str(progress.terminal_message_id) in str(message.get("content"))
-                and "entropy.bytes" in str(message.get("content"))
+                and "work.create" in str(message.get("content"))
                 for message in inference.received_payloads[-1]["messages"]
             )
             assert not recovered.code_runs.running
@@ -2285,7 +2296,7 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
         (
             execute_python_turn(
                 "Run until cancelled.",
-                "import asyncio\nimport os\nos.urandom(7)\nawait asyncio.Event().wait()",
+                _PROGRESS_THEN_WAIT,
             ),
             "The job was cancelled.",
             execute_python_turn("Calculate the new result.", "6 * 7"),
@@ -2306,7 +2317,7 @@ async def test_context_cancel_stops_live_code_and_allows_a_new_submission(
                 and (
                     coalesced
                     or any(
-                        operation.request.name == "entropy.bytes"
+                        operation.request.name == "work.create"
                         and operation.outcome is OperationOutcome.SUCCEEDED
                         for operation in snapshot.operations.operations
                     )
@@ -3186,7 +3197,7 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
             "",
             execute_python_turn(
                 "Wait in the Workspace until it is safe to proceed.",
-                "import asyncio\nimport os\nos.urandom(7)\nawait asyncio.Event().wait()",
+                _PROGRESS_THEN_WAIT,
             ),
             "The authority changed.",
             "The authority changed.",
@@ -3224,7 +3235,7 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
                 and (claim := snapshot.code_runs.running[0]) is not None
                 and any(
                     op.origin == CodeRunOperationOrigin(claim_message_id=claim.claim_id)
-                    and op.request.name == "entropy.bytes"
+                    and op.request.name == "work.create"
                     and op.outcome is OperationOutcome.SUCCEEDED
                     for op in snapshot.operations.operations
                 ),
@@ -3301,10 +3312,7 @@ async def test_changed_authority_cancels_an_active_code_run(
         (
             execute_python_turn(
                 "Start work under the first goal.",
-                "import asyncio\n"
-                "import os\n"
-                "os.urandom(7)\n"
-                "await asyncio.Event().wait()",
+                _PROGRESS_THEN_WAIT,
             ),
             # The inference that waited inline reads the cancellation; under a
             # revised goal its reply is refused and its Run fails.
@@ -3322,7 +3330,7 @@ async def test_changed_authority_cancels_an_active_code_run(
                 context_id=context,
                 predicate=lambda snapshot: bool(snapshot.code_runs.running)
                 and any(
-                    operation.request.name == "entropy.bytes"
+                    operation.request.name == "work.create"
                     and operation.outcome is OperationOutcome.SUCCEEDED
                     for operation in snapshot.operations.operations
                 ),

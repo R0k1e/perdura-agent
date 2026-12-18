@@ -5,16 +5,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from perdura.app.ablation_surfaces import step_namespace_residency
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.context_actor_access import ContextActorAccess
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.persistence.context.layout import (
     context_filesystem_roots,
     context_runtime_state_root,
-)
-from perdura.infra.runtime.execution.fresh_per_step_execution import (
-    FreshPerStepLiveExecutionFactory,
 )
 from perdura.infra.runtime.execution.python_runtime_factory import PythonRuntimeFactory
 from perdura.infra.runtime.execution.recorded_runtime_factory import (
@@ -38,7 +34,6 @@ from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationFailureObserver,
 )
-from perdura.kernel.execution.step_namespace_generations import StepNamespaceResidency
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId, OccurredAt
 
@@ -82,7 +77,6 @@ class ProductionPythonRuntimeFactoryBuilder:
 
     def __call__(self) -> PythonRuntimeFactory:
         execution = self.bootstrap.runtime.step_execution
-        ablation = self.bootstrap.runtime.ablation
 
         async def provision(
             *, environment_root: Path, shared_dir: Path, context_id: ContextId
@@ -119,21 +113,15 @@ class ProductionPythonRuntimeFactoryBuilder:
             step_runtime_preparation_factory=StepRuntimePreparationResolverFactory(
                 access=self.access,
                 shown_root_index_grants=self.memory.shown_root_index_grants,
-                commitment_authority=ablation.commitment_authority,
-                past_is_retrievable=ablation.past_is_retrievable,
             ),
             decision_operation_timeout_seconds=execution.decision_phase_timeout_seconds,
             compute_operation_timeout_seconds=execution.runtime_operation_timeout_seconds,
             compute_stop_grace_seconds=execution.compute_stop_grace_seconds,
             decision_completion_is_streaming=self.decision_completion_is_streaming,
         )
-        residency = step_namespace_residency(ablation)
         return PythonRuntimeFactory(
             instance_root=self.instance_root,
-            namespace_residency=residency,
-            live_step_execution_factory=live
-            if residency is StepNamespaceResidency.PERSISTENT
-            else FreshPerStepLiveExecutionFactory(live),
+            live_step_execution_factory=live,
             environment_provisioner=provision,
             artifact_provisioner=artifacts,
             context_runtime_cache=self.context_runtime_cache,

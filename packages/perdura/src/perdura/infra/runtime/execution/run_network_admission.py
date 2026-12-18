@@ -45,7 +45,6 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
     RunInteractionOperations,
 )
 from perdura.infra.runtime.object_grant import grant_with_approval, unwrap_grant
-from perdura.kernel.communication.queries import ChannelHistoryResolution
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import validate_live_operation_permission_origin
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -149,7 +148,6 @@ class RunNetworkAdmission:
     filesystem: ContextFilesystemProjection
     interaction_support: InteractionSupportPort
     im_admission: RunIMAdmission
-    channel_history: ChannelHistoryResolution
     live_permissions: LivePermissionResolver
     operation_origin: OperationCommunicationOrigin | None = None
     background: ContextNetworkAdmission | None = None
@@ -429,7 +427,6 @@ class RunNetworkAdmission:
             context=context,
             filesystem_projection=self.filesystem,
             registered_files=(),
-            channel_history=self.channel_history,
             im_admission=self.im_admission,
             operation_origin=source
             if isinstance(source, OperationCommunicationOrigin)

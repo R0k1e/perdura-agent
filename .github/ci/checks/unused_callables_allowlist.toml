@@ -33,7 +33,6 @@ names = [
   "packages/perdura/src/perdura/plugins/builtin/openai_codex_provider/factories.py:build_provider",
   "packages/perdura/src/perdura/plugins/builtin/plugin/dev.perdura/plugin.py:_request_ui_authoring_guide_for_requester",
   "packages/perdura/src/perdura/plugins/builtin/plugin/factories.py:build_plugin_execution_provider",
-  "packages/perdura/src/perdura/plugins/builtin/primitives/factories.py:build_determinism_kernel_ops",
   "packages/perdura/src/perdura/plugins/builtin/primitives/factories.py:build_operation_execution_provider",
   "packages/perdura/src/perdura/plugins/builtin/primitives/factories.py:build_package_execution_provider",
   "packages/perdura/src/perdura/plugins/builtin/primitives/factories.py:build_primitive_execution_provider",
@@ -188,4 +187,10 @@ names = [
 reason = "Named by qualified name inside stored pickles of the current persisted revision and resolved by the unpickler on load"
 names = [
   "packages/perdura/src/perdura/kernel/execution/namespace_value_graph.py:_top_level_value",
+]
+
+[[group]]
+reason = "The unbounded window is the neutral window most prompt and history tests state when the window is not what they test"
+names = [
+  "packages/perdura-abi/src/perdura/abi/notice/retained_turn_window.py:unbounded",
 ]

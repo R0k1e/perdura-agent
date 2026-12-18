@@ -30,14 +30,12 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.handle_ready import HandleReady, RuntimeInstallIdentity
-from perdura.app.ablation_surfaces import resolved_lost_outcome_settlement
 from perdura.app.syscall_reconciliation import (
     SyscallReconciliationEvidence,
     SyscallReconciliationEvidenceKind,
     SyscallReconciliationUseCases,
     settle_lost_outcome_as_unknown,
 )
-from perdura.kernel.ablation import AblationPolicy, ResearchSubAblation
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
@@ -483,10 +481,11 @@ async def test_an_orphaned_runtime_install_settles_unknown_and_wakes_its_owner()
 
 
 @pytest.mark.anyio
-async def test_a_withdrawn_settlement_converges_an_orphan_to_outcome_unknown() -> None:
-    """A started operation with no terminal stays outcome-unknown when the
-    projection is withdrawn. Startup convergence does not record it as
-    never dispatched.
+async def test_an_orphan_with_insufficient_evidence_converges_to_outcome_unknown() -> (
+    None
+):
+    """A started operation with no terminal stays outcome-unknown. Startup
+    convergence does not record it as never dispatched.
     """
 
     requested = _requested_state()
@@ -499,16 +498,7 @@ async def test_a_withdrawn_settlement_converges_an_orphan_to_outcome_unknown() -
             update={"operations": OperationState(operations=(operation,))}
         )
     )
-    policy = AblationPolicy(
-        research=ResearchSubAblation(
-            effect_settlement=False,
-            reason="measure the Agent-visible uncertainty projection",
-        )
-    )
-
-    await SyscallReconciliationUseCases(
-        lost_outcome=resolved_lost_outcome_settlement(policy),
-    ).reconcile(
+    await SyscallReconciliationUseCases().reconcile(
         runtime,
         context_id=CONTEXT_ID,
         operation_id=OperationId("operation-1"),

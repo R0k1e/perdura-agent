@@ -53,7 +53,6 @@ from perdura.infra.runtime.sandbox.deadline_stop import (
     armed_deadline_stop,
     raise_pending_deadline_stop,
 )
-from perdura.infra.runtime.sandbox.entropy_bridge import refill_entropy_pool
 from perdura.infra.runtime.sandbox.exec_cleanup import (
     flush_pending_vfs_writes_or_emit_failure as _flush_pending_vfs_writes_or_emit_failure,
 )
@@ -2193,8 +2192,6 @@ async def _run_step_flow(
         return
 
     try:
-        # Entropy is an ordinary syscall. The host owns the recorded outcome.
-        await refill_entropy_pool(ctx)
         (
             tree,
             parse_error,

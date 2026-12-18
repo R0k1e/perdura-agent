@@ -372,9 +372,8 @@ def test_a_type_only_ever_nested_still_mints_first_reach() -> None:
     assert messages == ("WebDownloadHandle",)
 
 
-def test_fresh_per_step_bare_observation_still_fires_with_empty_new_field() -> None:
-    """`FRESH_PER_STEP` residency may never populate
-    `namespace_handle_types` (no generation is ever published), so the union
+def test_bare_observation_still_fires_with_empty_new_field() -> None:
+    """A Step may leave `namespace_handle_types` empty, so the union
     falls back to the existing one-level `observation.handles` -- a bare
     Handle in that observation must still trigger first-reach."""
 

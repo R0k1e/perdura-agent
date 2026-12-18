@@ -128,7 +128,6 @@ def compose_context_execution_authorities(
     memory: MemoryRuntimes,
     profile: RunSandboxProfileResolver,
     residency: ResidencyConfig,
-    past_is_retrievable: bool,
     folders: WorkspaceFolderPolicy,
     clock: Callable[[], OccurredAt],
     deadline: Callable[[], LocalDeadline],
@@ -227,7 +226,6 @@ def compose_context_execution_authorities(
             messages=contexts,
             coordinator=coordinator,
             directory=lambda: instance().contexts,
-            past_is_retrievable=past_is_retrievable,
         ),
         settings=ContextAgentSettings(
             access=access,

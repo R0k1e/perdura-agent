@@ -51,7 +51,6 @@ from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.admitted_history import HistoryOutsideWindow
 from perdura.kernel.execution.agent_observation_rendering import (
     CallResult,
     render_call_result,
@@ -264,8 +263,6 @@ def _calling_state(
 def _history_reads(
     source: ContextState,
     target: ContextState,
-    *,
-    past_is_retrievable: bool,
 ) -> ContextAgentReads:
     access = MagicMock(spec=ContextExecutionAccess)
     access.validate_call = AsyncMock(return_value=source)
@@ -281,7 +278,6 @@ def _history_reads(
         messages=MagicMock(spec=ContextExecutionMessages),
         coordinator=ContextAdmissionCoordinator(),
         directory=ContextDirectory,
-        past_is_retrievable=past_is_retrievable,
     )
 
 
@@ -289,20 +285,20 @@ def _history_reads(
 @pytest.mark.parametrize(
     "operation", [ContextHostOperation.HISTORY, ContextHostOperation.SEARCH], ids=str
 )
-async def test_exact_history_uses_the_calling_operation_step(operation) -> None:
+async def test_exact_history_reaches_steps_outside_the_recorded_window(
+    operation,
+) -> None:
     state, caller = _calling_state(_state(4), 1, operation)
-    reads = _history_reads(state, state, past_is_retrievable=False)
+    reads = _history_reads(state, state)
     if operation is ContextHostOperation.HISTORY:
         result = await reads.history(
             caller, context_id=CTX, limit=10, step_seq=None, arguments={}
         )
-        assert [row["step"] for row in result["items"]] == [1]
-        with pytest.raises(HistoryOutsideWindow) as refused:
-            await reads.history(
-                caller, context_id=CTX, limit=1, step_seq=0, arguments={}
-            )
-        assert refused.value.reading_step == 1
-        assert refused.value.requested_step == 0
+        assert [row["step"] for row in result["items"]] == [0, 1, 2, 3]
+        earlier = await reads.history(
+            caller, context_id=CTX, limit=1, step_seq=0, arguments={}
+        )
+        assert [row["step"] for row in earlier["items"]] == [0]
     else:
         result = await reads.search(
             caller,
@@ -312,59 +308,30 @@ async def test_exact_history_uses_the_calling_operation_step(operation) -> None:
             limit=None,
             arguments={},
         )
-        assert result["steps"] == [1]
+        assert result["steps"] == [0, 1, 2, 3]
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("past_is_retrievable", [False, True])
-async def test_unbounded_window_still_stops_at_the_calling_step(
-    past_is_retrievable: bool,
-) -> None:
-    state, caller = _calling_state(_state(4), 1, ContextHostOperation.HISTORY)
-    state = validated_conversation_state(
-        state,
-        {
-            "steps": tuple(
-                step.model_copy(
-                    update={"retained_turn_window": RetainedTurnWindow.unbounded()}
-                )
-                for step in state.steps
-            )
-        },
-    )
-    reads = _history_reads(state, state, past_is_retrievable=past_is_retrievable)
-    result = await reads.history(
-        caller, context_id=CTX, limit=10, step_seq=None, arguments={}
-    )
-    assert [row["step"] for row in result["items"]] == (
-        [0, 1, 2, 3] if past_is_retrievable else [0, 1]
-    )
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("past_is_retrievable", [False, True])
 @pytest.mark.parametrize(
     "operation", [ContextHostOperation.HISTORY, ContextHostOperation.SEARCH], ids=str
 )
-async def test_parent_history_does_not_compare_child_step_numbers(
-    operation, past_is_retrievable: bool
-) -> None:
+async def test_parent_history_does_not_compare_child_step_numbers(operation) -> None:
     parent, caller = _calling_state(_state(1), 0, operation)
     child = _state(1, context_id=ContextId("child"), parent=parent.record)
     assert parent.steps[0].seq == child.steps[0].seq
     assert parent.steps[0].step_id != child.steps[0].step_id
-    reads = _history_reads(parent, child, past_is_retrievable=past_is_retrievable)
+    reads = _history_reads(parent, child)
 
-    async def read():
-        if operation is ContextHostOperation.HISTORY:
-            return await reads.history(
-                caller,
-                context_id=child.record.context_id,
-                limit=10,
-                step_seq=0,
-                arguments={},
-            )
-        return await reads.search(
+    if operation is ContextHostOperation.HISTORY:
+        result = await reads.history(
+            caller,
+            context_id=child.record.context_id,
+            limit=10,
+            step_seq=0,
+            arguments={},
+        )
+    else:
+        result = await reads.search(
             caller,
             context_id=child.record.context_id,
             query="onboard_vendor",
@@ -372,15 +339,7 @@ async def test_parent_history_does_not_compare_child_step_numbers(
             limit=None,
             arguments={},
         )
-
-    if past_is_retrievable:
-        result = await read()
-        assert result["n"] == 1
-    else:
-        with pytest.raises(HistoryOutsideWindow) as refused:
-            await read()
-        assert refused.value.target_context_id == child.record.context_id
-        assert refused.value.reading_step == 0
+    assert result["n"] == 1
 
 
 @pytest.mark.anyio

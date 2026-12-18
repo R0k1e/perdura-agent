@@ -7,7 +7,6 @@ syscall dispatcher.
 
 from __future__ import annotations
 
-import base64
 import json
 import sys
 import time
@@ -379,18 +378,6 @@ class _ConcurrentFileExecutor:
             )
         )
         name = str(request.name)
-        if name == "entropy.bytes":
-            arguments = request.arguments
-            pool_size = int(arguments["n"]) if isinstance(arguments, dict) else 32
-            return RecordedSyscallSuccess(
-                result=SyscallResult(
-                    value={
-                        "data_b64": base64.b64encode(b"\x00" * pool_size).decode(
-                            "ascii"
-                        )
-                    },
-                )
-            )
         if name == "plugin_prepare_install":
             await self.show_started.wait()
             return RecordedSyscallSuccess(
@@ -1828,9 +1815,7 @@ async def test_concurrent_public_tools_keep_syscall_and_hook_attribution(
         await hub.stop()
         await log.close()
 
-    concurrency_requests = [
-        request for request in executor.requests if str(request.name) != "entropy.bytes"
-    ]
+    concurrency_requests = list(executor.requests)
     assert not [call.error for call in outcome.tool_calls if call.error]
     assert [str(request.name) for request in concurrency_requests] == [
         "plugin_prepare_install",

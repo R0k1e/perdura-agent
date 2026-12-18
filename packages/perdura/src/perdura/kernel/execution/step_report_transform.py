@@ -29,10 +29,6 @@ from perdura.kernel.execution.step_failure_guide import (
     STEP_FAILURE_GUIDE_RULE,
     step_failure_guides,
 )
-from perdura.kernel.execution.step_interruption import (
-    projects_effect_uncertainty,
-    without_effect_uncertainty_clause,
-)
 from perdura.kernel.execution.step_report import (
     STEP_REPORT,
     StepReport,
@@ -135,24 +131,13 @@ class StepReportPresentation:
         context: AgentViewContext,
     ) -> AgentVisibleMessageProjection:
         report = _report(message, location="task.step_report.projection")
-        snapshot = context.tool_docs_snapshot
+        del context
         return AgentVisibleMessageProjection(
-            data=normalize_agent_visible_data(
-                step_report_projection(
-                    report,
-                    project_effect_uncertainty=projects_effect_uncertainty(
-                        None if snapshot is None else snapshot.withdrawn_modules
-                    ),
-                )
-            )
+            data=normalize_agent_visible_data(step_report_projection(report))
         )
 
 
-def step_report_projection(
-    report: StepReport,
-    *,
-    project_effect_uncertainty: bool = True,
-) -> StepReportProjection:
+def step_report_projection(report: StepReport) -> StepReportProjection:
     """The one Agent-visible reading of a report, for its Mailbox item and
     for the call result that carries it when its call is replayed."""
 
@@ -164,10 +149,7 @@ def step_report_projection(
         text_truncated=True if report.text_truncated else None,
         unshown_structured_inputs=report.unshown_structured_inputs,
         failed_line=_failed_line(error.location) if error is not None else None,
-        error_sentence=_projected_error_sentence(
-            error,
-            project_effect_uncertainty=project_effect_uncertainty,
-        ),
+        error_sentence=_error_sentence(error) if error is not None else None,
         parked_on_not_ready_handle=None,
         waiting_for_approval=True if report.parked_for_approval else None,
     )
@@ -176,17 +158,6 @@ def step_report_projection(
 def _failed_line(location: str) -> int | None:
     match = _AGENT_CODE_LOCATION.fullmatch(location)
     return int(match.group(1)) if match is not None else None
-
-
-def _projected_error_sentence(
-    error: StepError | None, *, project_effect_uncertainty: bool
-) -> str | None:
-    if error is None:
-        return None
-    sentence = _error_sentence(error)
-    if sentence is None or project_effect_uncertainty:
-        return sentence
-    return without_effect_uncertainty_clause(sentence)
 
 
 def _error_sentence(error: StepError) -> str | None:

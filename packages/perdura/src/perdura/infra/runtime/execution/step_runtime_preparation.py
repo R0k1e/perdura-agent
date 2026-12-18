@@ -43,7 +43,6 @@ from perdura.kernel.communication.transform import expand_attachment_paths
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.execution.admitted_history import admitted_step_floor
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.grounded_write_gate import grounded_write_grants
@@ -79,8 +78,6 @@ class BoundStepRuntimePreparationResolver:
     instance_root: Path
     filesystem: ContextFilesystemProjection
     shown_root_index_grants: Callable[[RunRecord], tuple[tuple[str, str], ...]]
-    commitment_authority: bool
-    past_is_retrievable: bool
 
     def resolve(self, execution: CommittedStepExecution) -> StepRuntimePreparation:
         invocation = execution.run.invocation
@@ -138,11 +135,10 @@ class BoundStepRuntimePreparationResolver:
             context_id=self.context_id,
             private_root=filesystem.shared_root,
         )
-        floor = admitted_step_floor(step, past_is_retrievable=self.past_is_retrievable)
         historical = _historical_mailbox_snapshots(
             state,
             before_seq=execution.step_index,
-            at_or_above=None if floor is None or floor < 0 else StepSeq(floor),
+            at_or_above=None,
         )
         current = execution.agent_context.visible_messages
         handles = _mailbox_handle_bindings(
@@ -221,9 +217,7 @@ class BoundStepRuntimePreparationResolver:
                 state,
                 run_id=invocation.run_id,
                 user_timezone=execution.settings.user_timezone,
-            )
-            if self.commitment_authority
-            else (),
+            ),
             grounded_write_grants=grounded_write_grants(
                 context_id=self.context_id,
                 operations=state.operations,
@@ -238,9 +232,7 @@ class BoundStepRuntimePreparationResolver:
                     for item in state.work.open_items(self.context_id)
                     if item.phase is WorkPhase.ACTIVE
                 )
-            )
-            if self.commitment_authority
-            else (),
+            ),
             function_provenance_bound=True,
         )
 
@@ -477,8 +469,6 @@ def _mailbox_handle_bindings(
 class StepRuntimePreparationResolverFactory:
     access: ContextResidentReader
     shown_root_index_grants: Callable[[RunRecord], tuple[tuple[str, str], ...]]
-    commitment_authority: bool
-    past_is_retrievable: bool
 
     def __call__(
         self,
@@ -493,6 +483,4 @@ class StepRuntimePreparationResolverFactory:
             instance_root=instance_root,
             filesystem=filesystem,
             shown_root_index_grants=self.shown_root_index_grants,
-            commitment_authority=self.commitment_authority,
-            past_is_retrievable=self.past_is_retrievable,
         )

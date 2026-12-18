@@ -21,7 +21,6 @@ from perdura.infra.runtime.execution.run_communication_operations import (
 from perdura.infra.runtime.execution.run_interaction_operations import (
     RunInteractionOperations,
 )
-from perdura.kernel.communication.queries import ChannelHistoryResolution
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
@@ -209,9 +208,7 @@ def families(tmp_path: Path):
         workspace_namespace=FilesystemNamespace.HOST,
         user_namespace=FilesystemNamespace.HOST,
     )
-    communication = RunCommunicationOperations(
-        context, projection, (), ChannelHistoryResolution.RETRIEVED, NoIMSessions()
-    )
+    communication = RunCommunicationOperations(context, projection, (), NoIMSessions())
     interactions = RunInteractionOperations(
         context,
         communication,

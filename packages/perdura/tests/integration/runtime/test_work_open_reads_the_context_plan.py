@@ -1,6 +1,4 @@
-"""Host bindings reach open WorkItems across fresh minus_n interpreters.
-
-Completion scenarios use the real scripted Host, immutable resource reads and
+"""Completion scenarios use the real scripted Host, immutable resource reads and
 Dashboard version history. Every Host has an isolated home and instance.
 """
 
@@ -12,7 +10,6 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
@@ -21,8 +18,6 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
-from perdura.infra.config.paths import instance_config_path
-from perdura.kernel.ablation import AblationLevel
 from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.primitive.identities import ContextId
@@ -52,16 +47,11 @@ async def _run_scripted_task(
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
     *,
-    level: AblationLevel,
     turns: tuple[ExecutePythonTurn, ...],
     expected_contents: tuple[str, ...] | None = None,
     expected_titles: tuple[str, ...] | None = None,
 ) -> list[object]:
     root.mkdir(parents=True)
-    instance_config_path(root).write_text(
-        yaml.safe_dump({"runtime": {"ablation": {"level": level.value}}}),
-        encoding="utf-8",
-    )
     async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
             created = await host.sdk.contexts.create(
@@ -69,7 +59,7 @@ async def _run_scripted_task(
                     goal=_GOAL,
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
-                idempotency_key=IdempotencyKey(f"work-open-{level.value}"),
+                idempotency_key=IdempotencyKey(f"work-open-{root.name}"),
             )
             assert isinstance(created, Success), created
             context_id = str(created.unwrap().context_id)
@@ -143,42 +133,6 @@ async def _run_scripted_task(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The provider program uses the host-bound WorkItem, print and return only.",
-)
-@pytest.mark.anyio
-async def test_minus_n_host_binding_reaches_open_work(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turns = (
-        execute_python_turn(
-            "Record a commitment.",
-            "prior = await work.create('Write the summary', "
-            "done_when='The summary exists.')\n"
-            "print(f'created=[{prior.work_item_id}]')\n"
-            "await man('work')\nawait man(prior)",
-        ),
-        execute_python_turn(
-            "Finish through the fresh host binding.",
-            "print(f'seen=[{write_the_summary.work_item_id}/{write_the_summary.phase}]')\n"
-            "await write_the_summary.start()\n"
-            "await write_the_summary.complete()\n"
-            "print(f'finished=[{write_the_summary.phase}]')",
-        ),
-        _RETURN,
-    )
-    payloads = await _run_scripted_task(
-        tmp_path / "host-binding",
-        monkeypatch,
-        level=AblationLevel.MINUS_N,
-        turns=turns,
-    )
-    created = _printed(payloads[1], "created")
-    assert _printed(payloads[2], "seen") == f"{created}/ready"
-    assert _printed(payloads[2], "finished") == "completed"
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
     reason="The fixed provider writes files and drives WorkItem completion without launching processes.",
 )
 @pytest.mark.anyio
@@ -214,7 +168,6 @@ async def test_completion_snapshots_each_reopened_version(
     payloads = await _run_scripted_task(
         tmp_path / "versions",
         monkeypatch,
-        level=AblationLevel.FULL,
         turns=turns,
         expected_contents=("First conclusion", "Second conclusion"),
         expected_titles=("Write a report", "Revised report"),
@@ -234,7 +187,6 @@ async def test_a_draft_and_completion_without_files_record_no_result(
     await _run_scripted_task(
         tmp_path / "no-result",
         monkeypatch,
-        level=AblationLevel.FULL,
         expected_contents=(),
         turns=(
             execute_python_turn(
@@ -302,7 +254,6 @@ print('refused=[' + str(refused) + ']')
     payloads = await _run_scripted_task(
         tmp_path / "refusals",
         monkeypatch,
-        level=AblationLevel.FULL,
         expected_contents=(),
         turns=(
             execute_python_turn("Exercise completion refusals.", code),

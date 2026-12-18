@@ -1,27 +1,22 @@
-"""A run records the configuration it resolved, resolved rather than named."""
+"""A run records the context bounds it started under."""
 
 from __future__ import annotations
 
 import pytest
 from helpers.instance_state import build_empty_instance_state
-from perdura.abi.notice.agent_context import TranscriptPresentation
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.kernel.ablation import AblationLevel, AblationPolicy, ResearchSubAblation
 from perdura.kernel.instance.definitions import (
     build_instance_command_definitions,
     build_instance_message_definitions,
     instance_message_definitions,
 )
 from perdura.kernel.instance.run_manifest import (
-    PI_CONTEXT_PROJECTION_ID,
-    PI_CONTEXT_PROJECTION_REVISION,
     RECORD_RUN_MANIFEST,
     RUN_MANIFEST_RECORDED_NAME,
     RecordRunManifest,
     RunContextBounds,
     RunManifestRecorded,
     decide_record_run_manifest,
-    project_run_manifest,
 )
 from perdura.kernel.messaging.definition_installation import (
     compose_effective_message_definition_registry,
@@ -37,9 +32,8 @@ _BOUNDS = RunContextBounds(
 )
 
 
-def _command(policy: AblationPolicy) -> RecordRunManifest:
+def _command() -> RecordRunManifest:
     return RecordRunManifest(
-        policy=policy,
         bounds=_BOUNDS,
         message_id=_MESSAGE_ID,
         occurred_at=_AT,
@@ -51,57 +45,24 @@ def _resource_invalid(record: ResourceRecord, state: BaseModel) -> bool:
     return False
 
 
-def test_the_fact_states_every_switch_the_run_resolved() -> None:
-    (message,) = decide_record_run_manifest(_command(AblationPolicy()))
+def _definition():
+    return next(
+        item
+        for item in instance_message_definitions()
+        if item.name == RUN_MANIFEST_RECORDED_NAME
+    )
+
+
+def test_the_fact_states_the_bounds_the_run_started_with() -> None:
+    (message,) = decide_record_run_manifest(_command())
 
     assert message.meta.name == RUN_MANIFEST_RECORDED_NAME
     assert message.meta.id == _MESSAGE_ID
     assert message.data == RunManifestRecorded(
-        level=AblationLevel.FULL,
-        namespace_persistence=True,
-        past_is_retrievable=True,
-        commitment_authority=True,
-        event_wake=True,
-        context_bounded=True,
-        effect_settlement=True,
-        guide=True,
-        research_reason=None,
         observation_window=3,
         observation_window_ceiling=9,
         context_window=200_000,
-        projection_id=PI_CONTEXT_PROJECTION_ID,
-        projection_revision=PI_CONTEXT_PROJECTION_REVISION,
-        transcript_presentation=TranscriptPresentation.STATE_PROJECTING,
     )
-
-
-@pytest.mark.parametrize(
-    "level",
-    list(AblationLevel),
-)
-def test_a_recorded_manifest_needs_no_preset_table_to_be_read(
-    level: AblationLevel,
-) -> None:
-    policy = AblationPolicy(level=level)
-
-    recorded = project_run_manifest(policy, _BOUNDS).model_dump()
-
-    assert recorded["level"] is level
-    assert {
-        name: recorded[name] for name in policy.switch_states()
-    } == policy.switch_states()
-
-
-def test_a_research_withdrawal_reaches_the_record_with_its_reason() -> None:
-    recorded = project_run_manifest(
-        AblationPolicy(
-            research=ResearchSubAblation(effect_settlement=False, reason="appendix A.2")
-        ),
-        _BOUNDS,
-    )
-
-    assert recorded.effect_settlement is False
-    assert recorded.research_reason == "appendix A.2"
 
 
 def test_the_manifest_is_a_registered_instance_command_and_message() -> None:
@@ -112,7 +73,7 @@ def test_the_manifest_is_a_registered_instance_command_and_message() -> None:
         resource_integrity_validator=_resource_invalid,
     )
 
-    definition = messages.resolve(RUN_MANIFEST_RECORDED_NAME, SchemaVersion(1))
+    definition = messages.resolve_current(RUN_MANIFEST_RECORDED_NAME)
     command = commands.resolve(RECORD_RUN_MANIFEST)
 
     assert definition.scope is MessageScope.INSTANCE
@@ -120,32 +81,15 @@ def test_the_manifest_is_a_registered_instance_command_and_message() -> None:
     assert command.emitted_message_names == (RUN_MANIFEST_RECORDED_NAME,)
 
 
-def test_minus_pi_records_the_ordinary_transcript() -> None:
-    recorded = project_run_manifest(
-        AblationPolicy(level=AblationLevel.MINUS_PI), _BOUNDS
-    )
-
-    assert recorded.projection_id == PI_CONTEXT_PROJECTION_ID
-    assert recorded.projection_revision == PI_CONTEXT_PROJECTION_REVISION
-    assert (
-        recorded.transcript_presentation is TranscriptPresentation.ORDINARY_TRANSCRIPT
-    )
-    assert recorded.context_bounded is False
-
-
-def test_a_v1_manifest_keeps_the_historical_meaning() -> None:
-    definition = next(
-        item
-        for item in instance_message_definitions()
-        if item.name == RUN_MANIFEST_RECORDED_NAME
-    )
-    legacy = {
-        "level": "minus_pi",
+@pytest.mark.parametrize("version", [1, 2])
+def test_an_earlier_manifest_is_read_as_its_bounds(version: int) -> None:
+    earlier = {
+        "level": "full",
         "namespace_persistence": True,
         "past_is_retrievable": True,
         "commitment_authority": True,
         "event_wake": True,
-        "context_bounded": False,
+        "context_bounded": True,
         "effect_settlement": True,
         "guide": True,
         "research_reason": None,
@@ -153,30 +97,26 @@ def test_a_v1_manifest_keeps_the_historical_meaning() -> None:
         "observation_window_ceiling": 9,
         "context_window": None,
     }
+    if version == 2:
+        earlier = {
+            **earlier,
+            "projection_id": "pi-context-projection",
+            "projection_revision": 1,
+            "transcript_presentation": "state_projecting",
+        }
 
-    decoded = definition.decode_payload(legacy, from_version=SchemaVersion(1))
+    decoded = _definition().decode_payload(earlier, from_version=SchemaVersion(version))
 
-    assert isinstance(decoded, RunManifestRecorded)
-    assert decoded.level is AblationLevel.MINUS_PI
-    assert decoded.context_bounded is False
-    assert decoded.projection_revision == 0
-    assert decoded.projection_id is None
-    assert decoded.transcript_presentation is None
+    assert decoded == RunManifestRecorded(
+        observation_window=3, observation_window_ceiling=9, context_window=None
+    )
     with pytest.raises(ValidationError):
-        RunManifestRecorded.model_validate(legacy)
+        RunManifestRecorded.model_validate(earlier)
 
 
 def test_the_manifest_materializes_no_instance_state() -> None:
-    definition = next(
-        item
-        for item in instance_message_definitions()
-        if item.name == RUN_MANIFEST_RECORDED_NAME
-    )
     initial = build_empty_instance_state()
 
-    reduced = definition.reducer(
-        initial,
-        decide_record_run_manifest(_command(AblationPolicy()))[0],
-    )
+    reduced = _definition().reducer(initial, decide_record_run_manifest(_command())[0])
 
     assert reduced == initial

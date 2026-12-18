@@ -19,7 +19,6 @@ nothing else, and stating that keeps the dependency one-directional:
 
 from __future__ import annotations
 
-from enum import StrEnum, unique
 from typing import Protocol
 
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
@@ -56,14 +55,6 @@ from perdura.kernel.execution.sandbox_errors import (
 from perdura.kernel.run.commands import RunContinue
 from perdura.kernel.run.generation_recovery import read_latest_namespace_generation
 from perdura.primitive.identities import ContextId, MessageId, RunId, StepId
-
-
-@unique
-class StepNamespaceResidency(StrEnum):
-    """How one Task's Steps share a Python execution residency."""
-
-    PERSISTENT = "persistent"
-    FRESH_PER_STEP = "fresh_per_step"
 
 
 class NamespaceCarryingRuntime(Protocol):
@@ -347,6 +338,5 @@ __all__ = [
     "NamespaceCarryingRuntime",
     "PublishedStepNamespaceGenerations",
     "StepNamespaceGenerations",
-    "StepNamespaceResidency",
     "WithdrawnStepNamespaceGenerations",
 ]
