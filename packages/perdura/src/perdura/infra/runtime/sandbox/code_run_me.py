@@ -11,7 +11,7 @@ from pathlib import Path
 
 from perdura.abi.json import JsonObject
 from perdura.abi.tool.agent_handle import AgentHandle
-from perdura.infra.runtime.sandbox.bootstrap import (
+from perdura.infra.runtime.sandbox.context_handles import (
     build_dashboard_handle,
     build_parent_channel_handle,
 )

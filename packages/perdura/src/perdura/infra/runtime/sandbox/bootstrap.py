@@ -130,6 +130,10 @@ from perdura.infra.runtime.sandbox.bootstrap_commands import (
     plan_builtin_modules,
     resolve_sandbox_reference,
 )
+from perdura.infra.runtime.sandbox.context_handles import (
+    build_dashboard_handle,
+    build_parent_channel_handle,
+)
 from perdura.infra.runtime.sandbox.core_dump import install_core_dump_signal_handlers
 from perdura.infra.runtime.sandbox.exec_flow import ToolMaps, _AssertionMarker
 from perdura.infra.runtime.sandbox.function_provenance import (
@@ -183,10 +187,7 @@ from perdura.kernel.execution.namespace_state import (
     RuntimeMailboxReplyHandle,
     RuntimeUserMailboxReplyHandle,
     StepAgentHandle,
-    StepDashboardHandle,
     StepMailboxBodyBinding,
-    StepParentBinding,
-    StepParentChannelHandle,
     StepRuntimeBinding,
     StepRuntimeMailboxHandleBinding,
     StepRuntimePreparation,
@@ -239,23 +240,6 @@ _MODULE_IMPORT_STARTED_AT = time.monotonic()
 _DEFAULT_SECURITY_CONFIG = SecurityConfig()
 
 
-def build_dashboard_handle(
-    channel_id: str, owner_context_id: ContextId
-) -> StepDashboardHandle:
-    """``me.dashboard``: the Context's own Channel to the person it serves."""
-
-    handle_class = resolve_declared_handle_class("UserChannelHandle")
-    handle = handle_class.model_validate(
-        {"channel_id": channel_id, "owner_context_id": owner_context_id}
-    )
-    if not isinstance(handle, StepDashboardHandle):
-        raise TypeError(
-            "build_dashboard_handle: resolved handle lacks dashboard "
-            f"identity contract; handle_type={type(handle).__qualname__!r}"
-        )
-    return handle
-
-
 def _build_packages_handle(preparation: StepRuntimePreparation) -> BaseHandle:
     """``me.packages``: the PackagesHandle over this Context's environment."""
 
@@ -282,27 +266,6 @@ def _build_context_handle(preparation: StepRuntimePreparation) -> StepAgentHandl
         materialize_return_contract(preparation.signature_return_contract),
         preparation.context.opened_message_id,
     )
-    return handle
-
-
-def build_parent_channel_handle(
-    binding: StepParentBinding | None,
-) -> StepParentChannelHandle | None:
-    """``me.parent``: the canonical Channel with the parent Context, if any."""
-
-    if binding is None:
-        return None
-    handle_class = resolve_declared_handle_class("ChannelHandle")
-    handle = handle_class.model_validate(
-        {
-            "channel_id": str(binding.channel_id),
-            "owner_context_id": binding.owner_context_id,
-        }
-    )
-    if not isinstance(handle, StepParentChannelHandle):
-        raise TypeError(
-            "Declared ChannelHandle lacks its native parent Channel identity"
-        )
     return handle
 
 
