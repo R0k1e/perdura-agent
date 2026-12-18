@@ -149,6 +149,13 @@ it claimed several. Its calls are `code` submissions; it may also cancel a
 CodeRun by its `r_` id. A message that arrives while code runs starts its own
 inference; running CodeRuns continue.
 
+One renderer builds every native inference's prompt from the Context's state
+snapshot, never from raw records: the fixed execution protocol as the system
+segment, the maintained standing context and history, the current state (the
+running CodeRuns with their titles, running times and written names, then the
+observed namespace), and the conversation tail, where the Agent's own notes
+interleave with the Channel's messages, followed by the claimed input.
+
 A completion is classified once as EXECUTE, EXECUTE_FIRST_OF_MANY, NO_CALL,
 MALFORMED_CALL, CUT_AT_LIMIT or FILTERED. Markdown code blocks are text and
 carry no executable call. A malformed call is answered with a correction and
@@ -250,9 +257,12 @@ reported as that limit, whatever kept failing.
 With the asynchronous runtime, every queued Run is one inference over one
 Inbox input: a message, a CodeRun settlement or reminder, a Handle or child
 result, a goal revision, or the Context opening. No queued Run falls back to
-a Step. An inference is a tool loop. Each turn either replies, which settles
-the Run and consumes its input, or calls the code tool, which commits a
-`CodeRunSubmitted` carrying its turn and keeps the Run queued.
+a Step. An inference is a tool loop. A turn that calls no tool ends the
+inference: `inference.reply_recorded` (an `InferenceEnded`) settles the Run,
+consumes its input and keeps the turn's text as one of the Context's latest
+inference notes, which later prompts show and no Channel receives. A turn
+that calls the code tool commits a `CodeRunSubmitted` carrying its turn and
+keeps the Run queued. Code speaks through `communication.channel.send`.
 
 The code tool behaves like a shell command. It waits for the CodeRun up to a
 window (30 seconds by default, `wait=` up to 600, `background=True` for none).
@@ -275,7 +285,12 @@ counts CodeRuns per source.
 
 Every settlement except an interrupted or cancelled one commits the
 namespace, serialized with the settlement so each commit names the head it
-replaces. A resident process idle for 15 minutes is reclaimed; when the Host-wide
+replaces. In the same settling command the Host observes the resident
+namespace and commits `code_run.namespace_observed`: each top-level name's
+type and bounded value, each function's signature and docstring summary, and
+the CodeRun (`r_` id and title) behind the claim that last wrote it. The view
+is shown only while it describes the current namespace head. A resident
+process idle for 15 minutes is reclaimed; when the Host-wide
 limit of resident processes is reached, the one idle longest closes first and
 one running code is never asked to. Name collisions are reported in the code
 tool result. A monitor
