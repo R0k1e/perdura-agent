@@ -84,8 +84,11 @@ cycle.append(cycle)
 report = {"seeded": True}
 return report""",
 )
+# One recorded operation first: a Step that recorded none is judged not to have
+# started its code, and is retried as the same Run rather than failed.
 _MUTATE = execute_python_turn(
-    "Changing the marker before the Host dies.", 'marker = "new"'
+    "Changing the marker before the Host dies.",
+    "await me.dashboard.send(text='Changing the marker.')\nmarker = \"new\"",
 )
 _READ = execute_python_turn(
     "Reading the namespace after the Host restarted.",
