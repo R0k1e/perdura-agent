@@ -119,6 +119,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     RuntimeComponentId,
 )
+from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 
 P2CardActionTrigger = _feishu_attr(
     "event.callback.model.p2_card_action_trigger.P2CardActionTrigger"
@@ -1094,7 +1095,7 @@ async def test_a_telegram_choice_card_is_sent_and_answered_for_a_real_request(
         answer = interaction_response_for(
             runtime.context.communication, request_message_id
         )
-        assert len(str(request_message_id)) == 64
+        assert is_short_object_id(str(request_message_id), ObjectKind.MESSAGE)
         assert connection.failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
         assert answer is not None
@@ -1175,7 +1176,7 @@ async def test_a_telegram_confirmation_card_answers_as_a_confirmation(
         answer = interaction_response_for(
             runtime.context.communication, request_message_id
         )
-        assert len(str(request_message_id)) == 64
+        assert is_short_object_id(str(request_message_id), ObjectKind.MESSAGE)
         assert connection.failures.failures == []
         assert status is GatewayProfileRuntimeStatus.READY
         assert answer is not None

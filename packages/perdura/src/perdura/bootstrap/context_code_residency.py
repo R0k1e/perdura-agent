@@ -152,7 +152,11 @@ from perdura.kernel.execution.namespace_transport import (
 )
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
+from perdura.kernel.messaging.idempotency import (
+    derive_intent_digest,
+    derive_message_id,
+    derive_work_item_id,
+)
 from perdura.kernel.operation.records import (
     NativeOperationRecord,
     project_operation_result,
@@ -1047,7 +1051,7 @@ class ContextCodeEffects:
                         )
                 name = CREATE_WORK
                 data = CreateWorkItem(
-                    work_item_id=WorkItemId(f"work:{operation_id}"),
+                    work_item_id=derive_work_item_id(str(operation_id)),
                     context_id=self.context_id,
                     goal=creation.goal,
                     done_when=validate_claim(creation.done_when),

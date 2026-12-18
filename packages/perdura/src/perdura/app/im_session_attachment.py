@@ -36,6 +36,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
@@ -43,6 +44,7 @@ from perdura.primitive.identities import (
     EndpointId,
     OccurredAt,
 )
+from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 
 
 class IMSessionAttachmentTarget(Protocol):
@@ -63,7 +65,12 @@ class IMSessionAttachmentTarget(Protocol):
 def im_session_channel_id(context_id: ContextId, endpoint_id: EndpointId) -> ChannelId:
     """The Channel one Context holds for one IM session."""
 
-    return ChannelId(f"context-session:{len(context_id)}:{context_id}:{endpoint_id}")
+    return ChannelId(
+        short_id_from_digest(
+            ObjectKind.CHANNEL,
+            sha256_hex(f"context-session:{len(context_id)}:{context_id}:{endpoint_id}"),
+        )
+    )
 
 
 def im_session_conversation_name(title: str, display_name: str) -> str:

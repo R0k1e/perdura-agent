@@ -24,6 +24,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunSubmission,
     ContextInferenceOrigin,
+    code_run_id_forms,
 )
 from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
@@ -113,7 +114,7 @@ async def read_model_inference(
         not isinstance(fact, CodeRunSubmitted)
         or fact.provider_completion is None
         or fact.context_id != context_id
-        or fact.code_run_id != CodeRunId(str(command_id))
+        or fact.code_run_id not in code_run_id_forms(command_id)
     ):
         raise ValueError("Recorded code submission does not match the inference")
     completion = ModelCompletion.model_validate(fact.provider_completion)
@@ -245,7 +246,7 @@ async def submit_model_code(
         else:
             arguments = maintenance_input.edit.model_dump(mode="json")
     command_id = _inference_submission_id(context_id, inference_id)
-    code_run_id = CodeRunId(str(command_id))
+    code_run_id = code_run_id_forms(command_id)[0]
     message_id = derive_message_id(command_id, 0)
     receipt = await writer.submit(
         context_id,

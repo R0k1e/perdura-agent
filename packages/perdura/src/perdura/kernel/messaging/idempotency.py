@@ -14,7 +14,9 @@ from perdura.primitive.identities import (
     SecretBindingId,
     SecretName,
     TaskId,
+    WorkItemId,
 )
+from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 
 
 def derive_ingress_command_id(
@@ -34,7 +36,12 @@ def derive_message_id(command_id: CommandId, batch_index: int) -> MessageId:
             "idempotency.py:derive_message_id: batch_index must be non-negative; "
             f"command_id={command_id!r} batch_index={batch_index}"
         )
-    return MessageId(_digest("command-message", command_id, str(batch_index)))
+    return MessageId(
+        short_id_from_digest(
+            ObjectKind.MESSAGE,
+            _digest("command-message", command_id, str(batch_index)),
+        )
+    )
 
 
 def derive_downstream_command_id(
@@ -101,7 +108,19 @@ def derive_secret_binding_id(
 def derive_resource_id(idempotency_key: IdempotencyKey) -> ResourceId:
     """Allocate an opaque Resource identity independent of digest and locator."""
 
-    return ResourceId(_digest("resource", idempotency_key)[:24])
+    return ResourceId(
+        short_id_from_digest(ObjectKind.FILE, _digest("resource", idempotency_key))
+    )
+
+
+def derive_work_item_id(operation_id: str) -> WorkItemId:
+    """Allocate the WorkItem identity owned by one ``work.create`` Operation."""
+
+    return WorkItemId(
+        short_id_from_digest(
+            ObjectKind.WORK_ITEM, _digest("work-item", str(operation_id))
+        )
+    )
 
 
 def derive_intent_digest(domain: str, *parts: str) -> str:
@@ -130,4 +149,5 @@ __all__ = [
     "derive_resource_id",
     "derive_root_task_id",
     "derive_secret_binding_id",
+    "derive_work_item_id",
 ]

@@ -81,7 +81,7 @@ from perdura.kernel.context.work.wait_decisions import pending_work_deadline
 from perdura.kernel.context.work.wait_render import render_work_wait
 from perdura.kernel.context.work_ref_locations import work_ref_locations
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.messaging.idempotency import derive_message_id, derive_work_item_id
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.operation.context_goal_completion import (
     context_goal_readiness_message_id,
@@ -210,7 +210,7 @@ class RunWorkOperations:
         if arguments.get("context_id") is None:
             arguments.pop("context_id", None)
         item_id = (
-            WorkItemId(f"work:{self.context.operation_id}")
+            derive_work_item_id(str(self.context.operation_id))
             if operation is WorkOperation.CREATE
             else WorkItemId(_required_text(arguments, "work_item_id"))
             if operation is not WorkOperation.LIST
@@ -756,7 +756,7 @@ class RunWorkOperations:
         work_item_id = WorkItemId(
             _required_text(arguments, "work_item_id")
             if operation is not WorkOperation.CREATE
-            else f"work:{self.context.operation_id}"
+            else derive_work_item_id(str(self.context.operation_id))
         )
         data: object
         name = {

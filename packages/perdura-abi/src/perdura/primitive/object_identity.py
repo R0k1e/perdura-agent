@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import re
 import secrets
 from collections.abc import Callable
@@ -9,8 +10,7 @@ from enum import StrEnum
 
 _ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"  # pragma: allowlist secret
 _BODY_LENGTH = 12
-_MAX_COLLISION_RETRIES = 64
-_SHORT_PATTERN = re.compile(r"^[macwosfer]_[a-z2-7]{12}$")
+_SHORT_PATTERN = re.compile(r"^[macwosfer]_[a-z2-7]{12,52}$")
 _LEGACY_PATTERN = re.compile(r"^\S+$")
 
 
@@ -35,22 +35,60 @@ def new_object_id(kind: ObjectKind) -> str:
     return f"{kind.value}_{body}"
 
 
-def allocate_object_id(kind: ObjectKind, is_taken: Callable[[str], bool]) -> str:
-    """Return a fresh identifier that ``is_taken`` does not report as stored.
+def short_id_from_digest(
+    kind: ObjectKind, digest: str, length: int = _BODY_LENGTH
+) -> str:
+    """Return the kind prefix plus the first ``length`` base32 characters of ``digest``.
 
-    The creating transaction of the object's single writer supplies
-    ``is_taken`` (a primary-key probe); a collision regenerates and never
-    overwrites. Exhausting the retries raises instead of reusing an identifier.
+    ``digest`` is the object's existing derivation digest (64 lowercase hex
+    characters). The same digest always yields the same identifier.
     """
 
-    for _ in range(_MAX_COLLISION_RETRIES):
-        candidate = new_object_id(kind)
-        if not is_taken(candidate):
+    if length < _BODY_LENGTH:
+        raise ValueError(
+            f"short_id_from_digest: length must be at least {_BODY_LENGTH}; "
+            f"actual={length}"
+        )
+    try:
+        raw = bytes.fromhex(digest)
+    except ValueError as error:
+        raise ValueError(
+            "short_id_from_digest: digest must be hexadecimal text"
+        ) from error
+    body = base64.b32encode(raw).decode("ascii").rstrip("=").lower()
+    if length > len(body):
+        raise ValueError(
+            "short_id_from_digest: digest is too short for the requested length; "
+            f"length={length} available={len(body)}"
+        )
+    return f"{kind.value}_{body[:length]}"
+
+
+def resolve_digest_identity(
+    kind: ObjectKind,
+    digest: str,
+    *,
+    existing: str | None,
+    held_by_other: Callable[[str], bool],
+) -> str:
+    """Return the identifier the single writer assigns to the intent ``digest``.
+
+    ``existing`` is the identifier already stored for this same intent, found
+    by its full digest or operation identity: a retry, including one whose
+    object was minted in the long form before the upgrade, resolves to it and
+    nothing is minted. Otherwise ``held_by_other`` reports whether a candidate
+    identifier is stored for a different intent; such a real collision extends
+    deterministically by one more character of the same digest until free.
+    """
+
+    if existing is not None:
+        return existing
+    length = _BODY_LENGTH
+    while True:
+        candidate = short_id_from_digest(kind, digest, length)
+        if not held_by_other(candidate):
             return candidate
-    raise RuntimeError(
-        "allocate_object_id: no free identifier after "
-        f"{_MAX_COLLISION_RETRIES} attempts; kind={kind.value}"
-    )
+        length += 1
 
 
 def is_short_object_id(value: object, kind: ObjectKind | None = None) -> bool:
@@ -69,8 +107,9 @@ def is_valid_object_id(value: object) -> bool:
 
 __all__ = [
     "ObjectKind",
-    "allocate_object_id",
     "is_short_object_id",
     "is_valid_object_id",
     "new_object_id",
+    "resolve_digest_identity",
+    "short_id_from_digest",
 ]
