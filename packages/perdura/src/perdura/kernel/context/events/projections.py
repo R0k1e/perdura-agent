@@ -28,6 +28,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunOutcome,
     CodeRunSettlement,
     CodeRunState,
+    code_run_id_forms,
     event_code_command_id,
 )
 from perdura.kernel.context.events.messages import (
@@ -617,10 +618,20 @@ def _code_execution(
     fire: _RecordedFire,
 ) -> tuple[EventCodeExecutionRecord, OperationOutcome | None]:
     runs = state.code_runs
-    code_run_id = CodeRunId(str(event_code_command_id(MessageId(fire.message_id))))
-    settled = _SETTLED_CODE_RUNS.of(
+    settled_runs = _SETTLED_CODE_RUNS.of(
         runs, lambda: {item.claim.code_run_id: item for item in runs.settled}
-    ).get(code_run_id)
+    )
+    short_code_run_id, legacy_code_run_id = code_run_id_forms(
+        event_code_command_id(MessageId(fire.message_id))
+    )
+    code_run_id = (
+        legacy_code_run_id
+        if legacy_code_run_id in settled_runs
+        or any(claim.code_run_id == legacy_code_run_id for claim in runs.running)
+        or any(item.code_run_id == legacy_code_run_id for item in runs.pending)
+        else short_code_run_id
+    )
+    settled = settled_runs.get(code_run_id)
     if settled is not None:
         outcome = _CODE_RUN_OUTCOMES[settled.outcome]
         return EventCodeExecutionRecord(

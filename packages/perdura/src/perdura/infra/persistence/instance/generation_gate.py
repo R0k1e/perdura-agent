@@ -44,7 +44,10 @@ from perdura.infra.persistence.message_log.schema import (
     readonly_uri,
     validate_store_at_generation,
 )
-from perdura.infra.telemetry.trace_store import TRACE_DATABASE_NAME
+from perdura.infra.telemetry.runtime_diagnostics import (
+    LEGACY_TRACE_DATABASE_NAME,
+    RUNTIME_DIAGNOSTIC_DATABASE_NAME,
+)
 from perdura.kernel.actor.instance_state_contracts import INSTANCE_PARTITION_CONTRACTS
 from perdura.kernel.context.current_state import (
     CONTEXT_HISTORY_PARTITIONS,
@@ -55,7 +58,9 @@ from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
 from pydantic import BaseModel, ConfigDict
 
 _INSTANCE_LOG_RELATIVE_PATH = instance_message_log_path(Path())
-_OBSERVATION_DATABASE_NAMES = frozenset({TRACE_DATABASE_NAME})
+_OBSERVATION_DATABASE_NAMES = frozenset(
+    {RUNTIME_DIAGNOSTIC_DATABASE_NAME, LEGACY_TRACE_DATABASE_NAME}
+)
 _LEGACY_FILE_NAMES = frozenset(
     {
         ".view_state.json",

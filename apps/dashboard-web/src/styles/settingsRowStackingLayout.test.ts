@@ -80,7 +80,7 @@ describe("Settings row stacking at the DetailLayer overlay width", () => {
 // switches stay beside their label. Wide rows retain side-by-side controls.
 describe("Settings field rows", () => {
   const renderPage = useStyledPage();
-  const field = (kind: "number" | "boolean" | "timezone" | "readonly") => createElement(SettingField, { label: "Retained traces", description: "Older traces are deleted once more than this many are kept; leave it empty for the default.", children: createElement(FieldControl, { kind, editable: true, value: null, onChange: () => undefined }) });
+  const field = (kind: "number" | "boolean" | "timezone" | "readonly") => createElement(SettingField, { label: "Retained diagnostics", description: "Older traces are deleted once more than this many are kept; leave it empty for the default.", children: createElement(FieldControl, { kind, editable: true, value: null, onChange: () => undefined }) });
 
   it.each([360, 728, 1000])("keeps explanations readable with reachable controls in a %spx settings shell", async (shellWidthPx) => {
     const page = await renderPage({

@@ -16,9 +16,11 @@ selection. Capabilities names each effective module, its Tools and the Handle ty
 introduces with their method names; a signature is read with `man()`. It opens
 with one short reading rule -- a name shown with its signature is called as
 shown, and a name shown without one is read with `man()` of it, its Handle type
-or its module before its first call. A state-projecting configuration states that [Handles] already shows this Step's local state. The ordinary transcript does not; `await handle.state()` remains the explicit read. The capability instruction states that
-`state()` returns those fields as a plain dict without refreshing external
-state; Handle lines omit this universal observation method.
+or its module before its first call. The variable observation in the current-state
+section shows each Handle bound in the namespace; `await handle.state()` is the
+explicit read. The capability instruction states that `state()` returns the
+Handle's current snapshot as a plain dict and never waits; Handle lines omit
+this universal observation method.
 Frequent standard-path teaching belongs in the instruction or is omitted when
 already stated. Tool-specific facts stay visible in the effective module
 summary or expanded method description when used frequently and needed to avoid misuse. Rare setup,
@@ -78,20 +80,20 @@ and the unqualified info index. The projection keeps every signature; the
 rendering prints names, and `man()` prints each signature and description,
 except for the calls their declarations sign.
 
-A primitive (`man`, `show`, `suspend`, `verify`) is its description and its
+A primitive (`man`, `show`, `verify`) is its description and its
 signature. A module Tool its tier signs (`ToolTier.SIGNED`, or every Tool of a
 `ModuleTier.CONTRACT` module) and a Handle method its type names in
 `HandleSpec.catalog_signed_methods` are written beneath their owner as the
 signature, with the complete description indented under it.
 The signed set is the calls Agents make without looking them up: `work.create`
-and `WorkItemHandle`'s `start`, `complete`, `wait`, `withdraw`, `cancel` and
-`update`; `wiki.read`, `wiki.search` and `wiki.write`; `mcp.connect`,
-`mcp.list`, `MCPHandle.call`, `MCPHandle.list` and `MCPCallHandle.get`;
+and `WorkItemHandle`'s `start`, `complete`, `cancel` and `update`;
+`wiki.read`, `wiki.search` and `wiki.write`; `mcp.connect`, `mcp.list`,
+`MCPHandle.call` and `MCPHandle.list`;
 `send` on `ChannelHandle` and `UserChannelHandle`; and `reply` on
 `ChannelReplyHandle` and `UserChannelReplyHandle`; `web.request`, `web.search`
-and `web.download`; `shell.new_session`, `ShellSessionHandle.spawn` and
-`ShellInvocationHandle.get`; `agents.create` when `subagents_enabled` is true;
-and `AgentHandle.result` and `AgentHandle.send` either way.
+and `web.download`; `shell.new_session` and `ShellSessionHandle.spawn`;
+`agents.create` when `subagents_enabled` is true; and `AgentHandle.send` and
+`AgentHandle.delegate` either way.
 The user Channel also signs `request_confirmation`, `request_input`,
 `request_secret`, `request_choice` and `request_choices`. A Handle type whose
 printed signature names its state Shape states that Shape once above its methods.
@@ -105,8 +107,9 @@ for each Handle type it introduces, naming its available unsigned methods and
 attributes, with its signed methods beneath. The catalog starts with primitives, then `me`
 bindings pointing to their module's types: `me.dashboard` to
 `comms.UserChannelHandle`, `me.parent` (when set) to `comms.ChannelHandle`,
-`me.context` to `agents.AgentHandle`, and `me.packages` to
-`packages.PackagesHandle`. Bindings do not repeat methods. The Channel family
+and `me.packages` to `packages.PackagesHandle`; `me.context` is the editable
+context (`standing`, `history`, `tail` and `state` as plain lists), and
+`me.get(id)` returns the Handle for an object id. Bindings do not repeat methods. The Channel family
 belongs to `comms`; the receiver-only `packages` module has no module-level
 functions and is entered through `me.packages`. Each Handle type is stated once.
 A type declaring `contract_shared_with` names the shared methods by reference,
@@ -150,9 +153,8 @@ surface. Its public module is `comms.email`, with `comms.email.connect` as the
 signed connection entry and `comms.email.EmailConnectHandle`/
 `comms.email.EmailHandle`/`comms.email.EmailMessageHandle` as the reachable handle
 types. `comms.email.connect` is a `HANDLE_FACTORY` that returns an
-`EmailConnectHandle` before any network exchange; the connected `EmailHandle`
-is read from that Handle's `get()` once `handle.ready` arrives, so a pending or
-failed `EmailHandle` does not exist. Provider
+`EmailConnectHandle` before any network exchange; awaiting that Handle returns
+the connected `EmailHandle`, so a pending or failed `EmailHandle` does not exist. Provider
 setup is the child module `comms.email.setup`, whose `begin`, `state` and
 `refresh` tools delegate to the shared IM setup lifecycle; `begin` and
 `refresh` each return an `IMSetupHandle`, which is also how a session is
@@ -181,24 +183,25 @@ that provider's setup boundary, missing caller-supplied secrets use
 injected.
 
 `IMConfiguredProfileHandle.activate_for_context()` is a Handle factory: it
-returns an `IMActivationHandle` whose `get()` is the `IMActivationResult` and
-which is ready once a session of the profile is attached to the calling
-Context. A discovered session is attached and greeted in the call itself; a
+returns an `IMActivationHandle`; awaiting it returns the `IMActivationResult`
+once a session of the profile is attached to the calling Context. A discovered session is attached and greeted in the call itself; a
 provider whose adapter can greet the person who completed setup opens that
 conversation and attaches it in the call; otherwise the Handle stays pending
 with no deadline of its own until the profile's first inbound message attaches
 its session at ingress (see [Communication topology](communication-topology.md)).
-The Agent parks with `item.wait(activation)` and `suspend()`, and the
-WorkItem wait's `timeout` bounds how long. `cancel()` ends a pending activation.
+The Agent awaits it and may declare it with
+`await item.update(waiting_for=activation)`; leaving the wait early, by
+`asyncio.timeout` or cancellation, does not end the activation.
+`await activation.cancel()` ends a pending activation.
 `request_input` and `request_secret` always admit a decline; an empty
 `submit_label` means each surface states its own localized submit label.
-A request Handle's `get()` states what the person did in `status`:
+Awaiting a request Handle returns a result whose `status` states what the person did:
 `answered` for an explicit submit, `declined` for the card's decline. A
 declined form returns no values or secret references, so a field's prefilled
 `default` is never read as accepted, and a decline that carries answers is
 refused. A confirmation answered no is `declined` with `confirmed` false.
 Choice cards have no decline. A card nobody answers stays pending; once its
-Task ends it is `unanswerable`.
+Context closes it is `unanswerable`.
 
 An Agent's already-started provider setup session is continued through its
 Context-owned Handle. The setup driver proves exact live session ownership by
@@ -232,11 +235,8 @@ expose launch commands, environment values or credentials. Instance Catalog and
 provider administration remain separate operator surfaces.
 
 Activating or deactivating a Skill commits `run.skill_activated` or
-`run.skill_deactivated` and delivers one `{skill, state}` mailbox item to the
-Run that made the change. The delivery wakes that Run, so a Step that activates
-a Skill and then suspends with nothing else pending is followed at once by a
-Step whose [Instructions] carry the Skill, and the park admission counts the
-delivery as a waker.
+`run.skill_deactivated`. The CodeRun that made the change states it in its
+settlement, and the next inference's [Instructions] carry the Skill.
 
 ## Surface 2: `man()` module detail
 
@@ -261,21 +261,21 @@ reachable handle methods.
 - a Mailbox item kind an available module delivers, carried by that module's
   `ModuleDocs.items` and reached by the item's own `meta['name']`, such as
   `man('event.fired')`
-- for a live function object, the Step it was created in and (if different)
-  the Step it was last modified in, plus that Step's `canonical_code` fetched
-  via the `task.canonical_code` syscall; the created Step is
-  rendered as a reference only, never fetched a second time
+- for a live function object, the CodeRun that defined it and (if different)
+  the CodeRun that last redefined it, with its title, plus that CodeRun's
+  `canonical_code` fetched via the `task.canonical_code` syscall; the defining
+  CodeRun is rendered as a reference only, never fetched a second time
 
-**Reached by name, read in the Mailbox.** A string `man()` resolves against
+**Reached by name, read in the settlement.** A string `man()` resolves against
 the documentation snapshot first, so every folded module name answers with its
 documented page although the sandbox also binds that name as a module proxy
 object; only a name the snapshot does not document is resolved in the Agent's
 namespace, where an Agent's own function keeps its provenance rendering, and
 the object itself is still reached by passing it. A direct call needs no
 `print` and no `show`: the page is something the Agent asked to see, so `man`
-writes `str(doc)` to the Step's own stdout and declares
-`ToolResultEmission.SUPPRESS`, minting no Mailbox row. The page therefore
-reaches the next Step as that Step's output, bounded by the
+writes `str(doc)` to the CodeRun's own stdout and declares
+`ToolResultEmission.SUPPRESS`, minting no Inbox row. The page therefore
+reaches the model in that CodeRun's settlement, bounded by the
 `AGENT_TEXT_DISPLAY_POLICY` that bounds everything printed, and is the same
 characters `print(str(doc))` would show.
 
@@ -315,16 +315,15 @@ capability boundary.
 
 **Content:**
 
-- injected `me` with `run`, `context`, current-Step mailbox and filesystem roots
+- injected `me` with `get(id)`, `history(...)`, `capabilities()`, the editable
+  `context` and the filesystem roots
 - visible handle paths produced by tool return values, mailbox projections, or
   data-plane state
-- `handle.state()` views for current handle identity and state: the
-  projection `project_local_handle_state` builds, with the capability states
-  the Host resolved at the Step's start or later ones the Step's own calls
-  produced. The trailing comment on a `[Handles]` line states the same
-  capability states and, for a Handle that names an Operation, that
-  Operation's recorded outcome, elapsed time, declared deadline and whether
-  its result was read
+- `await handle.state()` views for current handle identity and state: the
+  Handle's current snapshot, read without waiting. The variable observation
+  states the same fields for each Handle bound in the namespace and, for a
+  Handle that names an Operation, that Operation's recorded outcome and
+  elapsed time
 
 **Forbids:**
 
@@ -343,29 +342,28 @@ without import.
 
 ### Agent imports and asynchronous calls
 
-Agent Python uses top-level `await` inside each Step. There is no prebound
-`asyncio` or Agent asyncio facade. Agent-authored imports of `asyncio`, its
-submodules, and `_asyncio` raise the same in-Step waiting refusal as
-`time.sleep`. The import hook belongs only to Agent builtins; an imported
-library uses its own builtins and the real standard library. This supported
-import surface is not a security boundary against Python reflection.
-A successfully prepared, isolated Managed Code Resource can import native
-`asyncio` for concurrency within its code block. The sandbox cancels and
-drains tasks spawned through its event loop before settling that block.
-Tool calls return Handles; their reading methods read results. Waiting uses
-an explicit WorkItem wait and `suspend`, a suspend timeout, or an event timer
-where available. Runtime and provider concurrency keep their existing
-coroutine-local attribution and structured ownership.
-An async visible Tool or Handle method called without `await` returns a guard
-that awaits exactly as the call would; reading any other attribute of it raises
-`UnawaitedCallError` (a `TypeError`) naming the call and the `await` it needs,
-and never starts the call. A guard created while a block runs is pending in
-its Step's ledger until it is awaited; a block that ends without an error --
-normally, by `return` or by suspending -- while one is pending fails its Step
-with a constant summary, and the Agent sentence names each call and its line.
-A block that raised keeps its own error, and the ledger ends with its Step.
-Host code outside the sandbox context still receives a coroutine. Persisted Code History is the same Python body, rendered
-as one comment line per Step plus canonical code, with no XML wrapper.
+Each CodeRun is an asyncio task on the Agent's one resident event loop,
+compiled with top-level `await` against the Agent's shared namespace. Agent
+code imports and uses the real `asyncio`: `await`, `TaskGroup`,
+`asyncio.timeout`, `gather`, `wait`, `as_completed` and `to_thread`. There is
+no Agent asyncio facade and no Perdura waiting protocol. Switching happens only
+at `await`; CPU-bound or blocking synchronous work goes through
+`await asyncio.to_thread(...)` or a shell process. Tasks a CodeRun creates
+belong to its scope and the CodeRun settles when all of them end.
+
+A visible Tool or Handle method call submits its work when it is called, as
+`asyncio.create_task` does: the request is recorded durably before the call
+returns its Handle. Awaiting the Handle at once returns its terminal value or
+raises; keeping it unawaited lets the work run while the code continues, and a
+Handle stored in a top-level name can be awaited by another CodeRun of the
+same Agent. Cancelling the awaiting coroutine or an `asyncio.timeout` expiry
+stops only the wait; `await handle.cancel()` stops the work. After a process
+rebuild, a Handle restored from the namespace snapshot is rebound by id and
+awaits as before; an object already ended returns its terminal value at once.
+Runtime and provider concurrency keep their existing coroutine-local
+attribution and structured ownership. Host code outside the sandbox context
+still receives a coroutine. A CodeRun's code is rendered in the context tail as
+its title line plus canonical code, with no XML wrapper.
 
 ### Browser Locator, Page and session surface
 
@@ -420,15 +418,14 @@ encoding is longer than the budget raises `ValueError` naming its size, the
 budget and a narrower call, because structured data is never silently cut. No
 script text is inspected: `evaluate()` returns what its script returns, DOM
 reads included.
-An in-Step locator or page member has no `timeout` parameter. The Host still
-passes Playwright an explicit timeout of the `SETTLE` ceiling declared by
-`plugins/builtin/browser/operation_budget.py`, or what
-the Step has left when that is smaller. Passing `timeout=` on those members is a
-signature error. When Playwright stops an in-Step call at that timeout, the
-refusal says what did not happen -- how many elements the locator matched,
-counted once right after, or that the page did not reach its state -- names the
-durable call, and keeps Playwright's call log. A wait that must last longer
-returns a `BrowserWaitHandle` immediately. A durable wait's `timeout` is
+A locator or page member's timeout is the call's own operation timeout:
+`timeout=` in Playwright's milliseconds, else the Agent's `operation_timeout`
+setting; the Host always passes Playwright an explicit timeout, resolved in
+`plugins/builtin/browser/operation_budget.py`. When Playwright stops a call at
+that timeout, the `TimeoutError` raised in the Agent's code says what did not
+happen -- how many elements the locator matched, counted once right after, or
+that the page did not reach its state -- and keeps Playwright's call log. A
+wait returns a `BrowserWaitHandle` immediately. A wait's `timeout` is
 Playwright's milliseconds and reaches Playwright as the Agent wrote it;
 `operation_budget.durable_timeout` is the one place that admits it. An omitted
 durable `timeout` is the pinned Playwright's own default, which the
@@ -437,8 +434,7 @@ named `timeout` (milliseconds, at least 1) is used as named; either fails the
 wait as an Operation outcome whose deadline is that many milliseconds after it
 was requested, and that timeout failure is the result its readiness delivers.
 `timeout=0` is Playwright's no-limit: the wait runs until its condition holds,
-its page or browser closes, or its Job or Task is released. How long the Agent
-stays parked is a WorkItem's own `wait(handle, timeout=...)`, in seconds.
+its page or browser closes, or its owning Context is released.
 
 `page.wait_for_event(event, timeout=...)`, `page.wait_for_url(...)`,
 `page.wait_for_load_state(...)`, `locator.wait_for(state=..., timeout=...)`
@@ -456,11 +452,10 @@ result's `value` is the truthy result read once as JSON, bounded by
 a non-JSON or over-budget value, or a throwing expression fails the wait. The
 Locator condition is called with the element the locator resolves to on each
 check, so a re-render does not end it, and its result's `value` is null. The Host
-completes the Handle through the existing Operation ledger, emits the existing
-`handle.ready` notice, and `await work_item.wait(handle)` is the cross-Step
-wait; `await handle.get()` returns `BrowserWaitResultDict`
-`{wait_kind, value, held_at_start}`, and a readiness nobody read delivers the
-same result, with a large `value` stated as its shape. `value` is null for
+completes the Handle through the existing Operation ledger; `await handle`
+returns `BrowserWaitResultDict` `{wait_kind, value, held_at_start}`, and a
+settlement no coroutine awaits reaches the Agent's Inbox with the same result,
+with a large `value` stated as its shape. `value` is null for
 every wait but a Page condition.
 `held_at_start` is a boolean for the condition waits -- `wait_for_function` on
 a Page or Locator, `locator.wait_for`, `wait_for_url` and
@@ -512,7 +507,7 @@ surface follows Playwright's names while its returns and waits differ, and
 sends the Agent to `man('PageHandle')` before first use. The `PageHandle`
 description opens that page with the navigation dicts, the screenshot path,
 the plain-dict reads, every `wait_for_*` returning a `BrowserWaitHandle` at
-once, the absent in-Step `timeout` and the `AttributeError` of a member not
+once, the millisecond `timeout` and the `AttributeError` of a member not
 offered; the `LocatorHandle` description states its screenshot path and its
 waits the same way. Each member whose result or wait differs is an entry
 (`info_entry=True`) printed with its signature on its Handle's page, not left
@@ -532,8 +527,8 @@ Each input device is a logical page view carrying browser_id/page_id. Reading
 it has no syscall, invocation or external effect. The pinned generated method
 surfaces use the existing page lock, exact Context/execution ownership, object authorization,
 operation evidence and state reports. Delays remain milliseconds; there is no
-Agent timeout parameter. An input command without native timeout uses the shared
-SETTLE budget. On timeout the Host closes only the owning page before reporting
+Agent timeout parameter. An input command without native timeout uses the
+Agent's operation timeout. On timeout the Host closes only the owning page before reporting
 an unknown outcome; it never retries input. Page close removes held input state
 without affecting subsequent input on sibling pages. `has_touch` is an explicit
 browser configuration field defaulting to false and applies to new contexts.
@@ -594,7 +589,7 @@ reads, email reads, MCP calls, Channel history, `me.context.search`,
 `AsyncResultProtocol` declares the authority of its `get`, `messages` and
 `thread` are `EXTERNAL`, and every other default is `RUNTIME`. The dispatcher
 captures the declaration on the syscall request, so the notice and the
-Operation's `handle.ready` resolve to it.
+Operation's settlement resolve to it.
 
 Tool-result notices are the agent's control-plane breadcrumb for a completed
 tool invocation. With `ToolResultEmission.EMIT`, one visible invocation
@@ -617,17 +612,17 @@ generated, takes its form from the one classification in
 `plugins/builtin/browser/browser_gists.py`, which refuses a read it does not
 name. A Handle answers with its own projection wherever it appears in a gist,
 and that is the only reshaping the projection or the presentation applies.
-A result Handle states the digest of its `get` once, as
-`ResultCapability.result_digest`; the row of `get()` and a delivered
-`handle.ready` both state `result_gist` of the same value. The notice owner decides which
-state-bound next operation, if any, is attached as a guide. A tool-result
-notice for a terminal success has an empty guide; a `handle.ready` notice for a
-succeeded Handle delivers the gist its `get()` declares and has no guide, and
-only one whose `get()` returns another Handle names that reading call, by its
-bare name and no more, because the Handle type's methods were taught when it
-first reached the Task. An answered
-interaction's reply states the answer as the value its request Handle's
-`get()` returns, and its guide names no read call; every interaction request,
+A result Handle states the digest of its awaited value once, as
+`ResultCapability.result_digest`; the row of an awaited result and an Operation
+settlement delivered to the Inbox both state `result_gist` of the same value.
+The notice owner decides which state-bound next operation, if any, is attached
+as a guide. A tool-result notice for a terminal success has an empty guide; a
+delivered settlement of a succeeded Handle states the gist its awaited value
+declares and has no guide, and only one whose value is another Handle names
+it, by its bare type name and no more, because the Handle type's methods were
+taught when it first reached the Agent. An answered interaction's reply states
+the answer as the value awaiting its request Handle returns, and its guide
+names no read call; every interaction request,
 browser wait factory, `spawn`, `shell.sudo` and `shell.external` declares
 `ToolReturnKind.ASYNC_HANDLE`, which `ContractRegistry` accepts only for a
 target whose `HandleSpec.result_read_later` registration derived.
@@ -658,25 +653,25 @@ expose `text`, zero-based `offset`, effective `limit`, full `total`,
 the next page. `mime` and `page` remain file/media arguments, while value
 `offset` and `limit` are the continuation controls.
 
-One Step's observation text -- stdout and every show together -- is bounded by
+One CodeRun's observation text -- stdout and every show together -- is bounded by
 one constant, `perdura.primitive.text.OBSERVATION_TEXT_CHAR_LIMIT`, which the
-step-output display policy and the observation section both read. A text page
+output display policy and the observation section both read. A text page
 is built to `SHOW_TEXT_WINDOW_CHARS`, that constant minus the reserve one
 label, one trailer and the section header need, so a window the model is shown
-is never cut a second time on its way to it. After stdout, the shows of a Step
+is never cut a second time on its way to it. After stdout, the shows of a CodeRun
 are displayed in call order, each whole while it fits in what the section has
 left; the first that does not fit, and every show after it, is listed under its
 own label with the call that reads it. Each displayed text show is labelled
 `[show] <filename> offset a-b of T`, and a page that ends before the end of
 its file states the remaining range and the exact next call,
 `await show(path='<path>', offset=<next_offset>, limit=<limit>)`. The rule is applied once, when the
-Step's result first reaches the model, and the rendered bytes are then fixed;
+CodeRun's settlement first reaches the model, and the rendered bytes are then fixed;
 The prompt contract is declared in `kernel/execution/agent_prompt.py`.
 Stdout is the display
-`render_step_output_text` folded once when the Step's output was recorded, its
+`render_step_output_text` folded once when the CodeRun's output was recorded, its
 head and tail within the limit declared by `perdura.primitive.text`, around
 one omission marker that names
-`whole at` the Agent path `me.agentdir / 'stdout/{step_seq}.txt'`, where the
+`whole at` the Agent path `me.agentdir / 'stdout/<CodeRun id>.txt'`, where the
 Host wrote the whole UTF-8 body; the observation section emits that display as
 it stands. An omission marker names `whole at` a mailbox gist or that stdout
 file. A shown window still grounds a
@@ -720,16 +715,19 @@ is the downstream LLM-adapter boundary and is not a Transform stage.
 
 **Owner:** data-plane section providers and source-backed reducers.
 
-The data plane is the pinned live-state render: task definition, work items,
-notes, visible handles, and other durable state needed for recovery after
-compaction, restart, or handoff.
+The data plane is the current-state section of the prompt, rendered from
+snapshots: pending Inbox inputs, WorkItems, running code with each CodeRun's
+title, wait and written names, the variable observation, and for Personal the
+Workspace directory. The Agent may delete or edit its entries; an entry the
+Runtime pins (the instructions, the Agent's own open WorkItems, running code,
+unanswered cards and questions, pending `NeedsDecision`) is restored.
 
 **Content:**
 
 - durable state summaries
 - current public handles and stable owner paths
 - the four absolute filesystem roots bound on `me`
-- the effective user timezone for the current Step, at
+- the effective user timezone for the current inference, at
   `me.settings.user_timezone`
 - state that should be trusted over transcript summaries
 
@@ -748,17 +746,15 @@ from the runtime is a valid input wherever an instant is accepted.
 
 | Surface | Direction | Kind |
 | --- | --- | --- |
-| `item.meta["at"]` | read | ISO-8601 string carrying the Task's UTC offset |
-| `me.started_at` | read | ISO-8601 string carrying the Task's UTC offset, byte-identical between its printed line and its live binding |
-| Mailbox header `at=` | read (comment) | the same wall-clock time without the offset; the zone is stated once in `me.settings.user_timezone` |
-| wait display `due_at=` / `deadline_at=` | read | ISO-8601 string carrying the offset |
+| `item.meta["at"]` | read | ISO-8601 string carrying the Agent's UTC offset |
+| `me.started_at` | read | ISO-8601 string carrying the Agent's UTC offset, byte-identical between its printed line and its live binding |
+| Inbox header `at=` | read (comment) | the same wall-clock time without the offset; the zone is stated once in `me.settings.user_timezone` |
 | `timestamp` on task history, shell and browser records | read | epoch seconds, `float` |
 | `IMSetupState.expire_at` | read | epoch seconds, `float` (the gateway and Dashboard statuses keep the provider's milliseconds) |
 | `events.source.timer.at(fire_at)` | write | an instant: epoch seconds, an ISO-8601 string with a UTC offset, or an aware `datetime` |
 | memory `stale_after` | write | an instant of the accepted family, or a calendar date `YYYY-MM-DD`, which is the start of that day in UTC; stored, returned and compared as an instant |
-| `wait(timeout=)` | write | seconds from registration, resolved on the Host at the moment the wait is registered |
 | `events.source.timer.after/every(seconds)`, shell `timeout`, web `timeout` (a number, or `(connect, read)` on `web.request`) | write | seconds |
-| a durable browser wait's `timeout`, and `page.wait_for_function(polling=)` | write | **milliseconds**: the named exception to "durations are seconds", Playwright's own unit; a durable wait's `timeout=0` is Playwright's no-limit. In-Step members have no `timeout` parameter. |
+| a browser member's or browser wait's `timeout`, and `page.wait_for_function(polling=)` | write | **milliseconds**: the named exception to "durations are seconds", Playwright's own unit; a wait's `timeout=0` is Playwright's no-limit |
 
 `perdura.abi.temporal.admit_instant_epoch_seconds` is the sole admission of an
 Agent-written instant, and `perdura.abi.temporal.admit_duration_seconds` of a
@@ -767,20 +763,20 @@ duration; a naive value (no UTC offset) names no instant and is refused with a
 The tool edge normalises before a value reaches a payload, so durable models,
 the public HTTP contract and the Dashboard keep epoch seconds. A relative
 `timeout` is resolved on the Host against the command's own clock, not from a
-clock read in the sandbox, and the recorded wait carries the absolute deadline.
+clock read in the sandbox, and the recorded operation carries the absolute expiry.
 `perdura.abi.temporal.render_iso_timestamp` is the sole conversion from epoch
 seconds to the aware string.
 
 ## Return value boundary
 
 The Python return value is what the caller receives in the executing code. A
-mailbox notice is what future steps can observe. A data-plane section is what
+tool-result notice is what later inferences can observe. A data-plane section is what
 the next prompt receives as pinned state. The first two are two views of one
 value and are read at different moments; the third is different state:
 
 - return values are call-local program data
 - tool-result notices are the JSON projection of that same value, observable
-  from the next Step
+  from the next inference
 - data-plane sections are current durable state
 
 Perdura-owned callable results use frozen Pydantic models at this boundary
@@ -808,7 +804,7 @@ than on message text:
 | --- | --- | --- |
 | `failed` | `OperationFailed` | did not apply |
 | `cancelled` | `OperationCancelled` | did not apply |
-| `timed_out` | `OperationTimedOut` | did not apply |
+| `timed_out` | `OperationTimedOut`, also a standard `TimeoutError` | did not apply |
 | `outcome_unknown` | `OperationOutcomeUnknown` | may have applied |
 
 `OperationFailure` is the common base. The set is bound into the Agent
@@ -822,9 +818,9 @@ raised instance carries the originating `SyscallError` as `.error`, whose
 Every Agent-visible error carries two texts of separate types: the
 `agent_sentence` the Agent reads and a `developer` diagnostic that logs and the
 Dashboard read. Every producer assigns the sentence where it builds the error;
-none defaults it to the developer text. Every Agent-visible path -- the Step
-report, Code History, the tool result row and a child's failure read by its
-parent -- states it through one renderer, `agent_error_text` in
+none defaults it to the developer text. Every Agent-visible path -- the CodeRun
+settlement, the context tail, the tool result row and a delegated WorkItem's
+failure read by its delegator -- states it through one renderer, `agent_error_text` in
 `perdura.abi.execution.agent_failure`, and the prompt-assembly modules may not
 import or read the developer diagnostic (an import contract and the
 `agent-text-reads-no-developer-diagnostic` architecture rule). A producer
@@ -833,7 +829,7 @@ states an internal model, class, module, file or function name, an identifier
 or a pydantic rendering.
 
 - A malformed completion is a continuing input refusal. Its parser states
-  how to supply a valid execute_python call, including a non-empty code
+  how to supply a valid `code` call, including a non-empty code
   string; constructing the refusal never substitutes an empty sentence for
   an exception without its own wording. Empty or whitespace-only exception
   text uses the shared failure sentence at the producer, including Plugin
@@ -857,7 +853,7 @@ or a pydantic rendering.
   in time, did not complete). The recorded syscall dispatcher does this for a
   Host provider failure and the sandbox for a tool's own exception; a runtime
   failure outside the Agent's code is given its sentence the same way where
-  its Step error is built. An exception in the Agent's own code keeps its
+  its CodeRun failure is built. An exception in the Agent's own code keeps its
   line, type and message.
 - An outcome-unknown result says the call may or may not have taken effect and
   to check before retrying. Effect settlement on projects that status, its
@@ -871,48 +867,42 @@ Secret values still pass exact redaction, but a value shorter than
 substring of other text.
 
 The same mapping answers both crossings: the inline reply to a `sys_call` and
-the durable result a Handle reads back through `operation.result.read`. A
-Handle read on an operation that has not settled answers `null` rather than a
-second spelling of "not yet", and `AsyncResultProtocol.get` turns that into
-`HandleNotReady`, whose `handle` names the pending Handle by type and operation
-id (`PendingHandleReference`). An uncaught HandleNotReady fails the Step; it never parks automatically. `except HandleNotReady` binds without import; the name is
-injected into the sandbox globals with `AGENT_OPERATION_FAILURES`.
-`KernelError` is not injected as a catch-all. `CheckFailed` stays
-`verify.CheckFailed`.
+the durable result an awaited Handle reads back through `operation.result.read`.
+Awaiting a Handle waits for its Operation's terminal record and then returns
+the value or raises the mapped exception; an unsettled Operation is never read
+as a value, and there is no not-ready exception. Cancelling a waiter does not
+request cancellation of the shared Operation; `await handle.cancel()` does. The
+failure types are injected into the sandbox globals with
+`AGENT_OPERATION_FAILURES` and bind without import, as does the standard
+`TimeoutError` an operation's own timeout raises. `KernelError` is not injected
+as a catch-all. `CheckFailed` stays `verify.CheckFailed`.
 
-In the Managed Code sandbox execution mode, result Handles that use the shared
-asynchronous result mixin also accept `await handle`. This dispatches the
-declared `get` tool and waits for its existing Operation's terminal record
-under the Operation deadline. Cancelling a waiter does not request cancellation
-of the shared Operation. Legacy Agent Steps retain their explicit waiting and
-settlement contracts.
+`NeedsDecision` and `StaleSource` are injected with them.
+`raise NeedsDecision(reason, evidence=...)` settles the CodeRun
+`needs_decision`, commits the namespace and wakes the Agent's own model once
+for that settlement; it never wakes another Agent. `StaleSource` is raised into
+the code when an effect or `item.complete` that declared `based_on=[refs]`
+finds a source version changed since it was read. Work that cannot be done is
+settled with `await item.cancel(result="failed", note=...)`, and the
+delegator's `await item` raises with that note. A completed result that
+contains the finished parts is a legal completion when one required part
+cannot be produced; a placeholder that only names what is missing is refused
+by `complete`. A CodeRun's last expression value is shown to the model and
+settles nothing; there is no top-level `return`.
 
-`RunFailed` is injected with them and is the one type the Agent raises rather
-than catches. It means the caller would have nothing usable: the asked-for
-thing does not exist, or every required part is impossible. A completed value
-that contains the finished parts is a legal return when one required part
-cannot be produced. A placeholder that only names what is missing is not a
-return. The first line of the class documentation states that, because a
-class page shows that line and no more. `raise RunFailed("reason")` -- one
-line, within the reason bound declared in `perdura.abi.execution.run_failure` -- fails the Context goal once with that reason
-when it leaves the Step uncaught, wherever it was raised; one the Step's own
-code catches fails nothing. No WorkItem is read, the Step's own output does not
-hold the raise, and a run that withdraws the `work` module is taught and
-admits the same thing.
-
-`OperationOutcome` is also the vocabulary of `handle.ready.status`. An
-Operation has one outcome: a completion that carries a result is a success, the
-kernel refuses a result paired with any other status, and `handle.ready`, the
-`[Handles]` row and shell `observe()` all state the outcome the Operation
-recorded. A shell invocation's exit status decides its outcome. One that exits
+`OperationOutcome` is also the vocabulary of an Operation's settlement status.
+An Operation has one outcome: a completion that carries a result is a success,
+the kernel refuses a result paired with any other status, and the settlement,
+the variable observation and shell `observe()` all state the outcome the
+Operation recorded. A shell invocation's exit status decides its outcome. One that exits
 0 is a succeeded result, even when the sandbox refused it something along the
 way, such as the version check or audit request an installer makes; the result
 lists those refusals in `refusals`, one sentence each naming what was refused.
 Without a refusal, a non-zero exit is also a succeeded result carrying
-`exit_code`. One that met a refusal and did not exit 0 is a failure: `get()`
+`exit_code`. One that met a refusal and did not exit 0 is a failure: awaiting it
 raises `ShellBoundaryDenied`, which keeps its output and the refusal. A
 `me.packages` command whose installer exits non-zero or cannot fetch is a
-failed Operation: `get()` raises `OperationFailed`
+failed Operation: awaiting it raises `OperationFailed`
 (`runtime_package_failed`) naming the call, its spec, the exit status and the
 end of the installer's stderr.
 
@@ -957,9 +947,12 @@ The card names the one action and its exact object: a `shell.external` or
 its justification and the script it pipes on standard input or passes as an
 interpreter's inline program (a secret on standard input is named, not shown),
 a web request its method and URL, and a file watch its
-folder. Allow once admits only the item shown, for the Step that takes it; a
-watch keeps it for its observations until it is cancelled or the goal ends. A task answer covers the
-chosen scope for the requesting Context's current goal and is not stored.
+folder. Allow once admits only the item shown, for the one Operation that
+takes it. Allow for this workspace records the chosen scope on the requesting
+Context, where it covers every later call, CodeRun and subscription firing of
+that Context until the Context closes, across Host restarts. A child Agent
+starts with its parent's workspace grants as they stand at its creation; a
+child's later answers stay on that child.
 The original call continues after the answer; the Agent does not retry it. Always allow is
 stored on the instance. A scope is the item itself or one the Host offered: a
 containing folder matched by whole path components, never home, a root or
@@ -967,14 +960,15 @@ protected storage; a host for every port; or a leading argv of at least two
 arguments matched by whole arguments in the same directory. A command item
 includes the digest of its standard input, so a grant of one piped script does
 not cover another. A program that runs any code it is given is allowed once or
-for that exact command and input within the task. A command run as root is
+for that exact command and input within the workspace. A command run as root is
 allowed only once.
-Requests that arrive while a card of the same Run is unanswered join it as a
+Requests that arrive while a card of the same CodeRun is unanswered join it as a
 checklist. Deny is not stored as a sandbox grant. Under
 `never` the same leaving shows one card that does not wait, then is refused.
-A domain grant is an object rule on the requesting Context. A task rule ends
-with that goal. A continuing rule inherits through lineage and is not copied
-into a child. An explicit none remains until the operator changes it.
+A domain grant is an object rule on the requesting Context. A workspace rule
+stays on that Context; a child created later starts with it, and it reaches no
+parent, sibling or already existing child. A continuing rule
+inherits through lineage and is not copied into a child. An explicit none remains until the operator changes it.
 
 `UserChannelHandle.request_approval(permissions)` remains an explicit typed
 request on a Channel the caller belongs to. The same interaction protocol serves
@@ -984,10 +978,9 @@ The returned `ApprovalRequestHandle` exposes that request's recorded decision.
 Reasons explain canonical requirements; command output and private boundary
 facts remain execution evidence rather than a second approval authority.
 
-A task answer is held by that Host for the requesting Context's current goal.
-Later calls and wakes of that goal retain it; a new goal does not. An Allow
-once answer is held until one Step takes it. Independent Hosts and child
-Contexts share neither. Always allow is the instance list.
+A workspace answer is durable state of the requesting Context for its later
+calls and wakes, whatever its instructions say, until the Context closes. An
+Allow once answer is held until one Operation takes it and is never copied. Always allow is the instance list.
 An Agent cannot edit the sandbox mode, the approval
 policy, the network switch, or an always-allow entry, and a textual reply is
 not authorization.
@@ -1037,59 +1030,62 @@ identities. Network route, DNS pinning and cross-origin credential protections
 remain independent structural constraints.
 
 Native creation, when the admitted `subagents_enabled` preference is true (the
-default), uses agents.create(goal, *, args=None, returns=None, files=None)
-to provision a child with an independent conversation and namespace sharing the
-caller workspace and memory. It returns an AgentHandle. Delegate substantial,
+default), uses `agents.create(instructions)` to provision a child with an
+independent context and namespace sharing the caller workspace, its directory
+and memory, and the caller's authority; a child that needs more requests it
+through the ordinary approval card, and the grant stays on that child. It
+returns an AgentHandle. Creation makes an Agent and carries no work: work
+reaches it by `item = await child.delegate(task, done_when=[...],
+returns=..., inputs=..., parent=...)`, which creates the child's WorkItem when
+the child receives the delegation, and `await item` returns the completed
+`result` or raises with a failed cancellation's note. `parent` names the
+delegator's own WorkItem that the delegation serves. Delegate substantial,
 separable work with bounded scope, relevant inputs and a clear result; batch
 short mechanical work directly. Share filtered search findings once, and do not
 duplicate an active owner unless explicitly replacing it. Children normally
 complete their assigned scope directly and further delegate only substantial
-independent parts. Verified files from a failed child remain reusable without
-establishing that child succeeded. Goal returns, shared file writes and
-messages are distinct outcomes. When the admitted preference is false, that
-entrance, its signature and description, and the agents-module creation teaching
-are omitted from the effective catalog and manuals. AgentHandle management and
-Personal `workspace.open` remain. Role availability still governs call admission.
-Only Personal has workspace.open(goal, *, files=None, folder=None, model=None),
-creating a direct child with its own workspace directory, or on an existing
+independent parts. Verified files from a failed delegation remain reusable
+without establishing that it succeeded. WorkItem results, shared file writes
+and messages are distinct outcomes. A child closes itself once it is idle with
+no open WorkItem; a message or a delegation to it, or `await child.reopen()`,
+opens it again with its namespace and context restored from snapshots. When the
+admitted preference is false, that entrance, its signature and description,
+and the agents-module creation teaching are omitted from the effective catalog
+and manuals. AgentHandle methods and Personal `workspace.open` remain. Role
+availability still governs call admission.
+Only Personal has `workspace.open(instructions, folder=None, model=None)`,
+creating a direct child with its own workspace directory and memory, isolated
+from sibling workspaces, or on an existing
 Host folder: the Host admits the folder by the Dashboard folder rule, then a
 card in Personal's conversation names it as an exact workspace-folder object
 that only the person's answer authorizes, never the sandbox mode or an
 always-allow entry; a refused folder or a denied card opens nothing. model is a
-configured model id that runs the workspace from its first execution; an
-unknown id is refused with the configured ids. It also has workspace.list(*,
-include_archived=False), which lists open workspaces unless closing and closed
-ones are asked for. On a workspace's AgentHandle Personal operates it as the
-person does: reopen() restores any closed workspace, the person's included,
-exactly as the operator restore does; rename(title) and revise(goal) submit the
-person's metadata change, with Personal as a title source; cancel_subscription()
-cancels one of the workspace's subscriptions; delete() deletes a closed
+configured model id that runs the workspace from its first inference; an
+unknown id is refused with the configured ids. A workspace persists until the
+person archives or deletes it; idleness reclaims only its process. Personal
+also has `workspace.list(*, include_archived=False)`, which lists open
+workspaces unless closing and closed ones are asked for; the Workspace
+directory in Personal's current-state section shows each one's instructions,
+status and open delegations.
+`AgentHandle` offers `send`, `delegate`, `history`, `cancel` and `reopen`.
+On a workspace's AgentHandle Personal also operates it as the person does:
+reopen() restores any closed workspace, the person's included, exactly as the
+operator restore does; rename(title) and revise(instructions) submit the
+person's metadata change, with Personal as a title source, and the revised
+instructions reach the workspace as an Inbox input; delete() deletes a closed
 workspace once the person approves a card naming it as an exact
 workspace-deletion object, and a denied card leaves it intact. Workspace Agents
-and their children have none of these, nor workspace.open/list. AgentHandle.close(),
-cancel(), pause() and resume() address a strict descendant; on the caller's own
-Context they are refused, and an Agent ends its goal with return or
-`RunFailed`. AgentHandle.deliveries() and AgentHandle.fetch(delivery, *, to=None)
-are the parent-side read of what a direct child delivered: its current result
-files and the files attached to Messages its own Agent sent (the `is_delivery`
-predicate Home's deliveries use), each with a stable id. fetch copies the immutable
-stored resource, not the child's live file, into the caller's own Files root
-through the Host download authority (default `me.agentdir/downloads`, a numbered
-suffix on collision, no overwrite) and returns the path; only the direct parent may
-call either, and the child's directories stay Host storage. Delegation
-cannot widen access: only an explicit delivery is reachable.
-Scheduling controls need no revision and act on current work when
-the target Actor processes the command; operator compare-and-set controls are
-unchanged. close() returns the accepted lifecycle without waiting: closing is
-pending and closed confirms final closure of the subtree. child.result() and
-wait(child) observe goal outcome, which is not a final-closure barrier.
-Perdura reclaims a settled workspace, and a message an Agent sends
-to a reclaimed workspace reopens it through the same delivery entry as the
-person's: one that meets the reclaim still closing waits for it, then restores. A child closed before its goal had an
-outcome makes `child.result()` raise `context_closed`. The context module and
-id-based Agent read selectors are absent. The existing generic handle.state()
-projects Step-frozen goal, status, plan, active wake-ups with next fire and latest
-result. history() and search() read recorded evidence on the held Handle.
+and their children have none of these management operations, nor
+workspace.open/list. `cancel()` addresses a strict descendant and is refused on
+the caller's own Context; an Agent ends its work by settling its WorkItems.
+Delegation cannot widen access: what a delegator reads of the work is the
+WorkItem's result and its published files.
+Controls need no revision and act on current work when the target Actor
+processes the command; operator compare-and-set controls are unchanged.
+`await child.state()` reads the child's snapshot: instructions, status, open
+WorkItems, active subscriptions with next fire and latest result. history()
+reads recorded evidence on the held Handle, paged, with `refs=` for exact
+items.
 
 Each catalog callable has one availability condition, projected before
 Capabilities/man and checked during structural admission before object authorization. Personal lacks ordinary child creation, the events module,
@@ -1103,9 +1099,8 @@ a card as a person-answered object that only the person's answer authorizes;
 preparation refuses a change that cannot apply before any card, and
 instance.settings.write admits only Instance settings that neither decide a
 permission nor carry a credential. All may submit. Resource access and operator security inputs
-retain their existing authorities. A typed or untyped explicit return settles
-current work; a new actionable message or operator goal revision reopens it
-through one transition. Prior completions remain immutable history.
+retain their existing authorities. Work settles only on WorkItems; a Context's
+instructions never settle. Prior result versions remain immutable history.
 
 
 `events.subscribe` accepts an optional `name`: a short label in the person's
@@ -1154,99 +1149,98 @@ assembled.
 ## Example: Context work
 
 `work.create` returns a `WorkItemHandle` to the current code and may
-project a tool-result breadcrumb into the mailbox. The handle is the operable
-surface; the notice is evidence that the create call happened; the work ledger
-is the durable data-plane state. A later agent must continue on a visible work
-handle path when one exists instead of reselecting by item id.
+project a tool-result breadcrumb into the tail. The handle is the operable
+surface; the notice is evidence that the create call happened; the WorkItem
+snapshot is the durable current state. A later CodeRun continues on the handle
+held in a top-level name, or on `me.get(id)`, rather than reselecting by text.
+A local `work.create` item has no parent; items cite each other through `refs`.
 
 `refs` is a required argument. The list the caller passes, including an
-empty one, is committed as cited; a create is not refused for which messages
-those refs name. A ref is a canonical mailbox item. Its Handle row retains the
-role, the `me.mailbox[step][index]` coordinate and a one-line excerpt. The Handle's
-`refs` attribute preserves the cited items in order, resolved from recorded
-Mailboxes; execution identity is internal provenance, not another Agent binding.
+empty one, is committed as cited; a create is not refused for which objects
+those refs name. A ref is an object id, such as a Message's `m_` id, or the
+Handle that holds it. The Handle's `refs` attribute preserves the cited ids in
+order. Nothing is attached from the current CodeRun or its input.
 
-`selected_work_item.complete()` completes one active WorkItem. It declares no
-parameters at all: there is no `output_refs` and no `evidence`, so
-a call that passes anything is refused by the tool contract's own signature
-check before any Operation exists. It makes no model inference call in any
-configuration, for a WorkItem with any `done_when` list, and it
-returns the WorkItem's after-state -- the one `work_item_state(handle)` builder
-every WorkItem mutation returns -- with no verdict key. The call asserts every
-current `done_when` clause; it does not evaluate them. `verify` checks values
-this Task's own code produced and is not a completion condition. The
-transition does not complete the whole Task.
+`item.complete(result=..., files=[...])` completes one active WorkItem. When the
+delegator declared `returns`, `result` is validated against it at completion: a
+value that does not match, or a placeholder, raises in the owner's code and the
+item stays active. Without `returns`, `result` may be omitted or be any
+serializable value. It makes no model inference call, for a WorkItem with any
+`done_when` list, and returns the WorkItem's after-state -- the one
+`work_item_state(handle)` builder every WorkItem mutation returns -- with no
+verdict key. The call asserts every current `done_when` clause; it does not
+evaluate them. `verify` checks values this Agent's own code produced and is not
+a completion condition.
 
-`selected_work_item.cancel(result='abandoned' | 'failed' = 'abandoned',
-note=None)` is the other exit, and it states how the work ended. The default,
-`abandoned`, means the work is no longer
-wanted. `failed` says it was attempted and the goal was not met, and it requires
-`note`, the Agent's own short account of what it tried and where it got stuck,
-bounded and committed on the `work.cancelled` fact beside the cancellation; a
-`failed` cancel without one is refused before any Operation exists. A goal that
-may only become true later -- something the Task is waiting on, or a condition
-someone else must meet -- is not `failed`: it calls for a registered wait. The
-outcome is orthogonal to `reason`, which records who cancelled, and it is the
-Agent's statement rather than an adjudicated fact. `cancel` closes that one
-WorkItem and neither ends the Task nor reports anything to the Requester: the
-Task's return still needs every WorkItem resolved, and a report is the Agent's
-own message. A `failed` cancel reaches the same phase through the same
-transition an abandoned one reaches, so the handle's after-state is identical
-for the two.
+`item.cancel(result='abandoned' | 'failed' = 'abandoned', note=None)` is the
+other exit, and it states how the work ended. The default, `abandoned`, means
+the work is no longer wanted. `failed` says it was attempted and not done, and
+it requires `note`, the Agent's own short account of what it tried and where it
+got stuck, bounded and committed on the `work.cancelled` fact beside the
+cancellation; a `failed` cancel without one is refused before any Operation
+exists. Work that may only be done later -- something the Agent is waiting on,
+or a condition someone else must meet -- is not `failed`: it stays active with
+its wait declared by `await item.update(waiting_for=handle)`. The outcome is
+orthogonal to `reason`, which records who cancelled, and it is the Agent's
+statement rather than an adjudicated fact. A delegator cancels a delegated item
+by `await item.cancel()`, which reaches the owner as an Inbox input; the
+owner's model decides which code to cancel and settles the item `cancelled`.
+A `failed` cancel reaches the same phase through the same transition an
+abandoned one reaches, so the handle's after-state is identical for the two.
 
-`wait(target)` is the one Agent-facing wait, dispatched by protocol:
-`AsyncResultHandle`, `EventSubscriptionHandle`, or `ReplyAnchorHandle`, or a
-homogeneous collection of AsyncResult or EventSubscription Handles.
-`timeout` is seconds from registration and may accompany any kind or stand
-alone. `cel_condition` is bounded CEL over the complete immutable
-`message={meta, gist}` binding, must reference `message`, and is legal only
-with a ReplyAnchor target. `wait(target)` names an AsyncResult Handle by its
-OperationId and does not add another waiting mechanism: the kernel derives
-the same canonical Message or Operation wait from that value and stores the
-Handle's public identity beside it, so the Tool formats no matching
-expression. The waking mailbox item states `wake_reason` as `handle_ready`,
-`matching_message`, `timeout`, or `refused` in a `context.changed` Work line.
-Wait outcomes committed while assembling a waking Step join that same Step's
-reserved Mailbox input, alongside the readiness or message that satisfied it.
-Scheduling remains owned by its typed
-Message definitions rather than a WorkItem-local callback.
+### Waiting
 
-When an interaction blocks one open WorkItem, the executable lifecycle is
-exact: preserve both Handles, call
-`await selected_work_item.wait(interaction_request)`,
-then `await suspend()`. Only after the matching response resumes a later Step
-may the Agent call `await interaction_request.get()`. Each interaction intent
-returns its own Handle type -- `ApprovalRequestHandle`,
-`ConfirmationRequestHandle`, `InputRequestHandle`, `SecretRequestHandle`,
-`ChooseOneRequestHandle`, or `ChooseManyRequestHandle` -- whose `get()`
-declares and returns only that intent's result dict, read with mapping keys. The Channel does not select a
-WorkItem, `get()` is not polling, and cancelling unfinished Work solely to
-make suspension admissible is forbidden.
+All waiting is native asyncio `await`. An object with an end -- an Operation,
+a WorkItem, a sent message (ended once sent), a card (ended once answered) --
+is awaitable: `await handle` returns its terminal value or raises, and it can
+be passed to `gather`, `TaskGroup`, `asyncio.timeout` and `as_completed`. A
+persistent object -- an Agent, a Channel, a subscription, a browser or shell
+session -- is not awaitable; its methods return awaitable objects, and things
+that keep arriving are received through a subscription. There is no `wait()`,
+`suspend()`, waiting `get()` or not-ready exception.
 
-An AsyncResult Handle waits for its `handle.ready` Message; an
-EventSubscriptionHandle waits for the next owner-visible `event.fired`
-Message whose canonical data carries that subscription's identity. A ReplyAnchorHandle is a Handle declaring ReplyAnchorProtocol or a
-communication mailbox item (`name=communication.message_posted`) and waits
-for the next reply on that conversation. The kernel derives that match from
-the HandleSpec identity fields or `reply_anchor_message_id`, so the Agent
-does not author subscription CEL. A homogeneous collection waits for every
-selected Handle; ReplyAnchor collections and mixed kinds are refused.
-`wait(timeout=seconds)` is a one-shot WorkItem-owned deadline and emits
-`work.wait.resolved` through the WORK_DEADLINE schedule purpose. An absolute
-wall-clock wake is `events.source.timer.at` then wait that subscription. An
-Event timer is subscription-owned: its EVENT_TIMER schedule emits
-`event.fired` to the subscription owner Context through its declared
-`events.action.msg` action. That Message is ordinary Context input. Both use
-the durable Schedule service, but an Event timer does not create a current
-WorkItem active_wait.
+A reply is awaited on the message that asked for it:
+`m = await me.parent.send(...)`, then `answer = await m.response()`. A card is
+awaited directly: `card = request_choice(...)` submits it and `await card`
+returns that intent's result dict. Each interaction intent returns its own
+Handle type -- `ApprovalRequestHandle`, `ConfirmationRequestHandle`,
+`InputRequestHandle`, `SecretRequestHandle`, `ChooseOneRequestHandle`, or
+`ChooseManyRequestHandle` -- read with mapping keys. A WorkItem that waits on
+such an object declares it with `await item.update(waiting_for=handle)`; the
+WorkItem snapshot then shows what it waits for and that object's current state,
+and the declaration clears itself when the object ends.
+
+A waiting coroutine holds no inference and keeps its process resident. A Host
+restart interrupts it; when the awaited object then ends, its settlement goes
+to the next consumer in the claim order -- a matching message subscription,
+then the wake table -- so the model reads that the original code was
+interrupted and decides how to continue. A wait that must continue across
+restarts by itself is a subscription:
+`await events.subscribe(messages(reply_to=card.id), action=on_answer)`.
+A time is a timer source (`events.source.timer.at`, `after` or `every`) or
+`asyncio.sleep` inside running code.
+
+`events.subscribe(source, action=None, *, notify="on_failure", name=None)` is
+the one subscription primitive. `source` is a timer, a file watch, a webhook,
+or, for messages this Agent receives, `messages(channel=..., sender=...,
+reply_to=...)` matched by equality. `action` is an `async def` function taking
+the event or message: each firing submits a `subscription` CodeRun running
+`await action(event)` against the current namespace, and the registration keeps
+the function's name and source so a rebuilt process can define it again. With
+`action=None` the firing wakes the model through the wake table. A message a
+subscription claims does not wake the model; `raise NeedsDecision` in its
+action hands the message and the reason to the model. `notify` decides when the
+settlement wakes the model: `always`, `on_failure` (the default for
+subscriptions) or `never`. Personal subscribes only to its own messages; timer,
+file and webhook sources belong to workspaces and their children.
 
 Every communication `send` returns
 `CommunicationMessageHandle(message_id=...)`, not a receipt value. That Handle
 and each interaction request Handle declare the zero-method `ReplyAnchorProtocol`;
-their sole public reply identity is `message_id`. Send and Work Message waits
-accept those capability-declared Handles or a trusted communication mailbox
-item, then persist only the canonical MessageId. Bare ids, dictionaries,
-unrelated Handles, and noncommunication mailbox facts are rejected.
+their sole public reply identity is `message_id`. `response()` and the
+`messages(reply_to=...)` source accept those Handles, a communication Inbox
+item or a Message id, then persist only the canonical MessageId.
+Dictionaries, unrelated Handles, and noncommunication facts are rejected.
 
 The Dashboard's Request UI action sends the exact English wire message
 `Request UI: create a per-job UI for this task.`. This is a protocol value, not
@@ -1258,8 +1252,8 @@ plugin owns the exact-match guide that routes this Message to the
 
 - Contract rendering tests must prove signatures are rendered from
   `ToolSpec`/`HandleMethodSpec`, not `ModuleDocs`.
-- Handle result declaration tests must prove every agent-readable `get` names a
-  concrete return shape rather than inheriting the abstract protocol default,
+- Handle result declaration tests must prove every awaitable Handle names a
+  concrete result shape rather than inheriting the abstract protocol default,
   and that the declared shape still matches what the implementation returns.
 - Return-dict contract tests must prove every Shape name ends `Dict` and that
   the real return annotation behind a Shape-named return is a dict, so a Shape
@@ -1295,12 +1289,12 @@ says that, and one that does neither must not describe a reply that will never
 arrive. An Agent that waits on an approval no code creates does not fail; it
 stops, which is worse.
 
-`AgentHandle.close()` issues the native `agents.close` operation. The application handler
+`AgentHandle.cancel()` issues its native operation. The application handler
 refuses any target that is not a descendant of the caller's Context (its own
 Context, an ancestor, a sibling, an unrelated one) before it reads anything,
-then requires the control grant and submits the canonical
-`context.request_close`; it returns the target's lifecycle reading without
-waiting. Creation or message delivery to a Context that is not open is refused with
+then requires the control grant and submits the canonical command; it returns
+without waiting. A message or a delegation to a closed child Agent opens it
+again; delivery to a Context that cannot be opened is refused with
 `context_not_open`, naming that Context and its lifecycle, distinct from
 `ancestor_not_open`.
 
@@ -1322,52 +1316,56 @@ than a Task/Job/Home identity ladder. AgentHandle calls use their registered
 application writer. Permission bypass cannot make an operator-owned statement
 Agent-writable.
 
-WorkItemHandle declares start, complete, update, wait, withdraw and cancel.
-`complete(files=[], title=None)` completes active work and records the exact
-result version of each file it publishes. With no files it records fulfilment
-alone. Its result state has version, title, files, at and attachment
-selectors. A send attaches files with `files=`. Pass the completed result's
-attachment selectors to `files=` to announce the delivery with its exact
-versions. `start()` also
-reopens completed work. Cancelled work stays final. `update()` edits ready or active fields only.
-`work.create` accepts optional message citations. Create the item before starting the
-work it covers. Time and cost follow attributed Steps. Work mutations can bind
-their own Step. A normal Step that resolves an exact Work wait takes the
-resolved items as its scope if there is no independent wake; a wake by the
-change notice that states such a wait outcome resolves the same items. With no such
-resolution or independent wake, the Step continues its preceding Step's scope
-only for items still active. Refs supply citations.
-me.goal remains the goal text; no root item is implicit.
+WorkItemHandle declares start, complete, update and cancel, and `await item`
+waits for its terminal state. `complete(result=None, files=[], title=None)`
+completes active work and records the exact result version of each file it
+publishes. With no files it records fulfilment alone. Its result state has
+version, title, result, files, at and attachment selectors. A send attaches
+files with `files=`. Pass the completed result's attachment selectors to
+`files=` to announce the delivery with its exact versions. `start()` also
+reopens completed work. Cancelled work stays final. `update()` edits ready or
+active fields only: `progress=` reaches the delegator's snapshot and the
+Dashboard without waking anyone, and `waiting_for=` declares the object the
+work waits on. Create the item before starting the work it covers. Time and
+cost follow the CodeRuns that called the item's methods. `me` has no goal: the
+Agent's instructions describe what it is responsible for, and no root item is
+implicit. An Agent that becomes idle -- no running code, no pending input, no
+declared wait -- while a WorkItem it owns is open is reminded once, with those
+items listed.
 
 Handle state reads return the declared flat fields. Messages include their text,
 reply count and delivery state; subscriptions include their status, firing count,
 source and action. Rendered Handle rows retain the same declared fields before
 and after settlement. Session close is idempotent after either closure or loss.
-Agent calls expose public operation failures, HandleNotReady, the documented
-verify.CheckFailed with its report, or built-in argument errors; developer exception classes remain in recorded diagnostics.
+Agent calls expose public operation failures, `TimeoutError`, `StaleSource`,
+the documented verify.CheckFailed with its report, or built-in argument errors;
+developer exception classes remain in recorded diagnostics.
 
-Personal follow-up messages to its workspace supplement that workspace goal.
-They retain Agent authority and grant neither permission nor approval.
+Personal follow-up messages to its workspace are ordinary messages to that
+workspace. They retain Agent authority and grant neither permission nor
+approval.
 
-Managed Python exposes `await work.create(goal, done_when=...)`, then
-`await item.start()` and `await item.complete()` on the same WorkItem
-Handle. These calls use the active CodeRun claim and record the ordinary
-WorkItem transitions. Creation automatically cites the code submission's
-conversation input when present. `await item.complete(files=[...])`
-resolves relative paths in the Agent process's working directory. The Host
-opens each source through the same process's held filesystem view and the
-current Context file policy before publishing an immutable result version.
+`await work.create(...)`, then `await item.start()` and
+`await item.complete(...)` on the same WorkItem Handle record the ordinary
+WorkItem transitions from whichever CodeRun calls them.
+`await item.complete(files=[...])` resolves relative paths in the Agent
+process's working directory. The Host opens each source through the same
+process's held filesystem view and the current Context file policy before
+publishing an immutable result version.
 
-A WorkItem in an owned Workspace can cite a request routed from Personal.
-The Runtime uses that citation or the WorkItem's originating routed
-conversation to deliver its recorded completion on the original Personal
-message. The owning Workspace's committed handoff establishes the route.
-Published attachments retain the bytes of the completion's exact version,
-and delivery is keyed by the completion's identity across Host restarts.
-A WorkItem that cites multiple eligible requests has no automatic delivery
-destination.
+A delegation creates its WorkItem in the receiver's receiving transaction,
+recording the delegation identity and its anchor: the original user message for
+a delegation Personal makes for the person, or the delegator's `parent` item.
+The receiver's prompt states which WorkItem each received delegation is. The
+terminal state is delivered back once, keyed by the delegation identity and
+the terminal identity across Host restarts: a coroutine awaiting `item`
+receives it; otherwise the delegator is woken (Personal for a person's
+request), and the Dashboard shows the receipt under the original request.
+Follow-ups on the reply chain from the anchor reach the owning workspace
+without a Personal inference. Published attachments retain the bytes of the
+completion's exact version.
 
-Permission approval cards are runtime requests in the Agent's Mailbox. Their
+Permission approval cards are runtime requests in the Agent's Inbox. Their
 preview states the public call, target and level; native object identities and
 button wording remain on the canonical operator card. Sender headers resolve
 current Handle names from the same namespace observation that renders Handles;

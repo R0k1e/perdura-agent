@@ -107,7 +107,7 @@ def test_store_filters_typed_diagnostics_and_prunes_oldest(
     tmp_path, open_store
 ) -> None:
     store = open_store(
-        tmp_path / "traces.db",
+        tmp_path / "runtime-diagnostics.db",
         retention_max_records=2,
     )
 
@@ -129,7 +129,7 @@ def test_bindable_sink_drains_startup_diagnostics_once(tmp_path, open_store) -> 
     sink = BindableRuntimeDiagnosticSink()
     sink.publish(_diagnostic(1))
     store = open_store(
-        tmp_path / "traces.db",
+        tmp_path / "runtime-diagnostics.db",
         retention_max_records=10,
     )
 
@@ -161,7 +161,7 @@ def test_a_first_publish_after_its_root_is_removed_does_not_recreate_it(
     root = tmp_path / "instance"
     root.mkdir()
     store = SQLiteRuntimeDiagnosticStore(
-        root / "traces.db",
+        root / "runtime-diagnostics.db",
         retention_max_records=10,
         # The removal is not yet observed: the guard still admits the open.
         storage_guard=lambda: None,
@@ -180,7 +180,7 @@ def test_store_round_trips_retry_diagnostic_fields(tmp_path, open_store) -> None
     real SQLite round-trip instead of silently reading back as None."""
 
     store = open_store(
-        tmp_path / "traces.db",
+        tmp_path / "runtime-diagnostics.db",
         retention_max_records=10,
     )
 
@@ -252,7 +252,7 @@ def test_store_round_trips_retry_diagnostic_fields(tmp_path, open_store) -> None
 def test_store_rejects_legacy_task_schema_without_migration(
     tmp_path, open_store, schema_sql, insert_sql, values
 ) -> None:
-    db_path = tmp_path / "traces.db"
+    db_path = tmp_path / "runtime-diagnostics.db"
     with sqlite_transaction(db_path) as connection:
         connection.executescript(schema_sql)
         connection.execute(insert_sql, values)
@@ -280,7 +280,7 @@ def test_store_round_trips_classification_fields(tmp_path, open_store) -> None:
     against a scripted non-retryable failure surfaced before this fix."""
 
     store = open_store(
-        tmp_path / "traces.db",
+        tmp_path / "runtime-diagnostics.db",
         retention_max_records=10,
     )
 
@@ -331,7 +331,7 @@ def test_a_diagnostic_costs_one_record_not_the_retained_store(
     for retained in (10, 1000):
         meter = install_sqlite_work_meter(monkeypatch)
         store = SQLiteRuntimeDiagnosticStore(
-            tmp_path / f"traces-{retained}.db", retention_max_records=retained
+            tmp_path / f"diagnostics-{retained}.db", retention_max_records=retained
         )
         for index in range(retained):
             store.publish(_run_diagnostic(index, "other"))
@@ -390,7 +390,7 @@ INSERT INTO runtime_diagnostics (
 
 
 def test_a_host_store_names_its_run_and_keeps_earlier_records(tmp_path) -> None:
-    db_path = tmp_path / "traces.db"
+    db_path = tmp_path / "runtime-diagnostics.db"
     with sqlite_transaction(db_path) as connection:
         connection.executescript(_BEFORE_HOST_RUN_SCHEMA_SQL)
 

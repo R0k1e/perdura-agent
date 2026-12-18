@@ -146,10 +146,10 @@ The layering is:
   completion reports which items it sent and which it withheld, with the
   provider's own status and message
   (`perdura.abi.plugin.media_delivery.MediaDeliveryReport` on
-  `ModelCompletion.media_delivery`). That completion is the Step's committed
-  decision. Before each Step request
+  `ModelCompletion.media_delivery`). That completion is the inference's committed
+  record. Before each inference request
   `perdura.kernel.execution.media_history.media_history` folds the reports of
-  the retained turns for the request's model into a
+  the earlier inferences for the request's model into a
   `perdura.abi.plugin.media_delivery.MediaHistory`, which the adapter takes
   from the request's values: an item a provider refused is planned below the
   refused presentation and its place carries the provider's error, an item it
@@ -220,14 +220,14 @@ order (Responses output order, Chat `tool_calls[i].index`, Anthropic
 content-block order) and hands them to `perdura.abi.plugin.native_calls`: the
 first becomes `ModelCompletion.tool_calls`, every later one a
 `ModelAdditionalCall` kept as received. Only the first is validated; a
-malformed first call is preserved as `ModelCompletion.malformed_call` for Step classification. A Responses
+malformed first call is preserved as `ModelCompletion.malformed_call` for completion classification. A Responses
 completion's items come from `assemble_responses_output_items`: the items
 `response.output_item.done` surfaced, in `output_index` order, then each
 terminal-snapshot item whose identity (`call_id`, else `id`) the stream did not
 surface; a repeated identity counts once. The `llm.request` span records how
 many calls the reply carried and their ids.
 
-Agent Steps pass one frozen `PromptCacheDirective` through the existing kwargs
+Agent inferences pass one frozen `PromptCacheDirective` through the existing kwargs
 boundary. It names the first-user message index, an exact character offset, and
 the Kernel fingerprint; no provider wire field crosses the ABI. The configured
 ChatGPT Codex subscription route realizes none of it: it sends the message list
@@ -243,11 +243,11 @@ directive; caller-supplied keys are rejected. Provider usage maps
 breakdown, with writes constrained to uncached input.
 
 What that route reads from instead is the conversation a request names. A
-request serving an Agent Step carries the `session_id` header, whose value is
+request serving an Agent inference carries the `session_id` header, whose value is
 `derive_prompt_session_id`'s opaque `perdura:v1:` digest of the ContextId and
-the effective model identity -- constant across every Step of the Context's
-conversation on one model, whichever execution executes it, distinct across Contexts
-and models, and never a body field. `RegistryStepLlm` is the sole producer, carrying
+the effective model identity -- constant across every inference of the Context
+on one model, distinct across Contexts
+and models, and never a body field. The Context inference adapter is the sole producer, carrying
 it in `request_kwargs` under `PROMPT_SESSION_ID_KEY`. The direct Codex adapter,
 the litellm Responses route, and the litellm Chat Completions route each
 consume that key and map it onto the header, the latter two merging it into
@@ -264,7 +264,7 @@ preparation -- never carries an identity on any route, because it has no second
 request to share a conversation with.
 Glance's completion stays closed: no token streaming.
 
-Both Anthropic Messages routes send a Step's
+Both Anthropic Messages routes send an inference's
 `NativeToolChoicePolicy.REQUIRED_SINGLE` as the Messages tool choice `auto`
 with parallel tool use disabled, as `anthropic_messages_tool_choice` in the
 provider ABI states once: Anthropic
@@ -311,8 +311,8 @@ absolute operation deadline. Diagnostic request projections contain bounded
 metadata, not prompt/media bodies or raw operator arguments. Failure text uses
 the request's credential mask before entering diagnostics or logs.
 
-Model requests do not replay earlier reasoning. Retained Steps and in-Step
-format corrections carry assistant text, calls and results only. Both Responses
+Model requests do not replay earlier reasoning. Earlier inferences and
+in-inference format corrections carry assistant text, calls and results only. Both Responses
 routes (direct Codex and LiteLLM `responses`) omit reasoning input items and
 set `reasoning.context` to `current_turn` explicitly. They carry reasoning
 effort in that same object. On the LiteLLM route an effort already present
@@ -322,12 +322,12 @@ the request does not also send `reasoning_effort`. Chat Completions keeps
 sending `reasoning_effort` as its own field. Responses routes do not request
 encrypted content for replay. There is no model setting to enable continuity.
 This bounds input cost across providers whose reasoning preservation defaults
-and behavior differ. `ModelCompletion.reasoning_content`, the Step decision
+and behavior differ. `ModelCompletion.reasoning_content`, the inference
 record and trajectory export still retain the provider's reasoning text.
 
 Only a provider's request-validity requirement permits replay. Anthropic
 Messages merges adjacent USER messages: TOOL(result) followed by the next
-Step's USER text still answers the preceding assistant's tool_use. Both the
+inference's USER text still answers the preceding assistant's tool_use. Both the
 direct Messages adapter and LiteLLM Anthropic therefore retain complete signed
 thinking/redacted-thinking blocks only for the latest assistant call being
 answered. Older calls, text-only replies and format corrections carry none;
@@ -335,11 +335,11 @@ a different model identity also drops them. See
 [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/stream)
 and [thinking with tools](https://platform.claude.com/docs/en/build-with-claude/thinking#preserving-thinking-blocks).
 A cache entry hashes the whole prefix ending at its marker, so an entry
-written after the latest assistant holds thinking the next Step strips, and
+written after the latest assistant holds thinking the next inference strips, and
 no later request reads it. Both Anthropic routes therefore also mark the last
 block before the latest assistant message: that entry holds no replayed
-thinking, and the next Step's prefix runs through it unchanged. A Step's
-cache write is then its last two call-and-result segments instead of
+thinking, and the next inference's prefix runs through it unchanged. An
+inference's cache write is then its last two call-and-result segments instead of
 everything after the routing prefix. This positional marker is placed after
 the directive boundaries and only into the budget they leave, so a request at
 Anthropic's limit of four markers drops it first. It is also omitted where
@@ -360,7 +360,7 @@ is the single finish-reason mapping: `completed` and `end_turn` become `stop`,
 and `max_tokens` and `model_context_window_exceeded` become `length`.
 `ModelCompletion` preserves empty replies as evidence;
 `perdura.infra.runtime.inference.output_processor.OutputProcessor` applies it
-before Step completion persistence and Dashboard projection. Consumers test
+before completion persistence and Dashboard projection. Consumers test
 canonical values and never add provider-name or provider-reason exceptions.
 
 A first call withheld by the Messages API at the output limit may have empty input; it remains length evidence rather than a malformed reply.
@@ -375,11 +375,11 @@ never an executable call. A Responses stream holds a function call from its
 its done event replaces it, so a call the limit cut before that event, and
 that a thin terminal snapshot omits, is still read. The runtime runs nothing
 from a length reply; `perdura.infra.runtime.execution.output_limit_code`
-decodes the cut `code` string leniently, and the next Step's report states
-that the reply was cut at the output limit and not executed, followed by the
+decodes the cut `code` string leniently, and the result recorded for that call
+states that the reply was cut at the output limit and not executed, followed by the
 beginning of that code, bounded by `OUTPUT_LIMIT_EXCERPT_CHARS`.
 
-Every Agent-step request carries an output cap, so a provider that degenerates
+Every Agent inference request carries an output cap, so a provider that degenerates
 into repetition stops at the cap instead of writing until its own maximum.
 `perdura.abi.plugin.output_cap.resolve_reply_output_tokens` is the one rule for
 the Claude Code and LiteLLM (Chat, Responses and Anthropic Messages)
@@ -400,7 +400,7 @@ output-limit path above.
 The Codex subscription adapter sends no output cap. Its gateway rejects request
 parameters it does not list (a live request has been answered with HTTP 400
 Unsupported parameter), and nothing recorded shows it accepts `max_output_tokens`, so a refusal would fail every
-Step. A cap there needs a recorded live acceptance first.
+inference. A cap there needs a recorded live acceptance first.
 
 - **Main-loop inference** (`ctx.infer`) resolves the configured provider through
   the registry to the spec `factory`, which builds the provider service. The
@@ -413,7 +413,7 @@ Step. A cap there needs a recorded live acceptance first.
   provider path and is not replaced in durable settings.
 - **Agent delegation** is owned by `agents.create`, when that entrance is shown,
   and the child AgentHandle; it is not a provider-specific inference route. The Agent catalog has no model
-  tool module. A Step's kernel context carries the admitted execution's selected
+  tool module. A CodeRun's kernel context carries the Agent's selected
   model metadata, read from the Instance settings
   (`perdura.infra.runtime.inference.registry.selected_provider_model_metadata`), and a
   capability resolver bound to the native Context/execution authority
@@ -421,10 +421,10 @@ Step. A cap there needs a recorded live acceptance first.
 - **Setup provider testing** overlays the complete unsaved model entry on the
   effective Instance inference configuration, then calls the same
   `LLMRegistry` and registered provider adapter used by normal inference. It
-  sends the request a Step sends -- the `execute_python` tool and the Step's
+  sends the request an inference sends -- the `code` tool and its
   tool-choice policy, from `step_tool_request_kwargs` in
   `perdura.infra.runtime.execution.step_decision_provider` -- with a tiny
-  prompt, so it is refused exactly where a Step would be. It keeps its own
+  prompt, so it is refused exactly where an inference would be. It keeps its own
   bounded probe deadline and accepts success only after the shared retry and
   output-processing path returns a completion, with or without a call. A
   failure carries the provider code and the upstream's own masked text, and the
@@ -623,8 +623,8 @@ resolution, provider registry, adapter transport, retry policy and output
 processing; it does not call the capability's debug endpoint. Missing
 credentials or unsupported media return typed failures. Setup testing mints its
 own deadline for its probe, while runtime inference receives the deadline of
-its own operation from the caller: the Step operation deadline for the Step
-decision or the internal media/Glance call. Provider transport values are
+its own operation from the caller: the inference operation deadline, or that of
+the internal media/Glance call. Provider transport values are
 projections of the remaining runtime budget, so no provider setting creates a
 second total deadline. Runtime inference never selects a fallback provider by
 name.

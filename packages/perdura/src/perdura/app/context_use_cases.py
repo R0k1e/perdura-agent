@@ -390,12 +390,14 @@ class ContextUseCases:
                 str(call.call.principal_id),
                 str(call.idempotency_key),
             )
-            context_id = ContextId(identity)
             request_digest = derive_intent_digest(
                 "dashboard.context.create.request", request.model_dump_json()
             )
             async with self._runtime.hold():
                 directory = await self._runtime.snapshot_directory(call.call)
+                context_id = directory.mint_context_id(
+                    identity, (None, None, OperationId(identity))
+                )
                 retained = next(
                     (
                         entry.intent

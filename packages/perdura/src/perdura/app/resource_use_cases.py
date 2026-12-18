@@ -11,6 +11,8 @@ from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
     derive_resource_id,
+    resource_id_forms,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.resource.commands import (
@@ -127,7 +129,9 @@ class ResourceApplicationService:
                 data=command_data,
             )
         )
-        if receipt.message_ids != (message_id,):
+        if len(receipt.message_ids) != 1 or (
+            stored_message_id(command_id, receipt.message_ids) is None
+        ):
             raise ValueError(
                 "ResourceApplicationService.register received an invalid Actor receipt; "
                 f"resource_id={record.resource_id!r} expected={(message_id,)!r} "
@@ -150,13 +154,19 @@ class ResourceApplicationService:
         media_type: MediaType,
     ) -> ResourceRecord:
         """Write immutable bytes without creating an owner-visible reference."""
-        self._access.snapshot()
-        return prepare_resource(
+        current = self._access.snapshot()
+        prepared = prepare_resource(
             self._store,
             idempotency_key=idempotency_key,
             data=data,
             media_type=media_type,
         )
+        # A Resource registered before the short form keeps its stored identity
+        # when the same key is retried.
+        legacy_id = resource_id_forms(idempotency_key)[1]
+        if current.get(legacy_id) is not None:
+            return prepared.model_copy(update={"resource_id": legacy_id})
+        return prepared
 
     def read(self, resource_id: ResourceId) -> bytes:
         record = self._access.snapshot().require(resource_id)

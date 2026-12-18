@@ -310,12 +310,11 @@ class RunInboxState(BaseModel):
             ),
         )
 
-    def with_deliveries_handed_over(
+    def with_deliveries_added(
         self,
-        replacements: Mapping[int, RunInboxDelivery],
         additions: tuple[RunInboxDelivery, ...],
     ) -> RunInboxState:
-        """This inbox with some deliveries replaced where they stand and others added.
+        """This inbox with deliveries added.
 
         Each addition joins after every delivery at its log position, as a
         stable sort of the whole tuple would place it, so only the deliveries
@@ -323,10 +322,8 @@ class RunInboxState(BaseModel):
         """
 
         if not additions:
-            return self.with_deliveries_replaced(replacements)
+            return self
         deliveries = list(self.deliveries)
-        for position, delivery in replacements.items():
-            deliveries[position] = delivery
         inserted_at: list[int] = []
         for delivery in sorted(additions, key=lambda item: int(item.position)):
             at = bisect_right(
@@ -334,13 +331,38 @@ class RunInboxState(BaseModel):
             )
             deliveries.insert(at, delivery)
             inserted_at.append(at)
-        start = min((*replacements, *inserted_at))
         return self._succeeded_by(
             frames=self.frames,
             frame_span=None,
             deliveries=tuple(deliveries),
             delivery_span=IdentitySpan(
-                start=start,
+                start=min(inserted_at),
+                previous_stop=len(self.deliveries),
+                resulting_stop=len(deliveries),
+            ),
+        )
+
+    def with_deliveries_removed(self, positions: frozenset[int]) -> RunInboxState:
+        """This inbox without the deliveries at some positions.
+
+        Frames stay: the caller removes only deliveries whose Message keeps
+        another one. Deliveries after the first removal move up, so the
+        changed span runs to the end of the tuple.
+        """
+
+        if not positions:
+            return self
+        deliveries = tuple(
+            delivery
+            for position, delivery in enumerate(self.deliveries)
+            if position not in positions
+        )
+        return self._succeeded_by(
+            frames=self.frames,
+            frame_span=None,
+            deliveries=deliveries,
+            delivery_span=IdentitySpan(
+                start=min(positions),
                 previous_stop=len(self.deliveries),
                 resulting_stop=len(deliveries),
             ),

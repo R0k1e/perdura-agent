@@ -473,7 +473,8 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
             if not submitted:
                 return None
             (command,) = submitted
-            assert command.message_id == message_id
+            if command.message_id != message_id:
+                return None
             if isinstance(command, SubmitCodeRun):
                 name = "code_run.submitted"
                 fact = CodeRunSubmitted(

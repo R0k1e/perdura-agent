@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from perdura.primitive.hash import sha256_hex
+from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 
 OPERATION_ID_ALGORITHM_VERSION = 1
 DECISION_OPERATION_ORDINAL = 1
@@ -17,7 +18,10 @@ def derive_operation_id(*, step_id: str, operation_ordinal: int) -> str:
             "derive_operation_id.operation_ordinal: expected one-based ordinal; "
             f"actual={operation_ordinal}"
         )
-    return sha256_hex(f"step_id={step_id}\noperation_ordinal={operation_ordinal}")
+    return short_id_from_digest(
+        ObjectKind.OPERATION,
+        sha256_hex(f"step_id={step_id}\noperation_ordinal={operation_ordinal}"),
+    )
 
 
 __all__ = [

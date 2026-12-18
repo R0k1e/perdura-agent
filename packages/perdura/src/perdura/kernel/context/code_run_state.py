@@ -23,6 +23,7 @@ from perdura.kernel.execution.namespace_generation import NamespaceGenerationCom
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
+from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
     CommandId,
     CommandName,
@@ -32,10 +33,30 @@ from perdura.primitive.identities import (
     RunId,
     SubscriptionId,
 )
+from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 CodeRunId = NewType("CodeRunId", str)
 SUBMIT_CODE_RUN = CommandName("code_run.submit")
+
+
+def code_run_id_forms(command_id: CommandId) -> tuple[CodeRunId, CodeRunId]:
+    """Return the short CodeRun identity of a command and its pre-short form.
+
+    A CodeRun submitted before the short form carries the command identity
+    itself; a retry or replay of it must keep resolving to that stored run.
+    """
+
+    return (
+        CodeRunId(
+            short_id_from_digest(
+                ObjectKind.CODE_RUN, sha256_hex(f"code-run\x00{command_id}")
+            )
+        ),
+        CodeRunId(str(command_id)),
+    )
+
+
 CODE_RUN_SETTLED = parse_message_name("code_run.settled")
 CODE_RUN_STILL_RUNNING = parse_message_name("code_run.still_running")
 WORKSPACE_HANDOFF_SYSCALL = SyscallName("workspace.handoff")

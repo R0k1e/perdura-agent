@@ -116,6 +116,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_ingress_command_id,
     derive_message_id,
     derive_secret_binding_id,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt, CommandCommitReceipt
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
@@ -998,11 +999,14 @@ class ContextPluginUseCases:
         authenticated_profile: VerifiedMessagingProfile | None,
     ) -> None:
         """Validate a settled retry against its original fact and secret operation."""
-        message_id = derive_message_id(command_id, 0)
+        message_id = stored_message_id(command_id, receipt.receipt.message_ids)
+        if message_id is None:
+            raise ContextAccessDenied(
+                "IM setup receipt has no exact configuration fact"
+            )
         positioned = await self._runtime.get_message(context_id, message_id)
         if (
-            message_id not in receipt.receipt.message_ids
-            or positioned is None
+            positioned is None
             or positioned[2].meta.id != message_id
             or not isinstance(positioned[2].data, ContextPluginConfigured)
             or positioned[2].data.context_id != context_id

@@ -35,7 +35,9 @@ from perdura.infra.runtime.instance_lock import (
     InstanceLockHolder,
     instance_lock_path,
 )
-from perdura.infra.telemetry.trace_store import TRACE_DATABASE_NAME
+from perdura.infra.telemetry.runtime_diagnostics import (
+    RUNTIME_DIAGNOSTIC_DATABASE_NAME,
+)
 from perdura.primitive.durable_io import (
     PublicationMode,
     ensure_directory,
@@ -146,7 +148,7 @@ async def take_upgrade_snapshot(
         if instance_root.exists():
             reclaim_store_reservations(instance_root)
             inspection = await inspect_instance_store_generation(instance_root)
-            observation_database = instance_root / TRACE_DATABASE_NAME
+            observation_database = instance_root / RUNTIME_DIAGNOSTIC_DATABASE_NAME
             candidates = (
                 *(
                     (inspection.instance_log_path,)

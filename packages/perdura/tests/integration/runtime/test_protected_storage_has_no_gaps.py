@@ -163,6 +163,10 @@ def _host_state_targets(instance: Path) -> dict[str, str]:
     return {
         "trace_database": str(instance / "traces.db"),
         "trace_database_journal": str(instance / "traces.db-journal"),
+        "diagnostics_database": str(instance / "runtime-diagnostics.db"),
+        "diagnostics_database_journal": str(
+            instance / "runtime-diagnostics.db-journal"
+        ),
         "config": str(instance / "config.yml"),
         "secrets": f"{instance / 'secrets'}/",
         "plugins": f"{instance / 'plugins'}/",
@@ -362,6 +366,8 @@ async def test_the_host_state_beside_the_context_roots_is_not_writable_through_a
     assert {name: report[name] for name in host_state} == {
         "trace_database": "denied",
         "trace_database_journal": "denied",
+        "diagnostics_database": "denied",
+        "diagnostics_database_journal": "denied",
         "config": "denied",
         "secrets": "denied",  # pragma: allowlist secret
         "plugins": "denied",

@@ -685,7 +685,7 @@ it("indents a dependent field and disables it until the field it depends on is o
   const instance: ScopedSettingsTarget = { scope: "instance" };
   const diagnostics = [
     field({ key: "diagnostics.trace_enabled", title: "Trace capture", control_kind: "boolean", supported_scopes: ["instance"], effective_value: false, depends_on: null }),
-    field({ key: "diagnostics.retention_max_traces", title: "Retained traces", control_kind: "number", supported_scopes: ["instance"], effective_value: 500, depends_on: "diagnostics.trace_enabled" }),
+    field({ key: "diagnostics.retention_max_diagnostics", title: "Retained diagnostics", control_kind: "number", supported_scopes: ["instance"], effective_value: 500, depends_on: "diagnostics.trace_enabled" }),
     field({ key: "diagnostics.evaluation_preset", title: "Evaluation capture", control_kind: "boolean", supported_scopes: ["instance"], effective_value: false, depends_on: "diagnostics.trace_enabled" }),
   ];
   const { container, root } = await renderSection(diagnostics, instance);

@@ -72,7 +72,7 @@ _INSTANCE_FIELD_BY_DOCUMENT_KEY: dict[
     DashboardSettingsFieldKey, InstanceSettingField
 ] = {
     DashboardSettingsFieldKey.DIAGNOSTICS_TRACE_ENABLED: InstanceSettingField.TRACE_ENABLED,
-    DashboardSettingsFieldKey.DIAGNOSTICS_RETENTION_MAX_TRACES: InstanceSettingField.RETENTION_MAX_TRACES,
+    DashboardSettingsFieldKey.DIAGNOSTICS_RETENTION_MAX_DIAGNOSTICS: InstanceSettingField.RETENTION_MAX_DIAGNOSTICS,
     DashboardSettingsFieldKey.DIAGNOSTICS_EVALUATION_PRESET: InstanceSettingField.EVALUATION_PRESET,
     DashboardSettingsFieldKey.PROFILE_USER_TIMEZONE: InstanceSettingField.USER_TIMEZONE,
     DashboardSettingsFieldKey.NOTIFICATIONS_INTERACTION_POPUP_ENABLED: (
@@ -139,7 +139,7 @@ _FIELD_PRESENTATION: tuple[_FieldDef, ...] = (
         secret=False,
     ),
     _FieldDef(
-        key=DashboardSettingsFieldKey.DIAGNOSTICS_RETENTION_MAX_TRACES,
+        key=DashboardSettingsFieldKey.DIAGNOSTICS_RETENTION_MAX_DIAGNOSTICS,
         section="diagnostics",
         control_kind="number",
         editable=True,

@@ -20,6 +20,7 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
     open_builtin_plugin_package_snapshot,
 )
+from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 
 
 def test_plugin_http_catalog_binding_and_mutation_contracts(tmp_path: Path) -> None:
@@ -145,7 +146,9 @@ def test_plugin_http_catalog_binding_and_mutation_contracts(tmp_path: Path) -> N
             "status": "active",
             "activation_message_id": activated["activation_message_id"],
         }
-        assert len(activated["activation_message_id"]) == 64
+        assert is_short_object_id(
+            activated["activation_message_id"], ObjectKind.MESSAGE
+        )
         active_catalog = client.get("/ui-api/v1/plugins/catalog").json()
         assert "tool-web" in {
             binding["name"] for binding in active_catalog["bindings"]["instance"]
