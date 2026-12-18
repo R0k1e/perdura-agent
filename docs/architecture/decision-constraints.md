@@ -202,7 +202,7 @@ requests and validation. Maintainers own integration and release decisions.
 
 | do_not | because |
 | --- | --- |
-| Restore `context.run`, `RunHandle`, or any Agent/Public/SDK operation creating, addressing or exposing an execution | A caller addresses a Context; opaque execution ids belong only to Dashboard read-only evidence |
+| Restore `context.run`, `RunHandle`, or any Agent Python, Public or SDK operation creating, addressing or exposing an execution | A caller addresses a Context or a WorkItem; execution ids never enter the Agent Python API (`me.get` refuses a CodeRun id). The model may see CodeRun ids to cancel or reference its own code, and the Dashboard shows them |
 | Give Context creation a task, arguments or a return shape | Creation makes an Agent with instructions; work and its settlement exist only as WorkItems, whose delegator declares `returns` |
 | Let the Runtime or a model call name a CodeRun, or rename one afterwards | The model names each CodeRun with the `code` tool's `title` when it submits it; people rename Context titles |
 | Put a WorkItem's result on a CodeRun or an inference, or settle a WorkItem because code stopped | One WorkItem may span several CodeRuns; only its owner's `complete` or `cancel` settles it, and a CodeRun's value is shown only to the model |

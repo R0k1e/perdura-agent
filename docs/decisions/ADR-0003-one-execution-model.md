@@ -143,6 +143,7 @@ at `b916ad6`, with why its `because` no longer holds.
 | File a failed Maintenance or Compression Step's report in the NORMAL lane | Lanes and Compression retire; Maintenance is an inference with atomic publication (rule 12) | Rewritten |
 | State a provider's error text in `RunError.message`; Add a second caller-facing origin field that can disagree with the typed failure classification | Duplicates; Run retires | Merged |
 | Infer execution, return, forwarding or suspension from model text without a native call | Return and suspension no longer exist; model text is never sent (rule 8) | Reworded |
+| Restore `context.run`, `RunHandle`, or any Agent/Public/SDK operation creating, addressing or exposing an execution | Its because said opaque execution ids belong only to Dashboard evidence; the model now sees CodeRun ids to cancel or reference its own code (rule 11), while Agent Python still never receives one | Rewritten; rule kept for the Agent Python, Public and SDK surfaces |
 | Give an execution a caller-supplied name or manual rename | Automatic naming spent a model call per execution; the model now names each CodeRun with `title` | Rewritten |
 | Change creation arguments or return shape, or erase prior goal completion | Creation carries no arguments or return shape (rule 7) | Rewritten |
 | Put the goal's typed result on an execution, or complete the goal merely because execution stopped | No goal result exists; the rule now holds for WorkItems | Rewritten |
