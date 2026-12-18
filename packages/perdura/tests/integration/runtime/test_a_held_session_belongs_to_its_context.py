@@ -45,7 +45,7 @@ except Exception as gone:
 else:
     outcome = "served"
 fresh = await shell.new_session()
-check = await fresh.spawn(["true"], timeout=30)
+check = fresh.spawn(["true"], timeout=30)
 await check
 return outcome""",
 )

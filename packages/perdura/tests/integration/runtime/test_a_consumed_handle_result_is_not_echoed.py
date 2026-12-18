@@ -47,7 +47,7 @@ _READ_ONE_LEAVE_ONE_PROGRAM = execute_python_turn(
     """session = await shell.new_session()
 quick_job = session.spawn(["bash", "-c", "printf quick"])
 quick_out = await quick_job
-slow_job = session.spawn(["bash", "-c", "sleep 2; printf slow"])
+slow_job = await session.spawn(["bash", "-c", "sleep 2; printf slow"]).handle()
 observation_report = {
     "quick_operation_id": str(quick_job.operation_id),
     "slow_operation_id": str(slow_job.operation_id),

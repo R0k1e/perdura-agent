@@ -70,9 +70,9 @@ async def _answer(host, context_id, state, *, decision, origin) -> None:
 )
 def _start_transfer(kind: str, url: str):
     call = (
-        f"transfer = web.request('GET', {url!r})"
+        f"transfer = await web.request('GET', {url!r}).handle()"
         if kind == "request"
-        else f"transfer = web.download({url!r}, filename='landed.json')"
+        else f"transfer = await web.download({url!r}, filename='landed.json').handle()"
     )
     return execute_python_turn(
         "Start the transfer.",

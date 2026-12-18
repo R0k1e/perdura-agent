@@ -89,8 +89,8 @@ def _two_transfers_code(base_url: str) -> ExecutePythonTurn:
 
     return execute_python_turn(
         "Starting one transfer that settles and one that outlives this Step.",
-        f"""settled = web.download({base_url + "/" + _SETTLED_NAME!r}, filename={_SETTLED_NAME!r})
-held = web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r})
+        f"""settled = await web.download({base_url + "/" + _SETTLED_NAME!r}, filename={_SETTLED_NAME!r}).handle()
+held = await web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r}).handle()
 await settled
 report = {{
     "settled_download_id": settled.download_id,

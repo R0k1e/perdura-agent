@@ -88,8 +88,8 @@ _START_PROGRAM = execute_python_turn(
     f"""from pathlib import Path
 session = await shell.new_session()
 release = str(Path(me.workspace) / {_SLOW_RELEASE_NAME!r})
-quick_job = session.spawn(["bash", "-c", "printf quick"])
-slow_job = session.spawn(
+quick_job = await session.spawn(["bash", "-c", "printf quick"]).handle()
+slow_job = await session.spawn(
     [
         "bash",
         "-c",
@@ -98,7 +98,7 @@ slow_job = session.spawn(
         release,
     ],
     timeout={_SLOW_TIMEOUT_SECONDS},
-)
+).handle()
 probes = {{
     "quick_operation_id": str(quick_job.operation_id),
     "slow_operation_id": str(slow_job.operation_id),
@@ -145,11 +145,11 @@ _UNBIND_QUICK_PROGRAM = execute_python_turn(
 _START_A_LIST_PROGRAM = execute_python_turn(
     "Start two shell commands and hold them in a list.",
     """batch = [
-    await session.spawn(["bash", "-c", "printf a"]),
-    await session.spawn(["bash", "-c", "printf b"]),
+    await session.spawn(["bash", "-c", "printf a"]).handle(),
+    await session.spawn(["bash", "-c", "printf b"]).handle(),
 ]
 probes["held"] = {"commands": len(batch)}
-settle_job = session.spawn(["bash", "-c", "sleep 0.5"])
+settle_job = await session.spawn(["bash", "-c", "sleep 0.5"]).handle()
 probes["list_operation_ids"] = [
     str(job.operation_id) for job in (*batch, settle_job)
 ]
