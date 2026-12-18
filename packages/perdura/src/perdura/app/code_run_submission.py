@@ -30,7 +30,11 @@ from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
+from perdura.kernel.messaging.idempotency import (
+    derive_intent_digest,
+    derive_message_id,
+    message_id_forms,
+)
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
 from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.primitive.identities import (
@@ -98,9 +102,20 @@ async def read_model_inference(
     inference_id: OperationId,
 ) -> RecordedInference | None:
     command_id = _inference_submission_id(context_id, inference_id)
-    message_id = derive_message_id(command_id, 0)
-    found = await reader.get_message(context_id, message_id)
-    if found is None:
+    # A reply record keys its Message by the command slot; a code submission by
+    # its CodeRun identity. Each is stored in the short form or, when recorded
+    # before it, in the long one.
+    message_id: MessageId | None = None
+    found: PositionedMessage | None = None
+    for slot in (command_id, CommandId(str(code_run_id_forms(command_id)[0]))):
+        for candidate in message_id_forms(slot, 0):
+            found = await reader.get_message(context_id, candidate)
+            if found is not None:
+                message_id = candidate
+                break
+        if found is not None:
+            break
+    if found is None or message_id is None:
         return None
     fact = found[2].data
     if isinstance(fact, InferenceReplyRecorded):
@@ -137,8 +152,11 @@ async def read_code_reply_anchor(
     code_run_id: CodeRunId,
 ) -> MessageId | None:
     """Recover a native submission's Dashboard anchor after its queue entry leaves."""
-    message_id = derive_message_id(CommandId(str(code_run_id)), 0)
-    found = await reader.get_message(context_id, message_id)
+    found: PositionedMessage | None = None
+    for candidate in message_id_forms(CommandId(str(code_run_id)), 0):
+        found = await reader.get_message(context_id, candidate)
+        if found is not None:
+            break
     if found is None:
         return None
     fact = found[2].data
@@ -203,7 +221,10 @@ async def record_model_reply(
     expected = (
         (message_id,) if anchor is None else (message_id, anchor.reply_message_id)
     )
-    if receipt.message_ids != expected:
+    if len(receipt.message_ids) != len(expected) or any(
+        stored not in message_id_forms(command_id, slot)
+        for slot, stored in enumerate(receipt.message_ids)
+    ):
         raise ValueError("Inference reply returned another command's receipt")
 
 
@@ -247,7 +268,7 @@ async def submit_model_code(
             arguments = maintenance_input.edit.model_dump(mode="json")
     command_id = _inference_submission_id(context_id, inference_id)
     code_run_id = code_run_id_forms(command_id)[0]
-    message_id = derive_message_id(command_id, 0)
+    message_id = derive_message_id(CommandId(str(code_run_id)), 0)
     receipt = await writer.submit(
         context_id,
         Command(
@@ -275,7 +296,9 @@ async def submit_model_code(
         ),
         deadline=admission_deadline,
     )
-    if receipt.message_ids != (message_id,):
+    if len(receipt.message_ids) != 1 or (
+        receipt.message_ids[0] not in {message_id, *message_id_forms(command_id, 0)}
+    ):
         raise ValueError("Code submission returned another command's receipt")
     return CodeSubmissionReceipt(
         code_run_id=code_run_id, message_id=message_id, call_id=call.call_id

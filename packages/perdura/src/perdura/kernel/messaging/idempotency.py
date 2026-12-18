@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from hashlib import sha256
 
 from perdura.primitive.idempotency import IdempotencyKey
@@ -41,6 +42,33 @@ def derive_message_id(command_id: CommandId, batch_index: int) -> MessageId:
             ObjectKind.MESSAGE,
             _digest("command-message", command_id, str(batch_index)),
         )
+    )
+
+
+def message_id_forms(
+    command_id: CommandId, batch_index: int
+) -> tuple[MessageId, MessageId]:
+    """Return the short Message identity of a command slot and its pre-short form.
+
+    A Command committed before the short form stored the digest itself; its
+    retry re-derives the short form while the log still holds the long one.
+    """
+
+    return (
+        derive_message_id(command_id, batch_index),
+        MessageId(_digest("command-message", command_id, str(batch_index))),
+    )
+
+
+def stored_message_id(
+    command_id: CommandId, stored_ids: Iterable[MessageId], batch_index: int = 0
+) -> MessageId | None:
+    """Return whichever form of a command slot's Message identity is stored."""
+
+    stored = tuple(stored_ids)
+    return next(
+        (form for form in message_id_forms(command_id, batch_index) if form in stored),
+        None,
     )
 
 
@@ -123,6 +151,21 @@ def derive_work_item_id(operation_id: str) -> WorkItemId:
     )
 
 
+def resource_id_forms(idempotency_key: IdempotencyKey) -> tuple[ResourceId, ResourceId]:
+    """Return the short Resource identity of one key and its pre-short form."""
+
+    return (
+        derive_resource_id(idempotency_key),
+        ResourceId(_digest("resource", idempotency_key)[:24]),
+    )
+
+
+def work_item_id_forms(operation_id: str) -> tuple[WorkItemId, WorkItemId]:
+    """Return the short WorkItem identity of an Operation and its pre-short form."""
+
+    return (derive_work_item_id(operation_id), WorkItemId(f"work:{operation_id}"))
+
+
 def derive_intent_digest(domain: str, *parts: str) -> str:
     """Hash one boundary-validated mutation payload for retry comparison."""
 
@@ -150,4 +193,8 @@ __all__ = [
     "derive_root_task_id",
     "derive_secret_binding_id",
     "derive_work_item_id",
+    "message_id_forms",
+    "resource_id_forms",
+    "stored_message_id",
+    "work_item_id_forms",
 ]

@@ -92,6 +92,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
     derive_secret_binding_id,
+    stored_message_id,
 )
 from perdura.kernel.messaging.message_log import (
     AppendReceipt,
@@ -600,10 +601,15 @@ class ContextSettingsUseCases:
                     call.call, context_id, command_id
                 )
                 if prior is not None:
+                    stored_id = stored_message_id(command_id, prior.receipt.message_ids)
+                    if stored_id is None:
+                        raise RuntimeError(
+                            "Permission edit receipt does not identify its canonical fact"
+                        )
+                    message_id = stored_id
                     positioned = await self._runtime.get_message(context_id, message_id)
                     if (
-                        message_id not in prior.receipt.message_ids
-                        or positioned is None
+                        positioned is None
                         or positioned[2].meta.id != message_id
                         or not isinstance(positioned[2].data, ContextPermissionsChanged)
                         or positioned[2].data.context_id != context_id

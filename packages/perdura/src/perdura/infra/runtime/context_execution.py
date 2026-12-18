@@ -1596,7 +1596,7 @@ class ContextRunLoop:
                 event=fire.source.model_dump(mode="json"),
             )
             now = self._clock()
-            message_id = derive_message_id(command_id, 0)
+            message_id = derive_message_id(CommandId(str(code_run_id)), 0)
             await self._submit_retry(
                 Command(
                     command_id=command_id,
