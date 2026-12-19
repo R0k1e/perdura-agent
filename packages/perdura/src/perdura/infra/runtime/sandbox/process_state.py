@@ -38,6 +38,7 @@ from perdura.abi.execution.tool_outcome import ToolOutcomeReport
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
 from perdura.abi.tool.effect import ToolEffect
+from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.runtime.sandbox.read_capture import capture_file_read
 from perdura.infra.runtime.sandbox.step_verdict import RecordedStepVerdict
 from perdura.infra.runtime.sandbox.syscall_bus import (
@@ -926,9 +927,13 @@ class SandboxProcessContext(SandboxSubprocessResources):
     def _is_source_file(self, path: str) -> bool:
         """Whether reading this file reads a source, not the Runtime's own code."""
 
-        return "__pycache__" not in path.split(os.sep) and not any(
-            path == root or path.startswith(root + os.sep)
-            for root in self.runtime_code_roots
+        return (
+            "__pycache__" not in path.split(os.sep)
+            and not any(
+                path == root or path.startswith(root + os.sep)
+                for root in self.runtime_code_roots
+            )
+            and not PLUGIN_MODULE_LOADER.owns_file(path)
         )
 
     def take_source_reads(self) -> CapturedSourceReads | None:

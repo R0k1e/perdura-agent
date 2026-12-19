@@ -519,6 +519,12 @@ async def test_a_page_is_compared_by_the_version_it_states(
                     origin.url("/dated"): SourceVersionKind.MODIFIED,
                     origin.url("/plain"): None,
                 }
+                # Loading a Plugin's own files is not a read the code made.
+                assert {
+                    Path(read.source).name
+                    for read in _reads(fetched)
+                    if "://" not in read.source
+                } == {"tagged.txt", "dated.txt", "plain.txt"}
                 await converse(host, context, "Act on them")
                 acted = await _settled(host, context, 2)
                 assert _value(acted.code_runs.settled[-1]) == (
