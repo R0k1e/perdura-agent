@@ -655,6 +655,20 @@ def code_run_work_item_ids(
     )
 
 
+def served_work_item_ids(
+    state: ContextState, record: CodeRunRecord
+) -> tuple[WorkItemId, ...]:
+    """The WorkItems a CodeRun serves, with what it changed so far while it runs."""
+
+    if record.settled_at is not None or record.claim_id is None:
+        return record.work_item_ids
+    return tuple(
+        dict.fromkeys(
+            (*record.work_item_ids, *code_run_work_item_ids(state, record.claim_id))
+        )
+    )
+
+
 def _with_note(
     queue: CodeRunState, ended: InferenceEnded, message: Message
 ) -> CodeRunState:

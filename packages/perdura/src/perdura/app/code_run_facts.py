@@ -22,6 +22,7 @@ from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunOrigin,
     DashboardCodeRunStatus,
 )
+from perdura.kernel.context.code_run_definitions import served_work_item_ids
 from perdura.kernel.context.code_run_state import (
     CodeRunId,
     CodeRunRecord,
@@ -138,9 +139,10 @@ def work_item_code_runs(
 
     served: dict[WorkItemId, list[CodeRunFact]] = work_item_step_facts(state)
     for record in state.code_runs.records:
-        if record.work_item_ids:
+        identities = served_work_item_ids(state, record)
+        if identities:
             fact = _recorded_fact(state, record)
-            for identity in record.work_item_ids:
+            for identity in identities:
                 served.setdefault(identity, []).append(fact)
     return {
         identity: tuple(sorted(facts, key=lambda fact: fact.number))
@@ -181,7 +183,7 @@ def _recorded_fact(state: ContextState, record: CodeRunRecord) -> CodeRunFact:
         started_at=record.started_at,
         settled_message_id=record.settled_message_id,
         settled_at=record.settled_at,
-        work_item_ids=record.work_item_ids,
+        work_item_ids=served_work_item_ids(state, record),
         error=None if settlement is None else _settlement_error(settlement),
         execution_ms=None
         if record.started_at is None or record.settled_at is None

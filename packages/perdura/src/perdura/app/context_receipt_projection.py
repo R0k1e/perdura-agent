@@ -26,6 +26,7 @@ from perdura.kernel.communication.models import (
     MessageAddressing,
     TextMessageContent,
 )
+from perdura.kernel.context.code_run_definitions import served_work_item_ids
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
@@ -89,7 +90,7 @@ async def _is_opening_work(
             (
                 record.run_id
                 for record in state.code_runs.records
-                if item.work_item_id in record.work_item_ids
+                if item.work_item_id in served_work_item_ids(state, record)
             ),
             None,
         )
@@ -115,7 +116,7 @@ async def _is_opening_work(
     served = {
         record.run_id
         for record in state.code_runs.records
-        if item.work_item_id in record.work_item_ids
+        if item.work_item_id in served_work_item_ids(state, record)
     } | {
         turn.run_id
         for turn in state.code_runs.turns

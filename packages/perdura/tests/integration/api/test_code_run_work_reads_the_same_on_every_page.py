@@ -18,6 +18,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
 from perdura.abi.json import JsonObject, JsonValue
+from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
@@ -212,6 +213,72 @@ async def test_each_task_keeps_its_own_delivery_of_an_identical_file(
             ]
             assert {row["work_item_id"] for row in submissions} == {
                 item.work_item_id for item in state.work.items
+            }
+
+
+_ASK_FOR_ONE = """\
+item = await work.create("Report the sales", done_when="report.md is delivered.")
+await item.start()
+await me.dashboard.request_confirmation("Sales", "Send the sales?")
+"""
+_ASK_FOR_A_DECLARED_ONE = """\
+costs = await work.create("Report the costs", done_when="costs.md is delivered.")
+harvest = await work.create("Report the harvest", done_when="harvest.md is delivered.")
+await costs.start()
+await harvest.start()
+card = me.dashboard.request_confirmation("Harvest", "Send the harvest?")
+await harvest.update(waiting_for=card)
+await card
+"""
+_ASK_FOR_NONE = "await me.dashboard.request_confirmation('Tea', 'Take a break?')"
+
+
+async def test_a_card_makes_the_task_it_was_asked_for_wait_on_the_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn("Ask for sales.", _ASK_FOR_ONE, background=True),
+            code_tool_turn(
+                "Ask for the harvest.", _ASK_FOR_A_DECLARED_ONE, background=True
+            ),
+            code_tool_turn("Ask about tea.", _ASK_FOR_NONE, background=True),
+            "I asked.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Report everything")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: bool(state.code_runs.settled)
+                or (
+                    sum(
+                        isinstance(message.content, InteractionRequestContent)
+                        for message in state.communication.messages
+                    )
+                    == 3
+                    and any(item.waiting_for is not None for item in state.work.items)
+                ),
+                what="the three cards",
+            )
+            assert [run.traceback for run in state.code_runs.settled] == []
+            outcomes = {}
+            for item in state.work.items:
+                receipt = await _read(
+                    host, f"contexts/{context}/receipts/{item.work_item_id}"
+                )
+                shown = receipt["item"]
+                assert isinstance(shown, dict)
+                outcomes[item.goal] = shown["outcome"]
+            assert outcomes == {
+                "Report the sales": "needs_you",
+                "Report the costs": "running",
+                "Report the harvest": "needs_you",
             }
 
 

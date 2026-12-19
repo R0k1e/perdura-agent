@@ -10,6 +10,7 @@ from math import inf
 from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.plugin.provider import CostBasis, UsageMetrics
 from perdura.app.step_code_runs import step_number
+from perdura.kernel.context.code_run_definitions import served_work_item_ids
 from perdura.kernel.context.code_run_state import CodeRunRecord, InferenceTurnRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.operation_history_index import recorded_model_id
@@ -115,7 +116,7 @@ class ReceiptCodeRunFact(BaseModel):
             code_run_id=str(record.code_run_id),
             number=record.seq,
             run_id=record.run_id,
-            work_item_ids=record.work_item_ids,
+            work_item_ids=served_work_item_ids(state, record),
             started_at=float(record.submitted_at if began is None else began),
             terminal_at=None if record.settled_at is None else float(record.settled_at),
             measured=(

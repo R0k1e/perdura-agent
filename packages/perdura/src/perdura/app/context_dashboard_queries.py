@@ -166,6 +166,7 @@ from perdura.kernel.communication.queries import (
     message_by_id,
 )
 from perdura.kernel.communication.read_index import communication_index
+from perdura.kernel.context.code_run_definitions import served_work_item_ids
 from perdura.kernel.context.display_title import context_display_title
 from perdura.kernel.context.events.projections import (
     next_agent_timer_fire_at,
@@ -174,7 +175,11 @@ from perdura.kernel.context.events.projections import (
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
 from perdura.kernel.context.run_attention import run_needing_attention
 from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
+from perdura.kernel.context.work.records import (
+    WorkItemRecord,
+    WorkPhase,
+    WorkWaitKind,
+)
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.delivery.attention import unread_failed_sends
 from perdura.kernel.execution.agent_projection import message_preview_text
@@ -462,7 +467,7 @@ def _latest_served(state: ContextState, item: WorkItemRecord) -> CodeRunFact | N
         (
             record
             for record in reversed(state.code_runs.records)
-            if owner in record.work_item_ids
+            if owner in served_work_item_ids(state, record)
         ),
         None,
     )
@@ -951,13 +956,25 @@ class ContextDashboardQueries:
         opening_item: WorkItemId | None,
         read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None = None,
     ) -> defaultdict[WorkItemId | None, list[PostedCommunicationMessage]]:
+        """The cards of each WorkItem, and under None the ones nothing links to one.
+
+        An item that declares it waits for a card owns it. Otherwise a card
+        belongs to the one item the CodeRun that asked it serves.
+        """
+
         asked: defaultdict[WorkItemId | None, list[PostedCommunicationMessage]] = (
             defaultdict(list)
         )
+        declared = {
+            item.waiting_for.target_id: item.work_item_id
+            for item in state.work.items
+            if item.waiting_for is not None
+            and item.waiting_for.kind is WorkWaitKind.MESSAGE
+        }
         for message in state.communication.messages:
             if not isinstance(message.content, InteractionRequestContent):
                 continue
-            owner = opening_item
+            owner = declared.get(str(message.message_id), opening_item)
             posted_by = _posting_code_run(state, message)
             if owner is None and posted_by is not None:
                 if message.code_run_id is None and read_step is not None:

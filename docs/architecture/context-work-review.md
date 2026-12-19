@@ -134,7 +134,10 @@ includes a Conversation replies filter.
 **One record of a job.** A Work receipt reads the evidence attributed to its
 Work item. It selects requests and answers, declared `waiting_for` objects and
 their ends, event firings, result submissions, and the settlement of the
-WorkItem. Ordinary CodeRuns between two facts fold into one count row.
+WorkItem. An open WorkItem waits on the person while a card it declares with
+`waiting_for` is unanswered, or one asked by a CodeRun that serves only that
+WorkItem: it answers the item's delegation or has changed the item. Any other
+card waits on the workspace alone. Ordinary CodeRuns between two facts fold into one count row.
 Consecutive firings of one subscription fold across the CodeRuns they
 submitted into one row stating how many times, how far apart and how long the
 work waited in all.
