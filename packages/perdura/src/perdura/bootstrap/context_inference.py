@@ -19,6 +19,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
     RegistryCodeInference,
     RegistryStepLlm,
+    inference_request_failed,
 )
 from perdura.infra.runtime.inference.registry import LLMRegistry
 from perdura.infra.telemetry.otel import CompletionCaptureConfig
@@ -275,4 +276,4 @@ class ContextCodeInferenceExecutor:
             maintenance=maintenance,
         )
         if isinstance(result, Failure):
-            raise ValueError(f"Context inference failed: {result.failure().code}")
+            raise inference_request_failed(result.failure(), model_id=model_id)

@@ -174,7 +174,11 @@ from perdura.kernel.run.directive_builder import (
     RunStepProjection,
     prepare_step,
 )
-from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
+from perdura.kernel.run.failure import (
+    InferenceRequestFailed,
+    RunFailure,
+    RunFailureClaimOrigin,
+)
 from perdura.kernel.run.fault_policy import (
     RunChildFaultStage,
     build_continuation_failure_command,
@@ -679,6 +683,7 @@ class ContextRunLoop:
             return
         if current.attempt is None:
             command_id = derive_downstream_command_id(self._anchor(current), FAIL_RUN)
+            request = error if isinstance(error, InferenceRequestFailed) else None
             await self._submit_retry(
                 Command(
                     command_id=command_id,
@@ -694,8 +699,13 @@ class ContextRunLoop:
                                 str(error),
                                 FailureClause.DID_NOT_COMPLETE,
                                 subject="This Agent",
-                            ),
+                            )
+                            if request is None
+                            else request.agent_sentence,
                             exit_code=1,
+                            model_failure=None
+                            if request is None
+                            else request.model_failure,
                         ),
                         origin=RunFailureClaimOrigin.SYSTEM_TERMINAL,
                         execution_evidence=evidence,
