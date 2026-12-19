@@ -50,7 +50,7 @@ from perdura.infra.runtime.execution.live_step_execution import (
     StepInputResolver,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
@@ -327,7 +327,7 @@ def _step_span(exporter: InMemorySpanExporter) -> ReadableSpan:
 
 def _runtime(resolver: StepInputResolver, sandbox: _Sandbox) -> LiveAgentStepExecution:
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_RUN,
         handle_classes=HandleClassRegistry(),
         input_resolver=resolver,

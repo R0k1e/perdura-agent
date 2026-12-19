@@ -16,7 +16,7 @@ from perdura.abi.tool.handle_status import ReferenceState, SessionState
 from perdura.infra.runtime.execution.live_step_execution import LiveAgentStepExecution
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkState
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
@@ -127,7 +127,7 @@ def _state() -> ContextState:
 def _runtime(state: ContextState, sandbox: _Sandbox) -> LiveAgentStepExecution:
     reader = CanonicalStateReader(state)
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=state.run(_RUN_ID),
         handle_classes=HANDLE_CLASS_REGISTRY,
         input_resolver=_UnusedResolver(),

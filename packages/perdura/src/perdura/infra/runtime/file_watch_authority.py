@@ -77,7 +77,7 @@ from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
     source_binding,
 )
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
@@ -724,7 +724,7 @@ class FileWatchAuthority:
     instance: Callable[[], InstanceState]
     views: NativeFilesystemViews
     profile: RunSandboxProfileResolver
-    goal_grants: GoalApprovalGrants
+    approval_grants: HostApprovalGrants
     _resources: dict[tuple[ContextId, SubscriptionId], _WatchResource] = field(
         default_factory=dict, init=False
     )
@@ -1210,7 +1210,7 @@ class FileWatchAuthority:
             dict.fromkeys(
                 (
                     *recorded,
-                    *self.goal_grants.subscription_entries(
+                    *self.approval_grants.subscription_entries(
                         str(policy.context_id),
                         policy.goal_epoch,
                         str(subscription.subscription_id),

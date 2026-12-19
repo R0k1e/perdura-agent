@@ -109,7 +109,7 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
@@ -986,7 +986,7 @@ def _dispatcher(
     hook_timeout_seconds: float = HOOK_TIMEOUT_SECONDS,
 ) -> RecordedSandboxSyscallDispatcher:
     return RecordedSandboxSyscallDispatcher(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         context_id=_CONTEXT_ID,
         run_id=_RUN_ID,
         access=access,

@@ -53,7 +53,7 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import DeliveryPhase
@@ -270,7 +270,7 @@ async def test_first_discovery_requires_a_new_explicit_activation_call(
         _IngressRuntime(boundary),
         sessions=sessions,
         owner_context_id=boundary.state.record.context_id,
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
     )
     # This Context-only composition cannot preserve input in the Instance owner.
     with pytest.raises(InboundEventRefused):
@@ -358,7 +358,7 @@ async def test_cancelling_an_owned_handle_does_not_attach_a_later_discovery(
         _IngressRuntime(boundary),
         sessions=sessions,
         owner_context_id=boundary.state.record.context_id,
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
     )
     with pytest.raises(InboundEventRefused):
         await ingress.ingest_provider_event(profile, _first_message())

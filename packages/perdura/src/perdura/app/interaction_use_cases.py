@@ -82,7 +82,7 @@ from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.authorization import is_domain_authorization
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
+    HostApprovalGrants,
     escalation_item,
     record_answer_grants,
 )
@@ -420,13 +420,13 @@ class InteractionUseCases:
         self,
         runtime: ContextCommunicationRuntime,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         reopen_reclaimed: OperatorWorkspaceSenders | None = None,
         remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
         | None = None,
     ) -> None:
         self._runtime = runtime
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._reopen_reclaimed = reopen_reclaimed
         self._remember_always = remember_always
 
@@ -518,7 +518,7 @@ class InteractionUseCases:
                 and isinstance(reply.response, ApprovalResponse)
             ):
                 record_answer_grants(
-                    self._goal_grants,
+                    self._approval_grants,
                     str(context_id),
                     content.request.goal_epoch,
                     message_id=str(reply.reply_to_message_id),
@@ -739,7 +739,9 @@ class InteractionUseCases:
                         ),
                     ),
                 )
-                self._goal_grants.grant(str(context_id), request.goal_epoch, (entry,))
+                self._approval_grants.grant(
+                    str(context_id), request.goal_epoch, (entry,)
+                )
             return AuthorizationReviewReceipt(
                 writer_context_id=context_id,
                 rule_id=derive_intent_digest(

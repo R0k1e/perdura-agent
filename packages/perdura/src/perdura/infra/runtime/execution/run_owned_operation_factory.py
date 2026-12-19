@@ -48,7 +48,7 @@ from perdura.infra.runtime.execution.run_webhook_network import (
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.primitive.identities import ContextId, OccurredAt, OperationId, StepId
@@ -66,7 +66,7 @@ def _never_open() -> bool:
 
 @dataclass(frozen=True)
 class NativeRunOwnedOperationBuilderFactory:
-    goal_grants: GoalApprovalGrants
+    approval_grants: HostApprovalGrants
     requester_targets: RequesterApprovalTargets
     context_messages: ContextChannelSender
     activation: RunActivation
@@ -107,7 +107,7 @@ class NativeRunOwnedOperationBuilderFactory:
         ):
             raise ValueError("Network admission requires its exact filesystem view")
         return RunNetworkAdmission(
-            goal_grants=self.goal_grants,
+            approval_grants=self.approval_grants,
             activation=activation,
             contexts=self.contexts,
             commands=self.commands,
@@ -122,7 +122,7 @@ class NativeRunOwnedOperationBuilderFactory:
             operation_origin=operation_origin,
             background=ContextNetworkAdmission(
                 context_id=invocation.context_id,
-                goal_grants=self.goal_grants,
+                approval_grants=self.approval_grants,
                 contexts=self.contexts,
                 live_permissions=self.live_permissions_factory.for_context(
                     invocation.context_id

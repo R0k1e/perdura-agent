@@ -95,7 +95,7 @@ from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.profile_config import (
@@ -108,7 +108,7 @@ from perdura.primitive.identities import OccurredAt
 
 @dataclass(frozen=True)
 class ContextPythonRuntimeFactory:
-    goal_grants: GoalApprovalGrants
+    approval_grants: HostApprovalGrants
     instance_root: Path
     contexts: ContextSupervisor
     configurations: ContextRuntimeQueries
@@ -180,7 +180,7 @@ class ContextPythonRuntimeFactory:
         )
         run_operations = NativeRunOwnedOperationBuilderFactory(
             live_permissions_factory=live_permissions,
-            goal_grants=self.goal_grants,
+            approval_grants=self.approval_grants,
             requester_targets=CurrentRequesterApprovalTargets(
                 configurations=self.configurations,
                 operations=im,
@@ -329,7 +329,7 @@ class ContextPythonRuntimeFactory:
             spare_processes=self.spare_processes,
         )
         factory = ProductionPythonRuntimeFactoryBuilder(
-            goal_grants=self.goal_grants,
+            approval_grants=self.approval_grants,
             instance_root=self.instance_root,
             access=self.contexts,
             configurations=self.configurations,

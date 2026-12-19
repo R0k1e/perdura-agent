@@ -167,10 +167,10 @@ from perdura.kernel.communication.queries import interaction_response_for, messa
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.open_lineage import ContextLifecycleRefused
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
-    bind_allow_once_goal,
+    HostApprovalGrants,
+    bind_approval_grants,
     note_allow_once,
-    note_task_grants,
+    note_workspace_grants,
     record_answer_grants,
 )
 from perdura.kernel.context.state import ContextState
@@ -1062,7 +1062,7 @@ class RecordedSandboxSyscallDispatcher:
     def __init__(
         self,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         context_id: ContextId,
         run_id: RunId | None,
         access: ContextActorAccess,
@@ -1082,7 +1082,7 @@ class RecordedSandboxSyscallDispatcher:
     ) -> None:
         if not math.isfinite(hook_timeout_seconds) or hook_timeout_seconds <= 0:
             raise ValueError("Hook timeout must be finite and positive")
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._context_id = context_id
         self._run_id = run_id
         self._access = access
@@ -1134,8 +1134,8 @@ class RecordedSandboxSyscallDispatcher:
                 f"origin={origin!r}"
             )
         state = self._access.resident_state(self._context_id)
-        with bind_allow_once_goal(
-            self._goal_grants,
+        with bind_approval_grants(
+            self._approval_grants,
             str(self._context_id),
             state.record.permission_goal_epoch,
             workspace=state.workspace_grants,
@@ -1231,8 +1231,8 @@ class RecordedSandboxSyscallDispatcher:
         # identity stays on that field so dispatch does not require a retained Run.
         state = self._access.resident_state(self._context_id)
         with (
-            bind_allow_once_goal(
-                self._goal_grants,
+            bind_approval_grants(
+                self._approval_grants,
                 str(self._context_id),
                 state.record.permission_goal_epoch,
                 workspace=state.workspace_grants,
@@ -1464,8 +1464,8 @@ class RecordedSandboxSyscallDispatcher:
             # Each continued call is its own call: an Allow once it takes is
             # not read by the next one, except by the subscription it registers.
             async with self._operation_lock(operation_id):
-                with bind_allow_once_goal(
-                    self._goal_grants,
+                with bind_approval_grants(
+                    self._approval_grants,
                     str(self._context_id),
                     state.record.permission_goal_epoch,
                     workspace=state.workspace_grants,
@@ -1717,7 +1717,7 @@ class RecordedSandboxSyscallDispatcher:
             entries = body.sandbox_entries_for(answer)
             if later:
                 record_answer_grants(
-                    self._goal_grants,
+                    self._approval_grants,
                     str(self._context_id),
                     body.goal_epoch,
                     message_id=str(message_id),
@@ -1731,7 +1731,7 @@ class RecordedSandboxSyscallDispatcher:
             else:
                 task.extend(entries)
         note_allow_once(tuple(dict.fromkeys(once)), spent=tuple(spent))
-        note_task_grants(tuple(dict.fromkeys(task)))
+        note_workspace_grants(tuple(dict.fromkeys(task)))
 
     async def _settle_pre_effect(
         self,

@@ -59,7 +59,7 @@ from perdura.infra.runtime.execution.live_step_execution import LiveAgentStepExe
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.goal import ContextGoalCreator
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
 from perdura.kernel.execution.directives import StepExecutionReport
@@ -684,7 +684,7 @@ def _runtime(
     execution: CommittedStepExecution,
 ) -> LiveAgentStepExecution:
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=execution.run,
         handle_classes=HandleClassRegistry(),
         input_resolver=_InputResolver(_completion()),

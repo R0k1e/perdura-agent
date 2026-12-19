@@ -107,7 +107,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunState,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.context.work.state import (
@@ -414,7 +414,7 @@ def _dispatcher(
     hook_registry: RuntimeHookRegistry | None = None,
 ) -> RecordedSandboxSyscallDispatcher:
     return RecordedSandboxSyscallDispatcher(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         context_id=ContextId("job-1"),
         run_id=run_id,
         access=access,

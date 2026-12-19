@@ -86,7 +86,7 @@ from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.work.commands import (
     COMPLETE_WORK,
     CREATE_WORK,
@@ -164,7 +164,9 @@ def _dashboard_boundary(opened):
             folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
         )
         channels = ChannelUseCases(runtime)
-        interactions = InteractionUseCases(runtime, goal_grants=GoalApprovalGrants())
+        interactions = InteractionUseCases(
+            runtime, approval_grants=HostApprovalGrants()
+        )
         secret_interactions = SecretInteractionUseCases(runtime, opened.settings)
 
     app = FastAPI()

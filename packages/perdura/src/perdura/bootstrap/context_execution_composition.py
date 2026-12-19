@@ -71,7 +71,7 @@ from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.infra.telemetry.otel import BindableLocalTraceCapture
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.config import SecurityConfig
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
 from perdura.kernel.execution.code_history_compaction import CompactablePrefixMode
@@ -84,7 +84,7 @@ from perdura.primitive.identities import ContextId, OccurredAt, StepId
 
 def compose_context_python_runtime(
     *,
-    goal_grants: GoalApprovalGrants,
+    approval_grants: HostApprovalGrants,
     bootstrap: FinalBootstrapConfig,
     runtime: InstanceLifecycle,
     plugins: PluginUseCases,
@@ -152,7 +152,7 @@ def compose_context_python_runtime(
         process_boundary=process_boundary,
     )
     python_runtime = ContextPythonRuntimeFactory(
-        goal_grants=goal_grants,
+        approval_grants=approval_grants,
         storage_available=runtime.root_lease.available,
         instance_root=config.instance_dir,
         contexts=context_actors,

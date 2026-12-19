@@ -35,7 +35,7 @@ from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import InstanceSettingsState
@@ -181,7 +181,7 @@ def file_watch_authority(
         instance=instance,
         views=views,
         profile=watch_storage_profile(directories.instance_root),
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
     )
 
 

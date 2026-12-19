@@ -2373,7 +2373,7 @@ class ContextCodeRuntimeFactory:
         )
         process.set_syscall_handler(
             RecordedSandboxSyscallDispatcher(
-                goal_grants=runtime.goal_grants,
+                approval_grants=runtime.approval_grants,
                 context_id=owner,
                 run_id=None,
                 access=runtime.contexts,

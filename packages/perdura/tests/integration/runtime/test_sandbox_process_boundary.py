@@ -129,7 +129,7 @@ from perdura.kernel.context.code_run_state import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.maintenance_history import prepare_maintenance_history
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
@@ -1421,7 +1421,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             sandbox.bind_python_value_repository(values)
             sandbox.set_syscall_handler(
                 RecordedSandboxSyscallDispatcher(
-                    goal_grants=GoalApprovalGrants(),
+                    approval_grants=HostApprovalGrants(),
                     context_id=owner,
                     run_id=None,
                     access=contexts,

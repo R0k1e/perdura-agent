@@ -140,7 +140,7 @@ from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
+    HostApprovalGrants,
     resolve_context_permissions,
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -569,7 +569,7 @@ def _provider_approval(
     service = CommunicationIngressService(
         _IngressRuntime(access),
         sessions=_IngressSessions(),
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
     )
     return access, service, profile, event
 
@@ -757,7 +757,7 @@ async def test_response_identity_is_derived_from_canonical_state_only() -> None:
     )
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _approval_reply(ApprovalDecision.APPROVE),
@@ -789,14 +789,14 @@ async def test_approval_and_form_values_commit_one_typed_response_each() -> None
     form_access = _ContextAccess(_communication_state(with_input=True))
 
     approval_result = await InteractionUseCases(
-        approval_access, goal_grants=GoalApprovalGrants()
+        approval_access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _approval_reply(ApprovalDecision.ALWAYS, "ship it"),
         call_context=_mutation_context("approval-2"),
     )
     form_result = await InteractionUseCases(
-        form_access, goal_grants=GoalApprovalGrants()
+        form_access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         InteractionReply(
@@ -909,7 +909,7 @@ async def test_unresolvable_interaction_requests_conflict_without_continuation(
     )
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _approval_reply(ApprovalDecision.APPROVE),
@@ -930,7 +930,7 @@ async def test_recorded_request_remains_answerable_without_changing_its_run_phas
     access = _ContextAccess(
         _communication_state(with_approval=True), run_phase=run_phase
     )
-    use_cases = InteractionUseCases(access, goal_grants=GoalApprovalGrants())
+    use_cases = InteractionUseCases(access, approval_grants=HostApprovalGrants())
     # A denial records the person's answer; it grants nothing to a finished task.
     reply = _approval_reply(ApprovalDecision.DENY)
     call = _mutation_context("late-recorded-request")
@@ -956,7 +956,7 @@ async def test_an_approval_of_a_task_that_is_no_longer_current_conflicts(
     )
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _approval_reply(ApprovalDecision.APPROVE),
@@ -971,7 +971,7 @@ async def test_an_approval_of_a_task_that_is_no_longer_current_conflicts(
 
 async def test_repeated_submission_keeps_one_committed_response_identity() -> None:
     access = _ContextAccess(_communication_state(with_approval=True))
-    use_cases = InteractionUseCases(access, goal_grants=GoalApprovalGrants())
+    use_cases = InteractionUseCases(access, approval_grants=HostApprovalGrants())
 
     first = await use_cases.respond(
         _CONTEXT,
@@ -1145,7 +1145,7 @@ async def test_a_choice_is_answered_by_a_selection_by_text_or_by_both(
     access = _ContextAccess(_communication_state(with_choices=True))
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _choice_reply(request_message_id, response),
@@ -1414,7 +1414,7 @@ async def test_owning_run_never_comes_from_a_caller_supplied_hint() -> None:
     )
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         InteractionReply(
@@ -1436,7 +1436,7 @@ async def test_missing_interaction_request_is_typed_not_found() -> None:
     access = _ContextAccess(_communication_state(with_approval=True))
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         InteractionReply(
@@ -1460,7 +1460,7 @@ async def test_non_interaction_target_and_intent_mismatch_are_unprocessable() ->
     mismatch_access = _ContextAccess(_communication_state(with_approval=True))
 
     on_text = await InteractionUseCases(
-        text_access, goal_grants=GoalApprovalGrants()
+        text_access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         InteractionReply(
@@ -1474,7 +1474,7 @@ async def test_non_interaction_target_and_intent_mismatch_are_unprocessable() ->
         call_context=_mutation_context("unprocessable-1"),
     )
     mismatched = await InteractionUseCases(
-        mismatch_access, goal_grants=GoalApprovalGrants()
+        mismatch_access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         InteractionReply(
@@ -1504,7 +1504,7 @@ async def test_valid_response_returns_canonical_identity_and_one_continuation() 
     )
 
     result = await InteractionUseCases(
-        access, goal_grants=GoalApprovalGrants()
+        access, approval_grants=HostApprovalGrants()
     ).respond(
         _CONTEXT,
         _approval_reply(ApprovalDecision.APPROVE),

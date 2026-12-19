@@ -70,7 +70,7 @@ from perdura.kernel.context.definitions import (
     context_message_definitions,
     validate_context_post_source,
 )
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.models import StepOutput, StepTerminal, StepTerminalKind
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -487,7 +487,7 @@ class _Once:
 
 def _dispatcher(context, effect: _Once) -> RecordedSandboxSyscallDispatcher:
     return RecordedSandboxSyscallDispatcher(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         context_id=context.context_id,
         run_id=context.run_id,
         access=_FamilyAccess(context),

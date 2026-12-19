@@ -55,7 +55,7 @@ from perdura.kernel.communication.reducer import (
 )
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.delivery.models import (
@@ -313,7 +313,7 @@ def _event(
 
 async def _ingest(runtime: _Runtime, event: IMEvent) -> None:
     await CommunicationIngressService(
-        runtime, goal_grants=GoalApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants()
     ).ingest_provider_event(_profile(), event)
 
 

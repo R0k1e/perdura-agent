@@ -58,7 +58,7 @@ from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ResidencyConfig
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.primitive.identities import OccurredAt
 
 
@@ -130,7 +130,7 @@ def compose_context_execution_authorities(
     folders: WorkspaceFolderPolicy,
     clock: Callable[[], OccurredAt],
     deadline: Callable[[], LocalDeadline],
-    goal_grants: GoalApprovalGrants,
+    approval_grants: HostApprovalGrants,
 ) -> ContextExecutionAuthorities:
     filesystems = CurrentRunFilesystem(
         contexts=contexts,
@@ -148,7 +148,7 @@ def compose_context_execution_authorities(
         instance,
         filesystem_views,
         profile,
-        goal_grants,
+        approval_grants,
     )
     files = ContextSubmissionFileAccess(
         access=access,

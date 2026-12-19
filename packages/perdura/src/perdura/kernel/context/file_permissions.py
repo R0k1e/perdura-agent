@@ -28,8 +28,8 @@ class CurrentFilePolicy(BaseModel):
     workspace_root: Path | None = None
     personal_root: Path | None = None
     home: Path | None = None
-    # Temporary grants of the one subscription this policy observes for: the
-    # goal's task grants and the Allow once its registration took.
+    # Grants of the one subscription this policy observes for: the Context's
+    # workspace grants and the Allow once its registration took.
     granted: tuple[AlwaysAllowEntry, ...] = ()
     # The scheduled command this policy launches for. Its process may write
     # the paths outside the writable roots a grant covers for it.

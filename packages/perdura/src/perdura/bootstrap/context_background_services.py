@@ -70,7 +70,7 @@ from perdura.infra.runtime.webhook_delivery_supervisor import (
 from perdura.infra.telemetry.otel import BindableLocalTraceCapture
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import OccurredAt, OperationId, PluginName
@@ -157,7 +157,7 @@ def compose_context_observers(
 
 def compose_context_lifecycle_services(
     *,
-    goal_grants: GoalApprovalGrants,
+    approval_grants: HostApprovalGrants,
     registry: PluginRegistry,
     context_actors: ContextSupervisor,
     runtime: InstanceLifecycle,
@@ -285,7 +285,7 @@ def compose_context_lifecycle_services(
         )
 
     webhook_deliveries = WebhookDeliverySupervisor(
-        goal_grants=goal_grants,
+        approval_grants=approval_grants,
         instance=runtime,
         runtime=plugin_library_runtime,
         planner=DeferredCommittedWebhookIngressPlanner(

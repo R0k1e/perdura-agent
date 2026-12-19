@@ -37,7 +37,7 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
 )
 from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.handle_recovery import (
@@ -254,7 +254,7 @@ async def test_replacement_restores_the_intents_handle_without_dropping_values(
 def _runtime(state: ContextState, sandbox: _Sandbox) -> LiveAgentStepExecution:
     reader = CanonicalStateReader(state)
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=state.run(_RUN_ID),
         handle_classes=HANDLE_CLASS_REGISTRY,
         input_resolver=_UnusedResolver(),

@@ -33,7 +33,7 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
 from perdura.kernel.messaging.command import Command, CommandFingerprint
@@ -196,7 +196,7 @@ async def test_mcp_connect_recording_never_commits_runtime_secret(
     try:
         access = _MessageLogAccess(log)
         dispatcher = RecordedSandboxSyscallDispatcher(
-            goal_grants=GoalApprovalGrants(),
+            approval_grants=HostApprovalGrants(),
             context_id=_CONTEXT_ID,
             run_id=_RUN_ID,
             access=access,

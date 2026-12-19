@@ -48,9 +48,9 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
-    bind_allow_once_goal,
-    note_task_grants,
+    HostApprovalGrants,
+    bind_approval_grants,
+    note_workspace_grants,
 )
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -252,7 +252,7 @@ def _current_access(state: ContextState):
     return _policy(state).resolve((_requirement(), _other()))
 
 
-def _note_current(grants: GoalApprovalGrants, state: ContextState) -> None:
+def _note_current(grants: HostApprovalGrants, state: ContextState) -> None:
     """Record a task grant inside the call that holds this goal.
 
     A later call does not see this contextvar. Binding that goal loads its
@@ -260,29 +260,29 @@ def _note_current(grants: GoalApprovalGrants, state: ContextState) -> None:
     """
 
     epoch = state.record.permission_goal_epoch
-    with bind_allow_once_goal(grants, str(state.record.context_id), epoch):
-        note_task_grants(
+    with bind_approval_grants(grants, str(state.record.context_id), epoch):
+        note_workspace_grants(
             (_entry(),),
         )
         assert _policy(state).resolve((_requirement(),)).permits_effect
 
 
-def _bound_access(grants: GoalApprovalGrants, state: ContextState, epoch: int):
-    with bind_allow_once_goal(grants, str(state.record.context_id), epoch):
+def _bound_access(grants: HostApprovalGrants, state: ContextState, epoch: int):
+    with bind_approval_grants(grants, str(state.record.context_id), epoch):
         return _current_access(state)
 
 
 def test_every_run_of_the_goal_reads_the_grants_its_earlier_runs_received() -> None:
-    grants = GoalApprovalGrants()
+    grants = HostApprovalGrants()
     state = _watching()
     assert state.record.declarations.permissions.rules
     bare = _current_access(state)
     assert bare.denied == (_requirement(), _other())
     assert bare.missing == bare.asks == ()
-    with bind_allow_once_goal(
+    with bind_approval_grants(
         grants, str(state.record.context_id), state.record.permission_goal_epoch
     ):
-        note_task_grants(
+        note_workspace_grants(
             (_entry(),),
         )
         granted = _current_access(state)
@@ -292,7 +292,7 @@ def test_every_run_of_the_goal_reads_the_grants_its_earlier_runs_received() -> N
 
 
 def test_a_settled_goal_ends_every_grant_of_the_context() -> None:
-    grants = GoalApprovalGrants()
+    grants = HostApprovalGrants()
     state = _watching()
     epoch = state.record.permission_goal_epoch
     Context().run(lambda: _note_current(grants, state))
@@ -333,7 +333,7 @@ def test_a_settled_goal_ends_every_grant_of_the_context() -> None:
 
 
 def test_a_run_that_ends_with_its_goal_pending_keeps_the_grants() -> None:
-    grants = GoalApprovalGrants()
+    grants = HostApprovalGrants()
     state = _watching()
     epoch = state.record.permission_goal_epoch
     Context().run(lambda: _note_current(grants, state))
@@ -371,7 +371,7 @@ def test_a_run_that_ends_with_its_goal_pending_keeps_the_grants() -> None:
 
 
 def test_a_revised_goal_ends_every_grant_of_the_context() -> None:
-    grants = GoalApprovalGrants()
+    grants = HostApprovalGrants()
     state = _watching()
     epoch = state.record.permission_goal_epoch
     assert state.record.lifecycle is ContextLifecycle.OPEN

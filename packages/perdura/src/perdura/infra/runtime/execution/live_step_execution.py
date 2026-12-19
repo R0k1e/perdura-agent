@@ -48,7 +48,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
     recorded_model_request_failure,
 )
 from perdura.infra.telemetry.otel import get_tracer
-from perdura.kernel.context.permissions import GoalApprovalGrants, bind_allow_once_goal
+from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.execution.agent_projection import published_namespace_observation
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
@@ -293,7 +293,7 @@ class LiveAgentStepExecution:
         sandbox: SandboxStepPort,
         syscall_handler: OnSyscallCallback,
         step_runtime_preparation: StepRuntimePreparationResolver,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         context_state: ContextStateReader,
         handle_authorities: Mapping[str, DurableControlAuthority],
         resource_authority_index: ResourceAuthorityIndex,
@@ -313,7 +313,7 @@ class LiveAgentStepExecution:
             item.context_id for item in run.configuration.lineage
         )
         self._handle_classes = handle_classes
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._context_state = context_state
         self._handle_authorities = handle_authorities
         self._resource_authority_index = resource_authority_index
@@ -360,8 +360,8 @@ class LiveAgentStepExecution:
         if cancelled is not None:
             return cancelled
         state = self._context_state.resident_state(self._context_id)
-        with bind_allow_once_goal(
-            self._goal_grants,
+        with bind_approval_grants(
+            self._approval_grants,
             str(self._context_id),
             state.record.permission_goal_epoch,
             workspace=state.workspace_grants,

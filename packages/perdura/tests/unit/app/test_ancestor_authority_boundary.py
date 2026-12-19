@@ -74,7 +74,7 @@ from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import CancellationMode, CancellationReason
@@ -462,10 +462,10 @@ def _retarget_dashboard_owner(world: _World, owner: ContextId) -> None:
 
 def _services(world: _World):
     dashboard = InteractionUseCases(
-        _DashboardRuntime(world.store), goal_grants=GoalApprovalGrants()
+        _DashboardRuntime(world.store), approval_grants=HostApprovalGrants()
     )
     gateway = CommunicationIngressService(
-        _GatewayRuntime(world.store), goal_grants=GoalApprovalGrants()
+        _GatewayRuntime(world.store), approval_grants=HostApprovalGrants()
     )
     return dashboard, gateway
 

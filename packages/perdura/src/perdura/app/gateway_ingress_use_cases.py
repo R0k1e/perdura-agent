@@ -107,7 +107,7 @@ from perdura.kernel.context.events.source_failure import (
 )
 from perdura.kernel.context.permission_match import object_covers
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
+    HostApprovalGrants,
     record_answer_grants,
 )
 from perdura.kernel.context.state import ContextState
@@ -403,7 +403,7 @@ class CommunicationIngressService:
         self,
         runtime: CommunicationIngressRuntime,
         *,
-        goal_grants: GoalApprovalGrants | None,
+        approval_grants: HostApprovalGrants | None,
         sessions: GatewaySessionLifecyclePort | None = None,
         owner_context_id: ContextId | None = None,
         workspaces: InboundWorkspaces | None = None,
@@ -411,7 +411,7 @@ class CommunicationIngressService:
         | None = None,
     ) -> None:
         self._runtime = runtime
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._sessions = sessions
         self._owner_context_id = owner_context_id
         self._workspaces = workspaces
@@ -1041,9 +1041,9 @@ class CommunicationIngressService:
         reply_to = _reply_to(context_state, envelope)
         addressing = _addressing(envelope, reply_to)
         content = envelope.content
-        goal_approval: (
+        answered_grants: (
             tuple[
-                GoalApprovalGrants,
+                HostApprovalGrants,
                 int,
                 tuple[AlwaysAllowEntry, ...],
                 bool,
@@ -1102,12 +1102,12 @@ class CommunicationIngressService:
                     request_reference=_request_reference(envelope),
                 ) from error
             if sandbox_entries:
-                grants = self._goal_grants
+                grants = self._approval_grants
                 if grants is None:
                     raise RuntimeError(
-                        "Sandbox approval ingress requires the Host's task grant authority"
+                        "Sandbox approval ingress requires the Host's approval grants"
                     )
-                goal_approval = (
+                answered_grants = (
                     grants,
                     request.goal_epoch,
                     sandbox_entries,
@@ -1250,8 +1250,8 @@ class CommunicationIngressService:
                 f"context_id={context_id!r} channel_id={channel_id!r} error={error}",
                 request_reference=_request_reference(envelope),
             ) from error
-        if goal_approval is not None and reply_to is not None:
-            grants, epoch, entries, once, subscription = goal_approval
+        if answered_grants is not None and reply_to is not None:
+            grants, epoch, entries, once, subscription = answered_grants
             record_answer_grants(
                 grants,
                 str(context_id),

@@ -48,7 +48,7 @@ from perdura.infra.runtime.object_grant import grant_with_approval, unwrap_grant
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import validate_live_operation_permission_origin
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.permissions import GoalApprovalGrants, bind_allow_once_goal
+from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.messaging.command import Command
@@ -137,7 +137,7 @@ class NetworkMessageContext:
 
 @dataclass(frozen=True)
 class RunNetworkAdmission:
-    goal_grants: GoalApprovalGrants
+    approval_grants: HostApprovalGrants
     requester_targets: RequesterApprovalTargets
     activation: RunActivation
     contexts: NetworkContextStates
@@ -322,8 +322,8 @@ class RunNetworkAdmission:
         state = self.contexts.resident_state(context_id)
         # Traffic a Step's process opens is one of that Step's calls, so an
         # Allow once it takes covers the Step's later calls, and the reverse.
-        with bind_allow_once_goal(
-            self.goal_grants,
+        with bind_approval_grants(
+            self.approval_grants,
             str(context_id),
             state.record.permission_goal_epoch,
             workspace=state.workspace_grants,

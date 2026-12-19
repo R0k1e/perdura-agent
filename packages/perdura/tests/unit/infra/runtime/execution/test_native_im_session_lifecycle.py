@@ -86,7 +86,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import messages_for_channel
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.kernel.instance.gateways import (
@@ -464,7 +464,7 @@ async def test_later_runs_share_context_attachment_without_cross_context_takeove
             runtime,
             sessions=runtime.sessions,
             owner_context_id=runtime.context_id,
-            goal_grants=GoalApprovalGrants(),
+            approval_grants=HostApprovalGrants(),
         )
         result = await ingress.ingest(
             normalize_im_event(
@@ -779,7 +779,7 @@ async def test_later_ingress_enriches_an_existing_session_fact(tmp_path) -> None
             _session("main"), operation_id=OperationId("op-register-empty-session")
         )
         await CommunicationIngressService(
-            runtime, goal_grants=GoalApprovalGrants()
+            runtime, approval_grants=HostApprovalGrants()
         ).ingest(
             normalize_im_event(
                 _profile("main"),
@@ -826,7 +826,7 @@ async def test_catch_up_ingress_yields_the_same_canonical_messages_as_live(tmp_p
                 runtime,
                 sessions=runtime.sessions,
                 owner_context_id=runtime.context_id,
-                goal_grants=GoalApprovalGrants(),
+                approval_grants=HostApprovalGrants(),
             ).ingest_provider_event(_profile("main"), event)
             (command,) = tuple(
                 command

@@ -84,7 +84,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
     AgentGenerationTurn,
@@ -401,7 +401,7 @@ async def _run(
 
 def _live_sandbox_runtime(sandbox: _Sandbox) -> LiveAgentStepExecution:
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), sandbox.events),
@@ -828,7 +828,7 @@ async def test_decision_and_compute_phases_mint_independent_deadlines() -> None:
     decision_operation_timeout_seconds = 11.0
     compute_operation_timeout_seconds = 4321.0
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -875,7 +875,7 @@ async def test_streaming_decision_mints_an_idle_only_local_deadline() -> None:
     resolver = _InputResolver(_completion(), events)
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -908,7 +908,7 @@ async def test_runtime_commits_completion_before_parsing_and_sandbox_execution()
     resolver = _InputResolver(_completion(), events)
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -955,7 +955,7 @@ async def test_recorded_execution_states_the_completions_reasoning_content() -> 
     # the intent_summary/reasoning_content model_copy is attached on top of.
     sandbox = _CompactionSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1002,7 +1002,7 @@ async def test_recorded_execution_states_the_completions_reasoning_continuity() 
     )
     sandbox = _CompactionSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1032,7 +1032,7 @@ async def test_completion_without_reasoning_content_records_none() -> None:
     resolver = _InputResolver(_completion(), events)
     sandbox = _CompactionSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1067,7 +1067,7 @@ async def test_code_only_normal_completion_executes_without_agent_summary() -> N
     )
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1093,7 +1093,7 @@ async def test_recorded_provider_failure_becomes_a_terminal_step_report() -> Non
     events: list[str] = []
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_FailedInputResolver(),
@@ -1127,7 +1127,7 @@ async def test_context_overflow_is_agent_correctable_not_a_task_failure() -> Non
     events: list[str] = []
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_ContextOverflowInputResolver(),
@@ -1210,7 +1210,7 @@ def _live_decision_runtime(
 
     selected = _DecisionContext() if access is None else access
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=RecordedStepInputResolver(
@@ -1498,7 +1498,7 @@ async def test_exec_deadline_crash_is_agent_correctable_not_a_task_failure() -> 
     events: list[str] = []
     sandbox = _ExecDeadlineCrashSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -1539,7 +1539,7 @@ async def test_exec_deadline_crash_signature_is_stable_across_distinct_crashes()
     events: list[str] = []
     sandbox = _ExecDeadlineCrashSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -1571,7 +1571,7 @@ async def test_exec_deadline_crash_recovers_on_the_next_attempt() -> None:
     events: list[str] = []
     sandbox = _RecoversAfterOneDeadlineCrashSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -1604,7 +1604,7 @@ async def test_exec_deadline_next_run_reaches_the_decision_provider() -> None:
     events: list[str] = []
     sandbox = _DeadlineKillsThenRestartsSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -1766,7 +1766,7 @@ def _python_value_fail_runtime(
     events: list[str] = []
     sandbox = _PrepareRecordingSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -1891,7 +1891,7 @@ async def test_a_recorded_reply_without_python_fails_without_execution() -> None
     )
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1936,7 +1936,7 @@ async def test_runtime_renders_the_exact_live_namespace_observation() -> None:
         ),
     )
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1964,7 +1964,7 @@ async def test_runtime_owns_namespace_restore_dump_and_close() -> None:
     events: list[str] = []
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -2027,7 +2027,7 @@ async def test_compression_uses_the_ordinary_prompt_and_continues_task() -> None
         events,
     )
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -2086,7 +2086,7 @@ async def test_invalid_compression_output_is_one_corrective_failure() -> None:
     events: list[str] = []
     sandbox = _CompactionSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(
@@ -2167,7 +2167,7 @@ async def test_the_renderer_retains_turns_by_the_steps_own_recorded_window() -> 
     resolver = _InputResolver(_completion(), events)
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -2291,7 +2291,7 @@ def _handle_resolving_runtime(
     resolver: _InputResolver,
 ) -> LiveAgentStepExecution:
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -2381,7 +2381,7 @@ def _runtime_for(
     state: ContextState, resolver: _InputResolver, sandbox: _Sandbox
 ) -> LiveAgentStepExecution:
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,

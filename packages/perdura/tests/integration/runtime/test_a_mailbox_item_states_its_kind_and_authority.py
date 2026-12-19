@@ -49,7 +49,7 @@ from perdura.app.gateway_ingress_use_cases import (
     normalize_email_event,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.primitive.identities import ChannelId as KernelChannelId
 from perdura.primitive.identities import ContextId as KernelContextId
 from perdura.primitive.identities import OccurredAt, OperationId
@@ -338,7 +338,7 @@ async def test_an_email_is_an_external_message_that_can_be_answered(
                     occurred_at=OccurredAt(runtime.command_time()),
                 )
                 await CommunicationIngressService(
-                    runtime, goal_grants=GoalApprovalGrants()
+                    runtime, approval_grants=HostApprovalGrants()
                 ).ingest_bound(
                     envelope,
                     context_id=KernelContextId(str(started.context_id)),
@@ -447,7 +447,7 @@ async def test_the_same_mail_stays_one_message_after_its_run_lease_rotates(
                         occurred_at=OccurredAt(runtime.command_time()),
                     )
                     await CommunicationIngressService(
-                        runtime, goal_grants=GoalApprovalGrants()
+                        runtime, approval_grants=HostApprovalGrants()
                     ).ingest_bound(
                         envelope,
                         context_id=destination_context,
