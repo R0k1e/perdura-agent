@@ -56,6 +56,7 @@ class DashboardWorkActivityFilter(StrEnum):
     RESULTS = "results"
     DECISIONS = "decisions"
     REPLIES = "replies"
+    INFERENCES = "inferences"
 
 
 @unique

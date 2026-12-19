@@ -24,6 +24,7 @@ describe("CodeRunDetailBody", () => {
   let host: HTMLElement;
   let root: Root;
   const openWorkItem = vi.fn();
+  const openInference = vi.fn();
   const requestPrompt = vi.fn();
 
   beforeEach(() => {
@@ -50,6 +51,7 @@ describe("CodeRunDetailBody", () => {
       filesQuery={{ data: files, isLoading: false }}
       inferenceName="Compare quotes"
       onOpenFile={vi.fn()}
+      onOpenInference={openInference}
       onOpenWorkItem={openWorkItem}
       onPaneChange={setPane}
       onRequestPrompt={() => { requestPrompt(); setRequested(true); }}
@@ -66,6 +68,12 @@ describe("CodeRunDetailBody", () => {
 
   const button = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === name);
   const operation = (id: string) => host.querySelector<HTMLElement>(`[data-operation="${id}"]`);
+
+  it("opens the Inference that submitted it", async () => {
+    await render({ detail: recordedCodeRunDetail({ run_id: "compare" }) });
+    await act(async () => button(t("workbench.codeRun.inferenceLabel", { name: "Compare quotes" }))?.click());
+    expect(openInference).toHaveBeenCalledWith("compare");
+  });
 
   describe("output", () => {
     it("shows the value, the printed text and the error text apart", async () => {

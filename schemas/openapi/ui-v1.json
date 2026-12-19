@@ -14208,7 +14208,8 @@
           "events",
           "results",
           "decisions",
-          "replies"
+          "replies",
+          "inferences"
         ],
         "title": "DashboardWorkActivityFilter",
         "type": "string"

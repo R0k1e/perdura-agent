@@ -60,7 +60,6 @@ export function CodeRunDetailDialog({ target, codeRunId, onNavigate, onClose, on
 }) {
   const { api } = useConnectionApi(target.connectionId);
   const detail = useCodeRun(api, target, codeRunId);
-  const inference = useContextRunQuery(api, target);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pane, setPane] = useState<CodeRunDetailPaneKey>("output");
   const codeRuns = useCodeRuns(api, { ...target, runId: null }, pickerOpen);
@@ -68,6 +67,7 @@ export function CodeRunDetailDialog({ target, codeRunId, onNavigate, onClose, on
   const rows = useMemo(() => codeRunListRows(records), [records]);
 
   const known = detail.data?.code_run ?? records.find((item) => item.code_run_id === codeRunId) ?? null;
+  const inference = useContextRunQuery(api, { ...target, runId: known?.run_id ?? target.runId });
   const number = known?.number ?? null;
   const around = useCodeRunNeighbours(api, target, number);
   const previous = number === null ? undefined : around.data?.items.find((item) => item.number === number - 1);

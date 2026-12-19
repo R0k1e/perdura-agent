@@ -338,7 +338,8 @@ the origin's filters and reading position; no cross-route position ledger owns
 ordinary route entry. Two controls narrow the feed: on a workspace the shared
 calendar, globally a recorded-time range (today, seven days, thirty days, all),
 and a type (all,
-work, plan, executions, events, results, decisions, conversation replies). Changing either starts a new
+work, plan, executions, events, results, decisions, conversation replies, and on a
+workspace Inferences). Changing either starts a new
 page sequence. A sentinel below the feed requests the next older cursor page
 once when it comes into view and states when no page is left. An Inference opens its
 read-only record and a CodeRun its CodeRun page; associations with WorkItems and events are
@@ -365,7 +366,10 @@ do not settle a WorkItem; only its owner's `complete` or `cancel` does.
 History scopes use the backend activity query authority: global, exact work,
 WorkItem and event. Work dynamics projects immutable Work Messages, interaction
 facts, submissions, event occurrences and failed/cancelled/interrupted CodeRun
-settlements. Inferences and ordinary CodeRuns have a separate execution filter.
+settlements. Ordinary CodeRuns have a separate execution filter. An Inference
+whose code is listed is opened from the CodeRun's Run details; it has its own row
+only when it failed, was cancelled or ran no code. The Inferences filter lists
+every one.
 Work changes retain their recorded Message identity and optional CodeRun
 provenance; associations come from canonical Work identities, CodeRun tool
 attribution and submission references. Missing historical evidence stays

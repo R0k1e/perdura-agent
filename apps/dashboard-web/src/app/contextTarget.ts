@@ -16,7 +16,7 @@ const CONTEXT_PAGES: readonly ContextPage[] = ["progress", "applications", "conv
 export const HISTORY_RANGES = ["today", "week", "month", "all"] as const;
 
 const historySelectionShape = {
-  filter: z.enum(["all", "work", "plan", "code_runs", "events", "results", "decisions", "replies"]),
+  filter: z.enum(["all", "work", "plan", "code_runs", "events", "results", "decisions", "replies", "inferences"]),
   range: z.enum(HISTORY_RANGES),
   // Inclusive local days; a workspace's Activity reads these instead of a named range.
   dates: z.object({ from: z.string().min(1), through: z.string().min(1) }).nullable().optional(),

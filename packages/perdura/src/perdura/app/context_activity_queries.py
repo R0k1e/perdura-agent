@@ -975,7 +975,9 @@ def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, 
                 *settled,
                 MESSAGE_POSTED,
             )
-        case DashboardWorkActivityFilter.REPLIES:
+        case (
+            DashboardWorkActivityFilter.REPLIES | DashboardWorkActivityFilter.INFERENCES
+        ):
             return (STEP_EXIT_RECORDED, INFERENCE_ENDED)
         case DashboardWorkActivityFilter.CODE_RUNS:
             return started
@@ -1022,6 +1024,11 @@ def _matches(
     event_id: SubscriptionId | None,
 ) -> bool:
     if filter is DashboardWorkActivityFilter.REPLIES and not _is_message_reply(item):
+        return False
+    if (
+        filter is DashboardWorkActivityFilter.INFERENCES
+        and item.kind is not DashboardWorkActivityKind.INFERENCE_RETURNED
+    ):
         return False
     if filter is DashboardWorkActivityFilter.BRIEFING and not (
         item.kind

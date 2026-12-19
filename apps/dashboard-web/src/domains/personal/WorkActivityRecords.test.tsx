@@ -85,21 +85,30 @@ it("offers a retry at the end of records whose creation evidence is unavailable"
   expect(end.querySelector("button")).toBeNull();
 });
 
-it("shows newest activity first while retaining execution and exact CodeRun attribution", async () => {
+it("shows newest activity first, with a failed Inference beside its code and a finished one read from its code", async () => {
   hooks.activity.mockReturnValue(query([fired, result("notes", 10 * DAY + 40), codeRun("s2", "survey", 1, 10 * DAY + 20), codeRun("s1", "survey", 0, 10 * DAY + 12), codeRun("f1", "import", 0, 9 * DAY + 5, "failed", null)]));
   const { navigate } = await render();
   const feed = [...container.querySelectorAll(".records-feed > li")];
-  expect(feed.map(rowKind)).toEqual(["day", "fact", "fact", "fact", "fact", "run", "day", "fact", "run"]);
+  expect(feed.map(rowKind)).toEqual(["day", "fact", "fact", "fact", "fact", "day", "fact", "run"]);
   const runs = [...container.querySelectorAll<HTMLButtonElement>(".records-run")];
-  expect(runs.map((entry) => entry.querySelector("strong")?.textContent)).toEqual(["Survey", "Import pages"]);
+  expect(runs.map((entry) => entry.querySelector("strong")?.textContent)).toEqual(["Import pages"]);
   const lines = [...container.querySelectorAll(".records-row[data-kind]")];
   expect(lines.flatMap((node) => [...node.querySelectorAll(".records-row-text strong")].map((subject) => subject.textContent))).toEqual(["notes.md", "Release notes", "CodeRun s2 summary", "CodeRun s1 summary"]);
-  expect(runs[1]?.querySelector(".recorded-failure")).toBeNull();
+  expect(runs[0]?.querySelector(".recorded-failure")).toBeNull();
   expect(lines.at(-1)?.querySelector(".records-row-end")?.getAttribute("data-tone")).toBe("error");
   await act(async () => runs[0]?.click());
-  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", runId: "survey" }, "records", { kind: "run" });
+  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", runId: "import" }, "records", { kind: "run" });
   await act(async () => container.querySelectorAll<HTMLButtonElement>('[data-kind="code_run"]')[1]?.click());
   expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", runId: "survey" }, "records", { kind: "code_run", codeRunId: "s1" });
+});
+
+it("lists every Inference under its own filter and opens one", async () => {
+  hooks.activity.mockReturnValue(query([codeRun("s1", "survey", 0, 10 * DAY + 12)]));
+  const { navigate } = await render({ filter: "inferences", range: "all", workItemId: null, eventId: null });
+  const runs = [...container.querySelectorAll<HTMLButtonElement>(".records-run")];
+  expect(runs.map((entry) => entry.querySelector("strong")?.textContent)).toEqual(["Survey", "Import pages"]);
+  await act(async () => runs[0]?.click());
+  expect(navigate).toHaveBeenLastCalledWith({ connectionId: "remote", contextId: "owner", runId: "survey" }, "records", { kind: "run" });
 });
 
 it.each([Locale.EN, Locale.ZH_CN])("folds only adjacent same-day conversation replies and opens each Run in %s", async (locale) => {
@@ -144,7 +153,7 @@ it("narrows by a plainly named type and picked dates, starting a new page sequen
   expect(container.querySelector(".records-filters .briefing-date-trigger")?.textContent).toContain("2026-11-01");
   expect(container.querySelectorAll(".records-run")).toHaveLength(0);
   const types = [...container.querySelectorAll<HTMLButtonElement>(".records-types button")];
-  expect(types.map((button) => button.getAttribute("aria-pressed"))).toEqual(["false", "false", "false", "true", "false", "false"]);
+  expect(types.map((button) => button.getAttribute("aria-pressed"))).toEqual(["false", "false", "false", "true", "false", "false", "false"]);
   await act(async () => types[2]?.click());
   const dates = { from: "2026-11-01", through: "2026-11-02" };
   expect(resetSelection).toHaveBeenCalledWith({ filter: "code_runs", range: "all", dates, workItemId: null, eventId: null });
@@ -529,7 +538,7 @@ it.each([Locale.EN, Locale.ZH_CN])("states CodeRun and session durations in the 
       const item = codeRun(id, "survey", index, at);
       return { ...item, terminal: { ...item.terminal!, recorded_at: at + seconds } };
     };
-    hooks.runs.mockReturnValue({ data: { items: [{ ...run("survey", "Survey", 10 * DAY, "succeeded"), settled_at: 10 * DAY + 452 }] } });
+    hooks.runs.mockReturnValue({ data: { items: [{ ...run("reply", "Reply", 10 * DAY, "succeeded"), settled_at: 10 * DAY + 452 }] } });
     hooks.activity.mockReturnValue(query([timed("long", 2, 10 * DAY + 300, 135), timed("short", 1, 10 * DAY + 20, 7.6), timed("brief", 0, 10 * DAY + 10, 0.3)]));
     await render();
     await vi.waitFor(() => expect(container.querySelectorAll('[data-kind="code_run"]')).toHaveLength(3), untilObserved);

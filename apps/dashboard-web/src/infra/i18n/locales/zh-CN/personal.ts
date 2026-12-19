@@ -308,7 +308,7 @@ export const zhCNPersonal = {
   runStartedAt: "{at} 开始",
   runTokensSummed: { one: "token 输入 {input} · 输出 {output}（{count} 次代码运行相加）", other: "token 输入 {input} · 输出 {output}（{count} 次代码运行相加）" },
   historyLatest: "跳到最新（{count} 条新记录）",
-  records: { rangeLabel: "时间", typeLabel: "类型", range: { today: "今天", week: "近 7 天", month: "近 30 天", all: "全部时间" }, type: { all: "全部", work: "工作", code_runs: "代码运行", decisions: "你的决定", events: "触发", replies: "对话回复" }, replyCount: { one: "回复了 {count} 条消息", other: "回复了 {count} 条消息" }, loadingOlder: "正在加载更早的记录", olderUnavailable: "更早的记录暂时无法读取", exhausted: "没有更早的记录", emptyTitle: "还没有动态", emptyBody: "工作区开始工作后，它做的事都会记在这里。", emptyGlobalBody: "你的工作每天做了什么，都会记在这里。", filteredTitle: "没有符合条件的动态", filteredBody: "换个时间范围或类型试试。", clearFilters: "清除筛选" },
+  records: { rangeLabel: "时间", typeLabel: "类型", range: { today: "今天", week: "近 7 天", month: "近 30 天", all: "全部时间" }, type: { all: "全部", work: "工作", code_runs: "代码运行", decisions: "你的决定", events: "触发", replies: "对话回复", inferences: "推理" }, replyCount: { one: "回复了 {count} 条消息", other: "回复了 {count} 条消息" }, loadingOlder: "正在加载更早的记录", olderUnavailable: "更早的记录暂时无法读取", exhausted: "没有更早的记录", emptyTitle: "还没有动态", emptyBody: "工作区开始工作后，它做的事都会记在这里。", emptyGlobalBody: "你的工作每天做了什么，都会记在这里。", filteredTitle: "没有符合条件的动态", filteredBody: "换个时间范围或类型试试。", clearFilters: "清除筛选" },
   noRunningWork: "暂无正在进行的工作。",
   deleteWorkspaceTitle: '删除「{title}」？',
   archiveWorkspaceTitle: '归档「{title}」？',

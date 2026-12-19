@@ -34,7 +34,7 @@ function dialogMarkup(pane: CodeRunDetailPaneKey) {
     detailQuery: { data: detail, isLoading: false },
     filesQuery: { data: files, isLoading: false },
     promptQuery: { data: prompt, isLoading: false }, promptRequested: true, onRequestPrompt: noop,
-    workItemGoal: () => unbroken, onOpenWorkItem: noop, onOpenFile: noop,
+    workItemGoal: () => unbroken, onOpenWorkItem: noop, onOpenInference: noop, onOpenFile: noop,
   })));
 }
 

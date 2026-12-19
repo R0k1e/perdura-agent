@@ -144,7 +144,7 @@ function WorkTransitions({ transitions, goal, onOpen }: { transitions: readonly 
  * it produced, what it changed and how it ran, one tab at a time. An Operation
  * in Run details locates its line in the code beside it.
  */
-export function CodeRunDetailBody({ connectionId, detailQuery, filesQuery, promptQuery, promptRequested, onRequestPrompt, inferenceName, pane, onPaneChange, workItemGoal, onOpenWorkItem, onOpenFile }: {
+export function CodeRunDetailBody({ connectionId, detailQuery, filesQuery, promptQuery, promptRequested, onRequestPrompt, inferenceName, onOpenInference, pane, onPaneChange, workItemGoal, onOpenWorkItem, onOpenFile }: {
   connectionId: string;
   detailQuery: CodeRunRead<DashboardCodeRunDetailViewOutput>;
   filesQuery: CodeRunRead<DashboardCodeRunFilesViewOutput>;
@@ -152,6 +152,7 @@ export function CodeRunDetailBody({ connectionId, detailQuery, filesQuery, promp
   promptRequested: boolean;
   onRequestPrompt: () => void;
   inferenceName: string | null;
+  onOpenInference: (runId: string) => void;
   pane: CodeRunDetailPaneKey;
   onPaneChange: (pane: CodeRunDetailPaneKey) => void;
   workItemGoal: (workItemId: string) => string | null;
@@ -204,6 +205,7 @@ export function CodeRunDetailBody({ connectionId, detailQuery, filesQuery, promp
               connectionId={connectionId}
               codeRun={detail.code_run}
               inferenceName={inferenceName}
+              onOpenInference={onOpenInference}
               locatedLine={locatedLine}
               onLocateLine={(line) => setLocatedLine((current) => (current === line ? null : line))}
               onRequestPrompt={onRequestPrompt}

@@ -30,6 +30,7 @@ export function ContextCodeRunDetail({ target, codeRunId, inferenceName = null, 
     detailQuery={detail}
     filesQuery={files}
     inferenceName={inferenceName}
+    onOpenInference={(runId) => onNavigate({ ...target, runId }, "records", { kind: "run" })}
     onOpenFile={(location) => onNavigate(target, "files", { kind: "file", root: location.root, path: location.relative_path })}
     onOpenWorkItem={(workItemId) => onNavigate({ ...target, runId: null }, "progress", { kind: "work_item", workItemId })}
     onPaneChange={onPaneChange}
