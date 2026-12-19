@@ -8,7 +8,7 @@ import { FailureDetails, FailureNote } from "@/infra/platform/failurePresentatio
 import { createMutationIntent, mutationRequestOptions } from "@/infra/platform/mutationIntent";
 import { Button } from "@/primitives/Button";
 import { LoadingIndicator } from "@/primitives/LoadingIndicator";
-import { Text } from "@/primitives/StyleUtilities";
+import { Cluster, Text } from "@/primitives/StyleUtilities";
 import { PluginDetailSection } from "./PluginDetailSection";
 import { pluginDependencyQueryKey, usePluginDependencyQuery } from "./pluginRouteQueries";
 
@@ -63,9 +63,11 @@ export function PluginDependencySection({ connectionId, name, routeApi, version 
       ) : null}
       {state === "missing" || state === "failed" ? <>
         <Text as="p" role="prose" tone="secondary">{t("plugins.dependencies.restarts")}</Text>
-        <Button disabled={install.isPending} onClick={() => install.mutate()} size="sm" variant="primary">
-          {t(state === "failed" ? "plugins.dependencies.retry" : "plugins.dependencies.install")}
-        </Button>
+        <Cluster>
+          <Button disabled={install.isPending} onClick={() => install.mutate()} size="sm" variant="primary">
+            {t(state === "failed" ? "plugins.dependencies.retry" : "plugins.dependencies.install")}
+          </Button>
+        </Cluster>
       </> : null}
       <FailureNote failure={install.error} />
     </PluginDetailSection>
