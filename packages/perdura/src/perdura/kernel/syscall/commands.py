@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from perdura.abi.execution.native_admission import NativeOperationAdmission
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     OperationAuthorization,
     OperationOrigin,
@@ -198,6 +199,7 @@ class _VisibleSyscallTerminal(BaseModel):
 
 class RecordSyscallSuccess(_VisibleSyscallTerminal):
     result: SyscallResult
+    sources: tuple[SourceRead, ...] = ()
 
 
 class RecordSyscallExecutionStarted(BaseModel):
@@ -289,6 +291,7 @@ def decide_record_success(
             result=command.result,
             shell_execution=command.shell_execution,
             value_ref=result_value_ref(operation.request.name, command.result.value),
+            sources=command.sources,
         ),
         caused_by=operation.request_message_id,
         content_authority=MessageAuthority.RUNTIME,

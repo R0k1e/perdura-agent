@@ -557,6 +557,10 @@ async def _run(
         if callable(drain):
             drain()
         report["file_writes"] = ctx.resolved_step_file_writes()
+        reads = ctx.take_source_reads()
+        report["source_reads"] = (
+            None if reads is None else reads.model_dump(mode="json")
+        )
     except Exception as error:
         logger.opt(exception=error).warning("CodeRun closing bookkeeping failed")
         report["file_writes"] = []

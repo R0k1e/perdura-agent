@@ -99,7 +99,6 @@ names = [
   "packages/perdura/src/perdura/infra/runtime/sandbox/exec_cleanup.py:flush_pending_vfs_writes_or_emit_failure",
   "packages/perdura/src/perdura/infra/runtime/sandbox/network_gateway.py:task_local_socket_path",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:begin_step_identity",
-  "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:capture_read_content",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:capture_write_before",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:configure_write_capture",
   "packages/perdura/src/perdura/infra/runtime/sandbox/process_state.py:record_pending_write",

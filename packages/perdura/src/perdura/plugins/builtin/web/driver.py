@@ -35,6 +35,11 @@ from perdura.abi.execution.search_admission import (
     ModelSearchAdmission,
     SearchAdmission,
 )
+from perdura.abi.execution.source_version import (
+    SourceRead,
+    SourceVersion,
+    SourceVersionKind,
+)
 from perdura.abi.execution.syscall import (
     OperationOrigin,
     OperationOutcome,
@@ -185,6 +190,7 @@ from perdura.plugins.builtin.web.http_request import (
     userinfo_basic_credential,
     validate_request_url,
 )
+from perdura.plugins.builtin.web.source_version import response_version
 from perdura.plugins.builtin.web.types import DownloadedFile
 from perdura.plugins.network_httpx import EgressAsyncTransport, host_configured_client
 from perdura.plugins.tool.download_files import (
@@ -1440,6 +1446,7 @@ class WebSearchProviderError(ValueError):
 class _WebDownloadResult:
     file: DownloadedFile | None = None
     error: str | None = None
+    sources: tuple[SourceRead, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1448,6 +1455,7 @@ class _DownloadWriteResult:
     content_type: str
     size_bytes: int
     sha256: str
+    page_version: SourceVersion | None
 
 
 class WebDownloadTransfer(FDResource):
@@ -2003,6 +2011,7 @@ class WebDownloadDriver(ResourceDriver):
                         result=SyscallResult(
                             value=result.file.path,
                         ),
+                        sources=result.sources,
                     )
                 )
                 return
@@ -2203,7 +2212,23 @@ async def _run_download(
                 content_type=result.content_type,
                 size_bytes=result.size_bytes,
                 sha256=result.sha256,
-            )
+            ),
+            sources=(
+                SourceRead(source=url, version=result.page_version),
+                # A masked file does not hold the bytes that were counted.
+                *(
+                    ()
+                    if resolved.mask
+                    else (
+                        SourceRead(
+                            source=str(result.target_path.resolve()),
+                            version=SourceVersion(
+                                kind=SourceVersionKind.DIGEST, value=result.sha256
+                            ),
+                        ),
+                    )
+                ),
+            ),
         )
     except (
         PermissionDeniedError,
@@ -2289,6 +2314,12 @@ async def _download_to_file(
                         content_type=response_content_type(response),
                         size_bytes=bytes_written,
                         sha256=digest.hexdigest(),
+                        # A check repeats the request without the headers or
+                        # secrets this one may have carried, so only a plain
+                        # request's answer is a version it can compare.
+                        page_version=response_version(response)
+                        if resolved.url == url and not resolved.headers
+                        else None,
                     )
                 finally:
                     stage.close()

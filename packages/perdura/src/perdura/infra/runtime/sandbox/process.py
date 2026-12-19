@@ -3100,6 +3100,10 @@ class SandboxProcess:
                     deadline_at=None,
                     writes=result.file_writes,
                 )
+            if result.source_reads is not None and self._on_syscall is not None:
+                await self._on_syscall.record_source_reads(
+                    step_id=StepId(token), captured=result.source_reads
+                )
             return result
         finally:
             self._code_run_submissions.pop(token, None)
