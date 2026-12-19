@@ -11,7 +11,6 @@ from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import StepOperationOrigin
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.conversation_lineage import ConversationHead
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.code_history_state import (
@@ -34,8 +33,6 @@ from perdura.kernel.run.commands import (
     RunTransition,
     RunWait,
 )
-from perdura.kernel.run.failure import RunFailureClaimOrigin
-from perdura.kernel.run.final_failure import run_finally_failed
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.messages import (
     RUN_CANCEL_REQUESTED,
@@ -50,7 +47,6 @@ from perdura.kernel.run.messages import (
     StepStarted,
 )
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
-from perdura.kernel.run.task_grants import end_task_rules
 from perdura.primitive.identities import StepSeq
 from pydantic import BaseModel
 
@@ -126,31 +122,7 @@ def _reduce_run_changed(context: ContextState, message: Message) -> ContextState
     record = context.record
     if paused != record.paused:
         record = record.model_copy(update={"paused": paused})
-    settled = context.with_execution(updated).model_copy(update={"record": record})
-    # Task authority expires when the Run it worked for finally fails.
-    if ended and _ends_task(context, updated):
-        return end_task_rules(settled)
-    return settled
-
-
-def _ends_task(context: ContextState, run: RunRecord) -> bool:
-    """Whether this Run's final failure ends the task authority it worked under.
-
-    A Run that finally failed, whether the Agent claimed it or a system fault
-    or declared limit ended it, ends the task rules it was admitted under; a
-    sandbox failure still owed a recovery ends nothing. Personal's failure
-    between Steps ends nothing, and a Run admitted before the task rules were
-    last ended ends nothing again.
-    """
-
-    return not (
-        is_idle_maintenance(run.invocation)
-        or run.permission_goal_epoch != context.record.permission_goal_epoch
-        or context.record.layer is AgentRole.PERSONAL
-        or not run_finally_failed(run)
-        or run.error is None
-        or run.failure_claim_origin is None
-    )
+    return context.with_execution(updated).model_copy(update={"record": record})
 
 
 def _ends_cancelled(
@@ -301,10 +273,6 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
         }[exited.idle]
     ):
         raise ValueError("Step idle observation must match its settled Run phase")
-    # A return ends the task authority the Run worked under. Personal's
-    # return or claimed failure ends its turn, and that turn's task authority.
-    personal = context.record.layer is AgentRole.PERSONAL
-    task_ended = False
     namespace_head = context.namespace_head
     if terminal.namespace_manifest_sha256 is not None:
         settled_step = settled_step.model_copy(
@@ -325,8 +293,6 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
             pause_requested=False,
         )
     elif isinstance(transition, RunFail):
-        claimed = transition.origin is RunFailureClaimOrigin.AGENT_CLAIMED
-        task_ended = personal and claimed
         updates.update(
             phase=RunPhase.FAILED,
             settled_at=message.meta.at,
@@ -334,7 +300,6 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
             failure_claim_origin=transition.origin,
             pause_requested=False,
         )
-        task_ended = task_ended or _ends_task(context, run.model_copy(update=updates))
     elif not special:
         if isinstance(transition, RunReturn):
             if (
@@ -343,10 +308,6 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
                 or terminal.output.value != transition.value
             ):
                 raise ValueError("Run return must be its completed Step value")
-            task_ended = (
-                personal
-                or run.permission_goal_epoch == context.record.permission_goal_epoch
-            )
             updates.update(
                 phase=RunPhase.SUCCEEDED,
                 settled_at=message.meta.at,
@@ -411,8 +372,6 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
             else lineage.model_copy(update={"code_history": history}),
         }
     )
-    if task_ended:
-        return end_task_rules(settled)
     return settled
 
 

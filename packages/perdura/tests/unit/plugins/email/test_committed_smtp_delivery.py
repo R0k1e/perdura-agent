@@ -1048,7 +1048,7 @@ async def test_committed_smtp_owned_credentials_do_not_authorize_another_recipie
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("blocker", [None, "secret", "recipient"])
-async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_current_none(
+async def test_the_same_queued_smtp_effect_survives_revised_instructions_but_obeys_current_none(
     tmp_path, monkeypatch, blocker
 ):
     with ScriptedSMTPServer() as smtp:
@@ -1100,13 +1100,15 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
                     ),
                 ),
             )
-        expired = host.states[owner]
+        revised = host.states[owner]
         assert (
-            expired.record.permission_goal_epoch
-            == before.record.permission_goal_epoch + 1
+            revised.record.permission_goal_epoch == before.record.permission_goal_epoch
         )
-        assert expired.record.declarations.permissions.rules == ()
-        assert expired.delivery.require(queued.delivery_id) == queued
+        assert (
+            revised.record.declarations.permissions
+            == before.record.declarations.permissions
+        )
+        assert revised.delivery.require(queued.delivery_id) == queued
         if blocker is not None:
             target = (
                 secret_binding_object(
@@ -1122,10 +1124,10 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
                 )
             )
             result = await operator.patch_permissions(
-                _call("smtp-expired-none"),
+                _call("smtp-revised-none"),
                 owner,
                 ContextPermissionsPatchRequest(
-                    expected_revision=expired.record.revision,
+                    expected_revision=revised.record.revision,
                     permissions=PermissionRulesDraft(
                         rules=(
                             ObjectPermissionRuleDraft(

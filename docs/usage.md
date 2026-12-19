@@ -157,10 +157,10 @@ choices:
 - **Allow once** lets only the item shown run, for the step of work that
   asked. A later step asks again, even for the same item. On a card that asks
   for a watch, it covers that watch on every change until the watch is
-  cancelled or the task ends.
-- **Allow, don't ask again in this task** covers the item for the current
-  task of that workspace or helper Agent, including its scheduled
-  continuations, and is kept when the Host restarts. It ends with the task or
+  cancelled or that Agent closes.
+- **Allow, don't ask again in this task** covers the item for that workspace
+  or helper Agent, including its scheduled continuations, and is kept when the
+  Host restarts, when a Run ends and when its instructions change. It ends
   when that Agent closes. A helper Agent started afterwards begins with it; one
   already running, the parent and other helpers do not get it.
 - **Allow, never ask again** is stored on the instance, works under either

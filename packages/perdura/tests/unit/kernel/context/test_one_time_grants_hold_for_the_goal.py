@@ -1,9 +1,9 @@
-"""A task grant holds for its Context's current goal, and ends with it.
+"""A workspace grant holds for its Context until the Context closes.
 
 Stored task rules are not the sandbox authority. These cases run the canonical
-commands and reducers: a settled goal and a revised goal advance the epoch and
-drop task-lifetime rules, a Run that ends while its goal is pending keeps the
-epoch, and a task grant for that goal is what admits a network leaving.
+commands and reducers: a Run that returns, a Run that ends otherwise and
+revised instructions all keep the epoch and its rules, and a grant recorded in
+that epoch is what admits a network leaving.
 """
 
 from __future__ import annotations
@@ -291,7 +291,7 @@ def test_every_run_of_the_goal_reads_the_grants_its_earlier_runs_received() -> N
         assert _policy(state).resolve((_requirement(),)).permits_effect
 
 
-def test_a_settled_goal_ends_every_grant_of_the_context() -> None:
+def test_a_settled_goal_keeps_the_grants_of_the_context() -> None:
     grants = HostApprovalGrants()
     state = _watching()
     epoch = state.record.permission_goal_epoch
@@ -317,19 +317,14 @@ def test_a_settled_goal_ends_every_grant_of_the_context() -> None:
         ),
     )
     assert settled.run(RunId("tick-2")).phase is RunPhase.SUCCEEDED
-    assert settled.record.permission_goal_epoch == epoch + 1
-    assert not any(
+    assert settled.record.permission_goal_epoch == epoch
+    assert any(
         rule.lifetime is PermissionRuleLifetime.TASK
         for rule in settled.record.declarations.permissions.rules
     )
-    refused = Context().run(
-        lambda: _bound_access(grants, settled, settled.record.permission_goal_epoch)
-    )
-    assert refused.denied == (_requirement(), _other())
-    assert refused.missing == refused.asks == ()
-    ended = Context().run(lambda: _bound_access(grants, settled, epoch))
-    assert ended.denied == (_requirement(), _other())
-    assert ended.missing == ended.asks == ()
+    kept = Context().run(lambda: _bound_access(grants, settled, epoch))
+    assert kept.allowed == (_requirement(),)
+    assert kept.denied == (_other(),)
 
 
 def test_a_run_that_ends_with_its_goal_pending_keeps_the_grants() -> None:
@@ -369,7 +364,7 @@ def test_a_run_that_ends_with_its_goal_pending_keeps_the_grants() -> None:
     assert kept.denied == (_other(),)
 
 
-def test_a_revised_goal_ends_every_grant_of_the_context() -> None:
+def test_a_revised_goal_keeps_the_grants_of_the_context() -> None:
     grants = HostApprovalGrants()
     state = _watching()
     epoch = state.record.permission_goal_epoch
@@ -395,16 +390,11 @@ def test_a_revised_goal_ends_every_grant_of_the_context() -> None:
     )
     assert isinstance(revised, ContextState)
     assert revised.record.instructions == "Watch another page."
-    assert revised.record.permission_goal_epoch == epoch + 1
-    assert not any(
+    assert revised.record.permission_goal_epoch == epoch
+    assert any(
         rule.lifetime is PermissionRuleLifetime.TASK
         for rule in revised.record.declarations.permissions.rules
     )
-    refused = Context().run(
-        lambda: _bound_access(grants, revised, revised.record.permission_goal_epoch)
-    )
-    assert refused.denied == (_requirement(), _other())
-    assert refused.missing == refused.asks == ()
-    ended = Context().run(lambda: _bound_access(grants, revised, epoch))
-    assert ended.denied == (_requirement(), _other())
-    assert ended.missing == ended.asks == ()
+    kept = Context().run(lambda: _bound_access(grants, revised, epoch))
+    assert kept.allowed == (_requirement(),)
+    assert kept.denied == (_other(),)

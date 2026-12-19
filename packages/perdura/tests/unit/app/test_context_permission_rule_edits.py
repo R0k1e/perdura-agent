@@ -293,7 +293,9 @@ async def test_retry_uses_original_fact_after_goal_revision_and_rejects_changed_
     retried = await service.patch_permissions(call, LEAF, request)
     assert isinstance(retried, Success), retried
     assert retried.unwrap().revision == revision
-    assert retried.unwrap().local_permissions.rules == ()
+    assert [rule.id for rule in retried.unwrap().local_permissions.rules] == [
+        recorded_id
+    ]
     for changed in (_draft(id=recorded_id), _draft(level=PermissionLevel.READ_WRITE)):
         refused = await service.patch_permissions(
             call, LEAF, _request(request.expected_revision, changed)
@@ -303,7 +305,7 @@ async def test_retry_uses_original_fact_after_goal_revision_and_rejects_changed_
     final = await service.permissions(call.call, LEAF)
     assert isinstance(final, Success)
     assert final.unwrap().revision == revision
-    assert final.unwrap().local_permissions.rules == ()
+    assert [rule.id for rule in final.unwrap().local_permissions.rules] == [recorded_id]
 
 
 async def test_effective_rules_share_task_scope_and_use_the_frozen_run_epoch(
@@ -351,7 +353,7 @@ async def test_effective_rules_share_task_scope_and_use_the_frozen_run_epoch(
     frozen = await service.permissions(_call().call, LEAF, run_id)
     assert isinstance(live, Success), live
     assert isinstance(frozen, Success), frozen
-    assert own_rule.id not in {
+    assert own_rule.id in {
         rule.id
         for scope in live.unwrap().effective_scopes
         for rule in scope.permissions.rules

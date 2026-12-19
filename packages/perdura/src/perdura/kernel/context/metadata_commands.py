@@ -28,7 +28,6 @@ from perdura.kernel.messaging.command import (
     CommandDefinition,
     default_fingerprint_projector,
 )
-from perdura.kernel.run.task_grants import end_task_rules
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -144,8 +143,6 @@ def _apply(state: ContextState, fact: ContextMetadataChanged) -> ContextState:
     }
     if fact.previous_instructions is not None:
         updates["instructions"] = fact.instructions
-        # Revised instructions end the task authority of their predecessor.
-        state = end_task_rules(state)
         code_runs = state.code_runs
         state = state.model_copy(
             update={

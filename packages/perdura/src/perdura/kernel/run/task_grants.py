@@ -12,6 +12,13 @@ if TYPE_CHECKING:
 
 
 def end_task_rules(state: ContextState) -> ContextState:
+    """End the Context's workspace grants and its non-continuing rules.
+
+    Workspace authority lasts as long as the Context: it survives a Host
+    restart, a finished or failed Run and revised instructions, and only the
+    Context's close ends it.
+    """
+
     record = state.record
     permissions = record.declarations.permissions.model_copy(
         update={
