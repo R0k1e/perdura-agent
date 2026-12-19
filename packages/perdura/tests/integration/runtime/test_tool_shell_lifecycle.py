@@ -325,13 +325,8 @@ grandchild_probe = session.spawn([
 await suspend()""",
 )
 
-# KEEP: named_wake — this park consumes earlier ready notifications; the next Provider turn is a new Step.
-_EXTENDED_LIFECYCLE_PENDING_PROGRAM = execute_python_turn(
-    "Consume earlier Handle notifications while the timeout Handle is still pending.",
-    """await suspend()""",
-)
-
-# KEEP: named_wake — unbounded timeout parks; the next Provider turn is a new Step.
+# KEEP: named_wake — the first readiness wakes this Step, which awaits every
+# earlier Handle itself; it then parks on the one unbounded Handle it starts.
 _EXTENDED_LIFECYCLE_AFTER_TIMEOUT_PROGRAM = execute_python_turn(
     "Continue after the bounded timeout.",
     """try:
@@ -345,6 +340,9 @@ try:
     queued_behind_timeout = queued_result["stdout"]
 except BaseException as exc:
     queued_behind_timeout = f"{type(exc).__name__}: {str(exc)[:300]}"
+# Awaiting the unbounded command reads its readiness here, so no notice of
+# it is left to wake a later Step.
+await slow_unbounded_job
 try:
     late_result = await bounded_behind_slow_job
     bounded_behind_slow = late_result["exit_code"] == 0
@@ -361,12 +359,6 @@ none_timeout_session = await shell.new_session()
 none_timeout_job = none_timeout_session.spawn(
     ["bash", "-c", "sleep 3"], timeout=None)
 await suspend()""",
-)
-
-# KEEP: named_wake — this park consumes closed-session notifications; the next Provider turn is a new Step.
-_EXTENDED_LIFECYCLE_NONE_PENDING_PROGRAM = execute_python_turn(
-    "Consume the closed session's final notifications while the unbounded Handle remains pending.",
-    """await suspend()""",
 )
 
 _EXTENDED_LIFECYCLE_AFTER_NONE_TIMEOUT_PROGRAM = execute_python_turn(
@@ -1084,9 +1076,7 @@ async def test_public_shell_state_and_timeout_behaviors_have_one_scenario_owner(
         monkeypatch=monkeypatch,
         responses=grounded_programs(
             _EXTENDED_LIFECYCLE_PROGRAM,
-            _EXTENDED_LIFECYCLE_PENDING_PROGRAM,
             _EXTENDED_LIFECYCLE_AFTER_TIMEOUT_PROGRAM,
-            _EXTENDED_LIFECYCLE_NONE_PENDING_PROGRAM,
             _EXTENDED_LIFECYCLE_AFTER_NONE_TIMEOUT_PROGRAM,
         ),
     ) as (client, inference):
@@ -1123,11 +1113,11 @@ async def test_public_shell_state_and_timeout_behaviors_have_one_scenario_owner(
 
         assert ("shell.session.spawn", "succeeded") in operations
 
-        assert inference.request_count == 7
+        # Readiness wakes its Run unconditionally, so a Step that awaits every
+        # Handle it left pending fixes the turn count however readiness
+        # notices group under load: setup, three scenario turns.
+        assert inference.request_count == 5
         assert unbounded == [None, None]
-
-    # One Step consumes earlier ready notifications while the timeout remains
-    # pending; the two operation waits then resume their real continuations.
 
 
 _HISTORY_READBACK_PROGRAM = execute_python_turn(
