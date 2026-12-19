@@ -74,6 +74,7 @@ class ContextNetworkAdmission:
                     self.goal_grants,
                     str(self.context_id),
                     state.record.permission_goal_epoch,
+                    workspace=state.workspace_grants,
                 ):
                     decision = await self.live_permissions.resolve(
                         requirements, ownership=ownership

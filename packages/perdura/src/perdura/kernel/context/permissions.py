@@ -221,6 +221,8 @@ class _GoalApprovalScope:
     grants: GoalApprovalGrants
     context_id: str
     goal_epoch: int
+    # The workspace grants the Context's snapshot held when the call bound.
+    workspace: tuple[AlwaysAllowEntry, ...]
     # Allow once grants this call, or its Step, took; every later check of
     # it reads them, and no other call or Step does.
     taken: list[AlwaysAllowEntry]
@@ -364,6 +366,7 @@ def current_allow_once() -> tuple[AlwaysAllowEntry, ...]:
     scope = _goal_approval_scope.get()
     if scope is not None:
         return (
+            *scope.workspace,
             *scope.grants.entries_for(scope.context_id, scope.goal_epoch),
             *scope.taken,
             *(scope.held or ()),
@@ -393,12 +396,16 @@ def bind_allow_once_goal(
     context_id: str,
     goal_epoch: int,
     *,
+    workspace: tuple[AlwaysAllowEntry, ...] = (),
     step: str | None = None,
     subscription: str | None = None,
     reads_subscription: str | None = None,
 ) -> Iterator[None]:
-    """Project this Host's current task approvals into one call.
+    """Project this Context's workspace grants and this Host's Allow once
+    answers into one call.
 
+    ``workspace`` is the workspace grants the Context's snapshot holds; a
+    workspace answer this Host records while the call runs is read too.
     An Allow once a call takes is read by every later check of that call.
     When the call names its Step, the Step's later calls read it too: one
     Python action such as a file write reaches the Host as several calls.
@@ -419,7 +426,7 @@ def bind_allow_once_goal(
     )
     token = _allow_once.set(())
     scope_token = _goal_approval_scope.set(
-        _GoalApprovalScope(grants, context_id, goal_epoch, taken, held)
+        _GoalApprovalScope(grants, context_id, goal_epoch, workspace, taken, held)
     )
     try:
         yield

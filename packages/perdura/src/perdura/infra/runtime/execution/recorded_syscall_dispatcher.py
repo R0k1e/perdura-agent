@@ -1138,6 +1138,7 @@ class RecordedSandboxSyscallDispatcher:
             self._goal_grants,
             str(self._context_id),
             state.record.permission_goal_epoch,
+            workspace=state.workspace_grants,
             step=str(step_id),
         ):
             return await self._record_host_effect(
@@ -1234,6 +1235,7 @@ class RecordedSandboxSyscallDispatcher:
                 self._goal_grants,
                 str(self._context_id),
                 state.record.permission_goal_epoch,
+                workspace=state.workspace_grants,
                 step=str(request.step_id) if self._run_id is not None else None,
                 subscription=_registered_subscription(
                     str(request.name), str(request.operation_id)
@@ -1466,6 +1468,7 @@ class RecordedSandboxSyscallDispatcher:
                     self._goal_grants,
                     str(self._context_id),
                     state.record.permission_goal_epoch,
+                    workspace=state.workspace_grants,
                     subscription=_registered_subscription(
                         str(state.operations.require(operation_id).request.name),
                         str(operation_id),

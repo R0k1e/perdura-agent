@@ -87,6 +87,7 @@ from perdura.kernel.context.permissions import (
     record_answer_grants,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.workspace_grants import GRANT_WORKSPACE, GrantWorkspace
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord, DeliveryState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -718,6 +719,26 @@ class InteractionUseCases:
                     )
                 await self._remember_always((entry,), str(review.request_message_id))
             else:
+                command_id = derive_ingress_command_id(
+                    call_context.idempotency_key, GRANT_WORKSPACE
+                )
+                await self._runtime.submit(
+                    call_context,
+                    context_id,
+                    Command(
+                        command_id=command_id,
+                        name=GRANT_WORKSPACE,
+                        data=GrantWorkspace(
+                            context_id=context_id,
+                            goal_epoch=request.goal_epoch,
+                            entries=(entry,),
+                            request_message_id=review.request_message_id,
+                            message_id=derive_message_id(command_id, 0),
+                            occurred_at=self._runtime.command_time(),
+                            source=source,
+                        ),
+                    ),
+                )
                 self._goal_grants.grant(str(context_id), request.goal_epoch, (entry,))
             return AuthorizationReviewReceipt(
                 writer_context_id=context_id,

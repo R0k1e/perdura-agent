@@ -6,6 +6,7 @@ from functools import partial
 from typing import TypedDict
 
 from perdura.abi.context_reference import ReferenceRecord
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.kernel.communication.reducer import CommunicationState
@@ -61,11 +62,13 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_STEP,
     CONTEXT_STEP_PROMPT,
     CONTEXT_WORK_ITEM,
+    CONTEXT_WORKSPACE_GRANTS,
 )
 from perdura.kernel.context.current_state_records import (
     ContextPluginDisabled,
     ContextReclaimArchive,
     ContextSecretDisabled,
+    ContextWorkspaceGrants,
 )
 from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventState
@@ -392,6 +395,16 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_WORKSPACE_GRANTS.partition,
+                read_segments=lambda state: (
+                    CONTEXT_WORKSPACE_GRANTS.segment(
+                        (ContextWorkspaceGrants(entries=state.workspace_grants),)
+                        if state.workspace_grants
+                        else ()
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RESULT_STORE.partition,
                 read_segments=lambda state: (
                     CONTEXT_RESULT_STORE.segment((state.results,)),
@@ -520,6 +533,7 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_NAMESPACE_VIEW.partition,
         CONTEXT_RECLAIM_ARCHIVE.partition,
         CONTEXT_DELEGATION.partition,
+        CONTEXT_WORKSPACE_GRANTS.partition,
     }
 )
 
@@ -660,6 +674,7 @@ class _CurrentFields(TypedDict):
     log_position: LogPosition
     record: ContextRecord
     reclaimed_close_archived: bool
+    workspace_grants: tuple[AlwaysAllowEntry, ...]
     conversation_inputs: tuple[ContextConversationInput, ...]
     runs: tuple[RunRecord, ...]
     namespace_head: NamespaceLineageEntry | None
@@ -730,6 +745,11 @@ def _current_fields(
         ),
         "reclaimed_close_archived": bool(
             CONTEXT_RECLAIM_ARCHIVE.payloads(materialization)
+        ),
+        "workspace_grants": tuple(
+            entry
+            for grants in CONTEXT_WORKSPACE_GRANTS.payloads(materialization)
+            for entry in grants.entries
         ),
         "conversation_inputs": CONTEXT_CONVERSATION_INPUT.payloads(materialization),
         "runs": tuple(

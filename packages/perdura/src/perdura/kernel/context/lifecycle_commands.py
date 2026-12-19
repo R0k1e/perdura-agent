@@ -24,6 +24,7 @@ from perdura.kernel.messaging.command import (
     default_fingerprint_projector,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.run.task_grants import end_task_rules
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -153,6 +154,9 @@ def apply_context_lifecycle(
                     "Only a closing Context can finalize closure"
                 )
             lifecycle = ContextLifecycle.CLOSED
+            # Workspace grants and task rules end when the Context closes.
+            state = end_task_rules(state)
+            record = state.record
         elif isinstance(payload, ContextReopened):
             if record.lifecycle is not ContextLifecycle.CLOSED:
                 raise ContextCommandRefused("Only a closed Context can be reopened")

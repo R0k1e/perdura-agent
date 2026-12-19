@@ -361,7 +361,10 @@ class LiveAgentStepExecution:
             return cancelled
         state = self._context_state.resident_state(self._context_id)
         with bind_allow_once_goal(
-            self._goal_grants, str(self._context_id), state.record.permission_goal_epoch
+            self._goal_grants,
+            str(self._context_id),
+            state.record.permission_goal_epoch,
+            workspace=state.workspace_grants,
         ):
             return await self._run_bound(
                 execution, execution_deadline=execution_deadline

@@ -175,6 +175,10 @@ from perdura.kernel.context.work.definitions import (
 from perdura.kernel.context.work.publication_commands import (
     publication_message_definitions,
 )
+from perdura.kernel.context.workspace_grants import (
+    workspace_grant_command_definitions,
+    workspace_grant_message_definitions,
+)
 from perdura.kernel.context.workspace_handoff import workspace_handoff_message
 from perdura.kernel.delivery.definitions import (
     DeliveryCommandDependencies,
@@ -967,6 +971,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *security_message_definitions(),
         *export_message_definitions(),
         *lifecycle_message_definitions(),
+        *workspace_grant_message_definitions(),
         *interaction_message_definitions(),
         *delivery_message_definitions(reduce_context_delivery),
         observation_shown_message_definition(reduce_context_observation),
@@ -1057,6 +1062,7 @@ def context_command_definitions(
         *security_command_definitions(),
         *export_command_definitions(),
         *lifecycle_command_definitions(),
+        *workspace_grant_command_definitions(),
         *interaction_command_definitions(validate_context_post_source),
         *delivery_command_definitions(
             DeliveryCommandDependencies(

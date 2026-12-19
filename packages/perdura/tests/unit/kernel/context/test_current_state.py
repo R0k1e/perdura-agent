@@ -13,7 +13,11 @@ from perdura.abi.context_resources import (
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
-from perdura.abi.execution.sandbox_policy import ApprovalPolicy, EscalationKind
+from perdura.abi.execution.sandbox_policy import (
+    AlwaysAllowEntry,
+    ApprovalPolicy,
+    EscalationKind,
+)
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
 from perdura.abi.plugin.ownership import PluginBinding
@@ -310,6 +314,35 @@ def test_a_store_without_the_archive_partition_reads_no_archive() -> None:
     plan = plan_initial_context_state(state())
     assert ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE not in plan.required_partitions
     assert not assemble_context_state(materialize(plan)).reclaimed_close_archived
+
+
+def test_a_workspace_grant_survives_reassembly() -> None:
+    """A workspace grant is current state: a reloaded Context holds it."""
+
+    entry = AlwaysAllowEntry(kind=EscalationKind.NETWORK, target="example.test:443")
+    granted = state().model_copy(update={"workspace_grants": (entry,)})
+    plan = plan_initial_context_state(granted)
+    assert ActorStatePartition.CONTEXT_WORKSPACE_GRANTS in plan.required_partitions
+    restored = assemble_context_state(materialize(plan))
+    assert restored.workspace_grants == (entry,)
+    assert restored.current_view() == granted.current_view()
+
+    ended = plan_context_state_commit(
+        granted,
+        granted.model_copy(update={"workspace_grants": ()}),
+        resulting_position=LogPosition(1),
+        owner_id=ActorStateOwnerId("research"),
+    )
+    assert tuple(delta.partition for delta in ended.partition_deltas) == (
+        ActorStatePartition.CONTEXT_WORKSPACE_GRANTS,
+    )
+    assert ended.partition_deltas[0].record_count == 0
+
+
+def test_a_store_without_the_grant_partition_reads_no_workspace_grant() -> None:
+    plan = plan_initial_context_state(state())
+    assert ActorStatePartition.CONTEXT_WORKSPACE_GRANTS not in plan.required_partitions
+    assert assemble_context_state(materialize(plan)).workspace_grants == ()
 
 
 def test_absent_current_state_cannot_fabricate_a_root_context() -> None:

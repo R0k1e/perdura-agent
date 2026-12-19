@@ -11,6 +11,7 @@ from typing import Self
 from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
@@ -109,6 +110,10 @@ class ContextState(BaseModel):
     log_position: LogPosition = LogPosition(0)
     record: ContextRecord
     reclaimed_close_archived: bool = False
+    # Sandbox leavings a person granted this Context for the workspace; they
+    # hold across Host restarts until the authorization epoch advances or the
+    # Context closes.
+    workspace_grants: tuple[AlwaysAllowEntry, ...] = ()
     communication: CommunicationState = CommunicationState()
     delivery: DeliveryState = DeliveryState()
     conversation_inputs: tuple[ContextConversationInput, ...] = ()

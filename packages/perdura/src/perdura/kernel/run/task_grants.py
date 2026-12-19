@@ -33,6 +33,8 @@ def end_task_rules(state: ContextState) -> ContextState:
     )
     return state.model_copy(
         update={
+            # Workspace grants end with the epoch they were answered in.
+            "workspace_grants": (),
             "record": record.model_copy(
                 update={
                     "permission_goal_epoch": record.permission_goal_epoch + 1,
@@ -41,6 +43,6 @@ def end_task_rules(state: ContextState) -> ContextState:
                         update={"permissions": permissions}
                     ),
                 }
-            )
+            ),
         }
     )

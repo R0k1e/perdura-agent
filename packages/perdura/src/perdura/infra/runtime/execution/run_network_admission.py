@@ -326,6 +326,7 @@ class RunNetworkAdmission:
             self.goal_grants,
             str(context_id),
             state.record.permission_goal_epoch,
+            workspace=state.workspace_grants,
             step=self._source_step(state),
         ):
             background = self.background

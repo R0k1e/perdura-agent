@@ -1,9 +1,11 @@
-"""Bounded physical records for Context local policy, disablements and reclaim."""
+"""Bounded physical records for Context local policy, disablements, reclaim and
+workspace grants."""
 
 from __future__ import annotations
 
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.primitive.identities import PluginName, SecretName
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ContextPluginDisabled(BaseModel):
@@ -23,3 +25,13 @@ class ContextReclaimArchive(BaseModel):
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class ContextWorkspaceGrants(BaseModel):
+    """The sandbox leavings a person granted this Context for the workspace.
+
+    Present only while ``ContextState.workspace_grants`` is not empty.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    entries: tuple[AlwaysAllowEntry, ...] = Field(min_length=1)
