@@ -43,9 +43,7 @@ _MANAGEMENT = {
     "AgentHandle.send",
     "AgentHandle.result",
     "AgentHandle.cancel",
-    "AgentHandle.pause",
-    "AgentHandle.resume",
-    "AgentHandle.close",
+    "AgentHandle.reopen",
     "AgentHandle.history",
 }
 _COLLECT = """
