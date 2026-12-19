@@ -27,6 +27,11 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 
@@ -71,6 +76,10 @@ def _closed_after(tasks: int):
     return closed
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="The loop variable holds one of two literal delegation programs.",
+)
 @pytest.mark.anyio
 async def test_a_task_reopens_the_child_perdura_closed_with_its_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
