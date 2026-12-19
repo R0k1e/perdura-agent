@@ -60,8 +60,8 @@ export function ReceiptView({ receipt, close, onOpenRow, onOpenResult, activityL
     </header>
     <ReceiptRule />
     <section className="receipt-section">
-      <h3 className="receipt-label">{t("personal.receipt.goal")}</h3>
-      <WorkMetadataText field="goal" text={receipt.goal} />
+      <h3 className="receipt-label">{t("personal.receipt.workItem")}</h3>
+      <WorkMetadataText field="workItem" text={receipt.workItem} />
     </section>
     {receipt.fullRecord.length === 0 ? null : <>
       <ReceiptRule />

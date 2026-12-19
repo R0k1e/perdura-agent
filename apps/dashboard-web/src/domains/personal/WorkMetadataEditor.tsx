@@ -14,15 +14,15 @@ import { TextField } from "@/primitives/TextField";
 import { Button } from "@/primitives/Button";
 import { AppDialog } from "@/primitives/dialog/AppDialog";
 
-const FIELD_LABEL = { title: "personal.workTitle", goal: "personal.workGoal", instructions: "personal.workInstructions" } as const;
+const FIELD_LABEL = { title: "personal.workTitle", workItem: "personal.receipt.workItem", instructions: "personal.workInstructions" } as const;
 const EXPAND_LABEL = {
   title: { open: "primitives.clampedBlock.showAll", close: "primitives.clampedBlock.showLess" },
-  goal: { open: "personal.showFullGoal", close: "personal.showLessGoal" },
+  workItem: { open: "personal.showFullWorkItem", close: "personal.showLessWorkItem" },
   instructions: { open: "personal.showFullInstructions", close: "personal.showLessInstructions" },
 } as const;
 
-/** A title, a WorkItem's goal or a Context's instructions where it is read, clamped with a way to read all of it. */
-export function WorkMetadataText({ text, field, heading = false }: { text: string; field: "title" | "goal" | "instructions"; heading?: boolean }) {
+/** A title, a WorkItem or a Context's instructions where it is read, clamped with a way to read all of it. */
+export function WorkMetadataText({ text, field, heading = false }: { text: string; field: "title" | "workItem" | "instructions"; heading?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const copy = useRef<HTMLHeadingElement | HTMLParagraphElement>(null);

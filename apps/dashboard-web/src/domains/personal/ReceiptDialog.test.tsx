@@ -78,7 +78,7 @@ it("puts the mark, outcome and share control in the header and opens results and
   expect(header?.querySelector('button[aria-haspopup="menu"]')?.getAttribute("aria-label")).toBe(t("personal.receipt.share.label"));
   expect(paper?.querySelector(".receipt-actions, .receipt-foot, .receipt-end, footer")).toBeNull();
   expect(paper?.querySelectorAll("button.btn--primary, button.btn--secondary")).toHaveLength(0);
-  expect(paper?.querySelector("section h3")?.textContent).toBe(t("personal.receipt.goal"));
+  expect(paper?.querySelector("section h3")?.textContent).toBe(t("personal.receipt.workItem"));
   expect(paper?.querySelector(".personal-work-goal-text")?.textContent).toBe("Check the export against the statement");
   expect(paper?.querySelector("details")).toBeNull();
   const resultRow = paper?.querySelector<HTMLButtonElement>("ul .receipt-item");
@@ -319,7 +319,7 @@ it("speaks Simplified Chinese with the same rows", async () => {
 });
 
 it("draws the header mark and outcome before the sections, with the goal limited to four lines", () => {
-  const model = buildReceipt({ workspace: "W", goal: "Do it\nTwo\nThree\nFour\nFive", summary: summary(), record: [], stopCause: null, results: [], outcome: { kind: "delivered", why: null } });
+  const model = buildReceipt({ workspace: "W", workItem: "Do it\nTwo\nThree\nFour\nFive", summary: summary(), record: [], stopCause: null, results: [], outcome: { kind: "delivered", why: null } });
   const lines = receiptLines(model);
   const { ops } = layoutReceipt(lines, text => text.length * 7);
   const drawn = ops.flatMap(op => op.kind === "text" || op.kind === "stamp" ? [op.text] : []).join(" ");
@@ -335,7 +335,7 @@ it("draws the header mark and outcome before the sections, with the goal limited
 
 it("keeps every word of a long workspace name on the image", () => {
   const name = "Track BTC/USD for 10 minutes and report the high, the low and the trend";
-  const model = buildReceipt({ workspace: name, goal: "Do it", summary: summary(), record: [], stopCause: null, results: [], outcome: { kind: "delivered", why: null } });
+  const model = buildReceipt({ workspace: name, workItem: "Do it", summary: summary(), record: [], stopCause: null, results: [], outcome: { kind: "delivered", why: null } });
   const { ops } = layoutReceipt(receiptLines(model), text => text.length * 7);
   const drawn = ops.flatMap(op => op.kind === "text" ? [op.text] : []).join(" ");
   for (const word of name.split(" ")) expect(drawn).toContain(word);
