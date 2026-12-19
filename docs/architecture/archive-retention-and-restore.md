@@ -43,11 +43,9 @@ Restore reopens the workspace through `context.reopen`, then every descendant
 whose close command identity is the archive cascade of that workspace,
 ancestor-first. Independently closed children stay closed. One restore
 authority (`WorkspaceRestore`) serves the operator surfaces and Personal's
-`AgentHandle.reopen()`, which restores a closed workspace Personal opened with
-`workspace.open`, at the lifecycle revision it observes under the admission
-hold. Workspace and child Agents have no restore, and an operator-created
-workspace is restored by the operator only. A workspace agent may still
-`AgentHandle.close()` a descendant; see
+`AgentHandle.reopen()`, which restores any closed workspace, the person's
+included, at the lifecycle revision it observes under the admission hold. A
+Workspace or child Agent may close or reopen a Context below its own; see
 [Agent-visible tool surfaces](agent-visible-tool-surfaces.md).
 
 No Agent closes, cancels or pauses its own Context: it ends its work by

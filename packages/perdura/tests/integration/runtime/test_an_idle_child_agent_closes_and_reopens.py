@@ -7,20 +7,16 @@ parent delegates reopens it with the names its earlier code bound. The child is
 created on the Step runtime, which is where `agents.create` is bound today.
 """
 
-import json
-import re
 from pathlib import Path
 
 import pytest
 from helpers.conversation_runs import post_directed_message
+from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
-    ProviderRequest,
-    QueuedInferenceServer,
-    ScriptedTurn,
     configure_local_provider,
     execute_python_turn,
 )
@@ -40,40 +36,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 
-class _KeeperInference(QueuedInferenceServer):
-    """Answers the child's two tasks with the WorkItem id its request states."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            (
-                execute_python_turn(
-                    "Create a helper.",
-                    "await agents.create('helper-' + 'opening')\nreturn",
-                ),
-            )
-        )
-        # The marker of each task, and what the child's code returns for it.
-        self._tasks = {"keep-first": "kept := 20", "keep-second": "kept + 1"}
-        self._completed: set[str] = set()
-
-    @local_launch_effect(
-        LaunchEffect.DATA_ONLY,
-        reason="Only a repr-quoted WorkItem id and one of two fixed expressions are inserted into the fixed completion program.",
-    )
-    def _answer_outside_the_script(
-        self, request: ProviderRequest
-    ) -> ScriptedTurn | None:
-        text = json.dumps(request.payload)
-        for marker, value in tuple(self._tasks.items()):
-            if marker in text:
-                del self._tasks[marker]
-                (item,) = set(re.findall(r"w_[0-9a-z]{12}", text)) - self._completed
-                self._completed.add(item)
-                return execute_python_turn(
-                    "Finish the task.",
-                    f"await me.get({item!r}).complete(result=({value}))",
-                )
-        return super()._answer_outside_the_script(request)
+_TASKS = {
+    "keep-first": "await item.complete(result=(kept := 20))",
+    "keep-second": "await item.complete(result=kept + 1)",
+}
 
 
 def _child_of(host: LaneHost, parent_id: str) -> str:
@@ -119,7 +85,12 @@ def _closed_after(tasks: int):
 async def test_a_task_reopens_the_child_perdura_closed_with_its_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with _KeeperInference() as inference:
+    with DelegatedWorkInference(
+        execute_python_turn(
+            "Create a helper.", "await agents.create('helper-' + 'opening')\nreturn"
+        ),
+        tasks=_TASKS,
+    ) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
         # The Step runtime creates the child; the CodeRun runtime takes it over.
         inference.answer_when(

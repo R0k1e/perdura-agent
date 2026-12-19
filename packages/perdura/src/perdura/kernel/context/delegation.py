@@ -536,6 +536,7 @@ def reduce_delegation_message(state: BaseModel, message: Message) -> BaseModel:
                         delegation_id=sent.delegation_id,
                         receiver_context_id=sent.receiver_context_id,
                         work_item_id=sent.work_item_id,
+                        request_message_id=sent.request_message_id,
                         task=sent.task,
                         anchor_message_id=sent.anchor_message_id,
                         parent=sent.parent,

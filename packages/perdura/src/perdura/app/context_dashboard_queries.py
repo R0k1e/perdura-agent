@@ -185,7 +185,7 @@ from perdura.kernel.messaging.message_log import CommandCommitReceipt
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.display_name import RunDisplay, run_display, run_displays
 from perdura.kernel.run.failure import RunFailureClaimOrigin
-from perdura.kernel.run.models import RunNameRecord, RunRecord
+from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunNameRecord, RunRecord
 from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.kernel.syscall.recorded_prompt import state_prompt_namespace
 from perdura.primitive.dashboard_seen import DashboardSeenKind
@@ -366,6 +366,14 @@ def _union_length(spans: list[tuple[float, float]]) -> float:
             total += end - covered_to
             covered_to = end
     return total
+
+
+def _work_ended_at(state: ContextState, now: OccurredAt) -> OccurredAt:
+    """When the Context's work ended: its last Run's end, or now while one is open."""
+
+    settled = [run.settled_at for run in state.runs if run.settled_at is not None]
+    active = any(run.phase not in SETTLED_RUN_PHASES for run in state.runs)
+    return now if active or not settled else min(now, max(settled))
 
 
 class ContextDashboardReadPort(Protocol):
@@ -1452,8 +1460,7 @@ class ContextDashboardQueries:
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> WorkItemAccounting:
         state = await self._snapshot(call, context_id)
-        now = self._clock()
-        end = now
+        end = _work_ended_at(state, self._clock())
         created_at = await self._created_at(call, state)
         start = min(end, end if created_at is None else created_at)
         prices = await to_thread.run_sync(self._read_model_prices)
@@ -1509,8 +1516,7 @@ class ContextDashboardQueries:
         period: ReceiptPeriodFacts | None,
     ) -> DashboardContextSummaryView:
         context_id = state.record.context_id
-        # A Context records no outcome of its own: its receipt runs to now.
-        ended_at = now
+        ended_at = _work_ended_at(state, now)
         asked = tuple(
             message
             for message in state.communication.messages
@@ -2123,7 +2129,9 @@ class ContextDashboardQueries:
                 )
             )
             if opening_item == item_id:
-                summary = base.model_copy(update={"active_seconds": step_seconds})
+                summary = base.model_copy(
+                    update={"active_seconds": step_seconds, "outcome_at": settled}
+                )
                 results = tuple(
                     result
                     for result in result_list.items

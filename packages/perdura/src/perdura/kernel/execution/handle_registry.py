@@ -223,6 +223,14 @@ def resolve_declared_handle_class(handle_type: str) -> type[BaseHandle]:
     return HANDLE_CLASS_REGISTRY.resolve(handle_type)
 
 
+def load_declared_handle_class(handle_type: str) -> type[BaseHandle] | None:
+    """The declared class, imported on demand, or None for an undeclared type."""
+
+    if not HANDLE_CLASS_REGISTRY.is_declared(handle_type):
+        return None
+    return HANDLE_CLASS_REGISTRY.resolve(handle_type)
+
+
 def restore_declared_handle_result(
     reference: HandleResultRef, source_operation_id: OperationId | None
 ) -> BaseHandle:
@@ -247,6 +255,7 @@ __all__ = [
     "decode_declared_handle",
     "handle_spec_for_class",
     "handle_spec_for_type_name",
+    "load_declared_handle_class",
     "resolve_declared_handle_class",
     "restore_declared_handle_result",
 ]

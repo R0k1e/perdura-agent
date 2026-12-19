@@ -47,6 +47,7 @@ from perdura.kernel.run.messages import (
     StepStarted,
 )
 from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES, RunRecord
+from perdura.kernel.run.task_grants import ends_refusals
 from perdura.primitive.identities import StepSeq
 from pydantic import BaseModel
 
@@ -122,6 +123,8 @@ def _reduce_run_changed(context: ContextState, message: Message) -> ContextState
     record = context.record
     if paused != record.paused:
         record = record.model_copy(update={"paused": paused})
+    if ended and ends_refusals(updated):
+        record = record.model_copy(update={"refusals_ended_at": message.meta.at})
     return context.with_execution(updated).model_copy(update={"record": record})
 
 
@@ -360,10 +363,11 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
     paused = record.paused or updates.get("phase") is RunPhase.PAUSED
     if paused != record.paused:
         record = record.model_copy(update={"paused": paused})
+    updated = run.model_copy(update=updates)
+    if ended and ends_refusals(updated):
+        record = record.model_copy(update={"refusals_ended_at": message.meta.at})
     history = complete_code_history_compaction(lineage.code_history, settled_step)
-    settled = context.with_execution(
-        run.model_copy(update=updates), settled_step
-    ).model_copy(
+    return context.with_execution(updated, settled_step).model_copy(
         update={
             "record": record,
             "namespace_head": namespace_head,
@@ -372,7 +376,6 @@ def _reduce_step_exit(context: ContextState, message: Message) -> ContextState:
             else lineage.model_copy(update={"code_history": history}),
         }
     )
-    return settled
 
 
 def project_step_exit_phase(

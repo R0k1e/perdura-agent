@@ -36,6 +36,7 @@ from perdura.abi.plugin.sandbox_bindings import (
     parse_callable_binding_spec,
 )
 from perdura.abi.tool.specification import ToolSpec
+from perdura.abi.tool.submitted_handle import bind_declared_handle_loader
 from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.runtime.sandbox.blob_store import read_shm
 from perdura.infra.runtime.sandbox.bootstrap_builtins import (
@@ -63,7 +64,10 @@ from perdura.infra.runtime.sandbox.syscall_bus import (
     write_msg,
 )
 from perdura.infra.runtime.sandbox.zmq_heartbeat import LIVENESS_PROBE_MESSAGE_TYPE
-from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
+from perdura.kernel.execution.handle_registry import (
+    HANDLE_CLASS_REGISTRY,
+    load_declared_handle_class,
+)
 from perdura.kernel.execution.namespace_generation import (
     HandleStateAssignment,
     NamespaceGenerationAvailability,
@@ -879,6 +883,7 @@ def build_tools(
     set_sandbox_ctx(setter_spec, bus)
     set_tool_invoker(invoke_visible_tool_async)
     HANDLE_CLASS_REGISTRY.bind_resolver(PLUGIN_MODULE_LOADER.resolve)
+    bind_declared_handle_loader(load_declared_handle_class)
     flat: list[ToolRuntime] = []
     groups: dict[str, list[ToolRuntime]] = {}
 

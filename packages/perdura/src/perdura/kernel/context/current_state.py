@@ -621,7 +621,9 @@ def read_context_metadata(
     if root is None or root.scope is not MessageScope.CONTEXT:
         raise ValueError("Current-state root does not describe a Context")
     metadata = CONTEXT_METADATA.singleton(materialization)
-    if metadata.model_fields_set != set(ContextMetadata.model_fields):
+    # A Context whose refusals never ended records no such time.
+    absent = set(ContextMetadata.model_fields) - metadata.model_fields_set
+    if absent - {"refusals_ended_at"}:
         raise ValueError("Persisted Context metadata must have the exact current shape")
     if str(metadata.context_id) != root.owner_id:
         raise ValueError("Context metadata identity differs from its persisted owner")

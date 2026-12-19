@@ -1,15 +1,16 @@
-"""Tell Personal each result a workspace it opened delivered.
+"""Tell an Agent each result a workspace or child Agent it created delivered.
 
-Once a workspace Run settles, each WorkItem completion it published reaches
-the Context that opened the workspace as one `context.result_delivered`
+Once a Run settles, each WorkItem completion it published reaches the Context
+that created its Agent as one `context.result_delivered`
 notice. The opener is the one the Instance directory recorded at creation.
+A WorkItem the opener delegated is left out: the end of its delegation
+already carries the result and its files.
 """
 
 from collections.abc import Callable
 from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.kernel.context.result_delivered import (
     RECORD_CONTEXT_RESULT_DELIVERED,
@@ -40,6 +41,19 @@ class DeliveredResultCommands(Protocol):
     ) -> AppendReceipt: ...
 
 
+def _delegated_by(
+    target: ContextState, version: PublishedResult, opener_id: ContextId
+) -> bool:
+    item = (
+        None if version.work_item_id is None else target.work.get(version.work_item_id)
+    )
+    return (
+        item is not None
+        and item.delegation is not None
+        and item.delegation.delegator_context_id == opener_id
+    )
+
+
 class WorkspaceResultDelivery:
     def __init__(
         self,
@@ -62,15 +76,13 @@ class WorkspaceResultDelivery:
     async def __call__(self, run: RunRecord) -> None:
         async with self._coordinator.hold():
             target = await self._contexts.current(run.invocation.context_id)
-            if target.record.layer is not AgentRole.WORKSPACE:
-                return
             entry = self._directory().entry(target.record.context_id)
             if entry is None:
                 return
             opener_id, opener_run_id, operation_id = (
                 entry.intent.source_operation_identity
             )
-            # A workspace the person or the Public API opened has no opener Run.
+            # A Context the person or the Public API created has no opener Run.
             if opener_id is None or opener_run_id is None:
                 return
             await self._tell(target, run, opener_id, opener_run_id, operation_id)
@@ -87,7 +99,9 @@ class WorkspaceResultDelivery:
 
         completions: dict[tuple[object, ...], list[PublishedResult]] = {}
         for version in target.results.versions:
-            if version.run_id == run.invocation.run_id:
+            if version.run_id == run.invocation.run_id and not _delegated_by(
+                target, version, opener_id
+            ):
                 key = (version.work_item_id, version.occurred_at, version.title)
                 completions.setdefault(key, []).append(version)
         for versions in completions.values():

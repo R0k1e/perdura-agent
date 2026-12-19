@@ -140,6 +140,11 @@ class ContextMetadata(BaseModel):
     # creator, revised only by the creator, never settled.
     instructions: str
     permission_goal_epoch: int = Field(default=INITIAL_PERMISSION_GOAL_EPOCH, ge=0)
+    # A person's refusal answers the work that asked. A request posted up to
+    # here belongs to ended work, so asking for the same thing again is allowed.
+    refusals_ended_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     paused: bool = False
     control_revision: int = Field(default=0, ge=0)
     control_action: ContextControlAction | None = None

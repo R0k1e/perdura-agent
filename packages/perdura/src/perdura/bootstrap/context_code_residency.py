@@ -111,6 +111,7 @@ from perdura.app.context_delegation import (
     Attach,
     DelegationRefused,
     delegation_result,
+    terminal_result,
 )
 from perdura.app.interaction_use_cases import (
     agent_interaction_request_lifecycle,
@@ -320,6 +321,28 @@ def _work_item_value(item: WorkItemRecord) -> JsonObject:
         "phase": item.phase.value,
         **({} if item.progress is None else {"progress": item.progress}),
     }
+
+
+def _delegated_item_value(owner: ContextState, item: WorkItemRecord) -> JsonObject:
+    """A settled item as its delegator reads it, with the delivered file names.
+
+    ``attachments`` name versions only the owner can attach; the delegator's
+    receipt already carries the files.
+    """
+
+    value = project_work_item_handle_data(
+        owner.work,
+        item.work_item_id,
+        user_timezone=None,
+        ref_locations={},
+        results=owner.results,
+    )
+    result = value["result"]
+    if isinstance(result, dict):
+        value["result"] = {
+            key: field for key, field in result.items() if key != "attachments"
+        }
+    return value
 
 
 def _settled_input(state: ContextState, delegation_id: MessageId) -> JsonObject:
@@ -2072,7 +2095,7 @@ class ContextCodeEffects:
                     if delegated is not None:
                         if delegated.outcome is not None and item.phase.is_terminal:
                             return {
-                                **_work_item_value(item),
+                                **_delegated_item_value(target, item),
                                 **delegation_result(item),
                                 **_settled_input(source, delegated.delegation_id),
                             }
@@ -2098,12 +2121,11 @@ class ContextCodeEffects:
                                 isinstance(fact, (WorkCompleted, WorkCancelled))
                                 and fact.work_item_id == item.work_item_id
                             ):
-                                ended = target.work.require(item.work_item_id)
                                 return {
                                     **project_work_terminal_fact(
                                         target.work, message, target.results
                                     ),
-                                    **delegation_result(ended),
+                                    **terminal_result(fact),
                                 }
                         if page:
                             cursor = page[-1][0]

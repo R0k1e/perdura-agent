@@ -365,6 +365,12 @@ class WorkspaceReclaim:
                 for member in members
             ):
                 return False
+            # On the Step runtime a child Agent works from its creation; one
+            # whose first execution has not been admitted yet is still to run.
+            if self._layer is AgentRole.WORKSPACE and not all(
+                member.runs for member in members[1:]
+            ):
+                return False
             # Failed work stays for the person to see and retry, a descendant
             # that failed for a system reason included.
             if any(run_needing_attention(member) is not None for member in members):

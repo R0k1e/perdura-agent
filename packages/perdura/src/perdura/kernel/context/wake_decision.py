@@ -6,6 +6,7 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     OperationState,
 )
+from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
@@ -20,6 +21,7 @@ from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
     DelegationSettled,
 )
+from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.definition_installation import (
@@ -32,8 +34,10 @@ from perdura.kernel.operation.handle_ready import (
     decode_handle_ready,
     restates_a_settlement,
 )
+from perdura.kernel.run.final_failure import steps_ended
 from perdura.primitive.identities import MessageId, RunId
 
+_REOPENS_ENDED_STEPS = frozenset({MESSAGE_POSTED, CONTEXT_METADATA_CHANGED})
 _ENDED_EXECUTION_PHASES = frozenset(
     {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED}
 )
@@ -85,6 +89,9 @@ def context_input_wakes(
         return False
     frame = state.inbox.frame(message_id)
     name = frame.meta.name
+    if claimed is None and name not in _REOPENS_ENDED_STEPS and steps_ended(state):
+        # A report of the ended Run's own calls is read with the next input.
+        return False
     if name == DELEGATION_SETTLED and delegated_result_is_awaited(
         state, DelegationSettled.model_validate(frame.payload)
     ):

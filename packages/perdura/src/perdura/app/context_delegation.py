@@ -96,6 +96,7 @@ from perdura.kernel.context.routing import (
     RouteInput,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkParentRef,
@@ -165,6 +166,20 @@ def delegation_result(item: WorkItemRecord) -> JsonObject:
         "note": item.cancellation_note,
         "progress": item.progress,
         "files": [] if not item.results else list(item.results[-1].files),
+    }
+
+
+def terminal_result(ended: WorkCompleted | WorkCancelled) -> JsonObject:
+    """How a WorkItem ended at one committed transition, reopened since or not."""
+
+    if isinstance(ended, WorkCancelled):
+        return {"outcome": ended.result.value, "returned": None, "note": ended.note}
+    return {
+        "outcome": "completed",
+        "returned": None
+        if ended.returned is None
+        else ended.returned.model_dump(mode="json"),
+        "note": None,
     }
 
 
@@ -931,4 +946,5 @@ __all__ = [
     "delegation_result",
     "idle_work_reminder",
     "operator_delegation",
+    "terminal_result",
 ]

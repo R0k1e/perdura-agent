@@ -30,7 +30,7 @@ class PersistedStructure(BaseModel):
 
 PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure] = {
     ActorStatePartition.CONTEXT_DELEGATION: PersistedStructure(
-        digest="cdc5847b2467183de0e2b9407738740c8755d4514c8542885befbca66c29370f"  # pragma: allowlist secret
+        digest="a86ff40672e03d26f809f765dccbacdd6cf1adb29f3b2a43d77e02a1d43f4805"  # pragma: allowlist secret
     ),
     MessageName("work.delegated"): PersistedStructure(
         digest="7853dfdc6bcd7f20df02f43f1017c85bd0b92ccf0e9513db5ad1c3b98bc786cc"  # pragma: allowlist secret
@@ -159,7 +159,7 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
         digest="58bbe8c40a107903634af22391197d03bf50acbb68bd7ae54c64ac86b42035ba"
     ),
     ActorStatePartition.CONTEXT_METADATA: PersistedStructure(
-        digest="6cb85f1d72bc8c0daffa18afd7574aa939389daa005a0f6942acce550d0375d4"  # pragma: allowlist secret
+        digest="32079051b829bb2e60986005bcec9ffb7bbf011f4499b55c14cf6a8543c72957"  # pragma: allowlist secret
     ),
     ActorStatePartition.CONTEXT_NAMESPACE_HEAD: PersistedStructure(
         digest="88b1e7ce35d982637b1fa154a506c7d2585c0361043b3262be916be73c485fa8"

@@ -124,7 +124,7 @@ from perdura.kernel.messaging.idempotency import (
 )
 from perdura.kernel.messaging.message_log import MessageLogPage
 from perdura.kernel.operation.records import NativeOperationState
-from perdura.kernel.run.final_failure import awaits_system_recovery
+from perdura.kernel.run.final_failure import awaits_system_recovery, steps_ended
 from perdura.kernel.run.inbox_models import RunInboxFrame
 from perdura.kernel.run.maintenance_round import (
     idle_maintenance_run_id,
@@ -1042,11 +1042,13 @@ class ContextConversationDispatcher:
                 continue
             _, version, source_message = positioned
             for receiver_id in targets:
-                if posted.sender_endpoint_id == context_endpoint_id(receiver_id):
-                    # A delegated task or a sent message is posted into the
-                    # receiver's store by its sender, who already holds it.
-                    continue
                 receiver = await self._contexts.current(receiver_id)
+                if any(
+                    delegation.request_message_id == posted.message_id
+                    for delegation in receiver.delegations
+                ):
+                    # Its delegator already holds this task on its own record.
+                    continue
                 if receiver.record.lifecycle is not ContextLifecycle.OPEN or any(
                     item.source_context_id == source_context_id
                     and item.source_message_id == posted.message_id
@@ -1122,6 +1124,7 @@ class ContextConversationDispatcher:
                 or state.record.paused
                 or not state.runs
                 or state.code_runs.pending
+                or steps_ended(state)
                 or any(
                     run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
                     for run in state.runs

@@ -121,8 +121,20 @@ class SubmittedHandle:
         return f"<{self._handle_type} submitting>"
 
 
+_LOAD_DECLARED: Callable[[str], type[BaseModel] | None] | None = None
+
+
+def bind_declared_handle_loader(
+    load: Callable[[str], type[BaseModel] | None] | None,
+) -> None:
+    """Set how this process loads a declared Handle class. Bootstrap calls it."""
+
+    global _LOAD_DECLARED
+    _LOAD_DECLARED = load
+
+
 def declared_handle_class(handle_type: str) -> type[BaseModel] | None:
-    """The loaded Handle class declaring ``handle_type``, if one is loaded."""
+    """The Handle class declaring ``handle_type``: a loaded one, else loaded now."""
 
     # Every Handle type is a pydantic model declaring a Handle contract.
     pending: list[type[BaseModel]] = [BaseModel]
@@ -131,7 +143,7 @@ def declared_handle_class(handle_type: str) -> type[BaseModel] | None:
         if candidate.__name__ == handle_type and hasattr(candidate, "contract"):
             return candidate
         pending.extend(candidate.__subclasses__())
-    return None
+    return None if _LOAD_DECLARED is None else _LOAD_DECLARED(handle_type)
 
 
 def _declares_method(handle_type: str, name: str) -> bool:
@@ -214,6 +226,7 @@ __all__ = [
     "CURRENT_SUBMISSIONS",
     "SUBMITTING_RETURN_KIND",
     "SubmittedHandle",
+    "bind_declared_handle_loader",
     "declared_handle_class",
     "resolve_submitted",
     "settle_submissions",

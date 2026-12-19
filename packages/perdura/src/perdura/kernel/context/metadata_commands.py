@@ -115,7 +115,9 @@ def _authorize(data: BaseModel, state: BaseModel) -> bool:
     )
 
 
-def _apply(state: ContextState, fact: ContextMetadataChanged) -> ContextState:
+def _apply(
+    state: ContextState, fact: ContextMetadataChanged, at: OccurredAt
+) -> ContextState:
     record = state.record
     if fact.context_id != record.context_id:
         raise ContextCommandRefused("Metadata edit targets another Context")
@@ -143,6 +145,8 @@ def _apply(state: ContextState, fact: ContextMetadataChanged) -> ContextState:
     }
     if fact.previous_instructions is not None:
         updates["instructions"] = fact.instructions
+        # A refusal answered work under the previous instructions.
+        updates["refusals_ended_at"] = at
         code_runs = state.code_runs
         state = state.model_copy(
             update={
@@ -188,7 +192,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         instructions=request.instructions if revised else None,
         previous_instructions=owner.record.instructions if revised else None,
     )
-    applied = _apply(owner, fact)
+    applied = _apply(owner, fact, request.occurred_at)
     fact = fact.model_copy(
         update={
             "title": applied.record.title,
@@ -217,7 +221,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         model_type=ContextMetadataChanged,
         location="context.metadata.fact",
     )
-    return _apply(_state(state), fact)
+    return _apply(_state(state), fact, message.meta.at)
 
 
 def metadata_command_definitions() -> tuple[CommandDefinition, ...]:

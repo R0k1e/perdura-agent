@@ -472,6 +472,7 @@ class ContextState(BaseModel):
             - {
                 "paused",
                 "permission_goal_epoch",
+                "refusals_ended_at",
                 "revision",
                 "declarations",
             }

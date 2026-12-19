@@ -31,6 +31,7 @@ class DelegationRecord(BaseModel):
     delegation_id: MessageId
     receiver_context_id: ContextId
     work_item_id: WorkItemId
+    request_message_id: MessageId
     task: str
     anchor_message_id: MessageId | None = Field(
         default=None, exclude_if=lambda value: value is None

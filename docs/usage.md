@@ -166,7 +166,9 @@ choices:
 - **Allow, never ask again** is stored on the instance, works under either
   policy and can be revoked in Permissions settings.
 - **Deny, tell the Agent what to do instead…** ends the pending call without
-  storing anything; what you write reaches the Agent with the refusal.
+  storing anything; what you write reaches the Agent with the refusal. The same
+  request is refused without a new card until the Agent finishes what it is
+  doing or its instructions change.
 
 The two lasting choices cover the item itself unless you widen the scope with
 the picker beside them: a folder that contains the path (never your home

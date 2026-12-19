@@ -390,6 +390,9 @@ def im_activation_user_action_bindings(
     return tuple(bindings)
 
 
+_PARENT_PREVIEW_MAX_CHARS = 512
+
+
 def parent_previews(
     state: ContextState,
     messages: tuple[PostedCommunicationMessage, ...],
@@ -397,14 +400,22 @@ def parent_previews(
     parent_ids = dict.fromkeys(
         message.reply_to for message in messages if message.reply_to is not None
     )
-    return tuple(
-        CommunicationParentPreview(
-            parent_message_id=parent_id,
-            text=message_preview_text(parent, communication=state.communication),
+    # A reply to a task this Agent delegated answers a message that only its
+    # receiver holds; the delegation record keeps the task's text.
+    tasks = {item.request_message_id: item.task for item in state.delegations}
+    previews = []
+    for parent_id in parent_ids:
+        parent = message_by_id(state.communication, parent_id)
+        if parent is not None:
+            text = message_preview_text(parent, communication=state.communication)
+        elif parent_id in tasks:
+            text = tasks[parent_id][:_PARENT_PREVIEW_MAX_CHARS]
+        else:
+            continue
+        previews.append(
+            CommunicationParentPreview(parent_message_id=parent_id, text=text)
         )
-        for parent_id in parent_ids
-        if (parent := message_by_id(state.communication, parent_id)) is not None
-    )
+    return tuple(previews)
 
 
 def interaction_request_headline(request: AgentInteractionRequest) -> str:
