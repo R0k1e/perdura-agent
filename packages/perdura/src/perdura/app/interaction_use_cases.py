@@ -811,9 +811,9 @@ class SecretInteractionUseCases:
                         "Secret interaction is already answered"
                     )
                 run_id = content.run_id
-                if run_id is None:
-                    raise ValueError("Secret response requires a Run's request")
-                state.run(run_id)
+                # A card a CodeRun asked belongs to its Context, not to a Run.
+                if run_id is not None:
+                    state.run(run_id)
                 if (
                     existing is None
                     and state.record.lifecycle is not ContextLifecycle.OPEN

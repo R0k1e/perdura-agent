@@ -514,6 +514,44 @@ def test_consumed_channel_delivery_refuses_missing_receiving_step():
         channel_message_view(message, state=state)
 
 
+@pytest.mark.parametrize(
+    ("phase", "receivers", "accepted"),
+    [
+        ("pending", (), True),
+        ("pending", ("claim",), False),
+        ("reserved", ("step",), True),
+        ("reserved", ("claim",), False),
+        ("consumed", (), False),
+        ("consumed", ("step",), True),
+        ("consumed", ("inference",), True),
+        ("consumed", ("claim",), True),
+        ("consumed", ("inference", "claim"), False),
+    ],
+)
+def test_a_delivery_names_the_one_receiver_its_phase_requires(
+    phase: str, receivers: tuple[str, ...], accepted: bool
+):
+    fields = {
+        "step": {"step_id": "receiver"},
+        "inference": {"inference_operation_id": "inference"},
+        "claim": {"claimed_by": {"kind": "code", "consumer_id": "operation"}},
+    }
+    row: dict[str, object] = {
+        "context_id": LONG_CONTEXT_ID,
+        "run_id": "run-0",
+        "phase": phase,
+        "step_id": None,
+        "run_failed": False,
+    }
+    for receiver in receivers:
+        row |= fields[receiver]
+    if accepted:
+        ChannelRunInboxDeliveryView.model_validate(row)
+    else:
+        with pytest.raises(ValidationError):
+            ChannelRunInboxDeliveryView.model_validate(row)
+
+
 def test_channel_attachment_projects_resource_identity_without_a_filesystem_path():
     state = long_context(
         runs=1,

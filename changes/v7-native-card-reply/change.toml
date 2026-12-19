@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "v7-native-card-reply"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18. This member repairs a defect in the delivered native path: answering a card in a conversation makes that conversation unreadable."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "feb648c8bece2f1cc8c71544cf9903342144228a" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "A person can answer any card raised by a CodeRun and keep reading the conversation it belongs to."
+acceptance = ["After a card is approved or refused, the answer request succeeds and the conversation loads, also after a Host restart.", "A conversation that already contains such an answer loads again without a data repair."]
+
+[change.contract.autonomy]
+allowed = ["Correct the Dashboard, Public API and Plugin channel contracts that require a Run for a delivery claimed by a CodeRun, with their generated clients"]
+requires_confirmation = ["Changing a decision listed in the plan's section 16"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Represent the native receiver in the existing delivery contract and drive every card kind through its HTTP boundary in tests."

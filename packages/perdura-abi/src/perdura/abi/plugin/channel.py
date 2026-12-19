@@ -3,7 +3,10 @@
 from enum import StrEnum, unique
 from typing import Annotated, Literal, Self
 
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
+from perdura.abi.execution.run_inbox_delivery import (
+    InputClaim,
+    RunInboxDeliveryPhase,
+)
 from perdura.abi.plugin.interaction_protocol import (
     InteractionIntent,
     InteractionRequest,
@@ -224,11 +227,23 @@ class AddressableChannelMessageMeta(BaseModel, frozen=True, extra="forbid"):
 
 
 class ChannelRunInboxDeliveryView(BaseModel, frozen=True):
+    """One Run's delivery of a Message, and what took the Message in.
+
+    A consumed delivery names exactly one receiver: the Run's own Step, the
+    inference that took the Message, or the claim of awaiting code, a
+    subscription or the router. The inference may belong to another Run: a
+    Message delivered to a Run that ended without reading it is read by a
+    later one.
+    """
+
     context_id: ContextId
     run_id: RunId
     phase: RunInboxDeliveryPhase
     step_id: StepId | None
     inference_operation_id: OperationId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    claimed_by: InputClaim | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # The receiving Run failed and nothing will replace it by itself, so the
@@ -237,13 +252,17 @@ class ChannelRunInboxDeliveryView(BaseModel, frozen=True):
 
     @model_validator(mode="after")
     def _validate_receiving_execution(self) -> Self:
+        receivers = sum(
+            receiver is not None
+            for receiver in (self.step_id, self.inference_operation_id, self.claimed_by)
+        )
         match self.phase:
             case RunInboxDeliveryPhase.PENDING:
-                valid = self.step_id is None and self.inference_operation_id is None
+                valid = receivers == 0
             case RunInboxDeliveryPhase.RESERVED:
-                valid = self.step_id is not None and self.inference_operation_id is None
+                valid = self.step_id is not None and receivers == 1
             case RunInboxDeliveryPhase.CONSUMED:
-                valid = (self.step_id is None) != (self.inference_operation_id is None)
+                valid = receivers == 1
         if not valid:
             raise ValueError(
                 "Inbox delivery requires the receiving execution for its phase"

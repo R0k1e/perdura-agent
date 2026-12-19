@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Protocol
@@ -151,6 +151,7 @@ from perdura.kernel.messaging.message_log import (
 )
 from perdura.kernel.run.change_names import projected_change_names
 from perdura.kernel.run.final_failure import run_finally_failed
+from perdura.kernel.run.inbox_models import RunInboxDelivery
 from perdura.kernel.run.messages import (
     RunChanged,
     RunStarted,
@@ -167,6 +168,7 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
+    OperationId,
     RunId,
     StepId,
 )
@@ -416,6 +418,32 @@ def endpoint_identity(
     )
 
 
+def _consuming_inference(
+    state: ContextState, deliveries: Sequence[RunInboxDelivery]
+) -> OperationId | None:
+    """The inference that took a Message in, whichever of its Runs ran it.
+
+    An inference consumes the Message for every Run it was delivered to.
+    """
+
+    for delivery in deliveries:
+        if delivery.phase is not RunInboxDeliveryPhase.CONSUMED:
+            continue
+        run = state.run(delivery.run_id)
+        invocation = run.invocation
+        incoming = invocation.communication_origin
+        input_id = (
+            invocation.wake_message_id if incoming is None else incoming.message_id
+        )
+        if (
+            run.phase is RunPhase.SUCCEEDED
+            and not run.step_ids
+            and input_id == delivery.message_id
+        ):
+            return invocation.operation_id
+    return None
+
+
 def channel_message_view(
     message: PostedCommunicationMessage,
     *,
@@ -478,8 +506,12 @@ def channel_message_view(
         )
     else:
         raise ValueError("Unsupported communication content")
+    recorded = state.inbox.deliveries_of_message(message.message_id)
+    inference_operation_id = _consuming_inference(state, recorded)
+    received = state.conversation_input(message.message_id)
+    claimed_by = None if received is None else received.claimed_by
     deliveries = []
-    for delivery in state.inbox.deliveries_of_message(message.message_id):
+    for delivery in recorded:
         step_id = delivery.reserved_by_step_id
         if delivery.phase is not RunInboxDeliveryPhase.PENDING:
             step_id = (
@@ -495,28 +527,22 @@ def channel_message_view(
                     None,
                 )
             ) or step_id
-        run = state.run(delivery.run_id)
-        invocation = run.invocation
-        incoming = invocation.communication_origin
-        input_id = (
-            invocation.wake_message_id if incoming is None else incoming.message_id
-        )
-        inference_operation_id = (
-            invocation.operation_id
-            if delivery.phase is RunInboxDeliveryPhase.CONSUMED
-            and run.phase is RunPhase.SUCCEEDED
-            and not run.step_ids
-            and input_id == delivery.message_id
-            else None
-        )
+        # A claim consumes the Message without a Run, so the delivery a Run
+        # ended without reading stays recorded as pending.
+        claim = claimed_by if delivery.phase is RunInboxDeliveryPhase.PENDING else None
         deliveries.append(
             ChannelRunInboxDeliveryView(
                 context_id=state.record.context_id,
                 run_id=delivery.run_id,
-                phase=delivery.phase,
+                phase=delivery.phase
+                if claim is None
+                else RunInboxDeliveryPhase.CONSUMED,
                 step_id=step_id,
-                inference_operation_id=inference_operation_id,
-                run_failed=run_finally_failed(run),
+                inference_operation_id=inference_operation_id
+                if delivery.phase is RunInboxDeliveryPhase.CONSUMED and step_id is None
+                else None,
+                claimed_by=claim,
+                run_failed=run_finally_failed(state.run(delivery.run_id)),
             )
         )
     attachments = []
