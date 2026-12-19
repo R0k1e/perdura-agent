@@ -1016,7 +1016,10 @@ def _settlement_fact(
                 "outcome": CodeRunOutcome.CANCELLED,
                 "namespace_commit": None,
                 "decision": None,
-                "detail": "The Context changed before its CodeRun namespace could commit",
+                # Code already cancelled keeps the reason it was cancelled for.
+                "detail": fact.detail
+                if fact.outcome is CodeRunOutcome.CANCELLED
+                else "The Context changed before its CodeRun namespace could commit",
             }
         )
     chain, progress = _settled_progress(state, submission, fact, operations)
