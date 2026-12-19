@@ -957,13 +957,9 @@ async def test_restart_settles_uncertain_operations_and_tells_the_waiting_owner(
         ),
     )
 
-    async def no_durable_pending_effect(state, operation):
-        assert operation.context_id == state.record.context_id
-        return False
-
-    await RecordedOperationRecovery(
-        _RecoveryRuntime(pending.access), no_durable_pending_effect
-    ).catch_up(pending.operations.context_id)
+    await RecordedOperationRecovery(_RecoveryRuntime(pending.access)).catch_up(
+        pending.operations.context_id
+    )
 
     operations = pending.access.state.operations
     assert operations.require(never_dispatched).outcome is OperationOutcome.TIMED_OUT

@@ -212,7 +212,7 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
             assert changed.json() == {
                 "context_id": "personal",
                 "title": "Incident",
-                "goal": first.json()["goal"],
+                "instructions": first.json()["instructions"],
                 "revision": 2,
                 "title_source": "manual",
             }
@@ -222,7 +222,7 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
                 json={"expected_revision": 2, "title": "  Revised  "},
             )
             assert title_only.status_code == 200, title_only.text
-            assert title_only.json()["goal"] == first.json()["goal"]
+            assert title_only.json()["instructions"] == first.json()["instructions"]
             assert title_only.json()["title"] == "Revised"
             same_value = await client.patch(
                 path,
@@ -241,10 +241,10 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
             later_goal = await client.patch(
                 path,
                 headers={"Idempotency-Key": "later-goal"},
-                json={"expected_revision": 4, "goal": "A later goal"},
+                json={"expected_revision": 4, "instructions": "A later goal"},
             )
             assert later_goal.status_code == 200, later_goal.text
-            assert later_goal.json()["goal"] == "A later goal"
+            assert later_goal.json()["instructions"] == "A later goal"
             assert later_goal.json()["title"] == "Revised"
             title_after_goal = await client.patch(
                 path,
@@ -975,7 +975,7 @@ async def test_title_fact_before_first_step_is_committed_but_not_delivered(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "metadata-queued-run"},
             json={
-                "goal": "Observe metadata later",
+                "instructions": "Observe metadata later",
                 "spec": {
                     "model_id": "model",
                     "mcp_servers": [],

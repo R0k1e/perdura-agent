@@ -23,7 +23,12 @@ from helpers.queued_inference import (
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
-from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
+from perdura.sdk import (
+    ContextCreateRequest,
+    ContextCreateSpec,
+    ContextId,
+    IdempotencyKey,
+)
 from returns.result import Success
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
@@ -57,8 +62,7 @@ async def test_a_delegated_task_returns_its_result_to_the_operator(
                 idempotency_key=IdempotencyKey("invoice-counter"),
             )
             assert isinstance(created, Success), created
-            context_id = created.unwrap().context_id
-            context = str(context_id)
+            context = str(created.unwrap().context_id)
             await _requests_settle(inference)
 
             key = "count-march"
@@ -98,7 +102,7 @@ async def test_a_delegated_task_returns_its_result_to_the_operator(
 
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 ended = await host.sdk.contexts.work_item(
-                    context_id, work_item_id, wait=True
+                    ContextId(context), work_item_id, wait=True
                 )
             assert isinstance(ended, Success), ended
             view = ended.unwrap()

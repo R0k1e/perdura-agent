@@ -366,7 +366,7 @@ def test_unchanged_instructions_are_refused_and_a_title_only_fact_stays_unpublis
         is False
     )
     empty_goal = state.model_copy(
-        update={"record": state.record.model_copy(update={"goal": ""})}
+        update={"record": state.record.model_copy(update={"instructions": ""})}
     )
     (title_on_empty,) = definition.decision(
         ChangeContextMetadata(

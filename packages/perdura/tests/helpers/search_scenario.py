@@ -208,7 +208,7 @@ def search_scenario(root: Path) -> SearchScenario:
         update={
             "parent_context_id": PERSONAL,
             "title": "Hacker News front page",
-            "goal": "Keep the **Hacker News** front page and refresh it daily.",
+            "instructions": "Keep the **Hacker News** front page and refresh it daily.",
         }
     )
     delegation = parent_context_channel_id(WORKSPACE, PERSONAL)

@@ -73,7 +73,6 @@ def test_context_creation_route_calls_application_once_and_propagates_request_id
             },
             json={
                 "instructions": "compute",
-                "args": {"value": 2},
                 "spec": _spec_json(),
             },
         )

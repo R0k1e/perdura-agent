@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 from helpers.communication_state import operator_channel_state
 from helpers.context_execution import bind_responsible, read_responsible
-from helpers.python_values import encoded_python_value, python_value_ref
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
@@ -44,7 +43,6 @@ from perdura.kernel.execution.python_value import (
     PythonValueProducerId,
     PythonValueProducerKind,
     PythonValueSlot,
-    PythonValueUnavailable,
 )
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.projections import StepProjection
@@ -238,7 +236,6 @@ def test_resolver_binds_explicit_context_plan(
     preparation = resolver.resolve(execution)
 
     assert preparation.context.instructions == "Ship it"
-    assert preparation.arguments == encoded_python_value({})
     assert len(preparation.work_item_bindings) == 1
     binding = preparation.work_item_bindings[0]
     assert binding.public_name == "read_source"
@@ -311,40 +308,3 @@ def test_the_complete_runtime_projects_the_active_work_items_it_reads(
     preparation = resolver.resolve(_execution(run_id, arguments_ref))
 
     assert preparation.active_work_item_ids != ()
-
-
-def test_resolver_raises_when_the_arguments_blob_is_missing(
-    tmp_path: Path,
-) -> None:
-    """PVB-001: BoundStepRuntimePreparationResolver still raises; the
-    executor turns that into the typed Run failure."""
-
-    run_id = RunId("run-1")
-    context_id = ContextId("context-1")
-    arguments_ref = python_value_ref(str(run_id), "arguments")
-    resolver = BoundStepRuntimePreparationResolver(
-        access=_Access(
-            _state(
-                run_id=run_id,
-                context_id=context_id,
-                phase=WorkPhase.READY,
-                arguments_ref=arguments_ref,
-            )
-        ),
-        context_id=context_id,
-        instance_root=tmp_path,
-        filesystem=build_context_filesystem_projection(
-            user_namespace=FilesystemNamespace.TASK,
-            user_owner_context_id=context_id,
-            context_id=context_id,
-            run_id=run_id,
-            roots=context_filesystem_roots(tmp_path, context_id),
-            user_root=(context_filesystem_roots(tmp_path, context_id)).workspace,
-        ),
-        shown_root_index_grants=_no_shown,
-    )
-
-    with pytest.raises(PythonValueUnavailable) as captured:
-        resolver.resolve(_execution(run_id, arguments_ref))
-
-    assert captured.value.python_value_id == arguments_ref.python_value_id

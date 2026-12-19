@@ -37,11 +37,9 @@ async def test_an_agent_state_distinguishes_paused_scheduling_from_pending_work(
     )
     state = await child.state()
     assert state["instructions"] == "Write a report"
-    assert state["status"] == "pending"
     assert state["paused"] is True
     child.paused = False
     resumed = await child.state()
-    assert resumed["status"] == "pending"
     assert resumed["paused"] is False
 
 
