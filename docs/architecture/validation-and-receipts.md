@@ -55,6 +55,23 @@ source. Materialized dependency copies receive fresh access and modification
 times without following symlinks: system temporary-file cleaners must not treat
 new consumers as old files because a CoW clone retained the source timestamps.
 
+Preparation records the sealed runtime key it proved in the checkout's Git
+administrative directory. Preparation and test gates hold a shared lease on
+the repository's runtime cache before preflight and through worker use. A
+consumer that has accepted a published runtime also holds its per-entry
+reader lease. Per-entry build locks keep their inode across eviction so an
+already-open waiter and a later builder continue to synchronize.
+
+Repository maintenance can reclaim prepared runtimes with
+`mise exec -- uv run --no-sync python tools/perdura_development/scripts/prepare_worktree.py --worktree . --prune-runtime-cache`.
+This command leaves each worktree's recorded runtime and the eight most
+recent unreferenced entries available. It refuses while a preparation or
+gate uses the cache, or while an existing worktree has no proven identity.
+The same command retires download and wheel build inputs above 2 GiB
+when no environment builder uses them.
+Run it from a toolchain that uses these leases, after any earlier validation
+processes that predate the leases have exited.
+
 [`tools/perdura_development/config/test-gates.toml`](../../tools/perdura_development/config/test-gates.toml)
 owns test sections, contract families, changed impacts, the shared worker
 budget and final shards. The member

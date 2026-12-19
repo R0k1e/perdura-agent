@@ -246,17 +246,29 @@ class SharedTaskEnvironmentCache:
         """
 
         bound = self._bound
-        if bound is None or not self._root.is_dir():
+        if bound is None:
+            return ()
+        return self.evict_unprotected(
+            frozenset({shared_task_environment_cache_key(current)}),
+            keep_recent=bound.keep - 1,
+        )
+
+    def evict_unprotected(
+        self, protected: frozenset[str], *, keep_recent: int
+    ) -> tuple[str, ...]:
+        """Evict unused entries beyond the caller's protected set and allowance."""
+        if keep_recent < 0 or not all(_is_entry_key(key) for key in protected):
+            raise ValueError("Invalid runtime cache retention inputs")
+        if not self._root.is_dir():
             return ()
         for leftover in self._root.glob(f"{_EVICTED_PREFIX}*"):
             remove_tree(leftover)
-        current_key = shared_task_environment_cache_key(current)
         others = sorted(
             (
                 child
                 for child in self._root.iterdir()
                 if _is_entry_key(child.name)
-                and child.name != current_key
+                and child.name not in protected
                 and child.is_dir()
                 and not child.is_symlink()
             ),
@@ -264,7 +276,7 @@ class SharedTaskEnvironmentCache:
             reverse=True,
         )
         evicted: list[str] = []
-        for entry_root in others[bound.keep - 1 :]:
+        for entry_root in others[keep_recent:]:
             if self._evict_entry(entry_root):
                 evicted.append(entry_root.name)
         return tuple(evicted)
@@ -288,7 +300,6 @@ class SharedTaskEnvironmentCache:
             except portalocker.LockException:
                 stream.close()
                 return False
-            removed = False
             try:
                 trash = self._root / f"{_EVICTED_PREFIX}{uuid.uuid4().hex}"
                 try:
@@ -298,13 +309,12 @@ class SharedTaskEnvironmentCache:
                 for suffix in (_QUEUE_SUFFIX, _PROGRESS_SUFFIX, _FAILED_SUFFIX):
                     (self._root / (key + suffix)).unlink(missing_ok=True)
                 remove_tree(trash)
-                removed = True
+                # Keep the build lock path so an already-open waiter and a
+                # new builder still contend on the same inode after eviction.
+                return True
             finally:
                 portalocker.unlock(stream)
                 stream.close()
-        if removed:
-            (self._root / (key + _LOCK_SUFFIX)).unlink(missing_ok=True)
-        return removed
 
     @property
     def root(self) -> Path:
