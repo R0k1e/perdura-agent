@@ -858,7 +858,6 @@ follow_up = await work.create(
 await follow_up.start()
 subscription = await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=2),
-    action=events.action.msg(text="Review the recorded evidence."),
 )
 (me.agentdir / "first.md").write_text("First recorded content")
 initial = await tracked.complete(

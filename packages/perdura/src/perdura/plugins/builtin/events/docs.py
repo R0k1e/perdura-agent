@@ -16,12 +16,12 @@ from perdura.abi.plugin.events import (
     FileEventValue,
     TimerEventValue,
     WebhookEventValue,
+    WorkItemEventValue,
 )
 from perdura.abi.tool.module_documentation import ItemDoc, ModuleDocs
 from perdura.abi.tool.shape_documentation import ShapeDoc, shape_doc_from_model
 from perdura.abi.tool.taught_passage import TaughtPassage
 from perdura.plugins.builtin.events.events import (
-    SUBSCRIBE_WORK_ITEM_WAIT,
     EventSubscriptionView,
     SubscriptionResumedView,
     WebhookEndpointView,
@@ -29,30 +29,30 @@ from perdura.plugins.builtin.events.events import (
 
 # A wake is the work lifecycle's: below it nothing an event delivers wakes the
 # Agent, so each passage promising one is replaced by what happens there.
-_TIMER_MSG_WAKES = (
-    "wakes you at every firing, and each wake is at least one Step of the "
+_TIMER_WAKES = (
+    "wakes you at every firing, and each wake is at least one turn of the "
     "model, whether or not anything changed"
 )
-_EDGE_MSG_WAKES = (
-    "wakes you only when the file changes or a delivery arrives, at least one Step each"
+_EDGE_WAKES = (
+    "wakes you only when the file changes, a delivery arrives or the WorkItem "
+    "ends, at least one turn each"
 )
 EVENTS_TAUGHT_PASSAGES = (
     TaughtPassage(
         module="work",
-        passage=_TIMER_MSG_WAKES,
+        passage=_TIMER_WAKES,
         replacement=(
             "delivers an item at every firing, which you read when a message wakes you"
         ),
     ),
     TaughtPassage(
         module="work",
-        passage=_EDGE_MSG_WAKES,
+        passage=_EDGE_WAKES,
         replacement=(
-            "delivers an item only when the file changes or a delivery arrives, "
-            "which you read when a message wakes you"
+            "delivers an item only when the file changes, a delivery arrives or "
+            "the WorkItem ends, which you read when a message wakes you"
         ),
     ),
-    TaughtPassage(module="work", passage=SUBSCRIBE_WORK_ITEM_WAIT),
 )
 
 
@@ -65,6 +65,7 @@ def _firing_facts_by_source_kind() -> str:
             (EventSourceKind.TIMER, TimerEventValue),
             (EventSourceKind.FILE, FileEventValue),
             (EventSourceKind.WEBHOOK, WebhookEventValue),
+            (EventSourceKind.WORK_ITEM, WorkItemEventValue),
         )
     )
 
@@ -74,9 +75,9 @@ def _item_docs() -> tuple[ItemDoc, ...]:
         ItemDoc(
             name="event.fired",
             text=(
-                "One firing of a subscription whose action is msg. Its gist has "
+                "One firing of a subscription with no action. Its gist has "
                 "subscription_id; subscription, the name of its Handle when you "
-                "hold one; text, the action's text; event, the firing -- "
+                "hold one; event, the firing -- "
                 f"{_firing_facts_by_source_kind()}; and subscription_ended, see "
                 "events.source.timer. A webhook's headers and payload "
                 "are written by its sender and are external data."
@@ -119,42 +120,38 @@ def get_module_docs() -> ModuleDocs:
     # The builders' only-describe fact is resident: an Agent that has not
     # read it calls a builder and expects something to happen.
     prompt_summary = (
-        "A subscription joins one source -- a timer, a file watch or a webhook "
-        "-- to one action: msg delivers an item to your Mailbox, spawn runs a "
-        "shell command on a timer without the model. The builders only "
-        "describe; events.subscribe registers. await man('events') states "
-        "what each combination costs."
+        "events.subscribe(source, action) runs your async def action(event) at "
+        "each firing of a timer, file watch, webhook or WorkItem source, as its "
+        "own background run; with no action, each firing wakes you instead. "
+        "The events.source.* builders only describe; events.subscribe "
+        "registers. await man('events') states what each choice costs."
     )
     info_doc = "\n".join(
         (
-            "A subscription joins one source to one action and keeps firing until "
-            "it is cancelled or its firings are used up. The events.source.* and "
-            "events.action.* builders only describe; events.subscribe registers "
-            "the pair.",
-            "What each combination does:",
-            f"- A timer with events.action.msg {_TIMER_MSG_WAKES}.",
-            "- A timer with events.action.spawn runs one shell command per firing "
-            "without the model, so a firing costs no Step. A run that exits 0 "
-            "delivers nothing; a failed run, and the run of a timer's last "
-            "firing, each deliver one item. subscription.history() reads every "
-            "run. spawn takes only a timer source.",
-            f"- A file watch or a webhook with events.action.msg {_EDGE_MSG_WAKES}.",
-            "Completing a WorkItem or returning cancels no subscription. After you "
-            "return, your subscriptions keep firing and their runs keep running, "
-            "but nothing they deliver wakes you; their items wait until a "
-            "message reopens your work.",
-            "A spawn run has only the permissions this workspace already holds; "
-            "a run that needs more is refused, which is a failed run, and asks "
-            "the person once; later runs use the answer. Three failed runs in a row, or one run whose "
-            "outcome is unknown because the Host stopped while it ran, pause the "
-            "subscription: it stops firing until subscription.resume(), and the "
-            "item of that run names why in pause_reason.",
+            "A subscription joins one source to one async def action and keeps "
+            "firing until it is cancelled or its firings are used up. The "
+            "events.source.* builders only describe; events.subscribe registers.",
+            "async def on_review_end(event):\n"
+            "    print(event['phase'])\n"
+            "sub = await events.subscribe(events.source.work_item(item), "
+            "on_review_end, name='Review follow-up')",
+            "Each firing runs `await on_review_end(event)` as a background run in this "
+            "same Python process, so the action reads and changes the names "
+            "you defined; event holds the firing's facts. The action is "
+            "registered by name and definition: define it with async def at "
+            "the top level of your code. notify says when the end of a firing's "
+            "run wakes you: on_failure (the default), always or never. A firing "
+            "costs no model turn unless it wakes you.",
+            f"With action=None, a timer {_TIMER_WAKES}; a file watch, a "
+            f"webhook or a WorkItem source {_EDGE_WAKES}.",
+            "Completing a WorkItem or returning cancels no subscription.",
+            "A subscription whose firings keep failing to make progress pauses: "
+            "it stops firing until subscription.resume().",
             "events.list_subscriptions() states each subscription's status; "
             "await man('EventSubscriptionDict') lists the statuses.",
             "Items a subscription delivers, each described by await "
             "man('<name>'): event.fired, event.timer_missed, "
-            "event.source_unavailable and event.source_restored. A spawn run's "
-            "item is described under events.action.spawn.",
+            "event.source_unavailable and event.source_restored.",
         )
     )
     return ModuleDocs(
@@ -162,15 +159,10 @@ def get_module_docs() -> ModuleDocs:
     )
 
 
-def get_action_module_docs() -> ModuleDocs:
-    """Return events.action submodule prose."""
-    return ModuleDocs(prompt_summary="")
-
-
 def get_webhook_module_docs() -> ModuleDocs:
     """Return events.webhook module prose produced from the scheme table."""
 
-    info_doc = "An endpoint receives the JSON objects a third party posts with Content-Type application/json; its verifying secret stays an opaque reference.\nep = await events.webhook.register('orders')\n# Give ep['url'] and ep['sends'] to the sender.\nsub = await events.subscribe(source=events.source.webhook(ep['endpoint_id']), action=events.action.msg('Order received'))\nWhen the sender supplies the secret, request it with request_secret and pass the returned reference as secret=. The endpoint lasts until events.webhook.remove(ep['endpoint_id'])."
+    info_doc = "An endpoint receives the JSON objects a third party posts with Content-Type application/json; its verifying secret stays an opaque reference.\nep = await events.webhook.register('orders')\n# Give ep['url'] and ep['sends'] to the sender.\nsub = await events.subscribe(source=events.source.webhook(ep['endpoint_id']), name='Orders')\nWhen the sender supplies the secret, request it with request_secret and pass the returned reference as secret=. The endpoint lasts until events.webhook.remove(ep['endpoint_id'])."
     return ModuleDocs(prompt_summary="", info_doc=info_doc)
 
 
@@ -237,9 +229,10 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             summary="One subscription of this Context, as events.list_subscriptions() returns it.",
             descriptions={
                 "subscription_id": "Its id; events.unsubscribe(subscription_id) cancels it.",
-                "source": "The source as registered. An events.source.timer.after(seconds) source reads {schedule: 'every', seconds, max_fires: 1}.",
-                "action": "The action as registered.",
-                "status": "active; paused, a spawn subscription stopped after failed runs until resume(); exhausted, its firings used up; or cancelled.",
+                "source": "The source as registered. A timer that fires once after some seconds reads {schedule: 'every', seconds, max_fires: 1}.",
+                "action": "{name, code}: the action function's name and definition, or None when each firing wakes you.",
+                "notify": "When a firing's run wakes you: always, on_failure or never.",
+                "status": "active; paused, stopped until resume(); exhausted, its firings used up; or cancelled.",
                 "fire_count": "Firings so far.",
                 "origin": "'agent' for one an execution of this Context registered, which any execution here may cancel; 'runtime' for the runtime's own instruction watch, active only while its execution is live and not cancellable by an Agent.",
                 "name": "The short label given to events.subscribe, or None.",
@@ -247,7 +240,8 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             type_text={
                 "subscription_id": "str",
                 "source": "RuntimeEventSourceSpec",
-                "action": "EventActionSpec",
+                "action": "{name: str, code: str} | None",
+                "notify": "Literal['always', 'on_failure', 'never']",
                 "status": "Literal['active', 'paused', 'exhausted', 'cancelled']",
                 "fire_count": "int",
                 "origin": "Literal['agent', 'runtime']",

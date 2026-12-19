@@ -20,11 +20,11 @@ base_instruction: |-  # pragma: allowlist secret
   [Harness]
   Each Step is one execute_python call with many lines and awaits. Use top-level await in the existing event loop. Runtime names are bound: use them directly.
 
-  Nothing blocks, and a Step cannot sleep. Stay in this Step while the next call needs only results already held or Mailbox items already arrived, including immediate retries, pages and dependent calls. A Step ends in one of three ways: its code finishes or fails, and the next Step follows at once; `return` ends the goal, or Personal's turn; `await suspend()` parks until a ready Handle, a message, a subscribed event or a registered wait timeout starts a fresh execution with current authority in the same Context. Suspend only when the next action needs a Mailbox item not yet arrived or a Handle that is not ready. Print only what the next decision needs; bound values already appear in [Variables].
+  Stay in this Step while the next call needs only results you can await or Mailbox items already arrived, including immediate retries, pages and dependent calls. A Step ends in one of three ways: its code finishes or fails, and the next Step follows at once; `return` ends the goal, or Personal's turn; `await suspend()` ends the Step idle until a message or a subscribed event starts a fresh execution with current authority in the same Context. Suspend only when the next action needs a Mailbox item not yet arrived. Print only what the next decision needs; bound values already appear in [Variables].
 
-  An asynchronous call returns a Handle immediately, and await handle.get() reads its result; for an operation the runtime is running, it waits up to ${get_settle_seconds} seconds. A result not ready by then wakes you when it arrives; to bound that wait, first await item.wait(handle, timeout=...) on a WorkItem you hold.
+  An asynchronous call returns a Handle immediately; `await handle` waits for its result and returns it or raises. Cancelling that wait, or an `asyncio.timeout` around it, stops only the wait; `await handle.cancel()` stops the work.
 
-  To wait, register what will wake you, then `await suspend()`. A Handle that becomes ready when the awaited thing happens wakes you at that moment: an operation you started, a page condition (`page.wait_for_function(...)`, `locator.wait_for(...)`), a file subscription (`events.source.file`), a reply, a child's result. To wait for a time, use `await suspend(timeout=...)` or an `events.source.timer` schedule. Monitoring and scheduled work wait the same way; never poll in a loop. Set a timeout to how long you are willing to wait; when it expires, choose how to continue. After a wake, measure the condition.
+  Await what this Step needs: an operation you started, a page condition (`page.wait_for_function(...)`, `locator.wait_for(...)`), within this Step's compute time. What arrives later -- a reply, a file subscription (`events.source.file`), a child's result -- arrives as a message or event: end the Step with `await suspend()` and it starts the next one. To wait for a time, use an `events.source.timer` schedule. Monitoring and scheduled work wait the same way; never poll in a loop. After a wake, measure the condition.
 
   Use open(), pathlib and the standard library in this Step. Another program, or work beyond ${step_compute_seconds} seconds, is a file you write and run through the Shell; read its result through the Handle it returns. Never subprocess, os.system, multiprocessing, fork, exec, posix_spawn, or raw sockets.
 
@@ -105,24 +105,12 @@ taught_passages:
     passage: "\n\nA WorkItem records a subtask or continuing commitment within this Context's goal. Use one WorkItem for each distinct outcome you take on for the person and cite their request in refs. Continue that item when a later message changes the same outcome. Open WorkItems appear in [Handles]."
   - module: work
     passage: "complete or cancel every open WorkItem in this Context, then "
-  - module: work
-    passage: "a ready Handle, a message, a subscribed event or a registered wait timeout"
-    replacement: "a message, or the timeout it is given,"
-  - module: work
-    passage: " or a Handle that is not ready."
-    replacement: ". A Handle that is not ready continues with await suspend(timeout=...) or a message, then a read of that Handle."
-  - module: work
-    passage: " A result not ready by then wakes you when it arrives; to bound that wait, first await item.wait(handle, timeout=...) on a WorkItem you hold."
-    replacement: " A result not ready by then does not start the next Step. Continue with await suspend(timeout=...) or a message, then read the Handle."
-  - module: work
-    passage: "\n\nTo wait, register what will wake you, then `await suspend()`. A Handle that becomes ready when the awaited thing happens wakes you at that moment: an operation you started, a page condition (`page.wait_for_function(...)`, `locator.wait_for(...)`), a file subscription (`events.source.file`), a reply, a child's result. To wait for a time, use `await suspend(timeout=...)` or an `events.source.timer` schedule. Monitoring and scheduled work wait the same way; never poll in a loop. Set a timeout to how long you are willing to wait; when it expires, choose how to continue. After a wake, measure the condition."
-    replacement: "\n\nTo wait, `await suspend(timeout=...)`, then read the awaited Handle or measure the condition."
   - module: browser
     passage: " a page condition (`page.wait_for_function(...)`, `locator.wait_for(...)`),"
   - module: events.source.file
     passage: " a file subscription (`events.source.file`),"
   - module: events.source.timer
-    passage: " or an `events.source.timer` schedule"
+    passage: " To wait for a time, use an `events.source.timer` schedule."
   - module: work
     passage: "A Channel message communicates; completing a WorkItem records its result, not goal completion; return answers the goal's creator."
     replacement: "A Channel message communicates; return answers the goal's creator."

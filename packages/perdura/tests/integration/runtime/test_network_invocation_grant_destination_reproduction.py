@@ -74,18 +74,18 @@ async def test_an_approved_network_grant_holds_its_destination_while_its_goal_li
         turns = grounded_programs(
             execute_python_turn(
                 "Read the requested target through its actual pending approval.",
-                f"first = await web.request('GET', {origin.url('/first')!r})\n"
-                "await scenario_work.wait(first)\nawait suspend()",
+                f"first = web.request('GET', {origin.url('/first')!r})\n"
+                "await suspend()",
             ),
             execute_python_turn(
                 "Reuse the allowed target within the same task.",
-                "await first.get()\n"
-                f"second = await web.request('GET', {origin.url('/second')!r})\n"
-                "await scenario_work.wait(second)\nawait suspend()",
+                "await first\n"
+                f"second = web.request('GET', {origin.url('/second')!r})\n"
+                "await suspend()",
             ),
             execute_python_turn(
                 "A different target still requires its own answer.",
-                "await second.get()\ntry:\n"
+                "await second\ntry:\n"
                 f"    await web.request('GET', {other.url('/different')!r})\n"
                 "except OperationFailed as error:\n"
                 "    assert error.error.code == 'object_permission_denied'\n"

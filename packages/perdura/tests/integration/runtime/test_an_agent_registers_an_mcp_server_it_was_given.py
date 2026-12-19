@@ -117,8 +117,8 @@ async def test_a_registered_server_is_connected_and_called_from_the_next_executi
             execute_python_turn(
                 "Calling the registered server.",
                 f"server = await mcp.connect({_NAME!r})\n"
-                "answer = await server.call('add_one', value=41)\n"
-                "await answer.get()\n"
+                "answer = server.call('add_one', value=41)\n"
+                "await answer\n"
                 "return",
             ),
         )

@@ -26,13 +26,12 @@ from helpers.losing_watcher import LosingNativeNotifications
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.plugin.events import FileEventSource
+from perdura.abi.plugin.events import EventSubscriptionStatus, FileEventSource
 from perdura.api.http.deps import HostServerState
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.event_source_binding import FILE_SETTLE_SECONDS
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.wait import MessageWorkWait, awaited_subscription_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
@@ -73,25 +72,21 @@ os.utime(existing, (long_ago, long_ago))
 
 waited = await events.subscribe(
     source=events.source.file.watch(["__WAITED__"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
 )
 older = await events.subscribe(
     source=events.source.file.watch(["__OLDER__"], changes=["created", "modified"]),
-    action=events.action.msg(text="an older file changed"),
 )
 fired = await events.subscribe(
     source=events.source.file.watch(["__FIRED__"], changes=["created"]),
-    action=events.action.msg(text="the fired directory changed"),
 )
 (workdir / "fired" / "one.txt").write_text("fires before the kill\\n", encoding="utf-8")
-await scenario_work.wait(fired)
 await suspend()""".replace("__WAITED__", _WAITED)
     .replace("__OLDER__", _OLDER)
     .replace("__FIRED__", _FIRED),
 )
 _PARK_ON_THE_INBOX = execute_python_turn(
     "Parking on the inbox.",
-    """await scenario_work.wait(waited)
+    """
 await suspend()""",
 )
 _FIRST_HOST_PROGRAMS = grounded_programs(_SUBSCRIBE_AND_FIRE_ONE, _PARK_ON_THE_INBOX)
@@ -142,15 +137,8 @@ def _fire_count(snapshot: ContextState, pattern: str) -> int:
 def _parked_on_inbox(snapshot: ContextState) -> bool:
     if not snapshot.runs or snapshot.runs[-1].phase is not RunPhase.WAITING:
         return False
-    parked_run_id = snapshot.runs[-1].invocation.run_id
-    subscription_id = _file_subscription(snapshot, _WAITED).subscription.subscription_id
-    return any(
-        (registration := item.active_wait) is not None
-        and registration.run_id == parked_run_id
-        and isinstance(registration.wait, MessageWorkWait)
-        and tuple(map(awaited_subscription_id, registration.wait.matches))
-        == (subscription_id,)
-        for item in snapshot.work.items
+    return (
+        _file_subscription(snapshot, _WAITED).status is EventSubscriptionStatus.ACTIVE
     )
 
 

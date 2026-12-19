@@ -72,15 +72,14 @@ _QUERY = "perdura asynchronous search"
 
 _SUBMIT_PROGRAM = execute_python_turn(
     "Starting the search this scenario needs and parking on it.",
-    f"""search_handle = await web.search("{_QUERY}", num_results=2, timeout=60)
+    f"""search_handle = await web.search("{_QUERY}", num_results=2, timeout=60).handle()
 submitted_type = type(search_handle).__name__
-await scenario_work.wait(search_handle)
 await suspend()""",
 )
 
 _COLLECT_PROGRAM = execute_python_turn(
     "Collecting the search results, closing the work and reporting them.",
-    """envelope = await search_handle.get()
+    """envelope = await search_handle
 await scenario_work.cancel()
 report = {
     "submitted_type": submitted_type,
@@ -301,7 +300,7 @@ async def test_a_failed_keyed_backend_does_not_fall_through_to_provider_search(
 _SHORT_CIRCUIT_PROGRAM = execute_python_turn(
     "Starting a search whose keyed backend has no key.",
     f"""try:
-    search_handle = await web.search("{_QUERY}", num_results=2, timeout=30)
+    search_handle = await web.search("{_QUERY}", num_results=2, timeout=30).handle()
     report = {{"has_handle": True, "type": type(search_handle).__name__}}
 except BaseException as exc:
     report = {{
@@ -318,9 +317,8 @@ except BaseException as exc:
 _FAILED_ROUTE_PROGRAM = execute_python_turn(
     "Starting a search whose selected keyed backend fails.",
     f"""try:
-    search_handle = await web.search("{_QUERY}", num_results=2, timeout=30)
-    await scenario_work.wait(search_handle)
-    envelope = await search_handle.get()
+    search_handle = web.search("{_QUERY}", num_results=2, timeout=30)
+    envelope = await search_handle
     report = {{"got": True, "query": envelope["query"]}}
 except BaseException as exc:
     report = {{

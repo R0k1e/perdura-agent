@@ -26,7 +26,6 @@ from perdura.plugins.builtin.shell.driver import (
 # excluding the universal ``state`` method injected by shared handle
 # infrastructure (out of this module's scope to classify).
 _SHELL_INVOCATION_METHOD_EFFECTS = {
-    "get": ToolEffect.OBSERVE,
     "cancel": ToolEffect.MUTATE,
     "observe": ToolEffect.OBSERVE,
     "history": ToolEffect.OBSERVE,

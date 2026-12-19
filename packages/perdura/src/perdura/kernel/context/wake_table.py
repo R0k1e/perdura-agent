@@ -10,9 +10,9 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.syscall import OperationOutcomeCertainty
 from perdura.kernel.context.code_run_state import (
-    CodeRunNotify,
     CodeRunOperationSummary,
     CodeRunOrigin,
     CodeRunOutcome,

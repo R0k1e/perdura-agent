@@ -43,7 +43,6 @@ from perdura.abi.plugin.events import (
     EventSourceKind,
     EventSubscription,
     EventSubscriptionOrigin,
-    MsgActionSpec,
     SubscriptionId,
     TimerEverySource,
 )
@@ -94,9 +93,7 @@ from perdura.kernel.context.work.models import (
     WorkItemRecord,
     WorkPhase,
     WorkState,
-    WorkWaitRegistration,
 )
-from perdura.kernel.context.work.wait import DeadlineWorkWait
 from perdura.kernel.delivery.models import (
     DeliveryPhase,
     DeliveryRecord,
@@ -887,7 +884,6 @@ def test_event_subscription_identity_is_the_subscription_id_alone() -> None:
     handle = EventSubscriptionHandle(
         subscription_id="sub-1",
         source={"kind": "timer", "schedule": "every", "seconds": 5, "max_fires": 3},
-        action={"kind": "msg", "text": "wake"},
     )
     assert handle.identity_data() == {"subscription_id": "sub-1"}
 
@@ -905,7 +901,6 @@ def _event_state(subscription_id: str) -> ContextState:
                             owner_context_id=_CONTEXT_ID,
                             registered_by_run_id=_RUN_ID,
                             source=TimerEverySource(seconds=30.0, max_fires=3),
-                            action=MsgActionSpec(text="ping"),
                         ),
                         registered_message_id=MessageId("message-recovery"),
                     ),
@@ -1051,25 +1046,12 @@ async def test_contradictory_delivery_evidence_drops_the_name_instead_of_inventi
 
 async def test_work_item_authority_observes_the_current_record() -> None:
     state = _work_state(phase=WorkPhase.ACTIVE, goal="wait for reply")
-    item = state.work.require(_WORK_ITEM_ID).model_copy(
-        update={
-            "active_wait": WorkWaitRegistration(
-                run_id=_RUN_ID,
-                registration_id=MessageId("wait-registered"),
-                wait=DeadlineWorkWait(due_at=OccurredAt(60)),
-            )
-        }
-    )
-    state = ContextState.model_validate(
-        {**state.model_dump(mode="python"), "work": WorkState(items=(item,))}
-    )
     observation = await _authorities(state)["WorkItemHandle"].observe(
         {"context_id": str(_CONTEXT_ID), "work_item_id": str(_WORK_ITEM_ID)}
     )
     assert isinstance(observation, DurableControlObservation)
     assert observation.data["phase"] == WorkPhase.ACTIVE.value
     assert observation.data["goal"] == "wait for reply"
-    assert observation.data["active_wait"] == item.active_wait.model_dump(mode="json")
     assert observation.states == HandleStates()
 
 

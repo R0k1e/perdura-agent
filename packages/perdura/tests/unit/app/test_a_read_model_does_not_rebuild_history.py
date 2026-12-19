@@ -339,7 +339,6 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
             before: tuple[OccurredAt, LogPosition] | None,
             not_before: OccurredAt | None,
             limit: int,
-            only_admission_wait_anchors: bool = False,
         ) -> tuple[PositionedMessage, ...]:
             return ()
 

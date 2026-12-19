@@ -20,10 +20,7 @@ export type PresentedAgentStatus =
 function waitStatus(progress: DashboardContextProgressViewOutput): WaitingStatus {
   const { timerPhrase, subject } = recordedWait(progress);
   if (timerPhrase !== null) return { state: "waiting", label: timerPhrase, timer: true };
-  const wait = progress.work_items.find(item => item.wait !== null)?.wait?.wait;
-  const background = wait?.kind === "operation" || (wait?.kind === "message" && wait.matches.some(match => match.cel_condition != null));
-  const named = subject ?? (background ? t("personal.agentLine.backgroundWork") : null);
-  return { state: "waiting", label: named === null ? t("personal.agentLine.waiting") : t("personal.waitingFor", { subject: named }) };
+  return { state: "waiting", label: subject === null ? t("personal.agentLine.waiting") : t("personal.waitingFor", { subject }) };
 }
 
 /** What every surface needs to state an Agent: the recorded runs, what is pending and what a wait waits for. */

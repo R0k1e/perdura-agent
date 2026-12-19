@@ -86,6 +86,13 @@ def _originated(snapshot: ContextState, message_id: str) -> RunId | None:
     return None
 
 
+def answered(snapshot: ContextState, message_id: str) -> bool:
+    """Whether the Run `message_id` admitted has settled."""
+
+    run_id = _originated(snapshot, str(message_id))
+    return run_id is not None and snapshot.run(run_id).phase in SETTLED_RUN_PHASES
+
+
 async def converse(host: LaneHost, context_id: str, text: str) -> str:
     """Post `text`, wait until the Run it admitted settles, and return that Run."""
 

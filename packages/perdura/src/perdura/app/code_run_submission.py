@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from perdura.abi.execution.canonical_code import parse_agent_code
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.notice.message import (
     MessageAuthority,
@@ -13,12 +14,11 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.plugin.provider import ModelCompletion
 from perdura.kernel.context.code_run_definitions import (
-    RECORD_INFERENCE_REPLY,
+    END_INFERENCE,
     SUBMIT_CODE_RUN,
     CodeRunSubmitted,
-    InferenceReplyAnchor,
-    InferenceReplyRecorded,
-    RecordInferenceReply,
+    EndInference,
+    InferenceEnded,
     SubmitCodeRun,
 )
 from perdura.kernel.context.code_run_state import (
@@ -26,7 +26,6 @@ from perdura.kernel.context.code_run_state import (
     DEFAULT_PROGRESS_REMINDER_SECONDS,
     MIN_PROGRESS_REMINDER_SECONDS,
     CodeRunId,
-    CodeRunNotify,
     CodeRunSubmission,
     ContextInferenceOrigin,
     code_run_id_forms,
@@ -196,7 +195,7 @@ class RecordedInference:
 def _inference_submission_id(
     context_id: ContextId, inference_id: OperationId, turn: int | None = None
 ) -> CommandId:
-    """The one command an inference's turn commits: its reply or its code call.
+    """The one command an inference's turn commits: its end or its code call.
 
     Turn 0 keeps the identity every single-turn inference used.
     """
@@ -220,7 +219,7 @@ async def read_model_inference(
     turn: int | None = None,
 ) -> RecordedInference | None:
     command_id = _inference_submission_id(context_id, inference_id, turn)
-    # A reply record keys its Message by the command slot; a code submission by
+    # An end record keys its Message by the command slot; a code submission by
     # its CodeRun identity. Each is stored in the short form or, when recorded
     # before it, in the long one.
     message_id: MessageId | None = None
@@ -236,9 +235,9 @@ async def read_model_inference(
     if found is None or message_id is None:
         return None
     fact = found[2].data
-    if isinstance(fact, InferenceReplyRecorded):
+    if isinstance(fact, InferenceEnded):
         if (fact.context_id, fact.inference_id) != (context_id, inference_id):
-            raise ValueError("Recorded reply does not match the inference")
+            raise ValueError("Recorded inference end does not match the inference")
         return RecordedInference(
             completion=ModelCompletion.model_validate(fact.provider_completion),
             receipt=None,
@@ -266,30 +265,7 @@ async def read_model_inference(
     )
 
 
-async def read_code_reply_anchor(
-    reader: CodeSubmissionReader,
-    *,
-    context_id: ContextId,
-    code_run_id: CodeRunId,
-) -> MessageId | None:
-    """Recover a native submission's Dashboard anchor after its queue entry leaves."""
-    found: PositionedMessage | None = None
-    for candidate in message_id_forms(CommandId(str(code_run_id)), 0):
-        found = await reader.get_message(context_id, candidate)
-        if found is not None:
-            break
-    if found is None:
-        return None
-    fact = found[2].data
-    if not isinstance(fact, CodeRunSubmitted) or (
-        fact.context_id,
-        fact.code_run_id,
-    ) != (context_id, code_run_id):
-        raise ValueError("Code reply anchor belongs to another submission")
-    return fact.conversation_reply_to
-
-
-async def record_model_reply(
+async def record_inference_end(
     writer: CodeSubmissionWriter,
     *,
     context_id: ContextId,
@@ -299,37 +275,30 @@ async def record_model_reply(
     inference_origin: ContextInferenceOrigin | None = None,
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
-    reply_to: MessageId | None = None,
     turn: int | None = None,
 ) -> None:
+    """End an inference whose last turn called no tool.
+
+    Its text stays the model's own: nothing is sent to anyone.
+    """
     if (
         completion.tool_calls
         or completion.malformed_call
         or completion.additional_calls
     ):
-        raise ValueError("A reply record requires a tool-free completion")
+        raise ValueError("An inference end requires a tool-free completion")
     command_id = _inference_submission_id(context_id, inference_id, turn)
     message_id = derive_message_id(command_id, 0)
-    anchor = (
-        InferenceReplyAnchor(
-            input_message_id=reply_to, reply_message_id=derive_message_id(command_id, 1)
-        )
-        if reply_to is not None
-        and completion.content.strip()
-        and completion.finish_reason not in {"length", "content_filter", "max_messages"}
-        else None
-    )
     receipt = await writer.submit(
         context_id,
         Command(
             command_id=command_id,
-            name=RECORD_INFERENCE_REPLY,
-            data=RecordInferenceReply(
+            name=END_INFERENCE,
+            data=EndInference(
                 message_id=message_id,
                 occurred_at=occurred_at,
                 source=_SOURCE,
-                anchor=anchor,
-                reply=InferenceReplyRecorded(
+                ended=InferenceEnded(
                     context_id=context_id,
                     inference_id=inference_id,
                     goal_revision=goal_revision,
@@ -340,14 +309,10 @@ async def record_model_reply(
         ),
         deadline=admission_deadline,
     )
-    expected = (
-        (message_id,) if anchor is None else (message_id, anchor.reply_message_id)
-    )
-    if len(receipt.message_ids) != len(expected) or any(
-        stored not in message_id_forms(command_id, slot)
-        for slot, stored in enumerate(receipt.message_ids)
+    if len(receipt.message_ids) != 1 or (
+        receipt.message_ids[0] not in message_id_forms(command_id, 0)
     ):
-        raise ValueError("Inference reply returned another command's receipt")
+        raise ValueError("Inference end returned another command's receipt")
 
 
 async def submit_model_code(
@@ -358,13 +323,17 @@ async def submit_model_code(
     goal_revision: int,
     completion: ModelCompletion,
     inference_origin: ContextInferenceOrigin | None = None,
-    reply_to: MessageId | None = None,
+    conversation_anchor: MessageId | None = None,
     maintenance_input: MaintainedContextHistory | None = None,
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
     turn: int | None = None,
 ) -> CodeSubmissionReceipt:
-    """Acknowledge an accepted native call as soon as the Context commits it."""
+    """Acknowledge an accepted native call as soon as the Context commits it.
+
+    ``conversation_anchor`` is the conversation input the submitting inference
+    answers; a handoff from this CodeRun is routed under it.
+    """
     if (
         completion.finish_reason in {"length", "content_filter", "max_messages"}
         or completion.malformed_call is not None
@@ -382,7 +351,7 @@ async def submit_model_code(
     if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
         raise ValueError(parsed.error or "Code submission requires executable Python")
 
-    arguments = {} if reply_to is None else {"input_message_id": str(reply_to)}
+    arguments: dict[str, object] = {}
     if maintenance_input is not None:
         if maintenance_input.edit is None:
             arguments = {"history": list(maintenance_input.entries)}
@@ -418,7 +387,7 @@ async def submit_model_code(
                     inference_turn=turn,
                     inference_origin=inference_origin,
                     maintenance_input=maintenance_input,
-                    conversation_reply_to=reply_to,
+                    conversation_reply_to=conversation_anchor,
                 ),
             ),
         ),

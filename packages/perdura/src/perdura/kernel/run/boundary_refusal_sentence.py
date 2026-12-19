@@ -42,12 +42,6 @@ def _condition_sentence(
     be = "are" if several else "is"
     them = "them" if several else "it"
     match action:
-        case RunBoundaryNextAction.ACTIVE_WITH_NO_WAKER:
-            return (
-                f"{subject} {be} active and nothing will wake you: register a "
-                f"wait on {them}, or complete or cancel {them}. Return ends the "
-                "goal only once no WorkItem is open."
-            )
         case RunBoundaryNextAction.OPEN_AT_RETURN:
             return (
                 f"{subject} {be} still open: return ends the goal only once every "

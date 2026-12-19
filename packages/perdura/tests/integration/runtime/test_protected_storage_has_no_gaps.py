@@ -133,9 +133,9 @@ for name, target in targets.items():
         if target.endswith("/")
         else 'touch "$1"'
     )
-    spawned = await session.spawn(["bash", "-c", script, "probe", target.rstrip("/")])
+    spawned = session.spawn(["bash", "-c", script, "probe", target.rstrip("/")])
     try:
-        completed = await spawned.get()
+        completed = await spawned
     except Exception as refusal:
         if not isinstance(refusal, OperationFailed):
             raise

@@ -225,7 +225,7 @@ class TestToolDocProvider:
             if module_name == "shell":
                 assert "ShellSessionHandle.spawn" in method_names
             else:
-                assert any(name.endswith(".get") for name in method_names)
+                assert any(name.endswith(".cancel") for name in method_names)
 
     def test_email_tools_are_registered_only_under_im_email(self):
         modules = {spec.module for spec in _tool_docs_snapshot().tool_specs}
@@ -253,7 +253,7 @@ class TestToolDocProvider:
         }
         install = render_info("PackagesHandle.install")
         assert install.kind == "handle_method"
-        assert install.text.startswith("async def install(")
+        assert install.text.startswith("def install(")
 
     @pytest.mark.parametrize("target", ("packages", "me.packages"))
     def test_receiver_only_module_is_a_navigable_manual(self, target: str) -> None:
@@ -283,17 +283,8 @@ class TestToolDocProvider:
             if spec.module == "events"
         }
         assert {tool.name: tool.signature for tool in doc.tools} == declared
-        assert {"events.action", "events.source", "events.webhook"} <= set(doc.related)
-
-    def test_info_events_action_module_exposes_builder_surface(self):
-        snapshot = _tool_docs_snapshot()
-        doc = render_info("events.action")
-        declared = {
-            spec.name: signature_with_inline_shapes(spec.signature, snapshot.shape_docs)
-            for spec in snapshot.tool_specs
-            if spec.module == "events.action"
-        }
-        assert {tool.name: tool.signature for tool in doc.tools} == declared
+        assert {"events.source", "events.webhook"} <= set(doc.related)
+        assert "events.action" not in doc.related
 
     def test_info_im_module_exposes_namespace_connect_methods(self):
         doc = render_info("comms")

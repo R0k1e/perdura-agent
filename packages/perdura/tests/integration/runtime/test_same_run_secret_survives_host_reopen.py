@@ -27,17 +27,16 @@ _STORE_AND_WAIT = execute_python_turn(
     """stored = await workspace.secrets.store("restart-credential", "restart-secret-bytes")
 wake = await events.subscribe(
     source=events.source.timer.after(3600.0),
-    action=events.action.msg(text="restart backstop"),
 )
 await suspend()""",
 )
 _READ_AFTER_REOPEN = execute_python_turn(
     "Consume the persisted reference in the recovered Context.",
     """session = await shell.new_session()
-held = await (await session.spawn(
+held = await (session.spawn(
     ["bash", "-c", 'printf %s "$HELD"'],
     env={"HELD": stored}, timeout=30,
-)).get()
+))
 report = {"exit_code": held["exit_code"], "stdout": held["stdout"]}""",
 )
 

@@ -21,7 +21,6 @@ from helpers.native_run_operation_boundary import (
 from helpers.prepared_communication import prepared_channel
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.run_owned_operations import (
-    WorkOperation,
     require_run_owned_operations,
 )
 from perdura.abi.execution.syscall import (
@@ -35,7 +34,6 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.execution.syscall_budget import SyscallBudget, SyscallCeiling
 from perdura.abi.execution.tool_invocation import set_tool_invoker
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport, ToolReturned
-from perdura.abi.execution.work_operations import WorkRegisterWaitRequest
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message import (
     Message,
@@ -67,8 +65,8 @@ from perdura.abi.tool.communication_message import (
 )
 from perdura.abi.tool.effect import ToolEffect
 from perdura.abi.tool.visible_handles import (
-    UserChannelHandle,
-    UserChannelReplyHandle,
+    ChannelHandle,
+    SecretRequestHandle,
 )
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.infra.runtime.execution.attachment_materialization import (
@@ -104,7 +102,6 @@ from perdura.kernel.communication.reducer import (
     reduce_communication,
 )
 from perdura.kernel.execution.namespace_state import (
-    RuntimeMailboxHandleType,
     StepRuntimeMailboxHandleBinding,
 )
 from perdura.kernel.resource.models import (
@@ -377,8 +374,10 @@ async def test_delivery_uses_only_the_explicitly_selected_channel(
 ) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    handle = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    handle = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
 
     await handle.send("only for the selected channel")
@@ -391,8 +390,10 @@ async def test_delivery_uses_only_the_explicitly_selected_channel(
     ]
     assert "origin" not in owned_messages[0]["meta"]
 
-    unselected = UserChannelHandle(
-        channel_id=str(_FOREIGN_CHANNEL), owner_context_id=_CONTEXT_ID
+    unselected = ChannelHandle(
+        person_present=True,
+        channel_id=str(_FOREIGN_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
     with pytest.raises(PermissionError, match=r"not a [Cc]hannel member"):
         await unselected.send("must not be delivered")
@@ -408,8 +409,10 @@ async def test_channel_messages_pages_the_same_canonical_history_by_cursor(
 ) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    handle = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    handle = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
     for body in ("first", "second", "third"):
         await handle.send(body)
@@ -438,8 +441,10 @@ async def test_a_messages_row_counts_the_page_and_shows_how_the_last_one_starts(
 
     access = _Access(tmp_path)
     sandbox = _bound_sandbox(access)
-    handle = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    handle = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
     bodies = [
         f"status update {number}: " + ", ".join(["all checks passed"] * 12)
@@ -627,13 +632,16 @@ async def test_reply_preserves_the_selected_source_message_identity(
 ) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    origin = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    origin = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
     first_message = await origin.send("source message")
     source_message_id = first_message.message_id
 
-    replier = UserChannelHandle(
+    replier = ChannelHandle(
+        person_present=True,
         channel_id=str(_OWNED_CHANNEL),
         owner_context_id=_CONTEXT_ID,
         reply_to_message_id=source_message_id,
@@ -648,23 +656,27 @@ async def test_reply_preserves_the_selected_source_message_identity(
 
 
 @pytest.mark.anyio
-async def test_mailbox_reply_handle_has_only_anchored_reply_send_is_unavailable(
+async def test_reply_stays_on_the_anchor_the_handle_carries(
     tmp_path: Path,
 ) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    origin = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    origin = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
     first_message = await origin.send("source message")
 
-    mailbox_reply = UserChannelReplyHandle(
+    mailbox_reply = ChannelHandle(
+        person_present=True,
         channel_id=str(_OWNED_CHANNEL),
         owner_context_id=_CONTEXT_ID,
         reply_to_message_id=first_message.message_id,
     )
 
-    assert not hasattr(mailbox_reply, "send")
+    with pytest.raises(PermissionError, match="reply_to_message_id"):
+        await origin.reply("no message to answer")
     reply_message = await mailbox_reply.reply("anchored reply")
     posted = access.state.communication.posted_message(
         MessageId(reply_message.message_id)
@@ -681,7 +693,8 @@ async def test_send_accepts_the_generic_message_handle_as_a_reply_anchor(
 ) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    channel = UserChannelHandle(
+    channel = ChannelHandle(
+        person_present=True,
         channel_id=str(_OWNED_CHANNEL),
         owner_context_id=_CONTEXT_ID,
     )
@@ -699,8 +712,10 @@ async def test_thread_reads_nested_history_from_explicit_or_trusted_anchor(
 ) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    channel = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    channel = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
     root = await channel.send("root")
     reply = await channel.send("reply", reply_to=root)
@@ -715,7 +730,8 @@ async def test_thread_reads_nested_history_from_explicit_or_trusted_anchor(
         nested.message_id,
     ]
 
-    trusted = UserChannelHandle(
+    trusted = ChannelHandle(
+        person_present=True,
         channel_id=str(_OWNED_CHANNEL),
         owner_context_id=_CONTEXT_ID,
         reply_to_message_id=reply.message_id,
@@ -738,7 +754,8 @@ async def test_thread_reads_nested_history_from_explicit_or_trusted_anchor(
 async def test_send_rejects_untyped_reply_identity_values(tmp_path: Path) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    channel = UserChannelHandle(
+    channel = ChannelHandle(
+        person_present=True,
         channel_id=str(_OWNED_CHANNEL),
         owner_context_id=_CONTEXT_ID,
     )
@@ -753,15 +770,17 @@ async def test_send_rejects_untyped_reply_identity_values(tmp_path: Path) -> Non
 async def test_input_request_commits_an_owner_visible_message(tmp_path: Path) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    handle = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    handle = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
 
     request = await handle.request_input(
         title="Profile",
         body="Provide values",
         fields=[{"key": "name", "label": "Name"}],
-    )
+    ).handle()
 
     committed = access.state.communication.posted_message(MessageId(request.message_id))
     visible = await read_channel_messages(str(_OWNED_CHANNEL), limit=10)
@@ -772,54 +791,6 @@ async def test_input_request_commits_an_owner_visible_message(tmp_path: Path) ->
     assert [str(message["message_id"]) for message in visible_messages] == [
         request.message_id
     ]
-
-
-@pytest.mark.anyio
-async def test_work_item_wait_preserves_the_response_correlation(
-    tmp_path: Path,
-) -> None:
-    access = _Access(tmp_path)
-    _bound_sandbox(access)
-    channel = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
-    )
-    request = await channel.request_input(
-        title="Profile",
-        body="Provide values",
-        fields=[{"key": "name", "label": "Name"}],
-    )
-
-    work_item = WorkItemHandle(
-        work_item_id="work-1",
-        context_id=_CONTEXT_ID,
-        goal="collect the profile",
-    )
-    recording = _RecordingSandbox(
-        {
-            "work_item_id": "work-1",
-            "context_id": str(_CONTEXT_ID),
-            "run_id": str(_RUN_ID),
-            "goal": "collect the profile",
-            "phase": "active",
-            "availability": "waiting",
-            "ref_records": [],
-            "active_wait": {
-                "wait": {
-                    "kind": "message",
-                    "matches": [{"reply_to": request.message_id}],
-                }
-            },
-        }
-    )
-    set_sandbox_ctx(recording)
-    await work_item.wait(request)
-
-    assert work_item.active_wait == {
-        "wait": {
-            "kind": "message",
-            "matches": [{"reply_to": request.message_id}],
-        }
-    }
 
 
 def test_work_item_has_no_public_manual_resolve_method(tmp_path: Path) -> None:
@@ -833,50 +804,26 @@ def test_work_item_has_no_public_manual_resolve_method(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-async def test_wait_routing_is_available_only_inside_work_item_scope(
-    tmp_path: Path,
-) -> None:
-    access = _Access(tmp_path)
-    channel_methods = frozenset(
-        method.name for method in UserChannelHandle.contract.methods
-    )
-    work_methods = frozenset(method.name for method in WorkItemHandle.contract.methods)
-
-    with pytest.raises(ValueError, match="work_item_id"):
-        arguments = {"wait": {"kind": "deadline", "due_at": 4102444800.0}}
-        executor = access.executor(
-            WorkOperation.REGISTER_WAIT.value,
-            arguments,
-            operation_id=OperationId("wait"),
-        )
-        await executor.prepare_work(
-            WorkOperation.REGISTER_WAIT,
-            WorkRegisterWaitRequest.model_validate(arguments),
-            NativeProviderContext(executor),
-        )
-
-    assert not any(name.startswith("wait_") for name in channel_methods)
-    assert {"wait", "withdraw"} <= work_methods
-
-
-@pytest.mark.anyio
 async def test_secret_answer_is_normalized_to_an_opaque_reference(
     tmp_path: Path,
 ) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    channel = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    channel = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
     request = await channel.request_secret(
         title="Credential",
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
     _post_secret_reference_response(access, request.message_id)
 
-    answer = await request.get()
+    assert isinstance(request, SecretRequestHandle)
+    answer = await request
 
     assert answer["secret_refs"] == {"api_token": OpaqueSecretRef(name="task-secret")}
 
@@ -887,15 +834,17 @@ async def test_secret_plaintext_is_never_persisted_in_a_committed_message(
 ) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    channel = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    channel = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
     request = await channel.request_secret(
         title="Credential",
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
     _post_secret_reference_response(access, request.message_id)
 
     committed = "".join(command.model_dump_json() for command in access.commands)
@@ -1016,7 +965,7 @@ async def test_unattached_im_session_refuses_an_interaction_before_delivery(
             body="Provide token",
             fields=["api_token"],
             scope="context",
-        )
+        ).handle()
 
     assert access.commands == []
 
@@ -1039,8 +988,10 @@ async def test_mailbox_reply_handle_carries_the_proposed_secret_scope(
 ) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    channel = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    channel = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
 
     context_scoped = await channel.request_secret(
@@ -1048,14 +999,14 @@ async def test_mailbox_reply_handle_carries_the_proposed_secret_scope(
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
     with pytest.raises(ValueError, match="operator-only"):
         await channel.request_secret(
             title="Credential",
             body="Provide token",
             fields=["api_token"],
             scope="instance",
-        )
+        ).handle()
 
     assert _committed_secret_scope(access, context_scoped.message_id) is (
         OwnerScopeKind.CONTEXT
@@ -1082,14 +1033,14 @@ async def test_attached_im_session_carries_the_proposed_secret_scope(
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
     with pytest.raises(ValueError, match="operator-only"):
         await session.request_secret(
             title="Credential",
             body="Provide token",
             fields=["api_token"],
             scope="instance",
-        )
+        ).handle()
 
     assert _committed_secret_scope(access, context_scoped.message_id) is (
         OwnerScopeKind.CONTEXT
@@ -1113,7 +1064,7 @@ async def test_dashboard_session_carries_the_proposed_secret_scope(
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
 
     assert _committed_secret_scope(access, context_scoped.message_id) is (
         OwnerScopeKind.CONTEXT
@@ -1152,7 +1103,7 @@ async def test_a_recorded_request_input_names_the_message_the_agent_received(
                 SyscallRequest(
                     name=SyscallName(name),
                     result_authority=MessageAuthority.RUNTIME,
-                    tool_name="user_channel.request_input",
+                    tool_name="channel.request_input",
                     invocation_key="invocation-1",
                     arguments=arguments,
                 ),
@@ -1168,15 +1119,17 @@ async def test_a_recorded_request_input_names_the_message_the_agent_received(
 
     sandbox = _RecordedBoundarySandbox()
     set_sandbox_ctx(sandbox)
-    handle = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    handle = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
 
     request = await handle.request_input(
         title="Profile",
         body="Provide values",
         fields=[{"key": "name", "label": "Name"}],
-    )
+    ).handle()
 
     outcome = sandbox.outcomes[-1]
     assert isinstance(outcome, RecordedSyscallSuccess)
@@ -1219,11 +1172,14 @@ async def test_reply_succeeds_once_message_posted_without_waiting_on_delivery(
 ) -> None:
     access = _Access(tmp_path)
     _bound_sandbox(access)
-    origin = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    origin = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
     inbound = await origin.send("inbound")
-    handle = UserChannelReplyHandle(
+    handle = ChannelHandle(
+        person_present=True,
         channel_id=str(_OWNED_CHANNEL),
         owner_context_id=_CONTEXT_ID,
         reply_to_message_id=inbound.message_id,
@@ -1285,11 +1241,14 @@ async def test_recorded_reply_is_success_when_inline_ceiling_fires_after_post(
 
     sandbox = _RecordedBoundarySandbox()
     set_sandbox_ctx(sandbox)
-    origin = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    origin = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
     inbound = await origin.send("inbound")
-    handle = UserChannelReplyHandle(
+    handle = ChannelHandle(
+        person_present=True,
         channel_id=str(_OWNED_CHANNEL),
         owner_context_id=_CONTEXT_ID,
         reply_to_message_id=inbound.message_id,
@@ -1396,28 +1355,34 @@ async def test_an_interaction_is_refused_on_a_channel_no_user_is_in(
     access = _Access(tmp_path)
     _bound_sandbox(access)
     _with_a_channel_of_two_contexts(access)
-    among_tasks = UserChannelHandle(
-        channel_id=str(_CONTEXTS_ONLY_CHANNEL), owner_context_id=_CONTEXT_ID
+    among_tasks = ChannelHandle(
+        person_present=True,
+        channel_id=str(_CONTEXTS_ONLY_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
-    with_a_user = UserChannelHandle(
-        channel_id=str(_OWNED_CHANNEL), owner_context_id=_CONTEXT_ID
+    with_a_user = ChannelHandle(
+        person_present=True,
+        channel_id=str(_OWNED_CHANNEL),
+        owner_context_id=_CONTEXT_ID,
     )
 
     with pytest.raises(PermissionError):
-        await among_tasks.request_confirmation(title="Proceed?", body="Deploy now")
+        await among_tasks.request_confirmation(
+            title="Proceed?", body="Deploy now"
+        ).handle()
     with pytest.raises(PermissionError):
         await among_tasks.request_input(
             title="Profile",
             body="Provide values",
             fields=[{"key": "name", "label": "Name"}],
-        )
+        ).handle()
     assert access.commands == []
 
     await with_a_user.request_input(
         title="Profile",
         body="Provide values",
         fields=[{"key": "name", "label": "Name"}],
-    )
+    ).handle()
     assert len(access.commands) == 1
 
 
@@ -1506,7 +1471,7 @@ def test_basic_user_reply_requires_the_host_retained_binding_and_routable_anchor
     binding = StepRuntimeMailboxHandleBinding(
         step=StepSeq(0),
         message_id=anchor,
-        handle_type=RuntimeMailboxHandleType.USER_CHANNEL_REPLY,
+        person_present=True,
         channel_id=_OWNED_CHANNEL,
         owner_context_id=_CONTEXT_ID,
         reply_to_message_id=anchor,
@@ -1596,7 +1561,7 @@ async def test_final_host_send_checks_the_recorded_reply_identity_and_binding(
     recorded_reply = original.model_copy(
         update={
             "request": original.request.model_copy(
-                update={"tool_name": "user_channel_reply.reply"}
+                update={"tool_name": "channel.reply"}
             )
         }
     )
@@ -1615,7 +1580,7 @@ async def test_final_host_send_checks_the_recorded_reply_identity_and_binding(
     binding = StepRuntimeMailboxHandleBinding(
         step=StepSeq(0),
         message_id=anchor,
-        handle_type=RuntimeMailboxHandleType.USER_CHANNEL_REPLY,
+        person_present=True,
         channel_id=_OWNED_CHANNEL,
         owner_context_id=_CONTEXT_ID,
         reply_to_message_id=anchor,

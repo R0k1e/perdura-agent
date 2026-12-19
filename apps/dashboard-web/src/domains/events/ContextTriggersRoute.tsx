@@ -11,7 +11,7 @@ import { Button } from "@/primitives/Button";
 import { StatusDot } from "@/primitives/StatusDot";
 import { SurfaceEmptyState } from "@/primitives/SurfaceEmptyState";
 import { CaretRight, Lightning } from "@phosphor-icons/react";
-import { lastRunSummary, presentedSubscription, triggerExecutionSummary, triggerScheduleLine, triggerTitle } from "./eventsFormat";
+import { pauseReasonNote, presentedSubscription, triggerExecutionSummary, triggerScheduleLine, triggerTitle } from "./eventsFormat";
 import { useContextEvents } from "./eventsQueries";
 import { useResumeSubscription } from "./useResumeSubscription";
 
@@ -19,9 +19,9 @@ const STATUS_ORDER: Readonly<Record<DashboardContextEventOutput["status"], numbe
 
 function RuleRow({ api, target, rule, heldUntil, onOpen }: { api: ApiClient | null; target: ContextTarget; rule: DashboardContextEventOutput; heldUntil: "retry" | "message" | null; onOpen: () => void }) {
   const resume = useResumeSubscription(api, target, rule.event_id);
-  const lastRun = lastRunSummary(rule);
+  const pauseReason = pauseReasonNote(rule);
   const status = presentedSubscription(rule, heldUntil);
-  const facts = [status.label, triggerScheduleLine(status.rule), triggerExecutionSummary(rule), ...(lastRun == null ? [] : [lastRun])];
+  const facts = [status.label, triggerScheduleLine(status.rule), triggerExecutionSummary(rule), ...(pauseReason == null ? [] : [pauseReason])];
   return <Grid as="li" columns="implicit" gap="tight-loose" className="trigger-rule" data-event-id={rule.event_id}>
     <Row as="strong" align="center" gap="normal" className="trigger-rule-name"><StatusDot tone={status.tone} /><span>{triggerTitle(rule)}</span></Row>
     <Row align="center" gap="normal" className="trigger-rule-actions">{rule.status === "paused" ? <Button variant="primary" size="sm" className="trigger-rule-resume" disabled={resume.isPending} onClick={() => resume.mutate()}>{t("events.row.resume")}</Button> : null}<Button variant="icon" className="trigger-rule-details" aria-label={t("events.triggers.details")} onClick={onOpen}><CaretRight size={16} aria-hidden="true" /></Button></Row>

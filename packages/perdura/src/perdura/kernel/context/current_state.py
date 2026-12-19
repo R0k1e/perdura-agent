@@ -31,15 +31,18 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_DELIVERY_CIRCUIT,
     CONTEXT_EVENT_SUBSCRIPTION,
     CONTEXT_HISTORY_BLOB,
+    CONTEXT_INFERENCE_NOTE,
     CONTEXT_MAINTAINED_HISTORY,
     CONTEXT_METADATA,
     CONTEXT_NAMESPACE_HEAD,
+    CONTEXT_NAMESPACE_VIEW,
     CONTEXT_OPERATION,
     CONTEXT_PERMISSION_RULE,
     CONTEXT_PLUGIN_BINDING,
     CONTEXT_PLUGIN_CONFIGURATION,
     CONTEXT_PLUGIN_DISABLEMENT,
     CONTEXT_PROMPT_DEFINITION,
+    CONTEXT_RECLAIM_ARCHIVE,
     CONTEXT_REFERENCE,
     CONTEXT_RESOURCE,
     CONTEXT_RESOURCE_EXPORT,
@@ -60,6 +63,7 @@ from perdura.kernel.context.current_state_contracts import (
 )
 from perdura.kernel.context.current_state_records import (
     ContextPluginDisabled,
+    ContextReclaimArchive,
     ContextSecretDisabled,
 )
 from perdura.kernel.context.events.models import EventState
@@ -354,6 +358,32 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_INFERENCE_NOTE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_INFERENCE_NOTE.segment(state.code_runs.notes),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_NAMESPACE_VIEW.partition,
+                read_segments=lambda state: (
+                    CONTEXT_NAMESPACE_VIEW.segment(
+                        ()
+                        if state.code_runs.namespace_view is None
+                        else (state.code_runs.namespace_view,)
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RECLAIM_ARCHIVE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RECLAIM_ARCHIVE.segment(
+                        (ContextReclaimArchive(),)
+                        if state.reclaimed_close_archived
+                        else ()
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RESULT_STORE.partition,
                 read_segments=lambda state: (
                     CONTEXT_RESULT_STORE.segment((state.results,)),
@@ -478,6 +508,9 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_CODE_RUN_ACTIVE.partition,
         CONTEXT_CODE_RUN_PENDING.partition,
         CONTEXT_CODE_RUN_SETTLED.partition,
+        CONTEXT_INFERENCE_NOTE.partition,
+        CONTEXT_NAMESPACE_VIEW.partition,
+        CONTEXT_RECLAIM_ARCHIVE.partition,
     }
 )
 
@@ -617,6 +650,7 @@ def admit_context_metadata(materialization: ActorCurrentStateMaterialization) ->
 class _CurrentFields(TypedDict):
     log_position: LogPosition
     record: ContextRecord
+    reclaimed_close_archived: bool
     conversation_inputs: tuple[ContextConversationInput, ...]
     runs: tuple[RunRecord, ...]
     namespace_head: NamespaceLineageEntry | None
@@ -684,6 +718,9 @@ def _current_fields(
         "record": ContextRecord(
             **metadata.model_dump(mode="python"), declarations=declarations
         ),
+        "reclaimed_close_archived": bool(
+            CONTEXT_RECLAIM_ARCHIVE.payloads(materialization)
+        ),
         "conversation_inputs": CONTEXT_CONVERSATION_INPUT.payloads(materialization),
         "runs": tuple(
             run.hydrate(configurations[run.configuration_ref.sha256])
@@ -706,6 +743,15 @@ def _current_fields(
             pending=CONTEXT_CODE_RUN_PENDING.payloads(materialization),
             running=claims,
             settled=CONTEXT_CODE_RUN_SETTLED.payloads(materialization),
+            notes=tuple(
+                sorted(
+                    CONTEXT_INFERENCE_NOTE.payloads(materialization),
+                    key=lambda note: note.at,
+                )
+            ),
+            namespace_view=next(
+                iter(CONTEXT_NAMESPACE_VIEW.payloads(materialization)), None
+            ),
         ),
         "events": EventState(
             subscriptions=CONTEXT_EVENT_SUBSCRIPTION.payloads(materialization)

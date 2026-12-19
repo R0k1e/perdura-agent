@@ -34,7 +34,6 @@ from perdura.abi.plugin.capability import (
     published_requestable_permissions,
 )
 from perdura.abi.plugin.permission import PermissionRequest
-from perdura.abi.tool.async_result import HandleNotReady
 from perdura.abi.tool.documentation_snapshot import (
     render_next_call_guide,
     resolve_recorded_call_name,
@@ -51,9 +50,9 @@ from pydantic import (
 # The one name of the call that asks a person for a permission, in the form
 # every guide names a Handle method: its Handle type, then the method. The
 # docs snapshot resolves it to the method's contract, and the Agent calls it on
-# a Handle of that type it holds. `UserChannelReplyHandle` and
-# `IMSessionHandle` share this contract (`contract_shared_with`).
-ESCALATION_CONTRACT = "UserChannelHandle.request_approval"
+# a Handle of that type it holds. `IMSessionHandle` shares this contract
+# (`contract_shared_with`).
+ESCALATION_CONTRACT = "ChannelHandle.request_approval"
 PERMISSION_DENIAL_CONTRIBUTOR_ID = "permission-denial-next-call"
 
 
@@ -371,22 +370,14 @@ def build_plugin_tool_result_presentation(name: PluginName) -> MessagePresentati
 def repeats_what_the_code_holds(payload: PluginToolResultPayload) -> bool:
     """Whether this tool result only repeats what the calling code already holds.
 
-    Two shapes, both read from the recorded payload and neither from a Handle
-    kind or Plugin:
-
-    - a returned value that is one Handle whose declared result state is still
-      ``pending``, with nothing published beside it: the call only
-      acknowledged the submission, and the code holds the Handle;
-    - a ``HandleNotReady`` read: the code holds the exception, and an uncaught
-      one is stated by the Step's own report.
+    Read from the recorded payload, not from a Handle kind or Plugin: a
+    returned value that is one Handle whose declared result state is still
+    ``pending``, with nothing published beside it, only acknowledged the
+    submission, and the code holds the Handle.
     """
 
     if payload.error is not None:
-        details = payload.error.details
-        return (
-            isinstance(details, dict)
-            and details.get("exception_type") == HandleNotReady.__name__
-        )
+        return False
     if payload.result is None:
         return False
     value = payload.result.value
@@ -419,8 +410,7 @@ def _admits_what_the_code_does_not_hold(
 
 _ACKNOWLEDGEMENT_RULE = (
     "Admits every tool result except one whose value is a single Handle still "
-    "pending with nothing published beside it, and one that failed with "
-    "HandleNotReady: the calling code already holds both."
+    "pending with nothing published beside it: the calling code already holds it."
 )
 
 TOOL_RESULT_ADMIT = MessageVisibilityCondition(

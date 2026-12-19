@@ -45,7 +45,6 @@ from perdura.infra.runtime.context_observer_supervisor import (
     OBSERVER_RESTART_POLICY,
     ContextObserverSupervisor,
     ObserverQuarantine,
-    SubscriptionSpawnDispatch,
 )
 from perdura.infra.runtime.context_residency import ContextResidencyCoordinator
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
@@ -101,7 +100,6 @@ def compose_context_observers(
     inference_config: Callable[[], ExperimentConfig],
     execution_clock: Callable[[], OccurredAt],
     completion_capture: BindableLocalTraceCapture,
-    subscription_spawns: SubscriptionSpawnDispatch,
     owns_live_operation: Callable[[OperationId], bool],
 ) -> ContextObserverSupervisor:
     async def prepared_data_plane_declarations(
@@ -153,7 +151,6 @@ def compose_context_observers(
             declarations=prepared_data_plane_declarations,
             file_sources=execution_authorities.file_sources,
         ),
-        subscription_spawns=subscription_spawns,
     )
     return context_observers
 

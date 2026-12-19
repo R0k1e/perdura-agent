@@ -56,7 +56,6 @@ from perdura.kernel.run.step_decisions import (
     decide_record_step_exit,
     decide_start_step,
     step_exit_messages,
-    step_start_messages,
 )
 from pydantic import BaseModel
 
@@ -215,7 +214,5 @@ def decide_run_command(
                 decision.no_progress_since,
                 services,
             )
-        if isinstance(command, StartStep):
-            return step_start_messages(command, context, decision.message, services)
         return (decision.message, *decision.trailing_messages)
     return decision

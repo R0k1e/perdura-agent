@@ -14,7 +14,7 @@ import json
 import secrets
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -74,13 +74,11 @@ from perdura.abi.plugin.sandbox_bindings import (
     CallableBindingSpec,
 )
 from perdura.app.code_run_submission import (
-    read_code_reply_anchor,
     read_model_inference,
-    record_model_reply,
+    record_inference_end,
     submit_model_code,
 )
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
-from perdura.bootstrap.context_inference import native_inference_prompt
 from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import (
     context_runtime_artifacts_root,
@@ -134,6 +132,7 @@ from perdura.kernel.context.maintenance_history import prepare_maintenance_histo
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
+from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.execution.namespace_generation import (
     AvailableNamespaceValueGraph,
     NamespaceGenerationManifest,
@@ -141,7 +140,10 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationRead,
     NamespacePayloadChecksum,
 )
-from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
+    CodeRuntimePreparation,
+)
 from perdura.kernel.execution.namespace_transport import (
     decode_generation,
     encode_namespace_restore,
@@ -1289,6 +1291,24 @@ class _PlainStepSyscalls:
         del step_id, deadline_at, writes
 
 
+def _code_run_context(
+    context_id: ContextId, root: Path
+) -> Callable[[], Awaitable[CodeRunContextBinding]]:
+    """A fixed ``me`` binding for CodeRuns started outside a Context host."""
+
+    async def binding() -> CodeRunContextBinding:
+        return CodeRunContextBinding(
+            context_id=context_id,
+            goal="",
+            workspace=root,
+            agentdir=root,
+            userdir=root,
+            dashboard_channel_id=operator_channel_id(context_id),
+        )
+
+    return binding
+
+
 def _segment_exists(uid: str) -> bool:
     shm_name, _, _ = decode_uid(uid)
     try:
@@ -1377,6 +1397,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     sandbox,
                     values,
                     lambda: OccurredAt(time.time()),
+                    _code_run_context(owner, root),
                 )
             )
         finally:
@@ -1491,12 +1512,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                         admission_deadline=create_local_deadline(
                             RUNTIME_OBSERVATION_BUDGET_SECONDS
                         ),
-                        reply_to=origin.input_message_id,
+                        conversation_anchor=origin.input_message_id,
                     )
                     route_inferences.append(origin.operation_id)
                     code_submitted.set()
                     return
-                prompt = native_inference_prompt(state, run, origin, history_limit=3)
+                prompt = render_inference_prompt(state, run, origin, history_limit=3)
                 assert (
                     json.loads(prompt.current_mailbox_content)["user_message"]
                     == "How is the task going?"
@@ -1504,7 +1525,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 assert prompt.current_inbox_message_ids == (origin.input_message_id,)
                 inference_ids.append(run.invocation.operation_id)
                 for _ in range(2):
-                    await record_model_reply(
+                    await record_inference_end(
                         opened.commands,
                         context_id=owner,
                         inference_id=run.invocation.operation_id,
@@ -1518,7 +1539,6 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                         admission_deadline=create_local_deadline(
                             RUNTIME_OBSERVATION_BUDGET_SECONDS
                         ),
-                        reply_to=origin.input_message_id,
                         inference_origin=origin,
                     )
                 committed_reply.set()
@@ -1668,13 +1688,11 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert reply is not None
             assert reply.receipt is None
             assert reply.completion.content == "Still working"
-            (posted_reply,) = tuple(
-                item for item in state.communication.messages if item.reply_to == anchor
+            # The model's text is its own: nothing answers the request.
+            assert not any(
+                item.reply_to == anchor for item in state.communication.messages
             )
-            assert posted_reply.sender_endpoint_id == context_endpoint_id(owner)
-            assert posted_reply.content == TextMessageContent(
-                kind=MessageContentKind.TEXT, text="Still working"
-            )
+            assert [note.text for note in state.code_runs.notes] == ["Still working"]
             settlement, judgment, maintenance = state.code_runs.settled
             assert maintenance.outcome is CodeRunOutcome.SUCCEEDED
             assert state.maintained_history is not None
@@ -1722,14 +1740,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 kind=MessageContentKind.TEXT, text="Check the invoice"
             )
             assert judgment.outcome is CodeRunOutcome.NEEDS_DECISION
-            assert (
-                await read_code_reply_anchor(
-                    recovered.contexts,
-                    context_id=owner,
-                    code_run_id=judgment.claim.code_run_id,
-                )
-                == route_anchor
-            )
+            assert judgment.conversation_reply_to == route_anchor
             assert settlement.claim.code_run_id == receipt.code_run_id
             assert settlement.outcome is CodeRunOutcome.SUCCEEDED
             assert isinstance(settlement.result, PythonValueRef)
@@ -1807,7 +1818,11 @@ async def test_managed_code_reuses_one_live_python_process(
         assert "inputs cleared" in following_step.text_output
         values = FilesystemPythonValueRepository(tmp_path / "values")
         execute = ResidentCodeRunExecutor(
-            _CONTEXT_ID, sandbox, values, lambda: OccurredAt(time.time())
+            _CONTEXT_ID,
+            sandbox,
+            values,
+            lambda: OccurredAt(time.time()),
+            _code_run_context(_CONTEXT_ID, tmp_path),
         )
         identity = CodeRunId("read-resident-values")
         settlement = await execute(
@@ -2011,14 +2026,9 @@ async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
             reads.append(request)
             if len(reads) == 3:
                 release.set()
-            window = request.arguments["settle_seconds"]
-            if window is None:
-                await release.wait()
-            value = (
-                None
-                if window == 0
-                else {"kind": "succeeded", "result": {"value": result}}
-            )
+            assert request.arguments["settle_seconds"] is None
+            await release.wait()
+            value = {"kind": "succeeded", "result": {"value": result}}
             return SandboxSyscallReply(
                 operation_id=request.operation_id,
                 outcome=RecordedSyscallSuccess(result=SyscallResult(value=value)),
@@ -2036,7 +2046,6 @@ async def test_cancelling_one_live_handle_wait_keeps_the_other_waiter(
             ),
             canonical_code=f"""\
 import asyncio
-from perdura.abi.tool.async_result import HandleNotReady
 {handle_source}
 
 async def wait(started):
@@ -2057,13 +2066,11 @@ except asyncio.CancelledError:
 else:
     raise AssertionError("The first wait was not cancelled")
 
-try:
-    await handle.get()
-except HandleNotReady:
-    pass
-else:
-    raise AssertionError("An immediate read should report pending")
-return await second
+# A third waiter starts after the cancellation; its read releases the result.
+third = asyncio.create_task(wait(asyncio.Event()))
+value = await second
+assert await third == value
+return value
 """,
             first_operation_ordinal=FIRST_SANDBOX_OPERATION_ORDINAL,
             deadline_at=deadline,
@@ -2072,7 +2079,7 @@ return await second
         )
         assert isinstance(outcome, SandboxFinishOutcome), str(outcome)
         assert materialize_python_value(outcome.return_value) == result
-        assert [read.arguments["settle_seconds"] for read in reads] == [None, None, 0]
+        assert all(read.arguments["settle_seconds"] is None for read in reads)
         assert {read.arguments["operation_id"] for read in reads} == {
             "shared-operation"
         }

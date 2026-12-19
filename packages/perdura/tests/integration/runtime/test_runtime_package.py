@@ -49,17 +49,17 @@ with zipfile.ZipFile(wheel, "w") as archive:
     archive.writestr("runtime_probe-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: runtime-probe\nVersion: 1.0\n")
     archive.writestr("runtime_probe-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nGenerator: probe\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
     archive.writestr("runtime_probe-1.0.dist-info/RECORD", "")
-installed = await me.packages.install(wheel)
-receipt = await installed.get()
+installed = me.packages.install(wheel)
+receipt = await installed
 import runtime_probe
-listed = await me.packages.list()
-packages = await listed.get()
+listed = me.packages.list()
+packages = await listed
 import json
 before = next(row for row in json.loads(packages["stdout"]) if row["name"] == "runtime-probe")
-removed = await me.packages.remove("runtime-probe")
-removal = await removed.get()
-after_handle = await me.packages.list()
-after = await after_handle.get()
+removed = me.packages.remove("runtime-probe")
+removal = await removed
+after_handle = me.packages.list()
+after = await after_handle
 answer = {"value": runtime_probe.VALUE, "before": before, "present_after": any(row["name"] == "runtime-probe" for row in json.loads(after["stdout"]))}
 """,
 )
@@ -225,7 +225,7 @@ async def test_restarted_package_operation_keeps_its_identity_without_replaying(
     # Reuse the real local-wheel construction, stopping at the first Handle read.
     install = execute_python_turn(
         "Install the local wheel before the Host loses its acknowledgement.",
-        _INSTALL.code.split("receipt =", 1)[0] + "await installed.get()",
+        _INSTALL.code.split("receipt =", 1)[0] + "await installed",
     )
     async with scripted_inference(store_root, monkeypatch, (install,)):
         context = multiprocessing.get_context("spawn")
@@ -368,8 +368,8 @@ async def test_permissions_off_lists_packages_without_an_extra_grant(
         execute_python_turn(
             "List packages in this environment.",
             """import json
-listed = await me.packages.list()
-packages = await listed.get()
+listed = me.packages.list()
+packages = await listed
 report = {"rows": json.loads(packages["stdout"])}
 """,
         ),

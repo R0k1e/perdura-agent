@@ -12,11 +12,6 @@ from perdura.kernel.context.scheduling.messages import (
     SCHEDULE_REGISTERED,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.messages import (
-    WORK_WAIT_CONDITION_FAILED,
-    WORK_WAIT_REPLY_REFUSED,
-    WORK_WAIT_RESOLVED,
-)
 from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
 )
@@ -118,22 +113,11 @@ def run_command_definitions(
             emitted_message_names=(
                 message,
                 STEP_CHECK_RECEIPT,
-                WORK_WAIT_RESOLVED,
-                WORK_WAIT_REPLY_REFUSED,
                 SCHEDULE_CANCELLED,
                 SCHEDULE_REGISTERED,
                 CONTEXT_CHANGED,
             )
             if model in (RecordStepExit, RecoverInterruptedStep)
-            else (
-                message,
-                WORK_WAIT_RESOLVED,
-                WORK_WAIT_REPLY_REFUSED,
-                WORK_WAIT_CONDITION_FAILED,
-                SCHEDULE_CANCELLED,
-                CONTEXT_CHANGED,
-            )
-            if model is StartStep
             else (message, STEP_EXIT_RECORDED)
             if model in (FailRun, CancelRun)
             else (message, RUN_OPENING_BRIEF)

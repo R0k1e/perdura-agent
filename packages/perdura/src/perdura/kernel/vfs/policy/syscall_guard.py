@@ -95,8 +95,8 @@ class KernelOperationTimeoutError(TimeoutError):
                 call,
                 CallOutcome.OUTCOME_UNKNOWN,
                 f"it was stopped after {self.budget.stated_ceiling_seconds} s. "
-                "Longer work can run in the background and be waited on through "
-                "a WorkItem Handle you hold (WorkItemHandle.wait)",
+                "Longer work can run in the background: keep its Handle and "
+                "await it in a later execution",
             )
         return call_outcome_sentence(
             call,

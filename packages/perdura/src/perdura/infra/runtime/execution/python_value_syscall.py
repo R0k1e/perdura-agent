@@ -7,7 +7,6 @@ from typing import Protocol
 
 from perdura.abi.execution.python_value import PythonValueTransfer
 from perdura.abi.execution.syscall import SandboxSyscallRequest
-from perdura.abi.plugin.events import EventActionKind
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -54,7 +53,6 @@ class PythonValueSandboxSyscallArgumentNormalizer:
         "agents.create": ("arguments_transfer", "return_contract_transfer"),
         "workspace.open": ("arguments_transfer", "return_contract_transfer"),
     }
-    _EVENT_REGISTER_OPERATION = "event.register_subscription"
 
     def __init__(
         self,
@@ -74,15 +72,13 @@ class PythonValueSandboxSyscallArgumentNormalizer:
         admit: bool,
     ) -> SandboxSyscallRequest:
         transfer_fields = self._RUN_OPERATIONS.get(str(request.name))
-        if transfer_fields is not None:
-            return await self._normalize_run_creation(
-                request,
-                transfer_fields=transfer_fields,
-                admit=admit,
-            )
-        if str(request.name) != self._EVENT_REGISTER_OPERATION:
+        if transfer_fields is None:
             return request
-        return await self._normalize_event_registration(request, admit=admit)
+        return await self._normalize_run_creation(
+            request,
+            transfer_fields=transfer_fields,
+            admit=admit,
+        )
 
     async def _normalize_run_creation(
         self,
@@ -108,45 +104,6 @@ class PythonValueSandboxSyscallArgumentNormalizer:
             admit=admit,
         )
         return request.model_copy(update={"arguments": normalized})
-
-    async def _normalize_event_registration(
-        self,
-        request: SandboxSyscallRequest,
-        *,
-        admit: bool,
-    ) -> SandboxSyscallRequest:
-        if not isinstance(request.arguments, dict):
-            raise ValueError(
-                "PythonValueSandboxSyscallArgumentNormalizer."
-                "_normalize_event_registration: Event registration arguments "
-                "must be a JSON object; "
-                f"operation_id={request.operation_id!r} "
-                f"actual_type={type(request.arguments).__name__!r}"
-            )
-        arguments = dict(request.arguments)
-        raw_action = arguments.get("action")
-        if not isinstance(raw_action, dict):
-            raise ValueError(
-                "PythonValueSandboxSyscallArgumentNormalizer."
-                "_normalize_event_registration: Event action must be a JSON "
-                f"object; operation_id={request.operation_id!r} "
-                f"actual_type={type(raw_action).__name__!r}"
-            )
-        eventActionKind = raw_action.get("kind")
-        if eventActionKind == EventActionKind.CODE.value:
-            normalized_action = dict(raw_action)
-            arguments_reference = await self._reference(
-                request,
-                normalized_action.get("arguments_transfer"),
-                slot=PythonValueSlot.CODE_ARGUMENTS,
-                admit=admit,
-                required=True,
-            )
-            del normalized_action["arguments_transfer"]
-            normalized_action["arguments_ref"] = arguments_reference
-            arguments["action"] = normalized_action
-            return request.model_copy(update={"arguments": arguments})
-        return request.model_copy(update={"arguments": arguments})
 
     async def _normalize_run_fields(
         self,

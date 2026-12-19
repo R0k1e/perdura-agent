@@ -42,7 +42,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.abi.tool.visible_handles import ChannelReplyHandle
+from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.message_sender import communication_item_authority
 from perdura.kernel.communication.messages import (
@@ -173,7 +173,7 @@ def test_each_canonical_message_has_an_independent_visible_identity() -> None:
 
 
 def _reply_route_snapshot() -> ToolDocsSnapshot:
-    return ToolDocsSnapshot(handle_specs=(ChannelReplyHandle.contract,))
+    return ToolDocsSnapshot(handle_specs=(ChannelHandle.contract,))
 
 
 @pytest.mark.parametrize(

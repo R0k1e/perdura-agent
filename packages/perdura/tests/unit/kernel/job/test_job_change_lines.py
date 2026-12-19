@@ -36,7 +36,6 @@ from perdura.kernel.context.change import (
     WorkChangeTransition,
     context_changed_messages,
     line_addresses_context,
-    line_wakes_context,
 )
 from perdura.kernel.context.change_transform import (
     ContextChangedPresentation,
@@ -59,15 +58,11 @@ from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
     WORK_CREATED,
     WORK_STARTED,
-    WORK_WAIT_DEADLINE_NOTICED,
-    WORK_WAIT_RESOLVED,
 )
 from perdura.kernel.context.work.models import (
     WorkCompleted,
     WorkCreated,
     WorkStarted,
-    WorkWaitDeadlineNoticed,
-    WorkWaitResolved,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import (
@@ -77,7 +72,6 @@ from perdura.kernel.context.work.records import (
 )
 from perdura.kernel.context.work.state import WorkState
 from perdura.kernel.context.work.transform import work_change_lines
-from perdura.kernel.context.work.wait import WorkWaitWakeReason
 from perdura.kernel.execution.models import (
     AttemptOrdinal,
     StepOutput,
@@ -106,7 +100,6 @@ from pydantic import BaseModel, ValidationError
 _OWNER = ContextId("task-line-owner")
 _OTHER = ContextId("task-line-other")
 _ITEM = WorkItemId("work-line-item")
-_REGISTRATION = MessageId("work-line-registration")
 _GOAL = "Draft the release note"
 
 
@@ -179,86 +172,6 @@ def test_a_work_line_names_the_goal_and_none_of_the_completion_payload() -> None
     assert (
         _entry_fields(lines[0]) & frozenset(WorkCompleted.model_fields) == frozenset()
     )
-
-
-def test_a_wait_outcome_line_names_its_wait_and_renders_neither_identity() -> None:
-    resolved = _message(
-        WORK_WAIT_RESOLVED,
-        WorkWaitResolved(
-            work_item_id=_ITEM,
-            registration_id=_REGISTRATION,
-            resolution_ids=(MessageId("work-wait-resolution-1"),),
-            wake_reason=WorkWaitWakeReason.TIMEOUT,
-        ),
-        message_id="work-wait-resolved-1",
-    )
-    noticed = _message(
-        WORK_WAIT_DEADLINE_NOTICED,
-        WorkWaitDeadlineNoticed(work_item_id=_ITEM, registration_id=_REGISTRATION),
-        message_id="work-wait-deadline-noticed-1",
-    )
-    started = _message(
-        WORK_STARTED,
-        WorkStarted(work_item_id=_ITEM),
-        message_id="work-started-wait-identity",
-    )
-
-    lines = work_change_lines((resolved, noticed, started), _active_work())
-
-    assert all(isinstance(line, WorkChangeLine) for line in lines)
-    assert [
-        (line.work_item_id, line.registration_id)
-        for line in lines
-        if isinstance(line, WorkChangeLine)
-    ] == [
-        (_ITEM, _REGISTRATION),
-        (_ITEM, _REGISTRATION),
-        (None, None),
-    ]
-    for line in lines[:2]:
-        names_no_wait = line.model_copy(
-            update={"work_item_id": None, "registration_id": None}
-        )
-        assert _entry(line) == _entry(names_no_wait)
-
-
-@pytest.mark.parametrize(
-    "line_fields",
-    [
-        {"work_item_id": _ITEM},
-        {"registration_id": _REGISTRATION},
-        {
-            "transition": WorkChangeTransition.STARTED,
-            "work_item_id": _ITEM,
-            "registration_id": _REGISTRATION,
-        },
-    ],
-)
-def test_half_a_wait_identity_and_a_lifecycle_one_are_unrepresentable(
-    line_fields: dict[str, object],
-) -> None:
-    with pytest.raises(ValidationError):
-        WorkChangeLine.model_validate(
-            {
-                "transition": WorkChangeTransition.WAIT_RESOLVED,
-                "goal": _GOAL,
-                "owner_context_id": _OWNER,
-                **line_fields,
-            }
-        )
-
-
-def test_a_stored_until_wake_reason_is_refused() -> None:
-    with pytest.raises(ValidationError):
-        WorkChangeLine.model_validate(
-            {
-                "kind": "work",
-                "transition": "wait_resolved",
-                "goal": _GOAL,
-                "owner_context_id": str(_OWNER),
-                "wake_reason": "until",
-            }
-        )
 
 
 def test_a_work_line_reads_its_goal_from_the_fact_that_created_the_item() -> None:
@@ -505,30 +418,6 @@ def test_an_unchanged_goal_is_refused_and_a_title_only_fact_stays_unpublished() 
     )
 
 
-@pytest.mark.parametrize(
-    ("transition", "wakes_owner", "wakes_other"),
-    [
-        (WorkChangeTransition.CREATED, False, False),
-        (WorkChangeTransition.STARTED, False, False),
-        (WorkChangeTransition.COMPLETED, False, False),
-        (WorkChangeTransition.CANCELLED, False, False),
-        (WorkChangeTransition.WAIT_RESOLVED, True, False),
-        (WorkChangeTransition.WAIT_DEADLINE_NOTICED, True, False),
-    ],
-)
-def test_each_work_transition_keeps_the_wake_polarity_its_name_carried(
-    transition: WorkChangeTransition,
-    wakes_owner: bool,
-    wakes_other: bool,
-) -> None:
-    line = WorkChangeLine(transition=transition, goal=_GOAL, owner_context_id=_OWNER)
-
-    assert line_addresses_context(line, _OWNER) is True
-    assert line_addresses_context(line, _OTHER) is False
-    assert line_wakes_context(line, _OWNER) is wakes_owner
-    assert line_wakes_context(line, _OTHER) is wakes_other
-
-
 def test_an_addressed_plugin_line_reaches_only_its_context() -> None:
     line = PluginChangeLine(
         plugin=PluginName("im"),
@@ -538,7 +427,6 @@ def test_an_addressed_plugin_line_reaches_only_its_context() -> None:
 
     assert line_addresses_context(line, _OWNER) is True
     assert line_addresses_context(line, _OTHER) is False
-    assert line_wakes_context(line, _OWNER) is False
 
 
 def test_lines_of_one_fact_must_address_the_same_audience() -> None:
@@ -884,7 +772,7 @@ def test_a_continuation_receives_changes_before_its_first_step() -> None:
             continued,
             (
                 WorkChangeLine(
-                    transition=WorkChangeTransition.WAIT_RESOLVED,
+                    transition=WorkChangeTransition.STARTED,
                     goal=_GOAL,
                     owner_context_id=_OWNER,
                 ),

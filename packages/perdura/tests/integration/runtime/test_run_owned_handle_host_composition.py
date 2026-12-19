@@ -78,7 +78,7 @@ await suspend()""",
 _PARENT_READ_PROGRAM = execute_python_turn(
     "Reading the child Context result after its completion wakes the parent.",
     """search_handle = await child.result()
-results = await search_handle.get()""",
+results = await search_handle""",
 )
 _PARENT_RETURN_PROGRAM = execute_python_turn(
     "Returning the search results.",
@@ -86,7 +86,7 @@ _PARENT_RETURN_PROGRAM = execute_python_turn(
 )
 _CHILD_START_SEARCH_PROGRAM = execute_python_turn(
     "Starting the asynchronous search while its backend is pending.",
-    f"""search_handle = await web.search("{_QUERY}", num_results=1, timeout=60)""",
+    f"""search_handle = web.search("{_QUERY}", num_results=1, timeout=60)""",
 )
 _CHILD_RETURN_HANDLE_PROGRAM = execute_python_turn(
     "Returning the asynchronous search Handle.",

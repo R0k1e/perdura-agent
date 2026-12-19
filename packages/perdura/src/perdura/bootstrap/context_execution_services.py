@@ -11,7 +11,6 @@ from perdura.app.context_agent_lifecycle import ContextAgentLifecycle
 from perdura.app.context_agent_messages import ContextAgentMessages
 from perdura.app.context_agent_plugins import ContextAgentPlugins
 from perdura.app.context_agent_reads import ContextAgentReads
-from perdura.app.context_agent_references import ContextAgentReferences
 from perdura.app.context_agent_run_control import ContextAgentRunControl
 from perdura.app.context_agent_secrets import ContextAgentSecrets
 from perdura.app.context_agent_settings import ContextAgentSettings
@@ -249,13 +248,6 @@ def compose_context_execution_authorities(
         ),
         capabilities=ContextCapabilitiesQuery(
             configurations, dashboard_url=dashboard_url
-        ),
-        references=ContextAgentReferences(
-            access=access,
-            coordinator=coordinator,
-            exports=exports,
-            messages=contexts,
-            clock=clock,
         ),
         run_control=ContextAgentRunControl(
             access=access,

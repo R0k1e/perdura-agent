@@ -166,7 +166,7 @@ async def test_a_held_mailbox_reply_handle_still_replies_one_step_later(
         )
     )
 
-    assert report["handle_type"] == "UserChannelReplyHandle", report
+    assert report["handle_type"] == "ChannelHandle", report
 
     assert report["forged_reply_refused"] is True, report
 

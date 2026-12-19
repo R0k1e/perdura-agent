@@ -1,4 +1,4 @@
-"""A work item's receipt counts every Step its own waits woke."""
+"""A work item's receipt counts every Step it served."""
 
 from __future__ import annotations
 
@@ -19,19 +19,17 @@ from returns.result import Success
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
-# The item waits out an interval twice; each deadline wakes the next Step.
+# Each Step ends without returning, so the next one continues the item.
 _TURNS = (
     execute_python_turn(
-        "Take the first sample, then wait.",
+        "Take the first sample.",
         'item = await work.create("Sample the reading three times", refs=[me.context], done_when="Three samples are recorded.")\n'
         "await item.start()\n"
-        "samples = [1]\n"
-        "await item.wait(timeout=0.2)\n"
-        "await suspend()",
+        "samples = [1]",
     ),
     execute_python_turn(
-        "Take the second sample, then wait.",
-        "samples.append(2)\nawait item.wait(timeout=0.2)\nawait suspend()",
+        "Take the second sample.",
+        "samples.append(2)",
     ),
     execute_python_turn(
         "Take the last sample and finish.",
@@ -42,7 +40,7 @@ _TURNS = (
 _FIGURES = ("step_count", "active_seconds", "input_tokens", "output_tokens")
 
 
-async def test_a_receipt_counts_the_steps_its_waits_woke(
+async def test_a_receipt_counts_every_step_its_item_served(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with scripted_inference(tmp_path / "instance", monkeypatch, _TURNS):
@@ -65,7 +63,7 @@ async def test_a_receipt_counts_the_steps_its_waits_woke(
             )
             (item,) = (item.work_item_id for item in state.work.items)
             assert len(state.steps) == len(_TURNS)
-            # Every Step served the item, the woken ones included.
+            # Every Step served the item, the continued ones included.
             assert {step.work_item_ids for step in state.steps} == {(item,)}
 
             listed = await host.http.get(f"/ui-api/v1/contexts/{context_id}/receipts")

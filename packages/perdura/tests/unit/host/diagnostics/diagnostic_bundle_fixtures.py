@@ -54,16 +54,13 @@ from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
     CREATE_WORK,
-    REGISTER_WORK_WAIT,
     START_WORK,
 )
 from perdura.kernel.context.work.models import (
     CreateWorkItem,
-    RegisterWorkWait,
     StartWorkItem,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.wait import MessageMatch, MessageWorkWait
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.kernel.execution.opening_brief import opening_brief_message_ids
 from perdura.kernel.execution.opening_facts import RunOpeningFacts
@@ -147,7 +144,7 @@ def seed_message_log(
     layer: AgentRole = AgentRole.PERSONAL,
     fail_runs: bool = False,
     close: bool = False,
-    include_wait: bool = False,
+    include_work: bool = False,
     failure_summary: str = "Diagnostic fixture completed",
     ancestor_records: tuple[ContextRecord, ...] = (),
 ) -> Path:
@@ -166,7 +163,7 @@ def seed_message_log(
         layer,
         fail_runs,
         close,
-        include_wait,
+        include_work,
         failure_summary,
         ancestor_records,
     )
@@ -183,7 +180,7 @@ async def _seed(
     layer: AgentRole,
     fail_runs: bool,
     close: bool,
-    include_wait: bool,
+    include_work: bool,
     failure_summary: str,
     ancestor_records: tuple[ContextRecord, ...],
 ) -> Path:
@@ -292,8 +289,8 @@ async def _seed(
                 ),
                 deadline=actor_test_deadline(),
             )
-            if include_wait and run_id == run_ids[0]:
-                await _register_diagnostic_wait(
+            if include_work and run_id == run_ids[0]:
+                await _open_diagnostic_work(
                     actor,
                     context_id=context_id,
                     run_id=run_id,
@@ -354,11 +351,7 @@ async def _seed(
     return path
 
 
-_WAIT_MESSAGE_ID = "wait-registered"
-_AWAITED_MESSAGE_ID = "awaited-message"
-
-
-async def _register_diagnostic_wait(
+async def _open_diagnostic_work(
     actor: ContextActor,
     *,
     context_id: ContextId,
@@ -390,22 +383,6 @@ async def _register_diagnostic_wait(
                 work_item_id=work_item_id,
                 message_id=MessageId(f"work-started-{run_id}"),
                 occurred_at=OccurredAt(5),
-            ),
-        ),
-        deadline=actor_test_deadline(),
-    )
-    await actor.ref.ask(
-        Command(
-            command_id=CommandId(f"wait-{run_id}"),
-            name=REGISTER_WORK_WAIT,
-            data=RegisterWorkWait(
-                run_id=run_id,
-                work_item_id=work_item_id,
-                wait=MessageWorkWait(
-                    matches=(MessageMatch(reply_to=MessageId(_AWAITED_MESSAGE_ID)),)
-                ),
-                message_id=MessageId(_WAIT_MESSAGE_ID),
-                occurred_at=OccurredAt(6),
             ),
         ),
         deadline=actor_test_deadline(),
@@ -466,8 +443,6 @@ class CanonicalContextTree:
     closed_run_id: str
     sibling_run_id: str
     failure_message_id: str
-    wait_message_id: str
-    awaited_message_id: str
     operation_id: str
 
 
@@ -672,7 +647,7 @@ def seed_canonical_context_tree(
         *,
         fail_runs: bool = False,
         close: bool = False,
-        include_wait: bool = False,
+        include_work: bool = False,
     ) -> None:
         seed_message_log(
             store_root,
@@ -684,7 +659,7 @@ def seed_canonical_context_tree(
             ancestor_records=ancestors,
             fail_runs=fail_runs,
             close=close,
-            include_wait=include_wait,
+            include_work=include_work,
             failure_summary=failure_summary,
         )
 
@@ -696,7 +671,7 @@ def seed_canonical_context_tree(
         AgentRole.CHILD,
         (personal_record, workspace_record),
         fail_runs=True,
-        include_wait=True,
+        include_work=True,
     )
     _store(
         grandchild,
@@ -748,7 +723,5 @@ def seed_canonical_context_tree(
         closed_run_id="closed-run",
         sibling_run_id="sibling-run",
         failure_message_id=f"finished-{failed_run_id}",
-        wait_message_id=_WAIT_MESSAGE_ID,
-        awaited_message_id=_AWAITED_MESSAGE_ID,
         operation_id=f"invocation-{failed_run_id}",
     )

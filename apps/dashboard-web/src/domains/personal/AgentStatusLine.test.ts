@@ -8,7 +8,6 @@ import { processingStateOf } from "@/domains/chat/channelProcessingState";
 
 const progress = (fields: object) => ({ pending_requests: [], runs: [], work_items: [], attention_run_id: null, continuation_conditions: [], observed_at: 100, ...fields }) as unknown as DashboardContextProgressViewOutput;
 const run = (phase: string, started_at: number | null = 60) => ({ phase, admitted_at: 50, started_at });
-const waiting = (wait: object) => [{ wait: { wait } }];
 
 it("states the Agent's state from its recorded Runs, requests and waits", () => {
   expect(presentedAgentStatus(progress({ runs: [run("running")] }))).toMatchObject({ state: "working", startedAt: 60 });
@@ -33,24 +32,20 @@ it("states a CodeRun wait even while the Agent can process another message", () 
 });
 
 it("names a wait only when it waits for something specific, and still states a wait that names nothing", () => {
-  const reply = { kind: "message", matches: [{ reply_to: "question", cel_condition: null }], deadline_at: null };
-  expect(presentedAgentStatus(progress({ runs: [run("waiting")], work_items: waiting(reply), waits_only_for_reply: true }))?.state).toBe("idle");
-  const file = { kind: "message", matches: [{ reply_to: null, cel_condition: { expression: 'message.gist.subscription_id == "event:log"' } }], deadline_at: null };
+  expect(presentedAgentStatus(progress({ runs: [run("waiting")], waits_only_for_reply: true }))?.state).toBe("idle");
   const conditions = [{ event_id: "event:log", source: { kind: "file", paths: ["app.log"] } }];
-  expect(presentedAgentStatus(progress({ runs: [run("waiting")], work_items: waiting(file), continuation_conditions: conditions }))?.label).toContain("app.log");
+  expect(presentedAgentStatus(progress({ runs: [run("waiting")], continuation_conditions: conditions }))?.label).toContain("app.log");
   expect(presentedAgentStatus(progress({ runs: [run("waiting")], waits_only_for_reply: true }))?.state).toBe("idle");
   const unnamed = presentedAgentStatus(progress({ runs: [run("waiting")], work_items: [] }));
   expect(unnamed?.state).toBe("waiting");
-  expect(unnamed?.label).not.toBe(presentedAgentStatus(progress({ runs: [run("waiting")], work_items: waiting(file), continuation_conditions: conditions }))?.label);
+  expect(unnamed?.label).not.toBe(presentedAgentStatus(progress({ runs: [run("waiting")], continuation_conditions: conditions }))?.label);
 });
 
 it("gives the chat footer the state the header states, for a finished job and for a real wait", () => {
-  const reply = { kind: "message", matches: [{ reply_to: "question", cel_condition: null }], deadline_at: null };
-  const finished = progress({ runs: [run("waiting")], work_items: waiting(reply), waits_only_for_reply: true });
+  const finished = progress({ runs: [run("waiting")], waits_only_for_reply: true });
   expect(processingStateOf(presentedAgentStatus(finished))).toBe("idle");
-  const file = { kind: "message", matches: [{ reply_to: null, cel_condition: { expression: 'message.gist.subscription_id == "event:log"' } }], deadline_at: null };
   const conditions = [{ event_id: "event:log", source: { kind: "file", paths: ["app.log"] } }];
-  const awaiting = progress({ runs: [run("waiting")], work_items: waiting(file), continuation_conditions: conditions });
+  const awaiting = progress({ runs: [run("waiting")], continuation_conditions: conditions });
   expect(processingStateOf(presentedAgentStatus(awaiting))).toBe("waiting");
   expect(processingStateOf(presentedAgentStatus(progress({ runs: [run("running")] })))).toBe("working");
   expect(processingStateOf(presentedAgentStatus(progress({ runs: [run("running")], pending_requests: [{}] })))).toBe("decision");
@@ -78,20 +73,17 @@ it("states a listed workspace as its conversation header does, from the same fac
   expect(presentedStatusTone("waiting")).toBe("wait");
 });
 
-it.each([Locale.EN, Locale.ZH_CN])("states the matched timer’s next fire in %s", locale => {
+it.each([Locale.EN, Locale.ZH_CN])("states the earliest timer’s next fire in %s", locale => {
   const previous = getLocale();
   setLocale(locale);
   try {
     const next = Date.UTC(2026, 10, 24, 13, 30) / 1000;
-    const deadline = next + 3600;
-    const wait = { kind: "message", matches: [{ cel_condition: { expression: 'message.gist.subscription_id == "event:release"' } }], deadline_at: deadline };
     const timer = { event_id: "event:release", source: { kind: "timer", schedule: { after_seconds: 7200 } }, next_fire_at: next };
-    const other = { ...timer, event_id: "event:other", next_fire_at: next - 1800 };
-    const status = presentedAgentStatus(progress({ runs: [run("waiting")], work_items: waiting(wait), continuation_conditions: [other, timer] }));
+    const later = { ...timer, event_id: "event:other", next_fire_at: next + 1800 };
+    const status = presentedAgentStatus(progress({ runs: [run("waiting")], continuation_conditions: [later, timer] }));
     expect(status?.state).toBe("waiting");
     expect(status?.label).toContain(formatAbsoluteInstant(next));
-    expect(status?.label).not.toContain(formatAbsoluteInstant(deadline));
-    expect(status?.label).not.toContain(formatAbsoluteInstant(other.next_fire_at));
+    expect(status?.label).not.toContain(formatAbsoluteInstant(later.next_fire_at));
   } finally {
     setLocale(previous);
   }

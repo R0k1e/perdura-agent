@@ -14,8 +14,6 @@ from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
     WORK_CREATED,
     WORK_STARTED,
-    WORK_WAIT_DEADLINE_NOTICED,
-    WORK_WAIT_RESOLVED,
 )
 from perdura.kernel.execution.opening_brief import RUN_OPENING_BRIEF
 from perdura.kernel.execution.step_report import STEP_REPORT
@@ -49,8 +47,6 @@ def test_work_and_handle_facts_stay_canonical_without_individual_presentations()
         WORK_STARTED,
         WORK_COMPLETED,
         WORK_CANCELLED,
-        WORK_WAIT_RESOLVED,
-        WORK_WAIT_DEADLINE_NOTICED,
     ):
         assert definitions.has_presentation(name) is False, name
         resolved = definitions.resolve_current(name)

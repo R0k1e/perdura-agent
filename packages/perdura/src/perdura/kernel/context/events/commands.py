@@ -19,7 +19,6 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.plugin.events import (
     CancelEventSubscription,
-    CodeActionSpec,
     EventSubscriptionStatus,
     FileEventSource,
     FileEventValue,
@@ -29,7 +28,6 @@ from perdura.abi.plugin.events import (
     RecurringTimerEventSource,
     RegisterEventSubscription,
     ResumeEventSubscription,
-    SpawnActionSpec,
     SubscriptionId,
     TimerAtSource,
     TimerCronSource,
@@ -61,7 +59,6 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionResumed,
     EventSubscriptionUpdated,
     EventTimerMissed,
-    SpawnFireReference,
     timer_fires_once,
 )
 from perdura.kernel.context.scheduling.messages import (
@@ -173,10 +170,6 @@ def decide_update_event_subscription(
         command.subscription.source, WorkItemEventSource
     ):
         raise ValueError("WorkItem subscriptions use their original registration")
-    if isinstance(record.subscription.action, SpawnActionSpec) or isinstance(
-        command.subscription.action, SpawnActionSpec
-    ):
-        raise ValueError("Spawn subscriptions use their original registration")
     if record.cancelled:
         raise ValueError(
             "event_commands.decide_update_event_subscription: subscription "
@@ -338,9 +331,6 @@ def decide_resume_event_subscription(
         )
     if _pending_timer_schedules(schedules, command.subscription_id):
         raise ValueError("a paused subscription holds no pending timer schedule")
-    source = record.subscription.source
-    if not isinstance(source, TimerEventSource):
-        raise ValueError("only a timer subscription pauses")
     resumed = _message(
         EVENT_SUBSCRIPTION_RESUMED,
         command.event_message_id,
@@ -348,12 +338,17 @@ def decide_resume_event_subscription(
         EventSubscriptionResumed(subscription_id=command.subscription_id),
         content_authority=MessageAuthority.RUNTIME,
     )
-    due = resumed_timer_due(
-        source,
-        record.fire_count,
-        schedules,
-        command.subscription_id,
-        command.occurred_at,
+    source = record.subscription.source
+    due = (
+        resumed_timer_due(
+            source,
+            record.fire_count,
+            schedules,
+            command.subscription_id,
+            command.occurred_at,
+        )
+        if isinstance(source, TimerEventSource)
+        else None
     )
     if (due is None) != (command.schedule_message_id is None):
         raise ValueError("resume schedule reservation must match its next time")
@@ -430,7 +425,6 @@ def decide_fire_event_timer(
         if should_rearm and isinstance(source, TimerCronSource)
         else None
     )
-    action = record.subscription.action
     return (
         _message(
             EVENT_FIRED,
@@ -443,14 +437,7 @@ def decide_fire_event_timer(
                     fired_at=command.fired_at,
                     fire_ordinal=schedule.target.fire_ordinal,
                 ),
-                action=(
-                    SpawnFireReference(
-                        registration_id=record.registered_message_id,
-                        selected=record.pending_spawn_fire_id is None,
-                    )
-                    if isinstance(action, SpawnActionSpec)
-                    else action
-                ),
+                action=record.subscription.action,
                 timer_due_at=cron_due,
                 last_firing=not should_rearm,
             ),
@@ -620,8 +607,6 @@ def decide_record_external_event_fire(
 ) -> tuple[Message, ...]:
     record = events.require(command.subscription_id)
     action = record.subscription.action
-    if isinstance(action, SpawnActionSpec):
-        raise ValueError("Spawn actions require a timer occurrence")
     if record.cancelled:
         raise ValueError(
             "event_commands.decide_record_external_event_fire: subscription "
@@ -723,7 +708,6 @@ def work_item_event_fires(
         )
         for record in events.subscriptions
         if isinstance(record.subscription.source, WorkItemEventSource)
-        and isinstance(record.subscription.action, CodeActionSpec)
         and record.subscription.source.work_item_id == source.work_item_id
         and record.code_goal_revision == goal_revision
         and not record.cancelled

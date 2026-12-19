@@ -115,6 +115,7 @@ def code_tool_turn(
     background: bool = False,
     wait: float | None = None,
     notify: str | None = None,
+    title: str | None = None,
 ) -> ExecutePythonTurn:
     """One native code call that also states the code tool's window options."""
 
@@ -126,6 +127,8 @@ def code_tool_turn(
         arguments["wait"] = wait
     if notify is not None:
         arguments["notify"] = notify
+    if title is not None:
+        arguments["title"] = title
     return ExecutePythonTurn(
         summary=turn.summary, code=turn.code, raw_arguments=json.dumps(arguments)
     )

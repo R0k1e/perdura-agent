@@ -294,7 +294,7 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the first release
-format and the upgrade baseline. Revision 3 is the current one, reached by two
+format and the upgrade baseline. Revision 4 is the current one, reached by three
 adjacent steps. The first (`settled_input_upgrade`, revision 2) does two things
 to a Context store. It
 releases the pending deliveries an ended execution carried and never read,
@@ -310,7 +310,16 @@ executing together with the current Operations of those Steps, and rebuilds the
 file so the pages earlier records left free are returned. A packed payload keeps
 the digest of its unpacked canonical text, and a reader unpacks it before the
 digest check, so every record reads back byte-identical; the log is again
-untouched. The writer packs a payload as it stores it. Earlier development revisions were never shipped and no step
+untouched. The writer packs a payload as it stores it. The third
+(`retired_waits_and_actions_upgrade`, revision 4) drops the admission-wait log
+index and rewrites the records of removed mechanisms: WorkItem waits, Run wait
+timeouts and wait-boundary refusals lose those fields; work and suspend
+deadline schedules and Operations started by an event `spawn` action are
+removed; a subscription's `msg` action is removed, so each firing wakes the
+owner's model, and a subscription with a `spawn` or `code` action is kept
+cancelled without its action. It reads each payload unpacked and writes it back
+packed, and the log is again untouched. Earlier development revisions were
+never shipped and no step
 reads them, so a store carrying any other revision is refused without
 rewriting its source bytes. A fresh
 store has the current Context instructions, context sections, Inbox and

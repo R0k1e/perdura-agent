@@ -56,7 +56,8 @@ def _open_and_park(port: int):
         f"""session = await browser.create()
 page = await session.new_page()
 await page.goto("http://0.0.0.0:{port}/")
-await suspend(timeout=3600)""",
+await events.subscribe(source=events.source.timer.after(3600.0))
+await suspend()""",
     )
 
 

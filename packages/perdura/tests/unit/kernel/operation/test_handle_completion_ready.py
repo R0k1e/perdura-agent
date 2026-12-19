@@ -12,7 +12,7 @@ import pytest
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
+    CodeRunOperationOrigin,
     OperationOutcome,
     OperationPhase,
     StepOperationOrigin,
@@ -23,7 +23,6 @@ from perdura.abi.execution.syscall import (
     SyscallRequest,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
     HandleReady,
@@ -140,9 +139,7 @@ def _operation(context_id: ContextId, run_id: RunId | None) -> OperationRecord:
         operation_id=OperationId("same-operation"),
         origin=StepOperationOrigin(step_id=StepId("step"))
         if run_id is not None
-        else EventOperationOrigin(
-            subscription_id=SubscriptionId("timer"), fired_message_id=MessageId("fired")
-        ),
+        else CodeRunOperationOrigin(claim_message_id=MessageId("claim")),
         request=SyscallRequest(
             name=SyscallName("mcp.call"),
             result_authority=MessageAuthority.RUNTIME,

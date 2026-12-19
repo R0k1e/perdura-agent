@@ -94,8 +94,6 @@ class WorkOperation(StrEnum):
     UPDATE = "work.update"
     COMPLETE = "work.complete"
     CANCEL = "work.cancel"
-    REGISTER_WAIT = "work.register_wait"
-    WITHDRAW_WAIT = "work.withdraw_wait"
     VIEW = "work.view"
 
 
@@ -127,7 +125,6 @@ class EventOperation(StrEnum):
     CANCEL = "event.cancel_subscription"
     RESUME = "event.resume_subscription"
     LIST = "event.list_subscriptions"
-    HISTORY = "event.subscription_history"
     WEBHOOK_REGISTER = "webhook.register"
     WEBHOOK_LIST = "webhook.list"
     WEBHOOK_REMOVE = "webhook.remove"
@@ -197,8 +194,6 @@ class WebTransferHandlePort(HandleCompletionPort, Protocol):
 
 
 class RunOwnedOperationPort(WebTransferHandlePort, Protocol):
-    async def require_subscription_spawn(self, operation_id: OperationId) -> None: ...
-
     """Run-bound implementation with one closed entrypoint per domain family."""
 
     async def require_callable_availability(
@@ -483,9 +478,3 @@ __all__ = [
     "WorkOperation",
     "require_run_owned_operations",
 ]
-
-
-class WorkWaitKind(StrEnum):
-    DEADLINE = "deadline"
-    MESSAGE = "message"
-    OPERATION = "operation"

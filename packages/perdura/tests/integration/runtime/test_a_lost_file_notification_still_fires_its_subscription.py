@@ -54,14 +54,12 @@ _SUBSCRIBE_WRITE_AND_PARK = execute_python_turn(
 workdir = Path(me.workspace)
 compared = await events.subscribe(
     source=events.source.file.watch(["inbox/*.txt"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
 )
 
 (workdir / "inbox").mkdir(parents=True, exist_ok=True)
 (workdir / "inbox" / "hit.txt").write_text("a match\\n", encoding="utf-8")
 (workdir / "inbox" / "ignored.md").write_text("not a match\\n", encoding="utf-8")
 
-await scenario_work.wait(compared, timeout=__OBSERVATION_SECONDS__)
 await suspend()""",
 ).replace("__OBSERVATION_SECONDS__", repr(RUNTIME_OBSERVATION_BUDGET_SECONDS))
 

@@ -45,7 +45,7 @@ from perdura.abi.tool.handle_ready import (
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
-from perdura.kernel.context.handle_ready_wake import HANDLE_READY_VISIBILITY
+from perdura.kernel.context.presentation_catalog import HANDLE_READY_VISIBILITY
 from perdura.kernel.operation.handle_ready import (
     HandleReadyPresentation,
     handle_ready_guide,
@@ -225,7 +225,6 @@ def test_two_ready_items_of_identical_handles_differ_only_by_operation_id() -> N
     first = render("operation-1")
     second = render("operation-2")
 
-    # Historical message waits share this projection and still match this field.
     assert first != second
     assert first.replace("operation-1", "operation-2") == second
 
@@ -435,7 +434,7 @@ def test_an_unreachable_handle_is_not_named_and_gets_no_call() -> None:
         update={
             "handle_names": (
                 _handle_name(
-                    handle_type="UserChannelHandle",
+                    handle_type="ChannelHandle",
                     public_path="me",
                     identity=(("context_id", "context-1"),),
                 ),

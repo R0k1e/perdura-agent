@@ -371,7 +371,7 @@ async def test_sandbox_wait_outcome_is_wait_after_step_not_failed_continue(
     report = await adapter.execute(
         step_id=StepId("step-auto-park"),
         step_index=StepSeq(4),
-        canonical_code="await handle.get()\n",
+        canonical_code="await handle\n",
         runtime_context=runtime_context(
             context_id=ContextId("context-under-test"),
             run_id=RunId("run-under-test"),

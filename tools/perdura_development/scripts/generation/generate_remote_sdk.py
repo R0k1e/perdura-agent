@@ -79,7 +79,7 @@ DISCRIMINATOR_ENUM_AUTHORITIES = (
     ("ConfigValueKind", ("text", "opaque_secret_ref")),
     ("DriverKind", ("llm",)),
     ("EventActivityKind", ("fired", "source_rejected")),
-    ("EventActionKind", ("code", "msg", "spawn")),
+    ("EventExecutionKind", ("code", "wake")),
     ("EventSourceKind", ("file", "timer", "webhook", "work_item")),
     ("TimerScheduleKind", ("at", "cron", "every")),
     (OwnerScopeKind.__name__, tuple(member.value for member in OwnerScopeKind)),

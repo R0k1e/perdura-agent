@@ -108,16 +108,15 @@ shown_local = await show(path=local)
 
 session = await shell.new_session()
 count_held = ["bash", "-c", 'printf %s "$HELD" | wc -c']
-from_store = await (await session.spawn(count_held, env={{"HELD": stored}}, timeout=30)).get()
+from_store = await (session.spawn(count_held, env={{"HELD": stored}}, timeout=30))
 rows = await workspace.secrets.list()
 from_rows = [
-    (await (await session.spawn(count_held, env={{"HELD": row["reference"]}}, timeout=30)).get())["exit_code"]
+    (await (session.spawn(count_held, env={{"HELD": row["reference"]}}, timeout=30)))["exit_code"]
     for row in rows
 ]
 
 subscription = await events.subscribe(
     source=events.source.timer.after(3600.0),
-    action=events.action.msg(text="never fires in this test"),
 )
 listed = [
     row for row in await events.list_subscriptions()
@@ -174,9 +173,9 @@ report = {{
 
 _RETURN_REPORT_PROGRAM = execute_python_turn(
     "Returning what the previous Step recorded.",
-    """later = await (await session.spawn(
+    """later = await (session.spawn(
     ["bash", "-c", 'printf %s "$HELD"'], env={"HELD": stored}, timeout=30
-)).get()
+))
 report["later_secret_read"] = [later["exit_code"], later["stdout"]]
 return report""",
 )

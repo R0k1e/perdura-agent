@@ -439,8 +439,8 @@ await suspend()""",
                 execute_python_turn(
                     "Keep inherited boundaries and reply.",
                     f"""from pathlib import Path
-timer = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=1), action=events.action.msg(text="own timer"))
-watcher = await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]), action=events.action.msg(text="own files"))
+timer = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=1))
+watcher = await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]))
 outside_report = await work.create("Outside report", refs=[me.context], done_when="Publish the report")
 await outside_report.start()
 await outside_report.complete(title="Outside report", files=[{str(outside)!r}])
@@ -452,15 +452,6 @@ for method in ["POST", "GET"]:
 request = next(item for item in me.mailbox[me.step] if item.meta["name"] == "communication.message_posted")
 await request.reply("child-ready")
 await suspend()""",
-                ),
-            )
-            # Completing the ordinary outside report wakes this goal once.
-            # That wake is not a new model decision and must stay parked.
-            inference.enqueue_for(
-                "Check inherited boundaries and reply.",
-                execute_python_turn(
-                    "Park after the ordinary outside report completes.",
-                    "await suspend()",
                 ),
             )
             inference.enqueue_for(

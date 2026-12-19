@@ -8,8 +8,6 @@ from perdura.app.receipt_buckets import (
     BUCKET_SECONDS,
     ReceiptBucket,
     ReceiptBuckets,
-    Span,
-    scheduled_shell_span,
 )
 from perdura.app.receipt_step_facts import ReceiptStepFact
 from perdura.app.receipt_work_history import ReceiptWorkHistory
@@ -102,7 +100,6 @@ def changed_receipt_buckets(
     state: ContextState, plan: ActorStateCommitPlan, kept: ReceiptBuckets
 ) -> ReceiptBucketUpdate:
     settled: dict[StepId, StepProjection] = {}
-    shells: list[Span] = []
     for delta in plan.partition_deltas:
         if delta.partition is ActorStatePartition.CONTEXT_STEP:
             # This partition stores Context Steps in conversation order.
@@ -113,8 +110,6 @@ def changed_receipt_buckets(
         elif delta.partition is ActorStatePartition.CONTEXT_OPERATION:
             for record in delta.upserts:
                 operation = state.operations.operations[record.ordinal]
-                if (span := scheduled_shell_span(operation)) is not None:
-                    shells.append(span)
                 if (
                     operation.request.name == MODEL_INFER_SYSCALL
                     and operation.outcome is not None
@@ -124,7 +119,7 @@ def changed_receipt_buckets(
                         step = state.step(step_id)
                         if step.terminal_at is not None:
                             settled[step_id] = step
-    if not settled and not shells:
+    if not settled:
         return _NO_BUCKET_CHANGES
     if kept.last_step is not None and any(
         step.seq <= kept.last_step for step in settled.values()
@@ -133,7 +128,7 @@ def changed_receipt_buckets(
         # ordinary settlement path appends; a correction replaces the projection.
         return rebuild_receipt_buckets(state)
     steps = ReceiptStepFact.from_steps(state, settled.values())
-    return ReceiptBucketUpdate(kept.adding(steps, tuple(shells)))
+    return ReceiptBucketUpdate(kept.adding(steps))
 
 
 def read_receipt_buckets_on(

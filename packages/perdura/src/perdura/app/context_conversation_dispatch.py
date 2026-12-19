@@ -107,7 +107,6 @@ from perdura.kernel.context.work.records import (
     WorkItemRecord,
     WorkPhase,
 )
-from perdura.kernel.context.work.wait_decisions import pending_work_deadline
 from perdura.kernel.context.workspace_handoff import (
     POST_WORKSPACE_HANDOFF,
     PostWorkspaceHandoff,
@@ -910,12 +909,6 @@ class ContextConversationDispatcher:
                         reason=WorkCancellationReason.REQUESTED,
                         message_id=derive_message_id(command_id, 0),
                         occurred_at=occurred_at,
-                        deadline_cancel_message_id=(
-                            derive_message_id(command_id, 1)
-                            if pending_work_deadline(item, workspace.schedules)
-                            is not None
-                            else None
-                        ),
                     ),
                 ),
                 deadline=self._deadline(),

@@ -57,8 +57,8 @@ reference = next((row["reference"] for row in rows if row["name"] == {_NAME!r}
                  and row["origin"]["context_id"] == me.context.context_id), None)
 if reference is not None:
     try:
-        request = await web.request("POST", {url!r}, headers={{"X-Synthetic-Token": reference}})
-        result = await request.get()
+        request = web.request("POST", {url!r}, headers={{"X-Synthetic-Token": reference}})
+        result = await request
     except OperationFailure:
         pass
 await suspend()

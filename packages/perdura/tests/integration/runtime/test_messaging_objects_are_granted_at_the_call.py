@@ -73,7 +73,7 @@ _INBOUND = (
 ).encode()
 
 # An open WorkItem with no registered wait does not let suspend park.
-_PARK = "\nawait ledger.wait(timeout=86400)\nawait suspend()"
+_PARK = "\nawait suspend()"
 _START = (
     'ledger = await work.create(goal="Keep the mailbox", refs=[me.mailbox[0][0]], '
     'done_when=["Mailbox used"])\nawait ledger.start()\n'
@@ -305,12 +305,11 @@ def _once_script():
     return (
         execute_python_turn(
             "Connect the mailbox after its card.",
-            _START + 'connecting = await comms.email.connect("vendor")\n'
-            "await ledger.wait(connecting)" + _PARK,
+            _START + 'connecting = comms.email.connect("vendor")\n' + _PARK,
         ),
         execute_python_turn(
             "Send after the recipient card.",
-            "account = await connecting.get()\n" + _send("First") + _PARK,
+            "account = await connecting\n" + _send("First") + _PARK,
         ),
         execute_python_turn("Send again in the same goal.", _send("Second") + _PARK),
         execute_python_turn("Send under a revised goal.", _send("Revised") + _PARK),
@@ -411,11 +410,9 @@ def _revocation_script(attempts: str):
     return (
         execute_python_turn(
             "Connect and send once.",
-            _START + 'connecting = await comms.email.connect("vendor")\n'
-            "await ledger.wait(connecting)\n"
-            "account = await connecting.get()\n"
-            "original = await account.open('INBOX', '7')\n"
-            "await original.get()\n" + _send("Granted") + _PARK,
+            _START + 'connecting = comms.email.connect("vendor")\n'
+            "account = await connecting\n"
+            "original = await account.open('INBOX', '7')\n" + _send("Granted") + _PARK,
         ),
         execute_python_turn("Use the revoked object.", _REFUSED + attempts + _PARK),
         execute_python_turn("Finish.", "await ledger.cancel()\nreturn"),

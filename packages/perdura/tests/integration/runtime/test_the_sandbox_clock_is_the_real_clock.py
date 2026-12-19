@@ -84,16 +84,11 @@ else:
 # unittest.mock imports and uses the real asyncio through library builtins.
 from unittest.mock import AsyncMock
 library_result = await AsyncMock(return_value=7)()
-try:
-    raise HandleNotReady("pending")
-except HandleNotReady:
-    caught_not_ready = True
 failure_reason = RunFailed("not possible").reason
 report = {
     "refused": refused,
     "prebound": prebound,
     "library_result": library_result,
-    "caught_not_ready": caught_not_ready,
     "interaction_error": issubclass(InteractionDeliveryFailed, Exception),
     "operation_error": issubclass(OperationFailed, Exception),
     "failure_reason": failure_reason,
@@ -155,10 +150,10 @@ async def test_a_step_measures_real_elapsed_time(
                 context="elapsed time",
             )
 
-            assert readings.pop("refused") == [True] * 7
+            # Agent code uses the real asyncio; only the blocking sleep is refused.
+            assert readings.pop("refused") == [False] * 5 + [True] * 2
             assert readings.pop("prebound") is False
             assert readings.pop("library_result") == 7
-            assert readings.pop("caught_not_ready") is True
             assert readings.pop("interaction_error") is True
             assert readings.pop("operation_error") is True
             assert readings.pop("failure_reason") == "not possible"

@@ -89,14 +89,14 @@ _BUILD_A_PROJECT = execute_python_turn(
     "Creating a project environment in the workdir.",
     """import os
 session = await shell.new_session()
-built = await session.spawn(["python3", "-m", "venv", ".venv"], timeout=None)
+built = session.spawn(["python3", "-m", "venv", ".venv"], timeout=None)
 await suspend()""",
 )
 
 _READ_THE_BUILD = execute_python_turn(
     "Reading the build and ending this residency.",
     """import signal
-build = await built.get()
+build = await built
 print(build["exit_code"], build["stderr"][-400:])
 os.kill(os.getpid(), signal.SIGKILL)""",
 )
@@ -106,7 +106,7 @@ _USE_THE_PROJECT = execute_python_turn(
     """from pathlib import Path
 venv_present = (Path(me.workspace) / ".venv").is_dir()
 session = await shell.new_session()
-prefix_job = await session.spawn(
+prefix_job = session.spawn(
     [".venv/bin/python", "-c", "import sys; print(sys.prefix)"], timeout=None
 )
 await suspend()""",
@@ -117,7 +117,7 @@ _READ_THE_PROJECT = execute_python_turn(
     """import json
 from pathlib import Path
 
-prefix = await prefix_job.get()
+prefix = await prefix_job
 project_report = {
     "venv_present": venv_present,
     "exit_code": prefix["exit_code"],
@@ -188,7 +188,7 @@ async def test_a_workdir_project_environment_survives_a_new_residency(
 _UV_VERSION_IN_A_SHELL = execute_python_turn(
     "Asking the shell which uv it runs.",
     """session = await shell.new_session()
-version_job = await session.spawn(["uv", "--version"], timeout=None)
+version_job = session.spawn(["uv", "--version"], timeout=None)
 await suspend()""",
 )
 
@@ -197,7 +197,7 @@ _READ_THE_UV_VERSION = execute_python_turn(
     """import json
 from pathlib import Path
 
-version = await version_job.get()
+version = await version_job
 version_report = {
     "exit_code": version["exit_code"],
     "stdout": version["stdout"].strip(),
@@ -266,15 +266,15 @@ async def test_a_host_without_uv_does_not_start(
 _INSTALL_WITH_THE_DEFAULT_CACHE = execute_python_turn(
     "Installing into a workdir project with uv.",
     """session = await shell.new_session()
-synced = await session.spawn(
+synced = session.spawn(
     ["bash", "-c", "uv init --bare --no-workspace --name probe && uv sync"],
     timeout=None,
 )
-home_write = await session.spawn(
+home_write = session.spawn(
     ["bash", "-c", 'mkdir "$HOME/{probe}"'],
     timeout=None,
 )
-library_write = await session.spawn(
+library_write = session.spawn(
     ["bash", "-c", 'mkdir "$HOME/Library/{probe}"'],
     timeout=None,
 )
@@ -285,12 +285,12 @@ _READ_THE_INSTALL = execute_python_turn(
     "Reading the install and the home write.",
     """async def refused_exit_code(invocation):
     try:
-        return (await invocation.get())["exit_code"]
+        return (await invocation)["exit_code"]
     except OperationFailed as exc:
         return exc.exit_code
 
 
-sync_result = await synced.get()
+sync_result = await synced
 install_report = {
     "library_exit_code": await refused_exit_code(library_write),
     "sync_exit_code": sync_result["exit_code"],

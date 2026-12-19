@@ -36,9 +36,7 @@ from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.tool_sandbox_lane_support import read_written_json_object
-from perdura.abi.execution.syscall import EventOperationOrigin
 from perdura.abi.plugin.events import EventSubscriptionStatus
-from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.kernel.context.state import ContextState
@@ -117,7 +115,7 @@ await suspend()""",
     )
 
 
-_TICK = 'events.action.msg(text="tick")'
+_TICK = "None"
 
 
 async def _create(host: LaneHost, key: str) -> str:
@@ -302,58 +300,6 @@ async def test_a_counted_timer_spends_no_count_on_missed_firings(
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit a fixed events.subscribe program whose scheduled shell action appends one literal byte to a workspace file.",
-)
-def _spawn_subscribe_program():
-    return _subscribe_program(
-        "events.source.timer.every(3600.0, max_fires=3)",
-        'events.action.spawn(["bash", "-c", "printf x >> missed-marker.txt"])',
-    )
-
-
-async def test_a_scheduled_shell_runs_none_of_its_missed_firings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store_root = tmp_path / "instance"
-    clock = _HeldClock(monkeypatch)
-    turns = (_spawn_subscribe_program(), _record_program("seen"))
-    async with scripted_inference(store_root, monkeypatch, turns):
-        async with open_lane_host(store_root) as host:
-            context_id = await _create(host, "missed-spawn")
-            state = await _settled(
-                host, context_id, lambda _: True, "the timer to park"
-            )
-            first_due = _next_due(state)
-        clock.move_to(first_due + _HOUR + _HOUR / 2)
-        async with open_lane_host(store_root) as host:
-            finished = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
-                what="the missed firings to be told",
-            )
-            assert _record(finished).fire_count == 0
-            assert _record(finished).status is EventSubscriptionStatus.ACTIVE
-            assert not any(
-                isinstance(operation.origin, EventOperationOrigin)
-                for operation in finished.operations.operations
-            )
-            seen = await _report(store_root, context_id)
-
-    marker = (
-        context_workspace_root(store_root, RuntimeContextId(context_id))
-        / "missed-marker.txt"
-    )
-    assert not marker.exists()
-    assert [entry["name"] for entry in seen] == [_MISSED]
-    assert seen[0]["gist"]["missed_firings"] == 2
-    assert _instant(seen[0]["gist"]["next_fire_at"]) == pytest.approx(
-        first_due + 2 * _HOUR
-    )
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
     reason="Emit a fixed program waiting on a one-off timer at one numeric instant; it launches nothing.",
 )
 def _one_off_wait_program(fire_at: float):
@@ -361,12 +307,10 @@ def _one_off_wait_program(fire_at: float):
         "Waiting on a one-off timer.",
         f"""ticks = await events.subscribe(
     source=events.source.timer.at({fire_at!r}),
-    action=events.action.msg(text="at the hour"),
 )
 seen = []
 item = await work.create("Wait for the hour", refs=[], done_when="the hour has come")
 await item.start()
-await item.wait(ticks)
 await suspend()""",
     )
 
@@ -385,10 +329,7 @@ async def test_a_waited_one_off_timer_that_passed_is_told_instead_of_fired(
     ):
         async with open_lane_host(store_root) as host:
             context_id = await _create(host, "missed-one-off")
-            waiting = await _settled(
-                host, context_id, lambda _: True, "the wait to park"
-            )
-            assert any(item.active_wait is not None for item in waiting.work.items)
+            await _settled(host, context_id, lambda _: True, "the wait to park")
             clock.move_to(fire_at + 2 * _HOUR)
             finished = await wait_for_context_state(
                 host_server_state(host.app),
@@ -398,7 +339,6 @@ async def test_a_waited_one_off_timer_that_passed_is_told_instead_of_fired(
             )
             assert _record(finished).fire_count == 0
             assert _record(finished).status is EventSubscriptionStatus.EXHAUSTED
-            assert all(item.active_wait is None for item in finished.work.items)
             seen = await _report(store_root, context_id)
 
     assert [entry["name"] for entry in seen] == [_MISSED]

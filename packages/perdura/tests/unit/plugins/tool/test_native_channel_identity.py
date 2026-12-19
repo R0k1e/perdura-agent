@@ -4,9 +4,9 @@ import pytest
 from perdura.abi.plugin.channel import AgentChannelMessageView
 from perdura.abi.tool.visible_handles import (
     ChannelHandle,
-    ChannelReplyHandle,
     channel_message_shape_docs,
 )
+from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.plugins.builtin.email.tool import EmailHandle, EmailMessageHandle
 from perdura.plugins.builtin.im.im import IMConfiguredProfileHandle
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 
 def test_channel_capability_requires_its_actual_context_and_retains_reply_anchor():
-    handle = ChannelReplyHandle(
+    handle = ChannelHandle(
         channel_id="parent-conversation",
         owner_context_id=ContextId("owner"),
         reply_to_message_id="message",
@@ -24,8 +24,9 @@ def test_channel_capability_requires_its_actual_context_and_retains_reply_anchor
         "channel_id": "parent-conversation",
         "owner_context_id": "owner",
         "reply_to_message_id": "message",
+        "person_present": False,
     }
-    restored = ChannelReplyHandle.model_validate(handle.identity_data())
+    restored = ChannelHandle.model_validate(handle.identity_data())
     assert restored.identity_data() == handle.identity_data()
     with pytest.raises(ValidationError):
         ChannelHandle.model_validate({"channel_id": "conversation"})
@@ -69,3 +70,29 @@ def test_email_and_im_handles_retain_required_context_identity():
     assert "activate_for_context" in {
         method.name for method in IMConfiguredProfileHandle.contract.methods
     }
+
+
+@pytest.mark.parametrize(
+    ("stored_type", "person_present"),
+    (
+        ("ChannelReplyHandle", False),
+        ("UserChannelHandle", True),
+        ("UserChannelReplyHandle", True),
+    ),
+)
+def test_a_stored_channel_handle_of_a_retired_type_decodes_with_its_flags(
+    stored_type: str, person_present: bool
+) -> None:
+    registry = HandleClassRegistry()
+    registry.register_class(ChannelHandle)
+    decoded = registry.decode(
+        stored_type,
+        {
+            "channel_id": "conversation",
+            "owner_context_id": "owner",
+            "reply_to_message_id": "message",
+        },
+    )
+    assert type(decoded) is ChannelHandle
+    assert decoded.person_present is person_present
+    assert decoded.reply_to_message_id == "message"

@@ -21,11 +21,14 @@ from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
     CodeRunSettlement,
     CodeRunSubmission,
+    InferenceNote,
+    NamespaceView,
 )
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.current_state_records import (
     ContextPluginDisabled,
+    ContextReclaimArchive,
     ContextSecretDisabled,
 )
 from perdura.kernel.context.events.models import EventSubscriptionRecord
@@ -95,6 +98,17 @@ CONTEXT_CODE_RUN_SETTLED = keyed_partition_contract(
     ActorStatePartition.CONTEXT_CODE_RUN_SETTLED,
     CodeRunSettlement,
     lambda item: actor_state_record_key(str(item.claim.code_run_id)),
+)
+CONTEXT_INFERENCE_NOTE = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_INFERENCE_NOTE,
+    InferenceNote,
+    lambda item: actor_state_record_key(str(item.inference_id)),
+)
+CONTEXT_NAMESPACE_VIEW = singleton_partition_contract(
+    ActorStatePartition.CONTEXT_NAMESPACE_VIEW, NamespaceView
+)
+CONTEXT_RECLAIM_ARCHIVE = singleton_partition_contract(
+    ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE, ContextReclaimArchive
 )
 CONTEXT_RESULT_STORE = singleton_partition_contract(
     ActorStatePartition.CONTEXT_RESULT_STORE, ResultStore
@@ -339,6 +353,9 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_CODE_RUN_PENDING,
             CONTEXT_CODE_RUN_ACTIVE,
             CONTEXT_CODE_RUN_SETTLED,
+            CONTEXT_INFERENCE_NOTE,
+            CONTEXT_NAMESPACE_VIEW,
+            CONTEXT_RECLAIM_ARCHIVE,
             CONTEXT_SCHEDULE,
             CONTEXT_OPERATION,
             CONTEXT_CURRENT_OPERATION,

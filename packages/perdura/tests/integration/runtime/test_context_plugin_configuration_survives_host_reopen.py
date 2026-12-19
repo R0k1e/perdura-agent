@@ -81,7 +81,7 @@ return True""",
 
 _CHILD_READS_FROZEN_CONFIGURATION = execute_python_turn(
     "Report the child Run's Agent-visible frozen Plugin configuration.",
-    """capabilities = await me.context.capabilities()
+    """capabilities = await me.capabilities()
 plugin = next(item for item in capabilities["plugins"] if item["name"] == "telegram")
 profile = next(
     item

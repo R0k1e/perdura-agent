@@ -41,7 +41,7 @@ pytestmark = pytest.mark.contract_family("runtime.context")
         (
             "event.register_subscription",
             "{'source': {'kind': 'timer', 'schedule': 'at', 'fire_at': 4102444800.0}, "
-            "'action': {'kind': 'msg', 'text': 'Role test timer'}}",
+            "'action': None}",
         ),
     ),
 )
@@ -143,7 +143,16 @@ async def test_provider_native_role_precedes_effect_and_all_object_grants(
                 assert record.outcome is OperationOutcome.FAILED
                 assert record.error is not None
                 assert record.error.code == "kernel_operation_refused"
-                assert record.error.details["exception_type"] == "ContextAccessDenied"
+                # Personal's timer subscription is refused by the source rule
+                # every registration path shares, before any object grant.
+                refused_by = (
+                    "OperationRefused"
+                    if operation == "event.register_subscription"
+                    else "ContextAccessDenied"
+                )
+                assert record.error.details["exception_type"] == refused_by, (
+                    record.error
+                )
                 assert browser_starts == []
                 assert shell_starts == []
                 assert owned_subscriptions == ()

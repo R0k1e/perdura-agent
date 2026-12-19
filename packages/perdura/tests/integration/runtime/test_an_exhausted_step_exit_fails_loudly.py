@@ -94,7 +94,6 @@ _PARENT_DELEGATES = execute_python_turn(
 )
 await child_work.start()
 child = await agents.create("Record one piece of progress and return.", returns=dict[str, bool])
-await child_work.wait(child)
 await suspend()""",
 )
 
@@ -107,7 +106,8 @@ except OperationFailed as failed:
 else:
     raise RuntimeError("The failed child had a result")
 await child.send("Finish the goal after the failed execution.")
-await suspend(timeout=3600)""",
+await events.subscribe(source=events.source.timer.after(3600.0))
+await suspend()""",
 )
 
 _CHILD_RETURNS = execute_python_turn(

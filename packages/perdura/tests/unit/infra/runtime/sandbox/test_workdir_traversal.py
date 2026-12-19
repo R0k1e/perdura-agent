@@ -27,9 +27,7 @@ from perdura.infra.runtime.sandbox.workdir_traversal import (
 )
 from perdura.primitive.identities import ContextId, RunId
 
-from packages.perdura.tests.unit.infra.runtime.sandbox.test_exec_flow_handle_not_ready import (
-    run_step,
-)
+from packages.perdura.tests.helpers.sandbox_step_flow import run_step
 
 
 def _delta(root: Path, previous, current):

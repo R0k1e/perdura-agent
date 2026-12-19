@@ -69,16 +69,16 @@ def _build_start_program() -> ExecutePythonTurn:
     return execute_python_turn(
         "Start shell commands and read only some of them.",
         f"""session = await shell.new_session()
-long_job = await session.spawn({_LONG_COMMAND!r})
-counterpart_job = await session.spawn({_LONG_COMMAND!r})
-counterpart = await counterpart_job.get()
+long_job = session.spawn({_LONG_COMMAND!r})
+counterpart_job = session.spawn({_LONG_COMMAND!r})
+counterpart = await counterpart_job
 observed = await counterpart_job.observe()
 output_lines = await counterpart_job.history(limit=40)
-denied_job = await session.spawn(
+denied_job = session.spawn(
     ["bash", "-c", "printf x > /etc/perdura-readiness-denied.txt"]
 )
-plain = await (await session.spawn(["bash", "-c", "exit 3"])).get()
-await (await session.spawn(["bash", "-c", "sleep 0.5"])).get()
+plain = await (session.spawn(["bash", "-c", "exit 3"]))
+await (session.spawn(["bash", "-c", "sleep 0.5"]))
 invocations = await session.history()
 observation_report = {{
     "counterpart": counterpart,
@@ -100,9 +100,9 @@ _START_PROGRAM = _build_start_program()
 # a stderr-classified boundary failure cannot invent an approval request.
 _READ_DELIVERED_PROGRAM = execute_python_turn(
     "Read the results the readinesses delivered.",
-    """observation_report["long_value"] = await long_job.get()
+    """observation_report["long_value"] = await long_job
 try:
-    await denied_job.get()
+    await denied_job
     observation_report["denied"] = {"raised": None}
 except OperationFailed as exc:
     observation_report["denied"] = {

@@ -8,14 +8,11 @@ import type { DashboardContextProgressViewOutput, DashboardContextResultViewOutp
 import { createApiClient } from "@/infra/platform/apiClient";
 import { queryKeys } from "@/infra/query/keys";
 import { getLocale, Locale, setLocale } from "@/infra/i18n/locale";
-import { getPreferredTimeZone, setPreferredTimeZone } from "@/primitives/timeFormat";
 import { t, type TranslationKey } from "@/infra/i18n/t";
 import { ReceiptDialog } from "./ReceiptDialog";
 import { arrivals } from "./ReceiptHost";
 import { layoutReceipt } from "./receiptImage";
 import { buildReceipt, receiptLines, receiptText } from "./receiptModel";
-import type { ActivityItem } from "./activityLine";
-import { jobRecord } from "./jobRecord";
 import { formatSpan } from "@/primitives/span";
 import { formatTimes } from "./figures";
 
@@ -116,9 +113,8 @@ it("starts with requests, answers, unique consecutive deliveries and the final s
   const answer = item("interaction_response", { request_title: "Skip rows?", request_permissions: [], summary: { intent: "choose_one", selected_label: "Skip", custom_text: "" } });
   const rows = [request, ...Array.from({ length: 15 }, (_, index) => [
     item("step", { run_id: "run", step_id: `s-${index}` }),
-    item("event_fired", { event_id: `timer-${index}`, source_kind: "timer", action_kind: "msg" }),
+    item("event_fired", { event_id: `timer-${index}`, source_kind: "timer", action_kind: "wake" }),
   ]).flat(), answer, delivery(result),
-  item("work_change", { message_name: "work.wait.registered", work_item_ids: ["w"], wait: { subjects: [{ kind: "event", event_id: "timer", source_kind: "timer" }] } }),
   delivery(result), item("step_outcome", { run_id: "run", step_id: "stop", terminal: { kind: "failed" } })];
   const failed = { ...run, phase: "failed" as const, failure: "x", failure_cause: "environment_failed" as const };
   const view = await open({ rows, results: [result, result], status: "failed", prog: progress({ runs: [failed], attention_run_id: "run" }) });
@@ -160,7 +156,7 @@ it("shows ten scheduled wakes and their span in one row before delivery", async 
   const rows = Array.from({ length: 10 }, (_, index) => {
     const runId = `timer-${index}`;
     const at = 1000 + index * 60;
-    const firing = item("event_fired", { recorded_at: at, event_id: "minute", source_kind: "timer", action_kind: "msg" });
+    const firing = item("event_fired", { recorded_at: at, event_id: "minute", source_kind: "timer", action_kind: "wake" });
     const step = item("step", { recorded_at: at + 1, run_id: runId, step_id: runId, run_wake_message_id: firing.message_id });
     return [firing, step];
   }).flat();
@@ -175,43 +171,20 @@ it("shows ten scheduled wakes and their span in one row before delivery", async 
   await view.done();
 });
 
-it("keeps the backend's scheduled shell aggregate in the visible and exported receipt", async () => {
-  const firing = item("event_fired", {
-    event_id: "timer", source_kind: "timer", action_kind: "spawn",
-    detail: { kind: "event_activity", context_id: "w", event_id: "timer", activity_id: "latest" },
-    spawn: {
-      subscription_name: "Check the export", occurrence_count: 10, attempted_count: 8,
-      coalesced_count: 2, latest_status: "failed", pause_reason: "consecutive_failures",
-      executing_seconds: 12, model_calls: 0,
-    },
-  });
-  const view = await open({ rows: [firing], results: [] });
-  const rendered = [...view.container.querySelectorAll<HTMLButtonElement>("button.receipt-row")];
-  expect(rendered).toHaveLength(1);
-  const model = buildReceipt({ workspace: "W", goal: "Check the export", summary: summary(), record: jobRecord([firing as unknown as ActivityItem], () => null), stopCause: null, results: [], outcome: { kind: "delivered", why: null } });
-  for (const text of [rendered[0]?.textContent, receiptText(model)]) {
-    expect(text).toContain("10 firings");
-    expect(text).toContain("Failed");
-    expect(text).toContain(t("personal.scheduledShell.executing", { duration: formatSpan(12) }));
-    expect(text).toContain("0 model calls");
-    expect(text).toContain("Paused after three failures");
-  }
-  await act(async () => rendered[0]?.click());
-  expect(view.onNavigate).toHaveBeenCalledWith(target, "records", expect.objectContaining({ kind: "history", workItemId: "work", recordKey: expect.any(String) }));
-  await view.done();
-});
-
-it("folds ten wakes when the job waits on its timer again after each one", async () => {
+/** A timer that fires `count` times, each firing waking one Step. */
+function timerWakes(count: number, { start = 1000, every = 60 } = {}) {
   seq = 0;
-  const wait = (name: string, at: number) => item("work_change", { recorded_at: at, message_name: name, work_item_ids: ["w"], goal: "g", wait: { registered_at: at, subjects: [{ kind: "event", event_id: "minute", source_kind: "timer", source: null }] } });
-  const rows: ReturnType<typeof item>[] = [wait("work.wait.registered", 999)];
-  for (let index = 0; index < 10; index++) {
-    const at = 1000 + index * 60;
-    const firing = item("event_fired", { recorded_at: at, event_id: "minute", source_kind: "timer", action_kind: "msg" });
-    rows.push(firing, wait("work.wait.resolved", at + 0.5));
-    rows.push(item("step", { recorded_at: at + 1, run_id: `r${index}`, step_id: `s${index}`, run_wake_message_id: firing.message_id }));
-    if (index < 9) rows.push(wait("work.wait.registered", at + 2));
+  const rows: ReturnType<typeof item>[] = [];
+  for (let index = 0; index < count; index++) {
+    const at = start + index * every;
+    const firing = item("event_fired", { recorded_at: at, event_id: "minute", source_kind: "timer", action_kind: "wake" });
+    rows.push(firing, item("step", { recorded_at: at + 1, run_id: `r${index}`, step_id: `s${index}`, run_wake_message_id: firing.message_id }));
   }
+  return rows;
+}
+
+it("folds ten wakes of one timer into one row", async () => {
+  const rows = timerWakes(10);
   rows.push(item("result_submission", { recorded_at: 1600, title: "Readings", version: 1 }));
   const view = await open({ rows });
   await expandRecord(view.container);
@@ -222,42 +195,12 @@ it("folds ten wakes when the job waits on its timer again after each one", async
   await view.done();
 });
 
-/** A job that waits out each interval itself: a wait for a time, its resumption, and the Step it woke, `count` times. */
-function timeWaits(count: number, { start = 1_796_036_864, every = 68, waited = 55, open = false } = {}) {
-  seq = 0;
-  const rows: ReturnType<typeof item>[] = [];
-  const wait = (name: string, registered: number, at: number) => item("work_change", {
-    recorded_at: at, message_name: name, work_item_ids: ["work"], goal: "g",
-    wait: { registered_at: registered, deadline_at: null, subjects: [{ kind: "time", at: registered + waited }] },
-  });
-  for (let index = 0; index < count; index++) {
-    const registered = start + index * every;
-    rows.push(wait("work.wait.registered", registered, registered), wait("work.wait.resolved", registered, registered + waited));
-    rows.push(item("step", { recorded_at: registered + waited + 1, run_id: "run", step_id: `s${index}` }));
-  }
-  if (open) rows.push(wait("work.wait.registered", start + count * every, start + count * every));
-  return rows;
-}
-
 const shareAs = async (label: TranslationKey) => {
   await act(async () => document.querySelector<HTMLButtonElement>(".receipt-share > button")?.click());
   await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent === t(label))?.click());
 };
 
-it("folds ten waits for a time and their resumptions into one row with the count", async () => {
-  const view = await open({ rows: timeWaits(10), results: [] });
-  // Folded, the whole record is that one row, so there is nothing more to expand.
-  expect(toggle(view.container, t("personal.receipt.showRecord"))).toBeUndefined();
-  const rows = [...view.container.querySelectorAll(".receipt-list > li")];
-  expect(rows).toHaveLength(1);
-  expect(rows[0]?.getAttribute("data-record-kind")).toBe("waited");
-  expect(rows[0]?.textContent).toContain(formatTimes(10));
-  expect(rows[0]?.textContent).toContain(t("personal.record.every", { interval: formatSpan(68) }));
-  expect(rows[0]?.textContent).toContain(t("personal.record.waitedInAll", { duration: formatSpan(550) }));
-  await view.done();
-});
-
-it("shows the folded row in the collapsed record and in the image of a job made only of waits", async () => {
+it("shows the folded row in the collapsed record and in the image of a job made only of timer wakes", async () => {
   const drawn: string[] = [];
   const context = new Proxy({ measureText: (text: string) => ({ width: text.length * 7 }), fillText: (text: string) => { drawn.push(text); } }, {
     get: (target, name) => name in target ? target[name as keyof typeof target] : () => undefined,
@@ -269,7 +212,7 @@ it("shows the folded row in the collapsed record and in the image of a job made 
   Object.defineProperty(URL, "createObjectURL", { configurable: true, value: () => "blob:receipt" });
   Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => undefined });
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
-  const view = await open({ rows: timeWaits(10), results: [] });
+  const view = await open({ rows: timerWakes(10), results: [] });
   const collapsed = [...view.container.querySelectorAll(".receipt-list > li")];
   expect(collapsed).toHaveLength(1);
   expect(collapsed[0]?.textContent).toContain(formatTimes(10));
@@ -281,31 +224,11 @@ it("shows the folded row in the collapsed record and in the image of a job made 
 });
 
 it("keeps the only row of a record no rule names in the collapsed receipt", async () => {
-  const view = await open({ rows: timeWaits(1), results: [] });
+  const view = await open({ rows: timerWakes(1), results: [] });
   const collapsed = [...view.container.querySelectorAll(".receipt-list > li")];
   expect(collapsed).toHaveLength(1);
-  expect(collapsed[0]?.getAttribute("data-record-kind")).toBe("waited");
+  expect(collapsed[0]?.getAttribute("data-record-kind")).toBe("fired");
   await view.done();
-});
-
-it("states every time of a receipt with waits in one format, in English and in Chinese", async () => {
-  const initial = getLocale();
-  const zone = getPreferredTimeZone();
-  setPreferredTimeZone("UTC");
-  try {
-    for (const locale of [Locale.EN, Locale.ZH_CN]) {
-      setLocale(locale);
-      // Afternoon times, where a 24-hour and a 12-hour clock disagree.
-      const view = await open({ rows: timeWaits(3, { start: Date.UTC(2026, 10, 30, 19, 7) / 1000, open: true }), results: [] });
-      await expandRecord(view.container);
-      const text = view.container.querySelector(".receipt-list")?.textContent ?? "";
-      const clocks = [...text.matchAll(/\d{1,2}:\d{2}(\s?[AP]M)?/g)];
-      // The folded row's time, the open wait's time and the time it waits for.
-      expect(clocks).toHaveLength(3);
-      expect(new Set(clocks.map(clock => clock[1] === undefined ? "24-hour" : "12-hour")).size).toBe(1);
-      await view.done();
-    }
-  } finally { setLocale(initial); setPreferredTimeZone(zone); }
 });
 
 it("shows four figures directly below the title on waiting and delivered receipts", async () => {
@@ -430,15 +353,14 @@ it("announces a ticket only for a job that stopped working on a result, a questi
   expect(arrivals("remote", [entry("idle", { result_head_count: 1, lifecycle: "closed" })], seen)).toHaveLength(1);
 });
 
-it("states the folded waits, the time and the usage in the reader's own whole figures, in English and in Chinese", async () => {
+it("states the folded wakes, the time and the usage in the reader's own whole figures, in English and in Chinese", async () => {
   const initial = getLocale();
   try {
     for (const locale of [Locale.EN, Locale.ZH_CN]) {
       setLocale(locale);
-      const view = await open({ rows: timeWaits(4, { every: 8, waited: 7 }), results: [], sum: summary({ active_seconds: 321, input_tokens: 2892, output_tokens: 1446 }) });
+      const view = await open({ rows: timerWakes(4, { every: 8 }), results: [], sum: summary({ active_seconds: 321, input_tokens: 2892, output_tokens: 1446 }) });
       const row = view.container.querySelector(".receipt-list > li")?.textContent ?? "";
-      expect(row).toContain(t("personal.record.every", { interval: formatSpan(8) }));
-      expect(row).toContain(t("personal.record.waitedInAll", { duration: formatSpan(28) }));
+      expect(row).toContain(formatSpan(24));
       const figures = view.container.querySelector("header h2 + dl");
       const figure = (label: TranslationKey) => [...(figures?.querySelectorAll(".work-figure") ?? [])].find(item => item.firstElementChild?.textContent === t(label))?.querySelector("dd")?.textContent ?? "";
       const time = figure("personal.receipt.total.activeTime");

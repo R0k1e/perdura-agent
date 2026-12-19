@@ -84,7 +84,6 @@ _REGISTER_TIMER_PROGRAM = execute_python_turn(
     "Registering a bounded timer and parking until it fires.",
     f"""poll_timer = await events.subscribe(
     source=events.source.timer.every({_TIMER_INTERVAL_SECONDS}, max_fires={_TIMER_FIRES}),
-    action=events.action.msg(text="poll tick"),
 )
 timer_observations = []
 await suspend()""",

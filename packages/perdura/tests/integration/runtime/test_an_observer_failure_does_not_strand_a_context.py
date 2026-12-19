@@ -68,9 +68,7 @@ def _build_subscribe_and_park() -> ExecutePythonTurn:
 (Path(me.workspace) / "inbox").mkdir(parents=True, exist_ok=True)
 waited = await events.subscribe(
     source=events.source.file.watch(["__WAITED__"], changes=["created"]),
-    action=events.action.msg(text="the inbox changed"),
 )
-await scenario_work.wait(waited)
 await suspend()""".replace("__WAITED__", _WAITED),
     )
 
@@ -101,9 +99,7 @@ def _fire_count(snapshot: ContextState) -> int:
 
 
 def _parked(snapshot: ContextState) -> bool:
-    return any(run.phase is RunPhase.WAITING for run in snapshot.runs) and any(
-        item.active_wait is not None for item in snapshot.work.items
-    )
+    return any(run.phase is RunPhase.WAITING for run in snapshot.runs)
 
 
 async def _advance_the_log(

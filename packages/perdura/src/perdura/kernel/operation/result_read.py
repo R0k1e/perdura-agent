@@ -14,9 +14,9 @@ def operation_result_was_read(
     """Whether this Context already read the result of *operation_id*.
 
     The evidence is a recorded `operation.result.read` of that Operation which
-    returned its terminal outcome -- a value, or the typed failure `get()`
-    raises from it. A read that found nothing yet (`HandleNotReady`), one still
-    in flight, or none at all is not a read of the result.
+    returned its terminal outcome -- a value, or the typed failure awaiting
+    the Handle raises from it. A read still in flight, or none at all, is not
+    a read of the result.
     """
 
     for record in operations.referring_to(operation_id):

@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from typing import ClassVar
 
 from perdura.abi.context import (
     ContextGoalStatus,
     ContextLifecycle,
-    ReferenceMode,
 )
 from perdura.abi.context_observation import (
     ContextResultObservation,
@@ -18,10 +16,10 @@ from perdura.abi.context_observation import (
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.python_value import PythonReturnContract
-from perdura.abi.json import JsonObject, project_boundary_path
+from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.message_transform import agent_visible_gist
-from perdura.abi.tool.async_result import HandleNotReady, read_async_result
+from perdura.abi.tool.async_result import HandleResultUnavailable, read_async_result
 from perdura.abi.tool.availability import (
     AVAILABLE,
     PERSONAL_ONLY,
@@ -53,7 +51,6 @@ from perdura.abi.tool.specification import (
 )
 from perdura.primitive.identities import (
     ContextId,
-    ExportId,
     MessageId,
     OperationId,
 )
@@ -277,30 +274,20 @@ class AgentHandle(ResultCapability, BaseHandle):
                 ContextHostOperation.PAUSE,
                 "async def pause() -> dict[str, object]",
                 "Pause this Agent when its Context processes the command. Incoming messages wait until resume().",
+                availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
                 "resume",
                 ContextHostOperation.RESUME,
                 "async def resume() -> dict[str, object]",
                 "Resume this paused Agent when its Context processes the command.",
+                availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
                 "history",
                 ContextHostOperation.HISTORY,
-                "async def history(*, limit: int = 20, step_seq: int | None = None, before: str | None = None, work_item_id: str | None = None) -> dict[str, object]",
-                "Read this Agent's recorded execution. Pass next_before as before for older rows, or select an exact Step by number. Filter by work_item_id for execution recorded against one WorkItem.",
-            ),
-            context_control_method_contract(
-                "deliveries",
-                ContextHostOperation.DELIVERIES,
-                "async def deliveries() -> list[DeliveryDict]",
-                "List what this Agent delivered, newest first: its current file results. Each item has id, kind ('result'), name, media_type, size and delivered_at. Only the Agent that opened this Agent lists them; a delivered file is copied with fetch().",
-            ),
-            context_control_method_contract(
-                "fetch",
-                ContextHostOperation.FETCH,
-                "async def fetch(delivery: str | dict[str, object], *, to: str | None = None) -> str",
-                "Copy one delivered file, exactly as it was delivered, into your own files and return its path; later changes to the Agent's own file do not show. delivery is an item of deliveries() or its id. to is an absolute file path under me.workspace, me.userdir or me.agentdir, or a directory ending with '/'; by default the file is saved under me.agentdir/downloads. A taken name gets a numbered suffix, nothing is overwritten. Read the path, or pass it to send(files=[path]) to forward it.",
+                "async def history(*, limit: int = 20, before: str | None = None, work_item_id: str | None = None) -> dict[str, object]",
+                "Read this Agent's recorded execution. Pass next_before as before for older rows. Filter by work_item_id for execution recorded against one WorkItem.",
             ),
             context_control_method_contract(
                 "search",
@@ -320,23 +307,17 @@ class AgentHandle(ResultCapability, BaseHandle):
                 result_authority=MessageAuthority.RUNTIME,
             ),
             context_control_method_contract(
-                "capabilities",
-                ContextHostOperation.CAPABILITIES,
-                "async def capabilities() -> ContextCapabilitiesDict",
-                "Read the Plugins, configuration and tool documentation in effect for this Agent.",
-            ),
-            context_control_method_contract(
                 "close",
                 ContextHostOperation.CLOSE,
                 'async def close() -> {"context_id": str, "lifecycle": str, "revision": int}',
-                "Request close of a Context below your own; it and every open Context below it close once their Runs settle. Returns the accepted lifecycle without waiting; closing is pending and closed confirms final closure. result() and wait(child) observe the goal outcome, not final closure.",
+                "Request close of a Context below your own; it and every open Context below it close once their Runs settle. Returns the accepted lifecycle without waiting; closing is pending and closed confirms final closure. result() observes the goal outcome, not final closure.",
+                availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
                 "reopen",
                 ContextHostOperation.REOPEN,
                 'async def reopen() -> {"context_id": str, "lifecycle": str, "revision": int}',
-                "Reopen a closed workspace, whoever opened it, with the agents its close stopped; an open one reads unchanged.",
-                availability=PERSONAL_ONLY,
+                "Reopen this closed Agent below your own with the agents its close stopped; Personal also reopens any of its workspaces, whoever opened it. An open one reads unchanged.",
             ),
             context_control_method_contract(
                 "rename",
@@ -353,24 +334,11 @@ class AgentHandle(ResultCapability, BaseHandle):
                 availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
-                "cancel_subscription",
-                ContextHostOperation.CANCEL_SUBSCRIPTION,
-                'async def cancel_subscription(subscription: str | dict[str, object]) -> {"subscription_id": str, "status": str}',
-                "Cancel one of this workspace's subscriptions: an item of state()['active_subscriptions'] or its subscription_id.",
-                availability=PERSONAL_ONLY,
-            ),
-            context_control_method_contract(
                 "delete",
                 ContextHostOperation.DELETE,
                 'async def delete() -> {"context_id": str, "title": str, "deleted_context_ids": list[str]}',
                 "Delete this closed workspace with its files, records and agents. The person approves it on a card naming the workspace; a denied card leaves it intact. close() it first.",
                 availability=PERSONAL_ONLY,
-            ),
-            context_control_method_contract(
-                "attach_reference",
-                ContextHostOperation.REFERENCE,
-                "async def attach_reference(source: AgentHandle, *, resource: ExportId, mode: ReferenceMode, version: MessageId | None = None) -> ContextReferenceDict",
-                "Attach an authorized source export. A link never grants source access or imports its policies.",
             ),
         ),
     )
@@ -407,11 +375,10 @@ class AgentHandle(ResultCapability, BaseHandle):
             self,
             *,
             limit: int = 20,
-            step_seq: int | None = None,
             before: str | None = None,
             work_item_id: str | None = None,
         ) -> JsonObject:
-            arguments: JsonObject = {"limit": limit, "step_seq": step_seq}
+            arguments: JsonObject = {"limit": limit}
             if before is not None:
                 arguments["before"] = before
             if work_item_id is not None:
@@ -433,37 +400,6 @@ class AgentHandle(ResultCapability, BaseHandle):
             if "next_before" in result:
                 page["next_before"] = result["next_before"]
             return page
-
-    class deliveries(HandleTool):
-        async def __call__(self) -> list[JsonObject]:
-            result = _JSON_OBJECT.validate_python(
-                await _context_call(self._handle, ContextHostOperation.DELIVERIES)
-            )
-            return _JSON_ROWS.validate_python(result["items"])
-
-    class fetch(HandleTool):
-        async def __call__(
-            self,
-            delivery: str | JsonObject,
-            *,
-            to: str | os.PathLike[str] | None = None,
-        ) -> str:
-            delivery_id = delivery if isinstance(delivery, str) else delivery.get("id")
-            if not isinstance(delivery_id, str) or not delivery_id:
-                raise ValueError("fetch takes an item of deliveries() or the id of one")
-            result = await _context_call(
-                self._handle,
-                ContextHostOperation.FETCH,
-                {
-                    "delivery": delivery_id,
-                    "to": to
-                    if to is None or isinstance(to, str)
-                    else project_boundary_path(to),
-                },
-            )
-            if not isinstance(result, str):
-                raise TypeError("A fetch returns the written path")
-            return result
 
     class search(HandleTool):
         async def __call__(
@@ -490,7 +426,7 @@ class AgentHandle(ResultCapability, BaseHandle):
         async def __call__(self) -> object:
             handle = self._handle
             if not isinstance(handle, AgentHandle) or handle.operation_id is None:
-                raise HandleNotReady(
+                raise HandleResultUnavailable(
                     "This Context reference has no creator result operation"
                 )
             value = await read_async_result(handle, operation_id=handle.operation_id)
@@ -509,12 +445,6 @@ class AgentHandle(ResultCapability, BaseHandle):
                     ContextHostOperation.SEND,
                     {"message": text, "files": list(files or ())},
                 )
-            )
-
-    class capabilities(HandleTool):
-        async def __call__(self) -> JsonObject:
-            return _JSON_OBJECT.validate_python(
-                await _context_call(self._handle, ContextHostOperation.CAPABILITIES)
             )
 
     class close(HandleTool):
@@ -549,57 +479,10 @@ class AgentHandle(ResultCapability, BaseHandle):
                 )
             )
 
-    class cancel_subscription(HandleTool):
-        async def __call__(self, subscription: str | JsonObject) -> JsonObject:
-            identity = (
-                subscription
-                if isinstance(subscription, str)
-                else subscription.get("subscription_id")
-            )
-            if not isinstance(identity, str) or not identity:
-                raise ValueError(
-                    "cancel_subscription takes an item of state()['active_subscriptions'] "
-                    "or its subscription_id"
-                )
-            return _JSON_OBJECT.validate_python(
-                await _context_call(
-                    self._handle,
-                    ContextHostOperation.CANCEL_SUBSCRIPTION,
-                    {"subscription_id": identity},
-                )
-            )
-
     class delete(HandleTool):
         async def __call__(self) -> JsonObject:
             return _JSON_OBJECT.validate_python(
                 await _context_call(self._handle, ContextHostOperation.DELETE)
-            )
-
-    class attach_reference(HandleTool):
-        async def __call__(
-            self,
-            source: AgentHandle,
-            *,
-            resource: ExportId,
-            mode: ReferenceMode,
-            version: MessageId | None = None,
-        ) -> JsonObject:
-            handle = self._handle
-            if not isinstance(handle, AgentHandle):
-                raise TypeError("Reference requires a AgentHandle receiver")
-            if (mode is ReferenceMode.PINNED) != (version is not None):
-                raise ValueError("Only a pinned reference requires an exact version")
-            return _JSON_OBJECT.validate_python(
-                await get_sandbox_ctx().sys_call(
-                    ContextHostOperation.REFERENCE.value,
-                    {
-                        "context_id": handle.context_id,
-                        "source_context_id": source.context_id,
-                        "export_id": resource,
-                        "mode": mode.value,
-                        "version": version,
-                    },
-                )
             )
 
 

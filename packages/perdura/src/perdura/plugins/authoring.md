@@ -214,5 +214,5 @@ ids, and runtime databases never belong in the package.
 `workspace.plugins.list/search/install/install_remote/remove` manage the shared
 Plugin Catalog; `workspace.plugins.dev.new/pack/checkout` manage authoring inputs.
 `me.packages.install/list/remove` manage Python environment packages.
-Read `await me.context.capabilities()` for effective Plugin bindings,
+Read `await me.capabilities()` for effective Plugin bindings,
 configuration origins, and each Plugin’s optional `ui` descriptor.

@@ -6,11 +6,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 from perdura.abi.context import ContextLifecycle
-from perdura.abi.execution.run_owned_operations import EventOperation
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import CodeOperationOrigin
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.events import SpawnActionSpec, subscription_registration_key
 from perdura.abi.tool.availability import AgentRole
 from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityAssociationAvailability,
@@ -29,37 +26,18 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.condition_failure import WorkWaitConditionFailed
-from perdura.kernel.context.work.models import (
-    WorkCancelled,
-    WorkCompleted,
-    WorkWaitDeadlineNoticed,
-    WorkWaitRegistered,
-    WorkWaitResolved,
-    WorkWaitWithdrawn,
-)
+from perdura.kernel.context.work.models import WorkCancelled, WorkCompleted
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.run.projections import StepProjection, StepProjectionFacts
 from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     StepId,
-    SubscriptionId,
     WorkItemId,
 )
 
-RECEIPT_VISIBLE_WORK_EVIDENCE = (
-    WorkCompleted,
-    WorkCancelled,
-    WorkWaitRegistered,
-    WorkWaitResolved,
-    WorkWaitWithdrawn,
-    WorkWaitDeadlineNoticed,
-    WorkWaitConditionFailed,
-)
+RECEIPT_VISIBLE_WORK_EVIDENCE = (WorkCompleted, WorkCancelled)
 
 
 async def opening_receipt_item(
@@ -167,9 +145,7 @@ def receipt_outcome(
         RunPhase.PAUSING,
     }:
         return DashboardReceiptOutcome.RUNNING
-    if item.active_wait is not None or (
-        run is not None and run.phase is RunPhase.WAITING
-    ):
+    if run is not None and run.phase is RunPhase.WAITING:
         return DashboardReceiptOutcome.WAITING
     return DashboardReceiptOutcome.NOT_FINISHED
 
@@ -202,68 +178,6 @@ class ReceiptStepIndex:
             positions={step.step_id: index for index, step in enumerate(ordered)},
             latest=steps[-1],
         )
-
-
-def receipt_spawn_subscriptions(
-    state: ContextState, item_id: WorkItemId
-) -> frozenset[SubscriptionId]:
-    subscriptions: set[SubscriptionId] = set()
-    for step in state.steps:
-        if step.work_item_ids != (item_id,):
-            continue
-        for operation in state.operations.originated_by_step(step.step_id):
-            if operation.request.name != EventOperation.REGISTER:
-                continue
-            result = operation.result
-            if result is None or not isinstance(result.value, dict):
-                continue
-            identity = result.value.get("subscription_id")
-            if not isinstance(identity, str):
-                continue
-            record = state.events.get(SubscriptionId(identity))
-            if record is not None and isinstance(
-                record.subscription.action, SpawnActionSpec
-            ):
-                subscriptions.add(record.subscription.subscription_id)
-    return frozenset(subscriptions)
-
-
-async def read_receipt_spawn_subscriptions(
-    state: ContextState,
-    item_id: WorkItemId,
-    read_operation: Callable[[OperationId], Awaitable[NativeOperationRecord | None]],
-    read_step: Callable[[StepId], Awaitable[StepProjectionFacts]],
-) -> frozenset[SubscriptionId]:
-    """Resolve retained Spawn registrations and their Work scope by identity."""
-    subscriptions: set[SubscriptionId] = set()
-    for event in state.events.subscriptions:
-        identity = event.subscription.subscription_id
-        if not isinstance(event.subscription.action, SpawnActionSpec):
-            continue
-        key = subscription_registration_key(identity)
-        if key is None:
-            continue
-        operation = await read_operation(OperationId(key))
-        if (
-            operation is None
-            or operation.request.name != EventOperation.REGISTER
-            or operation.result is None
-            or not isinstance(operation.result.value, dict)
-            or operation.result.value.get("subscription_id") != identity
-        ):
-            continue
-        operations = (operation,)
-        if isinstance(operation.origin, CodeOperationOrigin):
-            parent = await read_operation(operation.origin.code_operation_id)
-            if parent is None:
-                raise LookupError("Spawn registration Code operation is missing")
-            operations = (parent, operation)
-        step_id = NativeOperationState(operations=operations).origin_step_id(operation)
-        if step_id is not None and (await read_step(step_id)).work_item_ids == (
-            item_id,
-        ):
-            subscriptions.add(identity)
-    return frozenset(subscriptions)
 
 
 async def receipt_step_groups(

@@ -234,14 +234,16 @@ manuals omit `agents.create`. One catalog availability condition controls
 prompt membership and call admission by role and caller scope.
 
 Only Personal has `workspace.open` and `workspace.list` and operates its
-workspaces as the person does: reopen, rename, revise instructions, cancel a
-subscription and, on the person's card, delete. The instance module, each
+workspaces as the person does: pause, resume, close, rename, revise
+instructions and, on the person's card, delete. The instance module, each
 change on the person's card, is Personal's too. An Agent never closes,
 cancels or pauses itself; those controls act on descendants.
 workspace.settings, workspace.plugins and workspace.secrets expose
 role-filtered management of the caller space. `AgentHandle` has `send`,
-`delegate`, `history`, `cancel` and `reopen`, plus Personal's management
-operations. Inferences and CodeRuns have no Agent Python, Public HTTP or SDK
+`history`, `search`, `result`, `cancel` and `reopen` (any Agent may reopen
+an Agent below its own), plus Personal's management operations; an Agent
+reads its own capabilities with `me.capabilities()` and resolves any short
+id with `me.get(id)`. Inferences and CodeRuns have no Agent Python, Public HTTP or SDK
 creation or control surface.
 
 ### Work and settlement

@@ -106,6 +106,6 @@ async def test_dashboard_interaction_issues_only_the_interaction_operation() -> 
         body="Provide token",
         fields=["api_token"],
         scope="context",
-    )
+    ).handle()
 
     assert request.message_id == "request-1"

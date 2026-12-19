@@ -30,7 +30,7 @@ def build_provider_declaration() -> IMProviderSpec:
         platform="email",
         connect_tool_name="connect",
         connect_description=(
-            "Connect a saved mailbox by name. Await get() on the returned handle for the connected account."
+            "Connect a saved mailbox by name. Await the returned handle for the connected account."
         ),
         # Single authority: the agent-facing connect signature lives on the
         # tool contract (idempotent — config is optional on reuse by name).
@@ -134,7 +134,7 @@ def build_provider_declaration() -> IMProviderSpec:
             "Other mailboxes use a password or app password. Supply server settings and a username for unrecognized providers.",
         ),
         agent_actions=(
-            "After setup reports completed, bind connect_handle = await comms.email.connect(name='main'), then account = await connect_handle.get() for the EmailHandle, and use methods such as await account.list(), await account.send(...), or await message.reply(...).",
+            "After setup reports completed, bind connect_handle = await comms.email.connect(name='main'), then account = await connect_handle for the EmailHandle, and use methods such as await account.list(), await account.send(...), or await message.reply(...).",
         ),
         post_connect_discovery=(
             "After the get method returns the account, list folders or messages before replying to inbound mail."

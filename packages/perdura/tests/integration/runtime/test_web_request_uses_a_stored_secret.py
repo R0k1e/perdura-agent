@@ -185,26 +185,26 @@ def _start_turn(base_url: str):
         "Starting requests that carry the stored secret by reference.",
         f"""token = {secret_placeholder(_SECRET_NAME)!r}
 base = {base_url!r}
-report_handle = await web.request(
+report_handle = web.request(
     "GET",
     f"{{base}}/v1/{{token}}/report",
     params={{"key": token}},
     headers={{"Authorization": f"Bearer {{token}}"}},
     timeout=(5, 30),
 )
-echo_handle = await web.request(
+echo_handle = web.request(
     "POST",
     f"{{base}}/echo",
     json={{"nested": [{{"token": token}}]}},
     auth=("ada", token),
 )
-redirect_handle = await web.request(
+redirect_handle = web.request(
     "GET",
     f"{{base}}/redirect",
     headers={{"Authorization": f"Bearer {{token}}", "X-Api-Key": token}},
     cookies={{"session": token}},
 )
-bounce_handle = await web.request(
+bounce_handle = web.request(
     "GET",
     f"{{base}}/bounce",
     headers={{"Authorization": f"Bearer {{token}}", "X-Api-Key": token}},
@@ -215,10 +215,10 @@ bounce_handle = await web.request(
 
 _COLLECT_TURN = execute_python_turn(
     "Reading the responses and the saved file.",
-    """response = await report_handle.get()
-echo = await echo_handle.get()
-redirected = await redirect_handle.get()
-bounced = await bounce_handle.get()
+    """response = await report_handle
+echo = await echo_handle
+redirected = await redirect_handle
+bounced = await bounce_handle
 with open(response["content_path"], "rb") as stream:
     saved = stream.read()
 report = {

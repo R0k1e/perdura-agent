@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from types import SimpleNamespace
 
-from perdura.abi.tool import async_result
 from perdura.abi.tool.bounds import DeclaredBound, fill_bounds
 
 
@@ -23,9 +22,6 @@ def instruction_bounds(*, step_compute_seconds: float) -> tuple[DeclaredBound, .
     """
 
     return (
-        DeclaredBound(
-            "get_settle_seconds", async_result, "AGENT_STEP_SETTLE_SECONDS", "g"
-        ),
         DeclaredBound(
             "step_compute_seconds",
             SimpleNamespace(seconds=step_compute_seconds),

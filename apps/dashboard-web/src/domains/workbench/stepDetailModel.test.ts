@@ -7,13 +7,12 @@ const base = { status: "completed", tool_calls: [], unattributed_async_results: 
 
 describe("stepIsWaiting", () => {
   it.each([
-    ["a registered wait", { ...base, work_item_transitions: [{ transition: "wait_registered" }] }, false, true],
     ["a call still unanswered", { ...base, tool_calls: [{ async_results: [{ outcome: null }] }] }, false, true],
     ["a syscall still unanswered", { ...base, unattributed_async_results: [{ outcome: null }] }, false, true],
     ["its Run resting after it", base, true, true],
     ["a settled async result", { ...base, tool_calls: [{ async_results: [{ outcome: "succeeded" }] }] }, false, false],
     ["nothing outstanding", base, false, false],
-    ["a failure, which reads as failed", { ...base, status: "failed", work_item_transitions: [{ transition: "wait_registered" }] }, true, false],
+    ["a failure, which reads as failed", { ...base, status: "failed", unattributed_async_results: [{ outcome: null }] }, true, false],
   ])("%s", (_name, step, resting, expected) => {
     expect(stepIsWaiting(step as never, resting)).toBe(expected);
   });

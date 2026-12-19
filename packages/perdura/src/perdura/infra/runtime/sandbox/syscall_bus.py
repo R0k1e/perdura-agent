@@ -56,7 +56,7 @@ from typing import (
 
 from anyio import to_thread
 from loguru import logger
-from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
+from perdura.abi.execution.python_value import PythonValueTransfer
 from perdura.abi.execution.sandbox import SuspendSignal
 from perdura.abi.execution.syscall import (
     AUTHORIZATION_WAIT_DEFERRED,
@@ -64,6 +64,10 @@ from perdura.abi.execution.syscall import (
     RecordedSyscallOutcome,
     RecordedSyscallSuccess,
     operation_failure,
+)
+from perdura.abi.execution.syscall_wait import (
+    SYSCALL_WAIT_ABANDONED,
+    WAIT_ONLY_SYSCALLS,
 )
 from perdura.abi.execution.tool_outcome import (
     TOOL_OUTCOME_ARGUMENT,
@@ -88,8 +92,7 @@ from perdura.infra.runtime.sandbox.step_verdict import (
     StepVerdictKind,
 )
 from perdura.kernel.execution.handle_registry import (
-    resolve_declared_handle_class,
-    restore_declared_handle_result,
+    decode_declared_handle,
 )
 from perdura.kernel.execution.namespace_state import StepRuntimeBinding
 from perdura.kernel.execution.observation_render import (
@@ -361,6 +364,17 @@ async def _do_syscall(
     try:
         try:
             result = await fut
+        except asyncio.CancelledError:
+            if name in WAIT_ONLY_SYSCALLS:
+                # Only the read ends; the Operation it read keeps running.
+                write_msg(
+                    ctx,
+                    {
+                        "type": SYSCALL_WAIT_ABANDONED,
+                        "operation_id": str(operation_id),
+                    },
+                )
+            raise
         finally:
             scope.waiting_for = None
         logger.debug(f"[syscall_bus] result operation_id={operation_id} ok")
@@ -458,13 +472,6 @@ class SandboxCtxBus:
         return normalized_value or None
 
     @property
-    def execution_mode(self) -> str:
-        raw_value = self._inner.patch.get("execution_mode")
-        if raw_value == "code":
-            return "code"
-        return "agent_step"
-
-    @property
     def current_output_buf(self) -> SyscallBoundaryValue:
         return self._inner.current_output_buf
 
@@ -480,9 +487,6 @@ class SandboxCtxBus:
         self, op: str, args: dict[str, Any] | None = None
     ) -> SyscallBoundaryValue:
         return await sys_call(self._inner, op, args)
-
-    def restore_local_handle(self, reference: HandleResultRef) -> BaseHandle:
-        return restore_declared_handle_result(reference, source_operation_id=None)
 
     def export_python_value(self, value: object) -> PythonValueTransfer:
         shared_memory_uid = write_python_value_shm(
@@ -526,9 +530,9 @@ class SandboxCtxBus:
         )
         if isinstance(value, ReturnedHandleTransfer):
             reference = value.reference
-            handle_class = resolve_declared_handle_class(reference.handle_type)
-            handle = handle_class.model_validate(
-                {field.name: field.value for field in reference.identity}
+            handle = decode_declared_handle(
+                reference.handle_type,
+                {field.name: field.value for field in reference.identity},
             )
             if not isinstance(handle, BaseHandle):
                 raise TypeError("Returned Handle type must implement BaseHandle")
@@ -543,10 +547,8 @@ class SandboxCtxBus:
             return handle
         return value
 
-    def record_suspend_request(self, *, timeout_seconds: float | None = None) -> None:
-        self._inner.step_verdict = RecordedStepVerdict(
-            kind=StepVerdictKind.SUSPEND, timeout_seconds=timeout_seconds
-        )
+    def record_suspend_request(self) -> None:
+        self._inner.step_verdict = RecordedStepVerdict(kind=StepVerdictKind.SUSPEND)
 
     def mark_work_item_started(self, item_id: str) -> None:
         self._inner.mark_work_item_started(item_id)

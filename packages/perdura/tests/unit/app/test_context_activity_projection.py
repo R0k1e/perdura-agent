@@ -22,7 +22,6 @@ from perdura.abi.plugin.events import (
     EventSourceKind,
     FileEventSource,
     FireOrdinal,
-    MsgActionSpec,
     ScheduleId,
     SubscriptionId,
     TimerEventSource,
@@ -63,8 +62,6 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivitySecretSummary,
     DashboardWorkActivityStep,
     DashboardWorkActivityStepOutcome,
-    DashboardWorkActivityWaitAnswer,
-    DashboardWorkActivityWaitEvent,
     DashboardWorkActivityWorkChange,
 )
 from perdura.kernel.communication.messages import MessagePosted
@@ -86,13 +83,6 @@ from perdura.kernel.context.work.messages import WORK_COMPLETED
 from perdura.kernel.context.work.models import (
     WorkCompleted,
     WorkResultVersion,
-    WorkWaitRegistered,
-    WorkWaitResolved,
-)
-from perdura.kernel.context.work.wait import (
-    MessageMatch,
-    MessageWorkWait,
-    subscription_handle_match,
 )
 from perdura.kernel.execution.execution_identity import derive_step_terminal_message_id
 from perdura.kernel.execution.models import (
@@ -571,7 +561,6 @@ async def test_creation_request_and_actual_event_facts_keep_distinct_exact_desti
         EventFired(
             subscription_id=SubscriptionId("rule"),
             source=source,
-            action=MsgActionSpec(text="Message action"),
         ),
         identity="fired",
     )
@@ -812,82 +801,6 @@ async def test_a_work_change_names_its_plan_item_by_its_recorded_goal() -> None:
     )
     assert isinstance(item, DashboardWorkActivityWorkChange)
     assert item.goal == "Write the report"
-    assert item.wait is None
-
-
-@pytest.mark.anyio
-async def test_a_wait_and_its_resolution_state_what_was_awaited() -> None:
-    awaited = SubscriptionId("event:file")
-    source = FileEventSource(paths=("trigger.txt",))
-    registered = _work_fact(
-        parse_message_name("work.wait.registered"),
-        WorkWaitRegistered(
-            run_id=RunId("run"),
-            work_item_id=WORK,
-            wait=MessageWorkWait(
-                matches=(
-                    MessageMatch(reply_to=MessageId("request")),
-                    subscription_handle_match(str(awaited)),
-                ),
-                deadline_at=OccurredAt(90),
-            ),
-        ),
-        identity="registered",
-        seq=6,
-    )
-    resolved = _work_fact(
-        parse_message_name("work.wait.resolved"),
-        WorkWaitResolved(
-            work_item_id=WORK,
-            registration_id=MessageId("registered"),
-            resolution_ids=(MessageId("answer"),),
-        ),
-        identity="resolved",
-        seq=9,
-    )
-    facts = ExactFacts(request(), registered, sources={awaited: source})
-    expected = (
-        DashboardWorkActivityWaitAnswer(
-            request_kind=InteractionIntent.COLLECT_INPUT,
-            request_message_id=MessageId("request"),
-            title="Input needed",
-        ),
-        DashboardWorkActivityWaitEvent(
-            event_id=awaited, source_kind=EventSourceKind.FILE, source=source
-        ),
-    )
-    for positioned in (registered, resolved):
-        item = await project_activity_fact(
-            positioned, context_id=CONTEXT, high_water=LogPosition(9), facts=facts
-        )
-        assert isinstance(item, DashboardWorkActivityWorkChange)
-        assert item.wait is not None
-        assert item.wait.subjects == expected
-        assert (item.wait.registered_at, item.wait.deadline_at) == (6, 90)
-
-
-@pytest.mark.anyio
-async def test_a_resolution_whose_registration_is_beyond_the_page_states_no_wait() -> (
-    None
-):
-    resolved = _work_fact(
-        parse_message_name("work.wait.resolved"),
-        WorkWaitResolved(
-            work_item_id=WORK,
-            registration_id=MessageId("registered"),
-            resolution_ids=(MessageId("answer"),),
-        ),
-        identity="resolved",
-        seq=9,
-    )
-    item = await project_activity_fact(
-        resolved,
-        context_id=CONTEXT,
-        high_water=LogPosition(9),
-        facts=ExactFacts(goals={WORK: "Write the report"}),
-    )
-    assert isinstance(item, DashboardWorkActivityWorkChange)
-    assert (item.goal, item.wait) == ("Write the report", None)
 
 
 @pytest.mark.anyio

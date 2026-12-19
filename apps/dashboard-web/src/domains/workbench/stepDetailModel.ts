@@ -117,7 +117,7 @@ function phaseMove(item: DashboardHandleDiffItemView): string | null {
   const before = workItemFacts(item.previous)?.phase ?? null;
   const after = workItemFacts(item.current)?.phase ?? null;
   if (before === null || after === null || before === after) return null;
-  const label = (phase: string) => workItemPhaseLabel({ phase, wait: null });
+  const label = (phase: string) => workItemPhaseLabel({ phase });
   return `${label(before)} → ${label(after)}`;
 }
 
@@ -195,13 +195,12 @@ type StepListFacts = Pick<DashboardRunStepView, "status" | "tool_calls" | "unatt
 
 /**
  * A settled Step still waits while something it started has not answered, or
- * when it registered a wait, or when its Run rests after it. A Step's own
+ * when its Run rests after it. A Step's own
  * terminal says only how its code ended, which is why this reads those facts.
  */
 export function stepIsWaiting(step: StepListFacts, restingRunTail: boolean): boolean {
   if (stepDotTone(step.status) !== "done") return false;
   return restingRunTail
-    || (step.work_item_transitions ?? []).some((transition) => transition.transition === "wait_registered")
     || (step.unattributed_async_results ?? []).some((result) => result.outcome === null || result.outcome === undefined)
     || (step.tool_calls ?? []).some((call) => (call.async_results ?? []).some((result) => result.outcome === null || result.outcome === undefined));
 }

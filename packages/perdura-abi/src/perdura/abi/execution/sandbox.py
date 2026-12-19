@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
-from perdura.abi.execution.python_value import HandleResultRef, PythonValueTransfer
+from perdura.abi.execution.python_value import PythonValueTransfer
 from perdura.abi.execution.syscall import SandboxSyscallReply, SandboxSyscallRequest
 from perdura.abi.plugin.capability import (
     AccessScope,
@@ -40,7 +40,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 if TYPE_CHECKING:
     from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-    from perdura.abi.tool.handle import BaseHandle
 
 
 class OnSyscallCallback(Protocol):
@@ -757,11 +756,6 @@ class ISandboxCtx(Protocol):
         """The configured user timezone for the owning agent scope."""
         ...
 
-    @property
-    def execution_mode(self) -> str:
-        """Whether this context is an Agent Step or a managed Code program."""
-        ...
-
     async def sys_call(
         self, op: str, args: dict[str, Any] | None = None
     ) -> SandboxBoundaryValue:
@@ -791,11 +785,7 @@ class ISandboxCtx(Protocol):
         """Materialize one Host-projected runtime value graph."""
         ...
 
-    def restore_local_handle(self, reference: HandleResultRef) -> BaseHandle:
-        """Bind a Host-returned local identity to the sandbox's declared Handle."""
-        ...
-
-    def record_suspend_request(self, *, timeout_seconds: float | None = None) -> None:
+    def record_suspend_request(self) -> None:
         """Record that this step asked to park, before the signal is raised.
 
         SuspendSignal is a BaseException travelling through the Agent's own

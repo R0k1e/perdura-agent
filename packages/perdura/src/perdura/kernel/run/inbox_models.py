@@ -78,8 +78,7 @@ class RunInboxFrame(BaseModel):
     # Message name, so its payload's model is known only to the definition
     # registry `framed_message` decodes through. This is the same boundary the
     # string form already stood at; only its encoding changes. The annotation
-    # is the shape `CanonicalWorkMessageData` already uses for exactly this --
-    # a JsonValue the schema closure accepts, narrowed to an object by the one
+    # is a JsonValue the schema closure accepts, narrowed to an object by the one
     # projection validator, so "a Message payload is a JSON object" keeps one
     # authority rather than gaining a second.
     payload: Annotated[

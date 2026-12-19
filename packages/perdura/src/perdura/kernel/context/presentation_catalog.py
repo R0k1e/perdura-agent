@@ -15,6 +15,7 @@ from perdura.abi.notice.message_visibility import (
     MessageVisibility,
     MessageVisibilityCondition,
     MessageVisibilityContext,
+    OwnRunAudience,
     WakeAlways,
 )
 from perdura.abi.plugin.tool_result import (
@@ -28,10 +29,7 @@ from perdura.kernel.communication.transform import (
     communication_message_guide,
 )
 from perdura.kernel.context.change import CONTEXT_CHANGED, CONTEXT_CHANGED_VISIBILITY
-from perdura.kernel.context.change_transform import (
-    ContextChangedPresentation,
-    context_change_guide_contribution,
-)
+from perdura.kernel.context.change_transform import ContextChangedPresentation
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CODE_RUN_STILL_RUNNING,
@@ -47,10 +45,6 @@ from perdura.kernel.context.events.source_failure import (
     SOURCE_FAILURE_VISIBILITY,
     SourceFailurePresentation,
 )
-from perdura.kernel.context.events.spawn_notice import (
-    SPAWN_TERMINAL_VISIBILITY,
-    SpawnTerminalPresentation,
-)
 from perdura.kernel.context.events.tool_guide import (
     EVENTS_TOOL_RESULT,
     events_subscribe_result_guide,
@@ -61,7 +55,6 @@ from perdura.kernel.context.events.visibility import (
     EventFiredNoticePresentation,
     EventTimerMissedPresentation,
 )
-from perdura.kernel.context.handle_ready_wake import HANDLE_READY_VISIBILITY
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.metadata_transform import (
     CONTEXT_METADATA_CHANGED_VISIBILITY,
@@ -80,15 +73,6 @@ from perdura.kernel.context.skill.commands import (
 from perdura.kernel.context.skill.presentation import (
     SKILL_CHANGE_VISIBILITY,
     skill_change_presentation,
-)
-from perdura.kernel.context.work.condition_failure import (
-    WORK_WAIT_CONDITION_FAILED_VISIBILITY,
-    WorkWaitConditionFailurePresentation,
-    work_wait_condition_failed_guide,
-)
-from perdura.kernel.context.work.messages import WORK_WAIT_CONDITION_FAILED
-from perdura.kernel.context.work.reply_refusal import (
-    install_wait_reply_refused_presentation,
 )
 from perdura.kernel.context.work.tool_guide import (
     WORK_TOOL_RESULT,
@@ -121,17 +105,6 @@ from perdura.kernel.operation.handle_ready import (
 )
 from perdura.kernel.run.special_request_transform import (
     install_special_run_presentations,
-)
-from perdura.kernel.run.suspend_deadline import (
-    SUSPEND_DEADLINE_REACHED,
-    SUSPEND_DEADLINE_REACHED_VISIBILITY,
-    SuspendDeadlineReachedPresentation,
-)
-from perdura.kernel.syscall.messages import (
-    SYSCALL_FAILED,
-    SYSCALL_OUTCOME_UNKNOWN,
-    SYSCALL_SUCCEEDED,
-    SYSCALL_TIMED_OUT,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -231,7 +204,7 @@ def install_context_message_presentations(
     _install_delivery_presentation(registry)
     _install_work_tool_result_guide(guide_registry)
     _install_events_subscribe_result_guide(guide_registry)
-    _install_context_change_presentation(registry, guide_registry)
+    _install_context_change_presentation(registry)
     _install_goal_revised_presentation(registry)
     _install_skill_change_presentation(registry)
     _install_event_fired_presentation(registry)
@@ -264,8 +237,6 @@ def install_context_message_presentations(
     _install_source_failure_presentation(registry)
     _install_handle_ready_presentation(registry, guide_registry)
     _install_result_delivered_presentation(registry, guide_registry)
-    _install_wait_condition_failure_presentation(registry, guide_registry)
-    install_wait_reply_refused_presentation(registry, guide_registry)
     install_step_scope_presentations(registry, guide_registry)
     install_special_run_presentations(registry, guide_registry)
 
@@ -380,9 +351,7 @@ def _install_work_tool_result_guide(
                 "Task's own mailbox item for one Work tool outcome. Adds the "
                 "WorkItem transition(s) a refusal already determines: every "
                 "currently legal trigger (GUIDE-CANDIDATES-001) when a "
-                "transition was refused with work_transition_invalid, and the "
-                "active-phase calls when a wait was refused with "
-                "work_wait_refused."
+                "transition was refused with work_transition_invalid."
             ),
         ),
         owner="core.work",
@@ -412,6 +381,11 @@ def _install_events_subscribe_result_guide(
     )
 
 
+HANDLE_READY_VISIBILITY = MessageVisibility(
+    audience=OwnRunAudience(field="owner_run_id"), wake=WakeAlways()
+)
+
+
 def _install_handle_ready_presentation(
     registry: MessageDefinitionRegistry,
     guide_registry: MessageGuideContributionRegistry,
@@ -430,10 +404,10 @@ def _install_handle_ready_presentation(
             contributor=handle_ready_guide,
             injection_rule=(
                 "Runs when a handle.ready Message is projected to the Agent. "
-                "A succeeded Handle is read with get(), named by its bare "
-                "name; a failed, timed-out or outcome-unknown Handle is "
-                "recovered with history() when that method exists, otherwise "
-                "the guide names the typed exception get() would raise. A "
+                "A succeeded Handle is read by awaiting it; a failed, "
+                "timed-out or outcome-unknown Handle is recovered with "
+                "history() when that method exists, otherwise the guide names "
+                "the typed exception awaiting it would raise. A "
                 "cancelled Handle yields nothing."
             ),
         ),
@@ -468,68 +442,16 @@ def _install_result_delivered_presentation(
     )
 
 
-def _install_wait_condition_failure_presentation(
-    registry: MessageDefinitionRegistry,
-    guide_registry: MessageGuideContributionRegistry,
-) -> None:
-    """The one visible Work fact that is not a `context.changed` line.
-
-    Every other Work lifecycle fact reaches the Agent as one `WorkChangeLine`, which carries a transition, a goal
-    and a wake reason. A condition that cannot be evaluated has to state the
-    stored expression and why it failed, neither of which a line can hold, so
-    this fact keeps its own presentation (WAIT-VIEW-004).
-    """
-
-    registry.register_presentation(
-        SUSPEND_DEADLINE_REACHED,
-        MessagePresentation(projector=SuspendDeadlineReachedPresentation()),
-        owner="core.run",
-        visibility=SUSPEND_DEADLINE_REACHED_VISIBILITY,
-    )
-    registry.register_presentation(
-        WORK_WAIT_CONDITION_FAILED,
-        MessagePresentation(projector=WorkWaitConditionFailurePresentation()),
-        owner="core.work",
-        visibility=WORK_WAIT_CONDITION_FAILED_VISIBILITY,
-    )
-    guide_registry.register(
-        MessageGuideContribution(
-            target=WORK_WAIT_CONDITION_FAILED,
-            contributor_id="wait-condition-reregister",
-            contributor=work_wait_condition_failed_guide,
-            injection_rule=(
-                "Runs when a work.wait.condition_failed Message is projected "
-                "to the Task that owns the WorkItem. Names the pair of calls "
-                "that repairs a held wait whose condition cannot be "
-                "evaluated: withdraw, then wait again over message.meta and "
-                "message.gist."
-            ),
-        ),
-        owner="core.work",
-    )
-
-
 def _install_context_change_presentation(
     registry: MessageDefinitionRegistry,
-    guide_registry: MessageGuideContributionRegistry,
 ) -> None:
-    """The one mailbox item a Job-scope change produces, and its one guide.
-
-    The guide contributions the three retired names carried are not
-    registered anywhere else any more: the workspace re-read expression and
-    both wait-outcome next-call sets are stated here now, each read off the
-    fact's own lines.
-    """
+    """The one mailbox item a Job-scope change produces."""
 
     registry.register_presentation(
         CONTEXT_CHANGED,
         MessagePresentation(projector=ContextChangedPresentation()),
         owner="core.context-change",
         visibility=CONTEXT_CHANGED_VISIBILITY,
-    )
-    guide_registry.register(
-        context_change_guide_contribution(),
-        owner="core.context-change",
     )
 
 
@@ -583,15 +505,3 @@ def _install_event_fired_presentation(registry: MessageDefinitionRegistry) -> No
         owner="core.event-fired",
         visibility=EVENT_TIMER_MISSED_VISIBILITY,
     )
-    for name in (
-        SYSCALL_SUCCEEDED,
-        SYSCALL_FAILED,
-        SYSCALL_TIMED_OUT,
-        SYSCALL_OUTCOME_UNKNOWN,
-    ):
-        registry.register_presentation(
-            name,
-            MessagePresentation(projector=SpawnTerminalPresentation()),
-            owner="core.event-spawn",
-            visibility=SPAWN_TERMINAL_VISIBILITY,
-        )

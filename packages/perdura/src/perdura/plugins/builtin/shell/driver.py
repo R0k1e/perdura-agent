@@ -13,14 +13,14 @@
 #   session.spawn(cmd) → ShellInvocationHandle
 #     Background command; inherits session's current cwd via /proc/{pid}/cwd.
 #
-#   invocation.get() → plain dict with {'exit_code', 'stdout', 'stderr', ...}
+#   await invocation → plain dict with {'exit_code', 'stdout', 'stderr', ...}
 #     Read the mapping result after the matching handle.ready mailbox notice;
 #     use keys, not object attributes.
 #     invocation.done / invocation.status for non-blocking status introspection.
 #
 # Recorded-operation idempotency:
 #   spawn():            1 named kernel operation (validation only).
-#   invocation.get():   1 named kernel operation (get_record + result).
+#   await invocation:   1 named kernel operation (get_record + result).
 # Handle design:
 #   ShellSessionHandle and ShellInvocationHandle are pure Pydantic value objects (BaseHandle subclasses).
 #   No _ctx / _fd / _proc / _shell_ref fields.  Context is obtained at call time
@@ -88,7 +88,6 @@ from perdura.abi.execution.sandbox_policy import (
     stdin_digest,
 )
 from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
     OperationFailed,
     OperationOutcome,
     OperationPhase,
@@ -264,10 +263,6 @@ _JSON_OBJECT_ADAPTER = TypeAdapter(JsonObject)
 # Max characters returned per stream by observe(); bounds the live-output tail.
 _OBSERVE_TAIL_CHARS = 4000
 
-# The sentence of spawn's description that waits on a WorkItem.
-SPAWN_WORK_ITEM_WAIT = (
-    "The returned handle can be awaited directly via await item.wait(handle). "
-)
 # How many records either history() returns when the call names no limit: its
 # most recent ones. The signatures, the kernel operations and the descriptions
 # all read it.
@@ -275,14 +270,11 @@ _HISTORY_DEFAULT_LIMIT = 50
 
 # What an Agent does about a command whose duration it may not know; one text
 # for the three Shell entries that take a timeout.
-# The clause of a result read that promises its readiness wakes the Task,
-# which only the work lifecycle's event wakes keep.
-READ_AGAIN_ON_WAKE = "; read it again on the Step its handle.ready item wakes"
 SPAWN_TIMEOUT_GUIDANCE = (
     "Give the command a finite timeout when you can estimate how long it takes; "
-    "when you cannot, wait with await item.wait(handle, timeout=seconds) and, "
-    "when that wait wakes without the result, read await handle.observe() to judge "
-    "whether the command is making progress. "
+    "when you cannot, bound your wait with asyncio.timeout around await handle, "
+    "which stops only the wait, and read await handle.observe() to judge whether "
+    "the command is making progress. "
 )
 
 # Replacement token substituted for any injected plaintext secret value that a
@@ -570,7 +562,7 @@ class ShellOutputOrderNotRecorded(KernelError):
     def agent_sentence(self) -> str:
         return (
             "This invocation's result was recorded without the order its "
-            "output lines arrived in. Read its stdout and stderr with await invocation.get()."
+            "output lines arrived in. Read its stdout and stderr with await invocation."
         )
 
 
@@ -724,9 +716,9 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     process is managed by ShellDriver.  Context is obtained at call time via
     get_sandbox_ctx(); the handle carries the live session fd.
 
-    Call shell_invocation.get() only after the matching handle.ready mailbox
-    notice; use shell_invocation.observe() for non-blocking status checks while
-    the invocation is running.
+    ``await shell_invocation`` waits for the terminal result; use
+    shell_invocation.observe() for non-blocking status checks while the
+    invocation is running.
     """
 
     operation_id: OperationId = Field(frozen=True)
@@ -739,9 +731,16 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     contract: ClassVar[HandleSpec] = HandleSpec(
         native_identity_kind=HandleIdentityKind.SHELL_INVOCATION,
         handle_type="ShellInvocationHandle",
-        catalog_signed_methods=("get",),
         tier=HandleDisclosureTier.CHAIN,
-        description="Observe, cancel, and await one shell invocation.",
+        description=(
+            "Observe, cancel, and await one shell invocation. await invocation "
+            "returns a dict: result['exit_code'], result['stdout'], "
+            "result['stderr']; read exit_code and stderr before interpreting "
+            "empty stdout. When the sandbox refused something along the way, "
+            "result['refusals'] lists what. A command that met a permission "
+            "refusal and exited non-zero raises ShellBoundaryDenied, an "
+            "OperationFailed that keeps its output and permission_refusals."
+        ),
         visible_prefix="shell.invocation",
         resource_type="shell",
         identity_fields=(
@@ -753,23 +752,7 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
         ),
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Read the settled command result as a dict: result['exit_code'], result['stdout'], result['stderr']; it has no returncode attribute. Read exit_code and stderr before interpreting empty stdout. get() waits up to 5 seconds, then raises HandleNotReady; it never polls.\n\nThe exit status decides the outcome. A command that exits 0 returns normally; when the sandbox refused something along the way, result['refusals'] lists what, one sentence each. A command that exits non-zero also returns normally, unless the sandbox refused it a permission: then get() raises ShellBoundaryDenied, an OperationFailed that keeps its output and permission_refusals."
-                        + f" Read the result when it is delivered{READ_AGAIN_ON_WAKE}."
-                    ),
-                    signature=(
-                        'async def get() -> {"exit_code": int | None, '
-                        '"stdout": str, "stderr": str, "refusals"?: list[str]}'
-                    ),
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
             ),
             CancellableProtocol(
@@ -805,7 +788,7 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
                         "and stderr both and the line still being written "
                         "included; running_as says whether it has started and "
                         "whether it can be ended alone. Observing never consumes "
-                        "the terminal result, which is still read with await invocation.get(). "
+                        "the terminal result, which is still read with await invocation. "
                         "stdout_tail and stderr_tail are the end of each stream; "
                         "a longer stream begins with the line that counts what "
                         "came before it."
@@ -864,43 +847,38 @@ class ShellInvocationHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
                 f"mapping; value_type={type(committed).__qualname__!r}"
             )
         # The arrival order and boundary evidence a result keeps are what
-        # history() and a subscription's card read; get() returns the
+        # history() and a subscription's card read; await returns the
         # command's outcome and what was refused along the way.
         outcome = {str(key): value for key, value in committed.items()}
         return shell_command_result(outcome).model_dump(
             mode="json", exclude_defaults=True
         )
 
-    class get(HandleTool):
-        """Return the terminal command result, or raise the boundary's refusal.
+    async def _await_result(self) -> dict[str, object]:
+        """The terminal command result, or the boundary's refusal raised.
 
         A command that exited 0 returns, with what the boundary refused along
         the way in ``refusals``. One that met a refusal and exited otherwise
         raises ``ShellBoundaryDenied``, whose fields retain its output and
-        canonical permission refusals. This read creates no approval request.
+        canonical permission refusals.
         """
 
-        async def __call__(self) -> dict[str, object]:
-            invocation = self._handle
-            if not isinstance(invocation, ShellInvocationHandle):
-                raise TypeError("ShellInvocationHandle.get called on wrong handle type")
-            try:
-                committed = await read_async_result(
-                    invocation,
-                    operation_id=str(invocation.operation_id),
-                )
-            except OperationFailed as failure:
-                if failure.error.code == SHELL_BOUNDARY_DENIED:
-                    raise ShellBoundaryDenied(failure.error) from failure
-                raise
-            return ShellInvocationHandle.result_value(committed)
+        try:
+            committed = await read_async_result(
+                self, operation_id=str(self.operation_id)
+            )
+        except OperationFailed as failure:
+            if failure.error.code == SHELL_BOUNDARY_DENIED:
+                raise ShellBoundaryDenied(failure.error) from failure
+            raise
+        return ShellInvocationHandle.result_value(committed)
 
     class observe(HandleTool):
         """Observe the running command's partial stdout/stderr stream.
 
         Thin shell over the ``shell.invocation_observe`` kernel op: non-blocking and
         non-consuming, so it can be called repeatedly while the command runs.
-        The terminal result is still read with get().
+        The terminal result is still read by awaiting the invocation.
         """
 
         async def __call__(self) -> ToolCallOutcome[dict[str, object]]:
@@ -1054,7 +1032,8 @@ class ShellSessionHandle(SessionHandle):
                 "multi-line script is input='''...'''. Delimit an embedded "
                 "script with the triple quote its text does not contain.\n"
                 "\n"
-                f"{SPAWN_WORK_ITEM_WAIT}{SPAWN_TIMEOUT_GUIDANCE}Use ['bash', '-lc', "
+                "The returned handle can be awaited directly: await handle. "
+                f"{SPAWN_TIMEOUT_GUIDANCE}Use ['bash', '-lc', "
                 "'printf hello'] only when shell syntax is required. "
                 "env sets subprocess environment variables; each value is either a "
                 "plain string or an opaque secret reference. input feeds the "
@@ -1064,7 +1043,7 @@ class ShellSessionHandle(SessionHandle):
                 "injects the value into the subprocess environment or stdin, never "
                 "onto argv, and masks the value if the command echoes it back.",
                 signature=(
-                    f"async def spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle"
+                    f"def spawn({SHELL_SPAWN_PARAMETERS}) -> ShellInvocationHandle"
                 ),
                 executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
                 return_kind=ToolReturnKind.ASYNC_HANDLE,
@@ -1438,7 +1417,7 @@ class ShellSudoTool(_OneShotShellTool):
             "the Mailbox whether or not the Handle was kept."
         ),
         signature=(
-            "await shell.sudo(command: list[str], justification: str, "
+            "shell.sudo(command: list[str], justification: str, "
             f"timeout: int | None = {DEFAULT_SHELL_TIMEOUT_SECONDS}, "
             "cwd: str | None = None, "
             "env: dict[str, str | OpaqueSecretRef] | None = None, "
@@ -1508,7 +1487,7 @@ class ShellExternalTool(_OneShotShellTool):
             "the Mailbox whether or not the Handle was kept."
         ),
         signature=(
-            "await shell.external(command: list[str], justification: str, "
+            "shell.external(command: list[str], justification: str, "
             f"timeout: int | None = {DEFAULT_SHELL_TIMEOUT_SECONDS}, "
             "cwd: str | None = None, "
             "env: dict[str, str | OpaqueSecretRef] | None = None, "
@@ -2904,7 +2883,6 @@ class ShellDriver(ResourceDriver):
             request = PreparedShellResource.model_validate(arguments)
         session = self._sessions.get(request.session_id)
         record_identity = None
-        invocation_origin = None
         history_proof = None
         if invocation_call:
             operations = require_run_owned_operations(ctx)
@@ -2915,9 +2893,6 @@ class ShellDriver(ResourceDriver):
                 raise PermissionError("Shell invocation belongs to another Context")
             if not isinstance(record.request.arguments, dict):
                 raise PermissionError("Shell invocation has no canonical identity")
-            if isinstance(record.origin, EventOperationOrigin):
-                await operations.require_subscription_spawn(record.operation_id)
-                invocation_origin = record.origin
             record_identity = ShellInvocationIdentity.model_validate(
                 record.request.arguments.get("identity")
             )
@@ -3005,7 +2980,6 @@ class ShellDriver(ResourceDriver):
                 frozen.session_id
                 and session is not None
                 and self._sessions.get(frozen.session_id) is not session
-                and invocation_origin is None
             ):
                 raise PermissionError("Prepared Shell session has been replaced")
             if history_proof is not None:
@@ -3036,10 +3010,6 @@ class ShellDriver(ResourceDriver):
                     != record_identity
                 ):
                     raise PermissionError("Prepared Shell invocation has been replaced")
-                if invocation_origin is not None and live.origin != invocation_origin:
-                    raise PermissionError(
-                        "Prepared Shell invocation belongs to another firing"
-                    )
             async with current.authorized_execution(
                 (requirement,), ownership=(requirement,)
             ):
@@ -3668,17 +3638,7 @@ class ShellDriver(ResourceDriver):
         if invocation is None or invocation.completion.done():
             return {"cancelled": False, "invocation_id": invocation_id}
         if session_id:
-            if isinstance(record.origin, EventOperationOrigin):
-                session = self._sessions.get(session_id)
-                shell = (
-                    session.shell
-                    if session is not None and session.context_owner == record.origin
-                    else None
-                )
-            else:
-                shell = self._require_held_session(session_id, ctx).shell
-            if shell is None:
-                return {"cancelled": False, "invocation_id": invocation_id}
+            shell = self._require_held_session(session_id, ctx).shell
             outcome = await shell.cancel_invocation(invocation.invocation_id)
             if outcome is ShellCancelOutcome.RUNS_IN_SESSION_SHELL:
                 raise ShellInvocationRunsInSessionShell(
@@ -3838,7 +3798,7 @@ class ShellDriver(ResourceDriver):
                 ),
                 limit=limit,
             )
-        if session_id and not isinstance(record.origin, EventOperationOrigin):
+        if session_id:
             self._require_held_session(session_id, ctx)
         live = self._invocations.get(invocation_id)
         invocation = None if live is None else live.invocation
@@ -4091,7 +4051,7 @@ class ShellDriver(ResourceDriver):
             output = value if isinstance(value, dict) else {}
             exit_code = output.get("exit_code")
             # The recorded outcome is the one authority: the same mapping the
-            # [Handles] row and get() use states this snapshot.
+            # [Handles] row and await use states this snapshot.
             return {
                 "status": result_state_for_operation_outcome(record.outcome).value,
                 "outcome": None if record.outcome is None else record.outcome.value,
@@ -4142,7 +4102,7 @@ class ShellDriver(ResourceDriver):
             **tails,
             "note": (
                 "the command has ended and its outcome is being recorded; "
-                "await invocation.get() reads it"
+                "await invocation reads it"
             ),
         }
 

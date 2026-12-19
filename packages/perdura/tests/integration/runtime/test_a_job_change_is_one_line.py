@@ -17,7 +17,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.kernel.context.change import (
     CONTEXT_CHANGED,
     ContextChanged,
@@ -25,7 +24,6 @@ from perdura.kernel.context.change import (
     WorkChangeLine,
     WorkChangeTransition,
 )
-from perdura.kernel.context.change_transform import ContextChangedPresentation
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     CONTEXT_METADATA_CHANGED,
@@ -35,28 +33,22 @@ from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.commands import (
     COMPLETE_WORK,
     CREATE_WORK,
-    FIRE_WORK_DEADLINE,
-    REGISTER_WORK_WAIT,
     START_WORK,
 )
 from perdura.kernel.context.work.messages import (
     WORK_COMPLETED,
     WORK_CREATED,
     WORK_STARTED,
-    WORK_WAIT_RESOLVED,
 )
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
-    FireWorkDeadline,
-    RegisterWorkWait,
     StartWorkItem,
     WorkCompleted,
     WorkCreated,
 )
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.context.work.wait import DeadlineWorkWait
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import MessageLogPage
@@ -68,7 +60,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     RunId,
     RuntimeComponentId,
-    ScheduleId,
     WorkItemId,
 )
 
@@ -208,47 +199,6 @@ def _complete_work_item() -> tuple[Command, MessageId]:
     )
 
 
-def _register_deadline_wait(run_id: RunId) -> tuple[Command, MessageId]:
-    command_id = "context-change-register-wait"
-    message_id = derive_message_id(CommandId(command_id), 0)
-    return (
-        _command(
-            REGISTER_WORK_WAIT,
-            RegisterWorkWait(
-                run_id=run_id,
-                work_item_id=_WORK_ITEM_ID,
-                wait=DeadlineWorkWait(due_at=OccurredAt(30.0)),
-                deadline_schedule_id=ScheduleId("context-change-wait"),
-                message_id=message_id,
-                occurred_at=OccurredAt(23.0),
-                schedule_message_id=MessageId("context-change-wait-registered"),
-            ),
-            command_id=command_id,
-        ),
-        message_id,
-    )
-
-
-def _fire_deadline(registration_id: MessageId) -> tuple[Command, MessageId]:
-    command_id = "context-change-fire-deadline"
-    work_message_id = MessageId("context-change-wait-resolved")
-    return (
-        _command(
-            FIRE_WORK_DEADLINE,
-            FireWorkDeadline(
-                work_item_id=_WORK_ITEM_ID,
-                registration_id=registration_id,
-                schedule_id=ScheduleId("context-change-wait"),
-                schedule_message_id=MessageId("context-change-wait-fired"),
-                work_message_id=work_message_id,
-                fired_at=OccurredAt(30.0),
-            ),
-            command_id=command_id,
-        ),
-        work_message_id,
-    )
-
-
 def _delivered_context_changed(state, message_id: MessageId) -> ContextChanged:
     frame = state.inbox.frame(message_id)
     return ContextChanged.model_validate(frame.payload)
@@ -374,90 +324,12 @@ async def test_canonical_work_facts_reach_no_run_without_their_change_line(
             WORK_CREATED,
             WORK_STARTED,
             WORK_COMPLETED,
-            WORK_WAIT_RESOLVED,
         )
     )
     assert created_change_id in actor_inbox
     assert not ((owner_caused_change_ids | {created_change_id}) & bystander_inbox)
     assert not (owner_caused_change_ids & actor_inbox)
     assert canonical_ids & (actor_inbox | bystander_inbox) == frozenset()
-
-
-@pytest.mark.anyio
-async def test_a_wait_outcome_line_names_the_wait_the_fact_was_about(
-    tmp_path: Path,
-) -> None:
-    """A resolved Context wait exposes its exact target only to runtime delivery."""
-
-    async with _two_contexts(tmp_path) as path:
-        create, _created_id = _create_work_item(path.context_id)
-        await path.commit(create)
-        start, started_id = _start_work_item()
-        await path.commit(start)
-        register, registration_id = _register_deadline_wait(path.run_id)
-        await path.commit(register)
-        fire, _ = _fire_deadline(registration_id)
-        await path.commit(fire)
-
-        committed = await path.read_by_name(CONTEXT_CHANGED)
-        started_change = ContextChanged.model_validate(
-            _change_for_cause(committed, started_id).data
-        )
-        resolutions = [
-            message
-            for _, _, message in committed
-            if any(
-                line.transition is WorkChangeTransition.WAIT_RESOLVED
-                for line in ContextChanged.model_validate(message.data).lines
-                if isinstance(line, WorkChangeLine)
-            )
-        ]
-        owner_state = path.state
-        delivered_ids = _delivery_ids(owner_state, path.run_id)
-
-    assert len(resolutions) == 1, [message.meta.id for message in resolutions]
-    resolution_message = resolutions[0]
-    resolution_change = ContextChanged.model_validate(resolution_message.data)
-    assert resolution_message.meta.id in delivered_ids
-    (resolution_line,) = resolution_change.lines
-    assert isinstance(resolution_line, WorkChangeLine)
-    assert resolution_line.transition is WorkChangeTransition.WAIT_RESOLVED
-    assert (resolution_line.work_item_id, resolution_line.registration_id) == (
-        _WORK_ITEM_ID,
-        registration_id,
-    )
-    assert any(
-        delivery.message_id == resolution_message.meta.id
-        and context_input_wakes(
-            owner_state,
-            delivery.message_id,
-            context_message_registry(),
-            run_id=delivery.run_id,
-        )
-        for delivery in owner_state.inbox.deliveries
-        if delivery.run_id == path.run_id
-    )
-
-    (started_line,) = started_change.lines
-    assert isinstance(started_line, WorkChangeLine)
-    assert (started_line.work_item_id, started_line.registration_id) == (None, None)
-
-    names_no_wait = resolution_message.model_copy(
-        update={
-            "data": ContextChanged(
-                lines=(
-                    resolution_line.model_copy(
-                        update={"work_item_id": None, "registration_id": None}
-                    ),
-                )
-            )
-        }
-    )
-    presentation = ContextChangedPresentation()
-    assert (
-        presentation(resolution_message, AgentViewContext()).data
-        == presentation(names_no_wait, AgentViewContext()).data
-    )
 
 
 @pytest.mark.anyio

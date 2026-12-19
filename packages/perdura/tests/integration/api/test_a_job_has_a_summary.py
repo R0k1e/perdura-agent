@@ -23,14 +23,13 @@ _ASK_TURN = execute_python_turn(
     "Ask the person to confirm.",
     'item = await work.create("Confirm the answer", done_when="The answer is confirmed.")\n'
     "await item.start()\n"
-    'pending_request = await me.dashboard.request_confirmation("Confirm", "Go ahead?")\n'
-    "await item.wait(pending_request)\n"
+    'pending_request = me.dashboard.request_confirmation("Confirm", "Go ahead?")\n'
     "await suspend()",
 )
 _READ_TURN = execute_python_turn(
     "Read the answer.",
     "from pathlib import Path\n"
-    "answer = await pending_request.get()\nconfirmed = answer['confirmed']\n"
+    "answer = await pending_request\nconfirmed = answer['confirmed']\n"
     "path = Path(me.workspace) / 'confirmation.txt'\n"
     "path.write_text('Confirmed')",
 )

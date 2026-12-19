@@ -6,12 +6,8 @@ from helpers.instance_state import (
     build_empty_instance_state,
 )
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.run_wait_reason import RunWaitReason, RunWaitReasonKind
 from perdura.abi.plugin.endpoint import (
     EndpointKind,
-    context_endpoint_id,
     im_session_endpoint_id,
 )
 from perdura.abi.plugin.events import RECORD_EXTERNAL_EVENT_FIRE
@@ -34,11 +30,6 @@ from perdura.app.webhook_ingress_saga import (
     WebhookIngressFailureKind,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
-from perdura.kernel.communication.messages import (
-    DeliveryTargetKind,
-    ImDeliveryTarget,
-    PreparedAccountDeliveryBinding,
-)
 from perdura.kernel.communication.models import (
     ChannelDefinition,
     ChannelName,
@@ -53,28 +44,8 @@ from perdura.kernel.communication.reducer import (
 )
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.permissions import GoalApprovalGrants
-from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.commands import RECORD_REPLY_REFUSAL
-from perdura.kernel.context.work.models import (
-    WorkItemRecord,
-    WorkPhase,
-    WorkState,
-    WorkWaitRegistration,
-)
-from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.reply_refusal import (
-    InboundReplyRefusalReason,
-    RecordInboundReplyRefusal,
-)
-from perdura.kernel.context.work.wait import MessageMatch, MessageWorkWait
-from perdura.kernel.delivery.models import (
-    DeliveryPhase,
-    DeliveryRecord,
-    DeliveryState,
-    ProviderReceipt,
-)
 from perdura.kernel.instance.gateways import InstanceGatewayState
 from perdura.kernel.instance.webhooks import (
     ReceiveWebhookDelivery,
@@ -92,20 +63,16 @@ from perdura.kernel.instance.webhooks import (
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    DeliveryId,
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     ResourceId,
     RunId,
     SecretBindingId,
-    WorkItemId,
 )
 
 
@@ -298,82 +265,6 @@ class _Runtime:
             ),
             communication=communication,
         )
-
-    def with_waited_outbound(self, outbound: MessageId) -> _Runtime:
-        endpoint_id = im_session_endpoint_id("chat_vendor", "main", "100")
-        lineage = ContextLineage(nodes=(self.context.record,))
-        run = RunRecord(
-            permission_goal_epoch=0,
-            invocation=RunInvocation(
-                context_id=_CONTEXT_ID,
-                run_id=_RUN_ID,
-                operation_id=OperationId("operation-1"),
-            ),
-            responsible_endpoint_id=context_endpoint_id(_CONTEXT_ID),
-            driver=LlmDriverSpec(description="Webhook ingress fixture"),
-            configuration=resolve_context(lineage),
-            phase=RunPhase.WAITING,
-            wait_reason=RunWaitReason(kind=RunWaitReasonKind.REQUESTED),
-            system_recovery_ceiling=3,
-        )
-        self.context = self.context.model_copy(
-            update={
-                "delivery": DeliveryState(
-                    deliveries=(
-                        DeliveryRecord(
-                            delivery_id=DeliveryId("delivery-1"),
-                            message_id=outbound,
-                            endpoint_id=endpoint_id,
-                            provider_target=ImDeliveryTarget(
-                                kind=DeliveryTargetKind.IM,
-                                provider="chat_vendor",
-                                chat_id="100",
-                                profile_id=gateway_profile_id(
-                                    IMProfileOwner.instance(), "chat_vendor", "main"
-                                ),
-                                profile_owner=IMProfileOwner.instance(),
-                                binding=PreparedAccountDeliveryBinding(
-                                    account=MessagingAccountPermissionObject(
-                                        instance_id=LOCAL_INSTANCE_ID,
-                                        owner=IMProfileOwner.instance(),
-                                        platform="chat_vendor",
-                                        profile_name="main",
-                                        account_identity="fixture-authenticated-principal",
-                                        service_identity="fixture-configured-service",
-                                    )
-                                ),
-                            ),
-                            phase=DeliveryPhase.SUCCEEDED,
-                            completed_attempts=1,
-                            provider_receipt=ProviderReceipt(
-                                receipt_id="provider-parent-99"
-                            ),
-                        ),
-                    )
-                ),
-                "work": WorkState(
-                    items=(
-                        WorkItemRecord(
-                            work_item_id=WorkItemId("work-1"),
-                            context_id=_CONTEXT_ID,
-                            goal="await the operator's reply",
-                            phase=WorkPhase.ACTIVE,
-                            origin=WorkItemOrigin.AGENT,
-                            active_wait=WorkWaitRegistration(
-                                run_id=_RUN_ID,
-                                registration_id=MessageId("wait-1"),
-                                registration_position=LogPosition(1),
-                                wait=MessageWorkWait(
-                                    matches=(MessageMatch(reply_to=outbound),),
-                                ),
-                            ),
-                        ),
-                    )
-                ),
-                "runs": (run,),
-            }
-        )
-        return self
 
     @property
     def state(self) -> InstanceState:
@@ -572,39 +463,6 @@ class _ControlCommandReplyPlanner:
                 ),
             ),
         )
-
-
-async def test_a_refused_webhook_reply_mints_the_waiter_fact() -> None:
-    outbound = MessageId("canonical-parent-1")
-    runtime = _Runtime(bound=True).with_waited_outbound(outbound)
-
-    result = await CommittedWebhookIngressSaga(
-        _ControlCommandReplyPlanner(),
-        enrich=_unchanged_event,
-        goal_grants=GoalApprovalGrants(),
-    ).execute(runtime, runtime.committed)
-
-    assert result.failures[0].kind is WebhookIngressFailureKind.INGRESS_POLICY_REJECTED
-    assert result.submitted_effect_count == 1
-    assert len(runtime.commands) == 1
-    assert runtime.commands[0][1].name == RECORD_REPLY_REFUSAL
-    payload = RecordInboundReplyRefusal.model_validate(runtime.commands[0][1].data)
-    assert payload.outbound_message_id == outbound
-    assert payload.reason is InboundReplyRefusalReason.CONTROL_COMMAND
-
-
-async def test_an_unrelated_webhook_control_command_mints_no_waiter_fact() -> None:
-    runtime = _Runtime(bound=True)
-
-    result = await CommittedWebhookIngressSaga(
-        _ControlCommandReplyPlanner(),
-        enrich=_unchanged_event,
-        goal_grants=GoalApprovalGrants(),
-    ).execute(runtime, runtime.committed)
-
-    assert result.failures[0].kind is WebhookIngressFailureKind.INGRESS_POLICY_REJECTED
-    assert result.submitted_effect_count == 0
-    assert runtime.commands == []
 
 
 async def test_deliver_only_endpoint_skips_im_planning() -> None:

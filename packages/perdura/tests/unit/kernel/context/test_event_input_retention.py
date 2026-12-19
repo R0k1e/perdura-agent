@@ -14,7 +14,6 @@ from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     FireOrdinal,
-    MsgActionSpec,
     SubscriptionId,
     TimerAtSource,
     TimerEventValue,
@@ -50,7 +49,6 @@ def test_a_first_event_input_is_retained_and_reserved_by_the_fresh_execution() -
         subscription_id=SubscriptionId("first-event"),
         owner_context_id=owner,
         source=TimerAtSource(fire_at=1),
-        action=MsgActionSpec(text="Begin work"),
         origin=EventSubscriptionOrigin.AGENT,
     )
     state = bind_responsible(

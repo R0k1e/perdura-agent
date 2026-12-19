@@ -124,11 +124,7 @@ class AgentProjectionResolverFactory:
                 settings=settings,
             )
             assembly = DashboardAssemblyFacts(
-                work_items=build_dashboard_work_items(
-                    state.work,
-                    user_timezone=settings.user_timezone,
-                    operations=state.operations,
-                ),
+                work_items=build_dashboard_work_items(state.work),
                 skills=tuple(
                     DashboardSkillAssembly(plugin_name=pin.plugin_name, skill=skill)
                     for pin, skill in zip(current.execution_skills, skills, strict=True)

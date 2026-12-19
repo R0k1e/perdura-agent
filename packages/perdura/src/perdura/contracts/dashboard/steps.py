@@ -81,8 +81,6 @@ class DashboardWorkTransitionKind(StrEnum):
     REF_REMOVED = "ref_removed"
     DEPENDENCY_ADDED = "dependency_added"
     DEPENDENCY_REMOVED = "dependency_removed"
-    WAIT_REGISTERED = "wait_registered"
-    WAIT_RESOLVED = "wait_resolved"
 
 
 class DashboardToolCallAsyncResultView(_StepView):
@@ -467,7 +465,6 @@ class DashboardStepWorkItemContextView(_StepView):
     goal: str
     done_when: tuple[str, ...] = ()
     phase: str
-    active_wait: str | None
 
     @field_validator("done_when", mode="before")
     @classmethod

@@ -11,7 +11,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.context import ContextRevision
 from perdura.abi.tool.agent_handle import AgentHandle
-from perdura.abi.tool.visible_handles import UserChannelHandle
+from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
@@ -41,7 +41,7 @@ from perdura.primitive.identities import (
 
 HANDLE_CLASS_REGISTRY.register_class(WorkItemHandle)
 HANDLE_CLASS_REGISTRY.register_class(AgentHandle)
-HANDLE_CLASS_REGISTRY.register_class(UserChannelHandle)
+HANDLE_CLASS_REGISTRY.register_class(ChannelHandle)
 HANDLE_CLASS_REGISTRY.register_class(PackagesHandle)
 
 
@@ -169,7 +169,6 @@ def test_prepared_work_item_binding_is_live_and_explicitly_observed(
                         "phase": "ready",
                         "availability": "ready",
                         "ref_records": [],
-                        "active_wait": None,
                     },
                 ),
             )
@@ -179,7 +178,7 @@ def test_prepared_work_item_binding_is_live_and_explicitly_observed(
     first.prepare_step_runtime(preparation)
 
     dashboard = first["me"].dashboard
-    assert isinstance(dashboard, UserChannelHandle)
+    assert isinstance(dashboard, ChannelHandle)
     assert dashboard.channel_id == preparation.dashboard.channel_id
     assert dashboard.owner_context_id == preparation.context_id
 
@@ -225,7 +224,6 @@ def test_missing_work_item_binding_removes_previous_greet(
             "phase": "ready",
             "availability": "ready",
             "ref_records": [],
-            "active_wait": None,
         },
     )
     namespace.prepare_step_runtime(
@@ -340,7 +338,6 @@ def test_prepare_step_runtime_skips_an_already_bound_underscore_work_item(
             "phase": "ready",
             "availability": "ready",
             "ref_records": [],
-            "active_wait": None,
         },
     )
 

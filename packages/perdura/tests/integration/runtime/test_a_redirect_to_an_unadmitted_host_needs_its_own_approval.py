@@ -70,20 +70,20 @@ async def _answer(host, context_id, state, *, decision, origin) -> None:
 )
 def _start_transfer(kind: str, url: str):
     call = (
-        f"transfer = await web.request('GET', {url!r})"
+        f"transfer = await web.request('GET', {url!r}).handle()"
         if kind == "request"
-        else f"transfer = await web.download({url!r}, filename='landed.json')"
+        else f"transfer = await web.download({url!r}, filename='landed.json').handle()"
     )
     return execute_python_turn(
         "Start the transfer.",
-        f"{call}\nawait scenario_work.wait(transfer)\nawait suspend()",
+        f"{call}\nawait suspend()",
     )
 
 
 _COLLECT = execute_python_turn(
     "Collect the transfer's outcome.",
     """try:
-    await transfer.get()
+    await transfer
     outcome = "reached"
 except BaseException as error:
     outcome = type(error).__name__

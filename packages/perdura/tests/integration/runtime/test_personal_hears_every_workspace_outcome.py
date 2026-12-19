@@ -156,11 +156,8 @@ path.write_text("<h1>Tracker</h1>")
 await app.complete(title="Tracker app", files=[path])
 await suspend()""",
 )
-_PERSONAL_FETCHES = execute_python_turn(
-    "The workspace delivered the app; fetch it.",
-    """(row,) = await ws.deliveries()
-fetched = await ws.fetch(row)
-return""",
+_PERSONAL_READS_NOTICE = execute_python_turn(
+    "The workspace delivered the app; its notice names the file.", "return"
 )
 
 
@@ -168,7 +165,7 @@ async def test_a_workspace_that_delivers_and_keeps_waiting_reaches_personal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "instance"
-    turns = (_HAND_OFF, _DELIVERS_AND_WAITS, _PERSONAL_FETCHES)
+    turns = (_HAND_OFF, _DELIVERS_AND_WAITS, _PERSONAL_READS_NOTICE)
     async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
             state = host_server_state(host.app)

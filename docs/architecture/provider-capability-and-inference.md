@@ -411,6 +411,12 @@ inference. A cap there needs a recorded live acceptance first.
   kwargs before provider-profile normalization. A non-null model value wins
   over opaque provider args and profile defaults. Null delegates effort to the
   provider path and is not replaced in durable settings.
+- **Context inference** (`RegistryCodeInference` in
+  `perdura.infra.runtime.execution.step_decision_provider`) sends the prompt
+  `perdura.kernel.execution.inference_prompt.render_inference_prompt` builds
+  from the Context's state snapshot. Each `code` call submits a CodeRun; a
+  completion without a call ends the inference with `InferenceEnded`, whose
+  text is kept as the Agent's own note and is posted to no Channel.
 - **Agent delegation** is owned by `agents.create`, when that entrance is shown,
   and the child AgentHandle; it is not a provider-specific inference route. The Agent catalog has no model
   tool module. A CodeRun's kernel context carries the Agent's selected

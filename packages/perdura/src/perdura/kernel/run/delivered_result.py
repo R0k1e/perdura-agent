@@ -108,7 +108,7 @@ def interaction_answer_was_read(
 ) -> bool:
     """Whether this Run already read this exact interaction answer via its Handle.
 
-    The reply Message and ``InteractionRequestHandle.get()`` are two delivery
+    The reply Message and ``await InteractionRequestHandle`` are two delivery
     paths for one result. If a successful GET returned this response while the
     Step was still running, the pending reply is no longer new work that should
     wake another Step. Matching the exact request and response identities keeps

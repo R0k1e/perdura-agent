@@ -3,20 +3,20 @@
 import math
 from typing import Annotated, Literal, Self
 
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.syscall import OperationOutcome, OperationPhase
 from perdura.abi.plugin.events import (
-    CodeActionSpec,
-    EventActionKind,
     EventActivityKind,
+    EventExecutionKind,
+    EventFunctionAction,
     EventSourceKind,
     EventSourceRuntimeStatus,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
     FileEventSource,
     FileEventValue,
-    MsgActionSpec,
-    SpawnHoldReason,
+    SubscriptionHoldReason,
     SubscriptionId,
     SubscriptionName,
     TimerEventSource,
@@ -24,11 +24,6 @@ from perdura.abi.plugin.events import (
     WebhookEventValue,
     WorkItemEventSource,
     WorkItemEventValue,
-)
-from perdura.contracts.public.events.views import (
-    EventLastRunView,
-    EventSpawnExecutionView,
-    SpawnActionView,
 )
 from perdura.primitive.identities import ContextId, MessageId
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
@@ -62,35 +57,32 @@ DashboardEventSourceValueView = Annotated[
 ]
 
 
-class DashboardEventMsgExecutionView(BaseModel, frozen=True):
-    """The owner a msg action addressed.
+class DashboardEventWakeExecutionView(BaseModel, frozen=True):
+    """The owner a firing with no action woke.
 
-    Committing the fire is the whole action, so a msg fire has no later
-    lifecycle: it names its owner and nothing else, and its ending is always
-    the instant it occurred.
+    Committing the fire is the whole effect, so it has no later lifecycle: it
+    names its owner and nothing else, and its ending is always the instant it
+    occurred.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal[EventActionKind.MSG] = EventActionKind.MSG
+    kind: Literal[EventExecutionKind.WAKE] = EventExecutionKind.WAKE
     owner_context_id: ContextId
 
 
 class DashboardEventCodeExecutionView(BaseModel, frozen=True):
-    """The durable Operation this fire started."""
+    """The background CodeRun this fire ran its action as."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal[EventActionKind.CODE] = EventActionKind.CODE
-    operation_id: str | None = None
+    kind: Literal[EventExecutionKind.CODE] = EventExecutionKind.CODE
     phase: OperationPhase | None = None
     error: str | None = None
 
 
 DashboardEventActionExecutionView = Annotated[
-    DashboardEventMsgExecutionView
-    | DashboardEventCodeExecutionView
-    | EventSpawnExecutionView,
+    DashboardEventWakeExecutionView | DashboardEventCodeExecutionView,
     Field(discriminator="kind"),
 ]
 
@@ -104,9 +96,8 @@ class DashboardContextEvent(BaseModel, frozen=True):
     owner_context_id: ContextId
     origin: EventSubscriptionOrigin
     source: DashboardEventSourceSpecView
-    action: MsgActionSpec | CodeActionSpec | SpawnActionView = Field(
-        discriminator="kind"
-    )
+    action: EventFunctionAction | None = None
+    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
     status: EventSubscriptionStatus
     source_runtime: EventSourceRuntimeStatus
     fire_count: int = Field(ge=0)
@@ -114,8 +105,7 @@ class DashboardContextEvent(BaseModel, frozen=True):
     next_fire_at: float | None = None
     last_fired_at: float | None = None
     name: SubscriptionName = None
-    last_run: EventLastRunView | None = None
-    pause_reason: SpawnHoldReason | None = None
+    pause_reason: SubscriptionHoldReason | None = None
 
 
 class DashboardEventScheduleOccurrenceView(BaseModel, frozen=True):
@@ -198,11 +188,11 @@ __all__ = (
     "DashboardEventActivityView",
     "DashboardEventCodeExecutionView",
     "DashboardEventFiredView",
-    "DashboardEventMsgExecutionView",
     "DashboardEventScheduleListResponse",
     "DashboardEventScheduleOccurrenceView",
     "DashboardEventSourceRejectedView",
     "DashboardEventSourceSpecView",
+    "DashboardEventWakeExecutionView",
     "DashboardWebhookEventSourceView",
     "EventActivityKind",
     "EventSourceRuntimeStatus",

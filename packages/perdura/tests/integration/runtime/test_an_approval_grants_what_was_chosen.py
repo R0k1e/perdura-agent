@@ -120,10 +120,10 @@ async def _cards_or_settled(host, context_id: str, count: int, what: str):
 async def test_allow_once_admits_that_command_and_the_next_one_asks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
 ) -> None:
-    program = f"""first = await shell.external(["/bin/echo", "one"], justification="Print the first word.", cwd={str(host_files)!r})
-one = await first.get()
-second = await shell.external(["/bin/echo", "two"], justification="Print the second word.", cwd={str(host_files)!r})
-two = await second.get()
+    program = f"""first = shell.external(["/bin/echo", "one"], justification="Print the first word.", cwd={str(host_files)!r})
+one = await first
+second = shell.external(["/bin/echo", "two"], justification="Print the second word.", cwd={str(host_files)!r})
+two = await second
 assert [one["stdout"], two["stdout"]] == ["one\\n", "two\\n"], (one, two)
 return
 """
@@ -175,8 +175,8 @@ return
 async def test_a_command_allowed_once_asks_again_in_a_later_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
 ) -> None:
-    program = f"""ran = await shell.external(["/bin/echo", "one"], justification="Print the word.", cwd={str(host_files)!r})
-assert (await ran.get())["stdout"] == "one\\n"
+    program = f"""ran = shell.external(["/bin/echo", "one"], justification="Print the word.", cwd={str(host_files)!r})
+assert (await ran)["stdout"] == "one\\n"
 """
     async with scripted_inference(
         tmp_path / "instance",
@@ -225,13 +225,13 @@ async def test_always_allow_with_a_prefix_admits_that_prefix_in_that_directory_o
     elsewhere = host_files / "elsewhere"
     here.mkdir()
     elsewhere.mkdir()
-    program = f"""first = await shell.external(["/bin/echo", "-n", "alpha"], justification="Say alpha.", cwd={str(here)!r})
-await first.get()
-again = await shell.external(["/bin/echo", "-n", "beta"], justification="Say beta.", cwd={str(here)!r})
-beta = await again.get()
+    program = f"""first = shell.external(["/bin/echo", "-n", "alpha"], justification="Say alpha.", cwd={str(here)!r})
+await first
+again = shell.external(["/bin/echo", "-n", "beta"], justification="Say beta.", cwd={str(here)!r})
+beta = await again
 try:
-    other = await shell.external(["/bin/echo", "-n", "gamma"], justification="Say gamma.", cwd={str(elsewhere)!r})
-    await other.get()
+    other = shell.external(["/bin/echo", "-n", "gamma"], justification="Say gamma.", cwd={str(elsewhere)!r})
+    await other
     gamma = "ran"
 except OperationFailed as error:
     gamma = error.error.code
@@ -299,12 +299,12 @@ return
 async def test_a_task_grant_of_a_piped_script_admits_only_that_script(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_files: Path
 ) -> None:
-    program = f"""first = await shell.external(["/bin/bash"], input="echo one\\n", justification="Print one.", cwd={str(host_files)!r})
-one = await first.get()
-same = await shell.external(["/bin/bash"], input="echo one\\n", justification="Print one again.", cwd={str(host_files)!r})
-again = await same.get()
-other = await shell.external(["/bin/bash"], input="echo two\\n", justification="Print two.", cwd={str(host_files)!r})
-two = await other.get()
+    program = f"""first = shell.external(["/bin/bash"], input="echo one\\n", justification="Print one.", cwd={str(host_files)!r})
+one = await first
+same = shell.external(["/bin/bash"], input="echo one\\n", justification="Print one again.", cwd={str(host_files)!r})
+again = await same
+other = shell.external(["/bin/bash"], input="echo two\\n", justification="Print two.", cwd={str(host_files)!r})
+two = await other
 assert [one["stdout"], again["stdout"], two["stdout"]] == ["one\\n", "one\\n", "two\\n"], (one, again, two)
 return
 """

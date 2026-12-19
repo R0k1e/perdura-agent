@@ -18,8 +18,7 @@ from perdura.abi.tool.specification import (
     ToolGist,
 )
 from perdura.abi.tool.visible_handles import (
-    UserChannelHandle,
-    UserChannelReplyHandle,
+    ChannelHandle,
 )
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 
@@ -42,12 +41,13 @@ def test_handle_spec_derives_protocol_methods_and_universal_state() -> None:
     )
 
     assert tuple(method.name for method in contract.methods) == (
-        "get",
         "cancel",
         "observe",
         "state",
     )
-    assert contract.methods[0].kernel_ops == frozenset(("operation.result.read",))
+    reader = contract.result_reader()
+    assert reader is not None and reader.name == "__await__"
+    assert reader.kernel_ops == frozenset(("operation.result.read",))
 
 
 def test_session_protocol_declares_the_shared_close_contract() -> None:
@@ -126,9 +126,9 @@ def test_every_person_channel_handle_asks_through_the_same_methods() -> None:
 
     asking = {method.name for method in InteractionEndpointProtocol().methods()}
 
-    for handle_type in (UserChannelHandle, UserChannelReplyHandle, IMSessionHandle):
+    for handle_type in (ChannelHandle, IMSessionHandle):
         assert asking <= {method.name for method in handle_type.contract.methods}
-        assert handle_type.request_approval is UserChannelHandle.request_approval
+        assert handle_type.request_approval is ChannelHandle.request_approval
 
 
 def test_serialized_handle_spec_carries_every_callable_method() -> None:

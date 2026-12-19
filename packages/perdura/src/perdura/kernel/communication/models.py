@@ -88,8 +88,9 @@ class InteractionRequestContent(BaseModel):
 
     kind: Literal[MessageContentKind.INTERACTION_REQUEST]
     context_id: ContextId
-    # The Run that asks, or None for a card a subscription's refusal raised:
-    # that card belongs to the subscription and no Run waits on it.
+    # The Run that asks; None for a card a subscription's refusal raised, which
+    # belongs to the subscription, and for a card a CodeRun asked, which
+    # belongs to its Context.
     run_id: RunId | None
     request: InteractionRequest
     permission_disclosure: PermissionDisclosureContext = Field(
@@ -99,10 +100,17 @@ class InteractionRequestContent(BaseModel):
 
     @model_validator(mode="after")
     def _require_approval_disclosure(self) -> InteractionRequestContent:
-        if (self.run_id is None) is (self.subscription_id is None):
+        if self.run_id is not None and self.subscription_id is not None:
             raise ValueError(
-                "An interaction request belongs to exactly one Run or subscription"
+                "An interaction request belongs to one Run, one subscription or "
+                "its Context"
             )
+        if (
+            self.run_id is None
+            and self.subscription_id is None
+            and isinstance(self.request, ApprovalRequest)
+        ):
+            raise ValueError("An approval request belongs to a Run or subscription")
         if self.subscription_id is not None and not isinstance(
             self.request, ApprovalRequest
         ):

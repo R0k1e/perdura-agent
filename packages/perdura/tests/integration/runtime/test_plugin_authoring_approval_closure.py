@@ -147,7 +147,7 @@ _REQUEST_CONFIRMATION_PROGRAM = execute_python_turn(
     refs=[],
     done_when=["the Requester answered the confirmation"])
 await confirmation_work.start()
-confirmation_request = await me.dashboard.request_confirmation(
+confirmation_request = me.dashboard.request_confirmation(
     title="Create calculator-workbench@0.1.0?",
     body=(
         "Plugin proposal\\n\\n"
@@ -169,7 +169,6 @@ confirmation_request = await me.dashboard.request_confirmation(
         "  Network: none\\n"
         "  Steps: create → validate → install → enable → verify"
     ))
-await confirmation_work.wait(confirmation_request)
 await suspend()""",
 )
 
@@ -248,7 +247,7 @@ def _authoring_program() -> ExecutePythonTurn:
         f"""import time
 from pathlib import Path
 
-confirmation = await confirmation_request.get()
+confirmation = await confirmation_request
 await confirmation_work.complete()
 confirmed = confirmation["status"] == "answered" and confirmation["confirmed"] is True
 if not confirmed:
@@ -280,7 +279,7 @@ def _scaffold_and_observe_program() -> ExecutePythonTurn:
         "Scaffolding the confirmed draft and observing its default files.",
         f"""from pathlib import Path
 
-confirmation = await confirmation_request.get()
+confirmation = await confirmation_request
 await confirmation_work.complete()
 confirmed = confirmation["status"] == "answered" and confirmation["confirmed"] is True
 if not confirmed:
@@ -320,7 +319,7 @@ authoring_report = {{
 
 _VERIFY_PLUGIN_UI_PROGRAM = execute_python_turn(
     "Verify the child can operate its inherited Plugin app in its browser.",
-    f"""capabilities = await me.context.capabilities()
+    f"""capabilities = await me.capabilities()
 plugin = next(
     item
     for item in capabilities["plugins"]

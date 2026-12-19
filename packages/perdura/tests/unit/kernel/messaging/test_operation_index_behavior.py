@@ -12,14 +12,13 @@ from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.execution.syscall import (
     CodeOperationOrigin,
-    EventOperationOrigin,
+    CodeRunOperationOrigin,
     OperationPhase,
     StepOperationOrigin,
     SyscallName,
     SyscallRequest,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.events import SubscriptionId
 from perdura.kernel.operation.records import (
     NativeOperationRecord as OperationRecord,
 )
@@ -70,7 +69,7 @@ def _record(
     operation_id: OperationId,
     *,
     run_id: str | None,
-    origin: StepOperationOrigin | CodeOperationOrigin | EventOperationOrigin,
+    origin: StepOperationOrigin | CodeOperationOrigin | CodeRunOperationOrigin,
     name: str = "shell.execute",
 ) -> OperationRecord:
     return OperationRecord(
@@ -79,7 +78,7 @@ def _record(
         context_id=ContextId("context-1"),
         run_id=(
             None
-            if run_id is None or isinstance(origin, EventOperationOrigin)
+            if run_id is None or isinstance(origin, CodeRunOperationOrigin)
             else RunId(run_id)
         ),
         origin=origin,
@@ -115,7 +114,7 @@ def _oracle_origin_step(
     origin = operation.origin
     if isinstance(origin, StepOperationOrigin):
         return origin.step_id
-    if isinstance(origin, EventOperationOrigin):
+    if isinstance(origin, CodeRunOperationOrigin):
         return None
     parent = _oracle_get(operations, origin.code_operation_id)
     if parent is None or not isinstance(parent.origin, StepOperationOrigin):
@@ -158,7 +157,7 @@ def _oracle_decision(
     return _oracle_get(operations, _decision_id(str(step_id)))
 
 
-_ORIGIN_KINDS = st.sampled_from(("step", "code", "event", "decision"))
+_ORIGIN_KINDS = st.sampled_from(("step", "code", "code_run", "decision"))
 
 
 @st.composite
@@ -199,11 +198,10 @@ def _operations(draw: st.DrawFn) -> tuple[OperationRecord, ...]:
             )
         else:
             record = _record(
-                OperationId(f"event-{position}"),
+                OperationId(f"code-run-{position}"),
                 run_id=run_id,
-                origin=EventOperationOrigin(
-                    subscription_id=SubscriptionId(f"sub-{position}"),
-                    fired_message_id=MessageId(f"fired-{position}"),
+                origin=CodeRunOperationOrigin(
+                    claim_message_id=MessageId(f"claim-{position}")
                 ),
             )
         if record.operation_id in recorded_ids:
@@ -248,16 +246,16 @@ def test_every_query_equals_the_naive_walk_it_replaced(
 
 
 @given(operations=_operations())
-def test_an_event_operation_belongs_to_no_step(
+def test_a_code_run_operation_belongs_to_no_step(
     operations: tuple[OperationRecord, ...],
 ) -> None:
-    """An event-dispatched operation is an answer, not a failure."""
+    """A CodeRun's operation has no Step behind it, which is an answer."""
 
     state = OperationState(operations=operations)
     event_operations = tuple(
         record
         for record in operations
-        if isinstance(record.origin, EventOperationOrigin)
+        if isinstance(record.origin, CodeRunOperationOrigin)
     )
     for record in event_operations:
         assert record.context_id == ContextId("context-1")
@@ -269,27 +267,6 @@ def test_an_event_operation_belongs_to_no_step(
     assert frozenset(record.operation_id for record in event_operations).isdisjoint(
         record.operation_id for record in originated
     )
-
-
-def test_an_operation_issued_by_event_code_belongs_to_no_step() -> None:
-    parent = _record(
-        OperationId("event-code"),
-        run_id=None,
-        origin=EventOperationOrigin(
-            subscription_id=SubscriptionId("subscription"),
-            fired_message_id=MessageId("fired"),
-        ),
-    )
-    child = _record(
-        OperationId("event-code-effect"),
-        run_id=None,
-        origin=CodeOperationOrigin(code_operation_id=parent.operation_id),
-    )
-    operations = OperationState(operations=(parent, child))
-
-    assert operations.origin_step_id(child) is None
-    assert operations.of_context(ContextId("context-1")) == (parent, child)
-    assert operations.originated_by_step(StepId("unrelated-step")) == ()
 
 
 def _long_history(size: int) -> tuple[OperationRecord, ...]:

@@ -94,9 +94,18 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
     }
     selected = registry.build_context_tool_docs_snapshot(_configuration(depth))
     available = {spec.qualified_name for spec in selected.tool_specs}
-    # Subscriptions belong to workspaces: the whole events module leaves Personal.
+    # Personal keeps its subscriptions and the end of its own WorkItems; timer,
+    # file and webhook sources belong to workspaces.
     events = (
-        {name for name in full if name.startswith("events.")} if depth == 1 else set()
+        {name for name in full if name.startswith("events.")}
+        - {
+            "events.subscribe",
+            "events.unsubscribe",
+            "events.list_subscriptions",
+            "events.source.work_item",
+        }
+        if depth == 1
+        else set()
     )
     assert available == full - masked - events
     (handle,) = [
@@ -131,16 +140,17 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
     )
     assert {"search", "history"} <= methods
     personal_operations = {
-        "reopen",
+        "pause",
+        "resume",
+        "close",
         "rename",
         "revise",
-        "cancel_subscription",
         "delete",
     }
     assert methods & personal_operations == (
         personal_operations if depth == 1 else set()
     )
-    assert "close" in methods
+    assert {"send", "history", "cancel", "result", "reopen"} <= methods
     assert "submit" not in methods
 
 
@@ -198,7 +208,6 @@ def test_only_a_role_that_owns_a_space_is_admitted_to_a_plugin_mutation(operatio
         "agents.rename",
         "agents.revise",
         "agents.delete",
-        "agents.cancel_subscription",
     ),
 )
 def test_only_personal_is_admitted_to_an_instance_or_workspace_operation(operation):

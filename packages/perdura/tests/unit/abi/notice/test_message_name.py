@@ -28,7 +28,7 @@ _STRUCTURED_NAME = st.lists(
     [
         ("tool.result", "tool.result"),
         ("events.timer.fired", "events.timer.fired"),
-        ("  work.wait.resolved  ", "work.wait.resolved"),
+        ("  work.completed  ", "work.completed"),
     ],
 )
 def test_parse_message_name_accepts_structured_names(raw: str, expected: str) -> None:

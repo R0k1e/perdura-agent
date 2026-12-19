@@ -492,7 +492,7 @@ async def test_restart_outcome_unknown_is_a_typed_terminal_failure(
 
     try:
         with pytest.raises(OperationOutcomeUnknown, match="outcome is unknown"):
-            await handle.get()
+            await handle
     finally:
         set_sandbox_ctx(None)
         set_tool_invoker(None)

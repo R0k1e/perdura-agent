@@ -42,11 +42,6 @@ from perdura.kernel.context.presentation_catalog import (
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.models import (
-    CreateWorkItem,
-    StartWorkItem,
-    WorkItemOrigin,
-)
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepError,
@@ -104,7 +99,6 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     StepId,
     StepSeq,
-    WorkItemId,
 )
 
 C = ContextId("idle-owner")
@@ -466,42 +460,6 @@ def test_failure_is_not_completed_or_waiting_idle(kind):
     assert settled.run(R).phase is (
         RunPhase.FAILED if kind is StepTerminalKind.ERROR else RunPhase.RUNNING
     )
-    assert (
-        tuple(view for message in batch if (view := run_idle_view(message)) is not None)
-        == ()
-    )
-
-
-def test_rejected_wait_with_unfinished_work_has_no_idle_checkpoint():
-    state, apply = _boundary()
-    state, _ = apply(
-        "work.create",
-        CreateWorkItem(
-            context_id=C,
-            work_item_id=WorkItemId("active"),
-            goal="Keep working",
-            done_when=("Finished",),
-            initial_refs=(),
-            origin=WorkItemOrigin.AGENT,
-            message_id=MessageId("work-created"),
-            occurred_at=OccurredAt(2),
-        ),
-        state,
-    )
-    state, _ = apply(
-        "work.start",
-        StartWorkItem(
-            work_item_id=WorkItemId("active"),
-            message_id=MessageId("work-started"),
-            occurred_at=OccurredAt(2),
-        ),
-        state,
-    )
-    settled, batch = apply(
-        "run.record_step_exit", _exit(RunWait(message_ids=())), state
-    )
-    assert settled.run(R).phase is RunPhase.RUNNING
-    assert settled.step(S).terminal.kind is StepTerminalKind.FAILED
     assert (
         tuple(view for message in batch if (view := run_idle_view(message)) is not None)
         == ()

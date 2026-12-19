@@ -1,7 +1,6 @@
 """Native Context-owned declarations and exact Run wake identities."""
 
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
@@ -26,12 +25,11 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
-    CodeActionSpec,
+    EventFunctionAction,
     EventSubscription,
     EventSubscriptionOrigin,
     FilesystemWatchSource,
     FireOrdinal,
-    MsgActionSpec,
     RuntimeEventSourceSpec,
     SubscriptionId,
     TimerAtSource,
@@ -56,9 +54,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.models import (
     WorkItemRecord,
     WorkPhase,
-    WorkWaitRegistration,
 )
-from perdura.kernel.context.work.wait import MessageMatch, MessageWorkWait
 from perdura.kernel.execution.code_history_compaction import (
     CodeHistoryCompactionPlan,
     CodeHistorySourceRange,
@@ -228,28 +224,10 @@ def inbox(*entries: tuple[RunInboxFrame, RunInboxDelivery]) -> RunInboxState:
     )
 
 
-def wait_registration(run_id: RunId = RUN_ID) -> WorkWaitRegistration:
-    return WorkWaitRegistration(
-        run_id=run_id,
-        registration_id=MessageId("wait-registration"),
-        registration_position=LogPosition(5),
-        wait=MessageWorkWait(
-            matches=(
-                MessageMatch(
-                    cel_condition=CelCondition(
-                        expression='message.meta.name == "communication.message_posted"',
-                    )
-                ),
-            )
-        ),
-    )
-
-
 def work_item(
     context_id: ContextId = CONTEXT_ID,
     *,
     phase: WorkPhase = WorkPhase.ACTIVE,
-    wait: WorkWaitRegistration | None = None,
     name: str = "wait-for-reply",
 ) -> WorkItemRecord:
     return WorkItemRecord(
@@ -257,7 +235,6 @@ def work_item(
         context_id=context_id,
         goal="wait for a reply",
         phase=phase,
-        active_wait=wait,
     )
 
 
@@ -265,7 +242,7 @@ def subscription(
     *,
     owner: ContextId = CONTEXT_ID,
     registered_by: RunId | None = RUN_ID,
-    action: MsgActionSpec | CodeActionSpec | None = None,
+    action: EventFunctionAction | None = None,
     source: RuntimeEventSourceSpec | None = None,
     filesystem_source: FilesystemWatchSource | None = None,
     cancelled: bool = False,
@@ -283,7 +260,7 @@ def subscription(
                     source=source
                     if source is not None
                     else TimerAtSource(fire_at=100.0),
-                    action=action if action is not None else MsgActionSpec(text="ping"),
+                    action=action,
                 ),
                 registered_message_id=MessageId("subscription-registered"),
                 cancelled=cancelled,

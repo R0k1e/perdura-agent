@@ -153,14 +153,14 @@ def _programs() -> tuple[ExecutePythonTurn, ...]:
     return grounded_programs(
         execute_python_turn(
             "Start one native selected-model search.",
-            f"search = await web.search({_QUERY!r}, num_results=1, timeout=60)\n"
-            "await scenario_work.wait(search)\nawait suspend()",
+            f"search = web.search({_QUERY!r}, num_results=1, timeout=60)\n"
+            "await suspend()",
         ),
         execute_python_turn(
             "Record the canonical result classification.",
             "from perdura.abi.execution.syscall import OperationFailure\n"
             "try:\n"
-            "    answer = await search.get()\n"
+            "    answer = await search\n"
             "    report = {'ok': True, 'answer': answer}\n"
             "except OperationFailure as failure:\n"
             "    report = {'ok': False, 'code': str(failure.error.code)}\n"

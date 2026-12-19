@@ -25,7 +25,7 @@ def get_module_docs() -> ModuleDocs:
         "its work. Ordinary progress stays here and does not need a Channel message. "
         "Deleting the last name of an open WorkItem cancels it."
     )
-    info_doc = "WorkItems are the open-work ledger: keep business data in files or variables. Act through the WorkItem Handle you hold. You may start and complete a new item in its creation Step.\nLifecycle:\n  ready => active: item.start()\n  completed => active: item.start()\n  active => completed: item.complete(files=[...])\n  ready or active => cancelled: item.cancel()\n  ready or active => same phase: item.update(...)\n  active => active with a registered wait: item.wait(...)\n  active with a registered wait => active: settlement or item.withdraw()\nCompleting an item or goal does not cancel event subscriptions; review active_subscriptions returned by complete/cancel and unsubscribe those no longer needed."
+    info_doc = "WorkItems are the open-work ledger: keep business data in files or variables. Act through the WorkItem Handle you hold. You may start and complete a new item in its creation Step.\nLifecycle:\n  ready => active: item.start()\n  completed => active: item.start()\n  active => completed: item.complete(files=[...])\n  ready or active => cancelled: item.cancel()\n  ready or active => same phase: item.update(...)\nCompleting an item or goal does not cancel event subscriptions; review active_subscriptions returned by complete/cancel and unsubscribe those no longer needed."
     return ModuleDocs(
         prompt_summary=prompt_summary,
         info_doc=info_doc,

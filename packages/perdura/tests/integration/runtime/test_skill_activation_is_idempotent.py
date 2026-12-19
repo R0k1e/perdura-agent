@@ -117,7 +117,8 @@ async def test_repeating_a_skill_transition_keeps_the_context_owner(
 
 _ACTIVATE_AND_PARK = execute_python_turn(
     "Activate the Skill and wait for the operator.",
-    'await skill.activate("ledger-notes")\nawait suspend(timeout=3600)',
+    'await skill.activate("ledger-notes")\n'
+    "await events.subscribe(source=events.source.timer.after(3600.0))\nawait suspend()",
 )
 _ACTIVATE_AGAIN = execute_python_turn(
     "Activate the already active Skill after the Host reopened.",

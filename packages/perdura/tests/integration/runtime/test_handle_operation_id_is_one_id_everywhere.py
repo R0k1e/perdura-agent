@@ -35,15 +35,15 @@ pytestmark = [
 ]
 
 # quick_job settles first and wakes the Task; slow_job is still pending then, so
-# the Step that wakes renders a [Handles] row for it. The sleep only has to
-# outlast the wake, not to be a guess about how long the command takes.
+# the Step that wakes renders a [Handles] row for it, and slow_job wakes the
+# last Step. The sleep only has to outlast the first wake, not to be a guess
+# about how long the command takes.
 _START_PROGRAM = execute_python_turn(
     "Start one quick and one slow shell command.",
     """session = await shell.new_session()
-quick_job = await session.spawn(["bash", "-c", "printf quick"])
-slow_job = await session.spawn(["bash", "-c", "sleep 5; printf slow"])
-slow_operation_id = str(slow_job.operation_id)
-await scenario_work.wait(quick_job)
+quick_job = session.spawn(["bash", "-c", "printf quick"])
+slow_job = session.spawn(["bash", "-c", "sleep 5; printf slow"])
+slow_operation_id = str((await slow_job.handle()).operation_id)
 await suspend()""",
 )
 
@@ -51,13 +51,6 @@ await suspend()""",
 _CONSUME_QUICK_READY_PROGRAM = execute_python_turn(
     "The quick command is ready.",
     """await suspend()""",
-)
-
-# KEEP: previous turn await suspend(); unique assertion is the following Step's handle.ready item.
-_WAIT_FOR_SLOW_PROGRAM = execute_python_turn(
-    "The slow command is still pending; wait for it.",
-    """await scenario_work.wait(slow_job)
-await suspend()""",
 )
 
 _FINISH_PROGRAM = execute_python_turn(
@@ -82,7 +75,6 @@ async def test_a_handles_id_is_the_same_in_agent_code_its_row_and_its_ready_item
         grounded_programs(
             _START_PROGRAM,
             _CONSUME_QUICK_READY_PROGRAM,
-            _WAIT_FOR_SLOW_PROGRAM,
             _FINISH_PROGRAM,
         )
     )

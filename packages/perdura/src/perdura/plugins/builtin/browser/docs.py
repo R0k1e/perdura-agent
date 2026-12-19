@@ -98,7 +98,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
         shape_doc_from_model(
             BrowserWaitResult,
             name="BrowserWaitResultDict",
-            summary="Result of one settled browser wait, returned by the BrowserWaitHandle.get method.",
+            summary="Result of one settled browser wait, returned by awaiting the BrowserWaitHandle.",
             descriptions={
                 "wait_kind": "Which wait settled: page_event, locator_state, page_url, page_load, page_function, or locator_function.",
                 "value": "The truthy JSON a page condition's expression returned; null for every other wait kind.",

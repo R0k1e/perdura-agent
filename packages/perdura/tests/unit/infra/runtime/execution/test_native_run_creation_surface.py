@@ -550,7 +550,6 @@ async def test_context_goal_failure_retains_the_typed_exit_code_through_its_reco
         operations = reduce_syscall_message(operations, messages[0])
         outcome = lookup_recorded_outcome(operations, operation.operation_id)
         context = Mock(spec=ISandboxCtx)
-        context.execution_mode = "agent_step"
         context.tool_docs_snapshot = None
         context.sys_call = AsyncMock(return_value=outcome.model_dump(mode="json"))
         set_sandbox_ctx(context)

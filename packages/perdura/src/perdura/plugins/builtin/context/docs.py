@@ -7,7 +7,6 @@ from perdura.abi.context_observation import (
     ContextSubscriptionObservation,
     ContextWorkObservation,
 )
-from perdura.abi.context_reference import ContextReferenceView
 from perdura.abi.context_secrets import ContextSecretBindingView
 from perdura.abi.execution.context_operations import ContextDeliveryView
 from perdura.abi.execution.settings_fields import SettingReading
@@ -51,14 +50,14 @@ def get_agent_module_docs() -> ModuleDocs:
     return ModuleDocs(
         prompt_summary=summary,
         info_doc=AGENT_CREATE_PASSAGE
-        + "close, cancel, pause and resume act on Agents below you. Read the child's goal outcome with child.result(); Attach files to messages with files=. List the results a child you opened delivered, with await child.deliveries(), and copy one into your files with await child.fetch(item) to read or forward it; the child's own folders stay unreadable. Read recorded Steps with child.history()"
+        + "cancel stops an Agent's current execution. Read the child's goal outcome with child.result(); attach files to messages with files=. Read recorded execution with child.history()"
         + CHILD_SEARCH_CLAUSE
         + ". Controls act on current work when the target Context processes the command, without a preceding state read. close() acknowledges the request; lifecycle closed confirms final closure. A goal result is not a closure barrier.",
     )
 
 
 PERSONAL_WORKSPACE_PASSAGE = "Personal opens a workspace for each thing to keep doing beyond the current exchange. "
-PERSONAL_OPERATES_PASSAGE = "Personal operates any of its workspaces as the person does, through its AgentHandle: rename, revise, cancel_subscription, reopen and, once closed, delete, which the person approves on a card. "
+PERSONAL_OPERATES_PASSAGE = "Personal operates any of its workspaces as the person does, through its AgentHandle: pause, resume, close, rename, revise, reopen and, once closed, delete, which the person approves on a card. "
 WORKSPACE_TAUGHT_PASSAGES = (
     TaughtPassage(
         module="workspace",
@@ -135,31 +134,6 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             },
         ),
         shape_doc_from_model(
-            ContextReferenceView,
-            name="ContextReferenceDict",
-            summary="Authorized resource reference and creation provenance.",
-            descriptions={
-                "reference_id": "Reference id.",
-                "owner_context_id": "Owner context id.",
-                "source_context_id": "Source context id.",
-                "export_id": "Export id.",
-                "mode": "Mode.",
-                "version": "Version.",
-                "label": "Label.",
-                "origin_context_id": "Origin context id.",
-            },
-            type_text={
-                "reference_id": "str",
-                "owner_context_id": "str",
-                "source_context_id": "str",
-                "export_id": "str",
-                "mode": "Literal['pinned', 'live']",
-                "version": "str | None",
-                "label": "str",
-                "origin_context_id": "str | None",
-            },
-        ),
-        shape_doc_from_model(
             SettingReading,
             name="SettingReadingDict",
             summary="An effective setting value with declaration provenance.",
@@ -177,7 +151,8 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             descriptions={
                 "subscription_id": "Canonical subscription identity.",
                 "source": "Configured event source.",
-                "action": "Committed event action.",
+                "action": "The action function's {name, code}, or None when a firing wakes the Agent.",
+                "notify": "When a firing's run wakes the Agent: always, on_failure or never.",
                 "origin": "Agent subscription or runtime instruction watch.",
                 "fire_count": "Number of committed firings.",
                 "next_fire_at": "Next pending timer instant in Unix seconds, or None.",
@@ -186,7 +161,8 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
             type_text={
                 "subscription_id": "str",
                 "source": "RuntimeEventSourceSpec",
-                "action": "EventActionSpec",
+                "action": "{name: str, code: str} | None",
+                "notify": "Literal['always', 'on_failure', 'never']",
                 "origin": "Literal['agent', 'runtime']",
                 "fire_count": "int",
                 "next_fire_at": "float | None",

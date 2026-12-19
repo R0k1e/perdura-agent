@@ -37,10 +37,10 @@ _INLINE_BODY = ("x" * _LONG_TEXT_CHARACTERS).encode("utf-8")
 _RUN_LONG_STDOUT = execute_python_turn(
     "Run a command whose stdout is longer than the observation bound.",
     """session = await shell.new_session()
-spawned = await session.spawn(
+spawned = session.spawn(
     ["python", "-c", "import sys; sys.stdout.write('x' * 33001)"]
 )
-completed = await spawned.get()
+completed = await spawned
 stdout = completed["stdout"]
 await session.close()
 report = {

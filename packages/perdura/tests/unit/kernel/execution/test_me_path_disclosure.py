@@ -27,7 +27,7 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindowMode
 from perdura.abi.tool.agent_handle import AgentHandle
-from perdura.abi.tool.visible_handles import UserChannelHandle
+from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.execution.agent_prompt import render_agent_prompt
@@ -178,7 +178,7 @@ def test_printed_me_filesystem_paths_still_resolve_on_the_runtime_binding(
 ) -> None:
     handle_classes = HandleClassRegistry()
     handle_classes.register_class(AgentHandle)
-    handle_classes.register_class(UserChannelHandle)
+    handle_classes.register_class(ChannelHandle)
     handle_classes.register_class(PackagesHandle)
     monkeypatch.setattr(
         "perdura.kernel.execution.handle_registry.HANDLE_CLASS_REGISTRY", handle_classes

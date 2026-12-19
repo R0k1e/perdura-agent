@@ -8,8 +8,9 @@ title or a Run name, and it does not change when the subscription fires.
 
 from perdura.abi.context import ContextGoalStatus, ContextLifecycle, ResultRef
 from perdura.abi.deferred_model import DeferredBoundaryModel
+from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.plugin.events import (
-    EventActionSpec,
+    EventFunctionAction,
     EventSubscriptionOrigin,
     FileEventSource,
     FilesystemWatchSource,
@@ -19,6 +20,7 @@ from perdura.abi.plugin.events import (
     TimerAtSource,
     TimerCronSource,
     TimerEverySource,
+    WorkItemEventSource,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.result_reference import ResultVersionRef
@@ -46,7 +48,8 @@ class ContextSubscriptionObservation(DeferredBoundaryModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     subscription_id: SubscriptionId
     source: RuntimeEventSourceSpec
-    action: EventActionSpec
+    action: EventFunctionAction | None = None
+    notify: CodeRunNotify = CodeRunNotify.ON_FAILURE
     origin: EventSubscriptionOrigin
     fire_count: int = Field(ge=0)
     next_fire_at: OccurredAt | None
@@ -104,6 +107,8 @@ def subscription_line(
         )
     elif isinstance(source, FilesystemWatchSource):
         line = "watch " + (file_location or "instructions")
+    elif isinstance(source, WorkItemEventSource):
+        line = f"WorkItem {source.work_item_id} ends"
     else:
         line = "webhook"
     if row.next_fire_at is not None:

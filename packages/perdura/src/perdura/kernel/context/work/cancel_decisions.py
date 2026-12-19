@@ -1,23 +1,12 @@
 """The pure cancel decision and the outcome rule it enforces.
 
-A sibling of ``wait_decisions``: the cancel path owns one decision, the
-scheduling coupling that decision alone needs, and the rule that makes a
-``failed`` cancel carry the Agent's own account. Splitting it out keeps
-``decisions`` to the decisions that share no other module's dependency.
+The cancel path owns one decision and the rule that makes a ``failed``
+cancel carry the Agent's own account.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
-from perdura.kernel.context.scheduling.models import (
-    CancelSchedule,
-    ScheduleCancelled,
-    ScheduleCancelReason,
-    ScheduleState,
-)
-from perdura.kernel.context.scheduling.reducer import decide_cancel_schedule
 from perdura.kernel.context.work.models import (
     CancelWorkItem,
     WorkCancelled,
@@ -30,20 +19,12 @@ from perdura.kernel.context.work.refusal_sentences import (
     over_long_cancel_note_sentence,
 )
 from perdura.kernel.context.work.state import WorkRefusal, require_phase
-from perdura.kernel.context.work.wait_decisions import pending_work_deadline
-
-
-@dataclass(frozen=True)
-class CancelWorkDecision:
-    work_cancelled: WorkCancelled
-    schedule_cancelled: ScheduleCancelled | None
 
 
 def decide_cancel_work_item(
     command: CancelWorkItem,
     state: WorkState,
-    schedules: ScheduleState,
-) -> CancelWorkDecision:
+) -> WorkCancelled:
     """Cancel one WorkItem, stating how the work ended.
 
     The outcome is orthogonal to ``reason`` (who cancelled). A `failed` cancel
@@ -56,26 +37,13 @@ def decide_cancel_work_item(
     item = state.require(command.work_item_id)
     require_phase(item, "cancel", call="cancel")
     _require_cancel_note(item, command)
-    schedule = pending_work_deadline(item, schedules)
-    schedule_cancelled = None
-    if schedule is not None:
-        schedule_cancelled = decide_cancel_schedule(
-            CancelSchedule(
-                schedule_id=schedule.schedule_id,
-                reason=ScheduleCancelReason.OWNER_CANCELLED,
-            ),
-            schedules,
-        )
-    return CancelWorkDecision(
-        work_cancelled=WorkCancelled(
-            run_id=command.run_id,
-            step_id=command.step_id,
-            work_item_id=command.work_item_id,
-            reason=command.reason,
-            result=command.result,
-            note=command.note,
-        ),
-        schedule_cancelled=schedule_cancelled,
+    return WorkCancelled(
+        run_id=command.run_id,
+        step_id=command.step_id,
+        work_item_id=command.work_item_id,
+        reason=command.reason,
+        result=command.result,
+        note=command.note,
     )
 
 

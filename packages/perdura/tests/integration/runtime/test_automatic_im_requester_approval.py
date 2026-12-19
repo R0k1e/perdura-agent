@@ -85,10 +85,10 @@ def _bind_conversation(chat_id: str) -> str:
     return (
         "profiles = await comms.list_configured()\n"
         'profile = next(p for p in profiles if p.platform == "feishu" and p.name == "main")\n'
-        f'activation = await profile.activate_for_context(chat_id={chat_id!r}, greeting="Connection ready.")\n'
+        f'activation = profile.activate_for_context(chat_id={chat_id!r}, greeting="Connection ready.")\n'
         'binding_work = await work.create("Bind IM", refs=[me.context], done_when="The confirmation has a terminal provider outcome.")\n'
         "await binding_work.start()\n"
-        "await binding_work.wait(activation)\nawait suspend()"
+        "await suspend()"
     )
 
 
@@ -128,7 +128,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
             ),
             execute_python_turn(
                 "Read the acknowledged binding and finish its Work.",
-                "await activation.get()\nawait binding_work.complete()\nreturn {}",
+                "await activation\nawait binding_work.complete()\nreturn {}",
             ),
             execute_python_turn(
                 "Attempt the outside write and continue the same call after its answer.",

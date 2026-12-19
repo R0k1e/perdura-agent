@@ -12,6 +12,7 @@ _SECTION_NOTATION = {
     "functions": "Python function declarations for names you can call.",
     "handles": "Python type annotations followed by each Handle's current state.",
     "variables": "Python names, types and bounded value excerpts.",
+    "running_code": "CodeRuns running now: id, title, running time and the names each writes.",
     "namespace_recovery": "Names and changes that could not be restored.",
     "definition_change": "Changes to the earlier definition; these supersede it.",
     "goal_state": "The current goal outcome.",

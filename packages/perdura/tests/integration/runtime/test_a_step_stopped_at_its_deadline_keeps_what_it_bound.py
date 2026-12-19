@@ -60,7 +60,7 @@ _BEFORE_THE_STOP = """kept = 1
 def kept_function():
     return "kept"
 earlier.append(99)
-sleep_job = await session.spawn(["sleep", "30"], timeout=120)
+sleep_job = await session.spawn(["sleep", "30"], timeout=120).handle()
 """
 
 _TAILS = {
@@ -78,7 +78,7 @@ _TAILS = {
     "an awaited call in a loop": (
         "while True:\n"
         "    try:\n"
-        "        await sleep_job.get()\n"
+        "        await sleep_job\n"
         "    except Exception:\n"
         "        kept += 1"
     ),

@@ -214,7 +214,7 @@ async def test_an_async_browser_wait_answer_becomes_a_durable_handle() -> None:
         }
     )
 
-    waited = await _page().locator("#late").wait_for(state="visible")
+    waited = await _page().locator("#late").wait_for(state="visible").handle()
 
     assert isinstance(waited, BrowserWaitHandle)
     assert waited.operation_id == "handle:browser:job-1:wait-1"
@@ -269,7 +269,7 @@ async def test_a_browser_wait_result_always_carries_value_and_held_at_start() ->
     settled = {"wait_kind": "page_event", "value": None, "held_at_start": None}
     _context(_settled(settled))
 
-    result = await _wait_handle().get()
+    result = await _wait_handle()
 
     assert result == settled
 
@@ -280,7 +280,7 @@ async def test_a_browser_wait_result_always_carries_value_and_held_at_start() ->
     [
         {"wait_kind": "page_event", "event": "load"},
         # PERSISTED-SHAPES-MIGRATE-OR-INVALIDATE: a wait settled before
-        # held_at_start existed no longer reads through get().
+        # held_at_start existed no longer reads by awaiting it.
         {"wait_kind": "page_event", "value": None},
     ],
 )
@@ -290,4 +290,4 @@ async def test_a_browser_wait_result_of_another_shape_is_refused(
     _context(_settled(committed))
 
     with pytest.raises(ValidationError):
-        await _wait_handle().get()
+        await _wait_handle()

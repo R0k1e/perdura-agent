@@ -86,11 +86,11 @@ async def test_manual_liveness_does_not_authenticate_an_account(
     )
     code = """report = {"refused": False}
 try:
-    handle = await comms.weixin.setup.begin(
+    handle = comms.weixin.setup.begin(
         name="main", scope="context", account_id="operator-configured-bot",
         token="isolated-manual-weixin-token", base_url="https://weixin.example.test/api/"
     )
-    report["status"] = await handle.get()
+    report["status"] = await handle
 except Exception as error:
     report["refused"] = True
     report["error_type"] = type(error).__name__
@@ -104,7 +104,7 @@ except Exception as error:
                 (
                     execute_python_turn(
                         "Wait for the operator to configure setup.",
-                        "await suspend(timeout=3600)",
+                        "await events.subscribe(source=events.source.timer.after(3600.0))\nawait suspend()",
                     ),
                 )
                 if source == "agent_none"

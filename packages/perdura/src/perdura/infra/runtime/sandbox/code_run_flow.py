@@ -35,15 +35,20 @@ from typing import IO, Any, Unpack
 
 import greenback
 from loguru import logger
-from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
+from perdura.abi.tool.submitted_handle import CURRENT_SUBMISSIONS, SubmittedHandle
 from perdura.infra.runtime.sandbox.blob_store import read_shm
+from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_POSITIONS_FILE,
     CODE_RUN_RESULT,
     CODE_RUN_STACKS_FILE,
 )
-from perdura.infra.runtime.sandbox.code_task_scope import TaskFactory, TaskOptions
+from perdura.infra.runtime.sandbox.code_task_scope import (
+    TaskFactory,
+    TaskOptions,
+    bind_submitted_handles,
+)
 from perdura.infra.runtime.sandbox.exec_flow import (
     LineTrackingInjector,
     ToolMaps,
@@ -51,7 +56,6 @@ from perdura.infra.runtime.sandbox.exec_flow import (
     sync_fn_registrations,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
-from perdura.infra.runtime.sandbox.native_code_events import native_code_events
 from perdura.infra.runtime.sandbox.process_state import (
     CURRENT_SUBMISSION_SCOPE,
     SandboxProcessContext,
@@ -65,7 +69,10 @@ from perdura.kernel.context.code_run_state import (
     NeedsDecision,
 )
 from perdura.kernel.execution.namespace_generation import load_namespace
-from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
+from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
+    CodeRuntimePreparation,
+)
 from perdura.kernel.execution.observation_render import (
     VALUE_EXCERPT_CHARS,
     build_value_excerpt,
@@ -118,6 +125,7 @@ class CodeRunTask:
     tasks: set[asyncio.Task[object]] = field(default_factory=set)
     main: asyncio.Task[None] | None = None
     cancel_requested: bool = False
+    submissions: list[SubmittedHandle] = field(default_factory=list)
 
     def line_text(self, line: int) -> str | None:
         if 1 <= line <= len(self.source_lines):
@@ -182,12 +190,21 @@ class CodeRunHost:
     monitor: threading.Thread | None = None
     stop_monitor: threading.Event = field(default_factory=threading.Event)
     stacks: IO[str] | None = None
+    me: CodeRunMe | None = None
 
-    def install(self, ns: dict[str, Any], loop: asyncio.AbstractEventLoop) -> None:
-        """Make the process ready to run CodeRuns; idempotent."""
+    def install(
+        self,
+        ns: dict[str, Any],
+        loop: asyncio.AbstractEventLoop,
+        context: CodeRunContextBinding,
+    ) -> None:
+        """Make the process ready to run CodeRuns; ``me`` takes each start's binding."""
 
+        if self.me is not None:
+            self.me.bind(context)
         if self.installed:
             return
+        self.me = CodeRunMe(context)
         previous = loop.get_task_factory()
         if previous is not None and not isinstance(previous, TaskFactory):
             raise TypeError("The previous asyncio task factory is not callable")
@@ -221,10 +238,7 @@ class CodeRunHost:
         bindings: dict[str, object] = {
             "args": ScopedArguments(),
             "NeedsDecision": NeedsDecision,
-            "me": types.SimpleNamespace(
-                context=AgentHandle(context_id=self.ctx.context_id)
-            ),
-            "events": native_code_events(self.ctx),
+            "me": self.me,
             "__track_line__": make_track_line(self.ctx),
         }
         for name, value in bindings.items():
@@ -278,17 +292,28 @@ def _code_run_host(ctx: SandboxProcessContext) -> CodeRunHost:
     return host
 
 
-def _decode_arguments(ctx: SandboxProcessContext, uid: object) -> dict[str, object]:
+def _decode_start(
+    ctx: SandboxProcessContext, uid: object
+) -> tuple[dict[str, object], CodeRunContextBinding]:
+    """One CodeRun's arguments and the Context binding sent with its start."""
+
     if not isinstance(uid, str) or not uid:
-        return {}
+        raise TypeError("A CodeRun start requires its preparation")
     encoded = read_shm(uid, namespace=ctx.blob_namespace)
     if not isinstance(encoded, bytes):
         raise TypeError("CodeRun arguments must arrive as bytes")
     decoded = load_namespace(encoded)
-    preparation = decoded.get("preparation") if isinstance(decoded, dict) else None
+    if not isinstance(decoded, dict):
+        raise TypeError("A CodeRun start must arrive as a namespace")
+    preparation = decoded.get("preparation")
     if not isinstance(preparation, CodeRuntimePreparation):
         raise TypeError("CodeRun arguments require a CodeRuntimePreparation")
-    return materialize_python_arguments(preparation.args)
+    context = decoded.get("context")
+    if not isinstance(context, CodeRunContextBinding):
+        raise TypeError("A CodeRun start requires its Context binding")
+    if context.context_id != ctx.context_id:
+        raise ValueError("A CodeRun's Context binding belongs to another Context")
+    return materialize_python_arguments(preparation.args), context
 
 
 def start_code_run(
@@ -301,20 +326,18 @@ def start_code_run(
     """Start one CodeRun as its own task beside any already running."""
 
     host = _code_run_host(ctx)
-    host.install(ns, loop)
-    # Every tool call from a CodeRun runs as managed Code: awaited natively,
-    # with asyncio and the download tools available.
-    ctx.patch["execution_mode"] = "code"
     token = str(msg["submission_token"])
     if token in host.runs:
         raise RuntimeError(f"CodeRun is already running: {token!r}")
+    args, context = _decode_start(ctx, msg.get("preparation_shm_uid"))
+    host.install(ns, loop, context)
     code = str(msg["code"])
     filename = code_run_filename(token)
     run = CodeRunTask(
         token=token,
         filename=filename,
         source_lines=code.splitlines(keepends=True),
-        args=_decode_arguments(ctx, msg.get("preparation_shm_uid")),
+        args=args,
     )
     linecache.cache[filename] = (len(code), None, run.source_lines, filename)
     scope = SubmissionScope()
@@ -326,6 +349,7 @@ def start_code_run(
     scope.trace_context = raw_trace if isinstance(raw_trace, str) else None
     context = contextvars.copy_context()
     context.run(CURRENT_SUBMISSION_SCOPE.set, scope)
+    context.run(CURRENT_SUBMISSIONS.set, run.submissions)
     host.runs[token] = run
     _SCOPES[token] = scope
     run.main = loop.create_task(
@@ -417,6 +441,19 @@ async def _await_scope(run: CodeRunTask) -> None:
         await asyncio.wait(pending)
 
 
+def _unobserved_submission_failure(run: CodeRunTask) -> BaseException | None:
+    """A submission that failed while no code of the CodeRun looked at it."""
+
+    return next(
+        (
+            failure
+            for submitted in run.submissions
+            if (failure := submitted.unobserved_failure()) is not None
+        ),
+        None,
+    )
+
+
 async def _settle_failure(
     run: CodeRunTask, error: BaseException, report: dict[str, Any]
 ) -> None:
@@ -451,7 +488,6 @@ async def _run(
     }
     ctx.in_agent_exec = True
     ctx.begin_step_file_ledger()
-    ctx.begin_step_unawaited_calls()
     try:
         try:
             tree = ast.parse(code, filename=run.filename)
@@ -473,6 +509,9 @@ async def _run(
                     # value is: a maintenance pass returns its edited `args`.
                     value = run.args
             await _await_scope(run)
+            failed_submission = _unobserved_submission_failure(run)
+            if failed_submission is not None:
+                raise failed_submission
         except NeedsDecision as decision:
             await _await_scope(run)
             report["exit"] = "needs_decision"
@@ -509,6 +548,7 @@ async def _run(
         host.runs.pop(run.token, None)
         _SCOPES.pop(run.token, None)
     try:
+        bind_submitted_handles(ns)
         sync_fn_registrations(ns, ctx, tool_maps)
         drain = getattr(ns, "drain_module_changes", None)
         if callable(drain):

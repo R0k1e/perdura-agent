@@ -100,11 +100,11 @@ _ECHOED = "hello"
 _ATTEMPT = """
 async def attempt(server, tool, *args, **arguments):
     try:
-        handle = await server.call(tool, *args, **arguments)
+        handle = await server.call(tool, *args, **arguments).handle()
     except Exception as exc:
         return {"refused_at_call": True, "is_type_error": type(exc) is TypeError}
     try:
-        blocks = await handle.get()
+        blocks = await handle
     except Exception as exc:
         return {"refused_at_call": False, "get_raised": type(exc).__name__}
     return {"refused_at_call": False, "blocks": blocks}
@@ -380,9 +380,8 @@ async def read_catalog(candidate):
             "code": error.code if error is not None else None,
             "requirements": error.details.get("requirements") if error is not None else None}}
 async def operator_checkpoint():
-    pending = await me.dashboard.request_confirmation(
+    pending = me.dashboard.request_confirmation(
         title="Continue the MCP scenario?", body="Update access before the next operation.")
-    await scenario_work.wait(pending)
     return pending
 unknown = type(server)(server_name=server.server_name, session_id="never-acquired")
 report = {{"before": await read_catalog(server), "unknown": await read_catalog(unknown)}}
@@ -391,14 +390,14 @@ await suspend()""",
 )
 _CATALOG_DENIED = execute_python_turn(
     "Observe current server NONE without closing the held session.",
-    """await checkpoint.get()
+    """await checkpoint
 report["blocked_catalog"] = await read_catalog(server)
 checkpoint = await operator_checkpoint()
 await suspend()""",
 )
 _CLOSE_DENIED = execute_python_turn(
     "Read the restored catalog and observe current session NONE.",
-    """await checkpoint.get()
+    """await checkpoint
 report["restored_catalog"] = await read_catalog(server)
 try:
     await server.close()
@@ -415,7 +414,7 @@ await suspend()""",
 )
 _CLOSE_RESTORED = execute_python_turn(
     "Remove session NONE and close the actual held session.",
-    """await checkpoint.get()
+    """await checkpoint
 report["after_close_refusal"] = await read_catalog(server)
 retained = type(server)(server_name=server.server_name, session_id=server.session_id)
 await server.close()

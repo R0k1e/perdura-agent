@@ -45,16 +45,16 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 def _web_success_code(base_url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Executing the requested step.",
-        f"""page = await web.request(
+        f"""page = web.request(
     "GET",
     {base_url + "/data.txt"!r},
 )
-response_handle = await web.request(
+response_handle = web.request(
     "GET",
     {base_url + "/api"!r},
     params={{"q": "sandbox"}},
 )
-download = await web.download(
+download = web.download(
     {base_url + "/file.txt"!r},
     filename="fixture.txt",
 )""",
@@ -64,15 +64,15 @@ download = await web.download(
 def _web_success_collect_code() -> ExecutePythonTurn:
     return execute_python_turn(
         "Reading the web handles the previous step started.",
-        """fetched = await page.get()
-response = await response_handle.get()
-download_path = await download.get()
+        """fetched = await page
+response = await response_handle
+download_path = await download
 with open(download_path, "r", encoding="utf-8") as stream:
     downloaded = stream.read()
 download_state = await download.state()
 state_after_completion = await download.state()
 try:
-    second_download_path = await download.get()
+    second_download_path = await download
     reuse_after_completion = {
         "rejected": False,
         "path": str(second_download_path),
@@ -136,7 +136,7 @@ accepted = True""",
 def _data_wins_start_code(base_url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Starting a request with both data and json.",
-        f"""handle = await web.request(
+        f"""handle = web.request(
     "POST",
     {base_url + "/echo"!r},
     json={{"a": 1}},
@@ -147,7 +147,7 @@ def _data_wins_start_code(base_url: str) -> ExecutePythonTurn:
 
 _DATA_WINS_GET_CODE = execute_python_turn(
     "Reading the data-wins snapshot.",
-    """response = await handle.get()
+    """response = await handle
 report = {
     "kind": response["kind"],
     "echo": response["json"],
@@ -170,14 +170,14 @@ corrected = {"corrected": "unaddressable_url", "guard_held": guard_held}
 
 _UNCONFIGURED_SEARCH_START_CODE = execute_python_turn(
     "Starting the requested search.",
-    """search_handle = await web.search("Perdura event driven runtime", num_results=3)
-await search_handle.get()""",
+    """search_handle = web.search("Perdura event driven runtime", num_results=3)
+await search_handle""",
 )
 
 _UNCONFIGURED_SEARCH_CODE = execute_python_turn(
     "Reading the search the previous step started.",
     """try:
-    await search_handle.get()
+    await search_handle
     search = {"rejected": False}
 except BaseException as exc:
     search = {
@@ -192,8 +192,8 @@ report = {"search": search}
 
 _API_KEY_SEARCH_CODE = execute_python_turn(
     "Executing the requested step.",
-    """search_handle = await web.search("Perdura server-side search", num_results=1)
-results = await search_handle.get()
+    """search_handle = web.search("Perdura server-side search", num_results=1)
+results = await search_handle
 report = {"results": results}
 """
     + written_report_return(),
@@ -208,8 +208,8 @@ def _network_deny_probe_code(base_url: str) -> ExecutePythonTurn:
     return execute_python_turn(
         "Executing the requested step.",
         f"""try:
-    handle = await web.request("GET", {base_url + "/data.txt"!r})
-    await handle.get()
+    handle = web.request("GET", {base_url + "/data.txt"!r})
+    await handle
     result = {{"reached": True}}
 except BaseException as exc:
     # `type(exc).__name__` alone is the generic OperationFailed every

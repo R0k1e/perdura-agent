@@ -68,6 +68,7 @@ from perdura.app.context_activity_use_cases import ContextActivityUseCases
 from perdura.app.context_actor_access import ContextActorAccess
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_builtin_upgrade import ContextBuiltinRepin
+from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_completion import ContextCompletionUseCases
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
 from perdura.app.context_exports import ContextExports
@@ -270,6 +271,9 @@ from perdura.infra.runtime.context_observer_supervisor import (
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.app_shell_executor import AppShellExecutor
+from perdura.infra.runtime.execution.context_shell_executor import (
+    ContextShellExecutor,
+)
 from perdura.infra.runtime.execution.memory_runtimes import MemoryRuntimes
 from perdura.infra.runtime.execution.network_routes import (
     RunSessionNetworkRouteResolver,
@@ -280,10 +284,6 @@ from perdura.infra.runtime.execution.run_sandbox_profile import (
 )
 from perdura.infra.runtime.execution.subscription_shell_launch import (
     SubscriptionShellLaunchFactory,
-)
-from perdura.infra.runtime.execution.subscription_spawn_executor import (
-    ContextShellExecutor,
-    SubscriptionSpawnExecutor,
 )
 from perdura.infra.runtime.execution.task_environment_cache import (
     shared_task_environment_cache,
@@ -1832,7 +1832,12 @@ async def _open_instance_runtime_capabilities(
                     runtime_diagnostic_sink=runtime_diagnostic_sink,
                     code_runtime_factory=(
                         ContextCodeRuntimeFactory(
-                            python_runtime, context.runtime.conversations
+                            python_runtime,
+                            context.runtime.conversations,
+                            ContextCapabilitiesQuery(
+                                python_runtime.configurations,
+                                dashboard_url=dashboard_url,
+                            ),
                         )
                         if os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME") == "1"
                         else None
@@ -1891,11 +1896,6 @@ async def _open_instance_runtime_capabilities(
                     completion_capture=completion_capture,
                     observer_quarantine=context.observer_quarantine,
                     owns_live_operation=app_shell.owns_operation,
-                    subscription_spawns=SubscriptionSpawnExecutor(
-                        runtime=context.runtime,
-                        coordinator=context.admission,
-                        shell=context_shell,
-                    ),
                 )
                 run_closing, residencies, context_deletion, webhook_deliveries = (
                     compose_context_lifecycle_services(

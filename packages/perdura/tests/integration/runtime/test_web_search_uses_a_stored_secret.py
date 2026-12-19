@@ -76,7 +76,7 @@ async def test_a_context_stored_key_reaches_its_selected_search_backend(
         execute_python_turn(
             "Search with the configured backend.",
             "try:\n"
-            "    search = await web.search('scoped credential', num_results=1)\n"
+            "    search = await web.search('scoped credential', num_results=1).handle()\n"
             "    report = {'submitted': True}\n"
             "    await suspend()\n"
             "except Exception as error:\n"
@@ -86,7 +86,7 @@ async def test_a_context_stored_key_reaches_its_selected_search_backend(
         execute_python_turn(
             "Read the selected backend's result.",
             "if search is not None:\n"
-            "    result = await search.get()\n"
+            "    result = await search\n"
             "    report['rows'] = len(result['results'])\n"
             + written_report_return(return_value=None),
         ),

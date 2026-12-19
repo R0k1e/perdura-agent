@@ -5,22 +5,10 @@ from pathlib import Path
 
 import pytest
 from helpers.file_watch_authority import prepared_host_watch_source
-from helpers.python_values import python_value_ref
 from hypothesis import given
 from hypothesis import strategies as st
-from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.driver_spec import LlmDriverSpec
-from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
-    OperationOutcome,
-    OperationPhase,
-    SyscallError,
-    SyscallErrorCategory,
-    SyscallErrorCode,
-    SyscallName,
-    SyscallRequest,
-)
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -36,7 +24,7 @@ from perdura.abi.plugin.events import (
     RECORD_EXTERNAL_EVENT_FIRE,
     UPDATE_EVENT_SUBSCRIPTION,
     CancelEventSubscription,
-    CodeActionSpec,
+    EventFunctionAction,
     EventSubscription,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
@@ -45,12 +33,10 @@ from perdura.abi.plugin.events import (
     FileEventValue,
     FireEventTimer,
     FireOrdinal,
-    MsgActionSpec,
     RecordExternalEventFire,
     RegisterEventSubscription,
     ResumeEventSubscription,
-    SpawnActionSpec,
-    SpawnHoldReason,
+    SubscriptionHoldReason,
     SubscriptionId,
     TimerEventValue,
     TimerEverySource,
@@ -60,7 +46,6 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.plugin.webhook import WebhookHeader
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.shell_arguments import ShellSpawnArguments
 from perdura.app.application_boundary import (
     BoundaryCallContext,
     BoundarySourcePlane,
@@ -103,7 +88,6 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
 )
 from perdura.kernel.context.events.projections import (
-    WITHDRAWN_CODE_RESOURCE,
     build_context_event_activity,
     build_context_events,
 )
@@ -130,9 +114,6 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
 )
 from perdura.kernel.operation.records import (
-    NativeOperationRecord as OperationRecord,
-)
-from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
 from perdura.primitive.idempotency import IdempotencyKey
@@ -141,7 +122,6 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
-    OperationId,
     RequestId,
     RunId,
     RuntimeComponentId,
@@ -151,10 +131,13 @@ from perdura.primitive.identities import (
 from pydantic import BaseModel
 
 _OWNER_CONTEXT_ID = ContextId("owner-context")
+_ACTION = EventFunctionAction(
+    name="react", code="async def react(event):\n    return event\n"
+)
 
 
 def _subscription(
-    action: MsgActionSpec | CodeActionSpec | SpawnActionSpec,
+    action: EventFunctionAction | None = None,
     subscription_id: str = "subscription-1",
     owner_context_id: ContextId = _OWNER_CONTEXT_ID,
 ) -> EventSubscription:
@@ -178,7 +161,6 @@ def _file_subscription(root: Path, text: str, *, changes=None) -> EventSubscript
         registered_by_run_id=RunId("file-registering-run"),
         source=source,
         filesystem_source=prepared_host_watch_source(root),
-        action=MsgActionSpec(text=text),
         origin=EventSubscriptionOrigin.AGENT,
     )
 
@@ -186,7 +168,7 @@ def _file_subscription(root: Path, text: str, *, changes=None) -> EventSubscript
 def test_timer_registration_arms_the_schedule_from_the_event_record() -> None:
     messages = decide_register_event_subscription(
         RegisterEventSubscription(
-            subscription=_subscription(MsgActionSpec(text="wake up")),
+            subscription=_subscription(),
             event_message_id=MessageId("event-registered-1"),
             schedule_message_id=MessageId("schedule-registered-1"),
             occurred_at=OccurredAt(10.0),
@@ -209,7 +191,7 @@ def test_timer_registration_arms_the_schedule_from_the_event_record() -> None:
 
 
 def test_recurring_timer_fire_snapshots_action_and_deterministically_rearms() -> None:
-    subscription = _subscription(MsgActionSpec(text="wake up"))
+    subscription = _subscription()
     event_state = EventState().register(subscription, MessageId("registered"))
     schedule_id = ScheduleId("event:subscription-1:1")
     schedule_state = ScheduleState().model_validate(
@@ -256,7 +238,7 @@ def test_recurring_timer_fire_snapshots_action_and_deterministically_rearms() ->
 
 
 def test_terminal_timer_fire_does_not_rearm_after_max_fires() -> None:
-    subscription = _subscription(MsgActionSpec(text="wake up"))
+    subscription = _subscription()
     event_state = EventState().register(subscription, MessageId("registered"))
     event_state = reduce_event_message(event_state, _event_fired_message(subscription))
     schedule_id = derive_event_schedule_id(subscription.subscription_id, FireOrdinal(2))
@@ -285,7 +267,7 @@ def test_terminal_timer_fire_does_not_rearm_after_max_fires() -> None:
 
 
 def test_timer_cancellation_appends_event_and_schedule_atomically() -> None:
-    subscription = _subscription(MsgActionSpec(text="wake up"))
+    subscription = _subscription()
     events = EventState().register(subscription, MessageId("registered"))
     schedule_id = derive_event_schedule_id(subscription.subscription_id, FireOrdinal(1))
     schedules = _timer_schedule_state(
@@ -320,7 +302,7 @@ def test_a_cancellation_prepared_before_the_last_firing_still_commits() -> None:
     subscription instead of refusing the call.
     """
 
-    subscription = _subscription(MsgActionSpec(text="wake up"))
+    subscription = _subscription()
     events = reduce_event_message(
         EventState().register(subscription, MessageId("registered")),
         _event_fired_message(subscription),
@@ -372,7 +354,7 @@ def test_a_cancellation_prepared_before_the_last_firing_still_commits() -> None:
 
 
 def test_event_message_replay_reconstructs_fire_count_and_cancellation() -> None:
-    subscription = _subscription(MsgActionSpec(text="wake up"))
+    subscription = _subscription()
     registered_message = decide_register_event_subscription(
         RegisterEventSubscription(
             subscription=subscription,
@@ -406,7 +388,7 @@ def test_event_message_replay_reconstructs_fire_count_and_cancellation() -> None
 
 
 def test_every_subscription_status_is_reachable_from_one_record() -> None:
-    subscription = _subscription(MsgActionSpec(text="wake up"))
+    subscription = _subscription()
     reported = {
         EventSubscriptionRecord(
             subscription=subscription,
@@ -416,15 +398,11 @@ def test_every_subscription_status_is_reachable_from_one_record() -> None:
         ).status
         for cancelled, fire_count in ((False, 0), (False, 2), (True, 0))
     }
-    scheduled_shell = _subscription(
-        SpawnActionSpec(call=ShellSpawnArguments(command=("true",)))
-    )
     reported.add(
         EventSubscriptionRecord(
-            subscription=scheduled_shell,
-            registered_message_id=MessageId("registered-spawn"),
-            spawn_failure_streak=3,
-            spawn_hold=SpawnHoldReason.CONSECUTIVE_FAILURES,
+            subscription=_subscription(_ACTION),
+            registered_message_id=MessageId("registered-held"),
+            hold=SubscriptionHoldReason.NO_PROGRESS,
         ).status
     )
 
@@ -432,10 +410,9 @@ def test_every_subscription_status_is_reachable_from_one_record() -> None:
 
 
 def test_an_ended_owner_leaves_none_of_its_subscriptions_active() -> None:
-    live = _subscription(MsgActionSpec(text="wake up"))
-    spent = _subscription(MsgActionSpec(text="spent"), subscription_id="subscription-2")
+    live = _subscription()
+    spent = _subscription(subscription_id="subscription-2")
     sibling = _subscription(
-        MsgActionSpec(text="sibling"),
         subscription_id="subscription-3",
         owner_context_id=ContextId("other-context"),
     )
@@ -502,9 +479,7 @@ def test_a_registration_for_an_ended_owner_is_recorded_cancelled(
     """
 
     subscription = (
-        _file_subscription(tmp_path, "wake up")
-        if file_source
-        else _subscription(MsgActionSpec(text="wake up"))
+        _file_subscription(tmp_path, "wake up") if file_source else _subscription()
     )
     messages = decide_register_event_subscription(
         RegisterEventSubscription(
@@ -536,7 +511,7 @@ def test_a_registration_for_an_ended_owner_is_recorded_cancelled(
 
 
 def test_closing_ended_owners_twice_changes_nothing_the_second_time() -> None:
-    subscription = _subscription(MsgActionSpec(text="wake up"))
+    subscription = _subscription()
     events = EventState().register(subscription, MessageId("registered"))
 
     closed_events, closed_schedules = close_subscriptions_of_ended_owners(
@@ -556,7 +531,7 @@ def test_closing_ended_owners_twice_changes_nothing_the_second_time() -> None:
 
 @pytest.mark.anyio
 async def test_context_event_views_are_projected_only_from_state_and_messages() -> None:
-    subscription = _subscription(MsgActionSpec(text="wake up"))
+    subscription = _subscription()
     (registered,) = decide_register_event_subscription(
         RegisterEventSubscription(
             subscription=subscription,
@@ -587,7 +562,7 @@ async def test_context_event_views_are_projected_only_from_state_and_messages() 
 
     assert len(event_views) == 1
     assert event_views[0].event_id == "subscription-1"
-    assert event_views[0].action.kind.value == "msg"
+    assert event_views[0].action is None
     assert event_views[0].fire_count == 1
     assert event_views[0].registered_at == 10.0
     assert len(activity_views) == 1
@@ -597,10 +572,9 @@ async def test_context_event_views_are_projected_only_from_state_and_messages() 
 
 @pytest.mark.anyio
 async def test_event_projection_is_scoped_to_its_owning_context() -> None:
-    owner = _subscription(MsgActionSpec(text="wake up"))
+    owner = _subscription()
     sibling_context = ContextId("sibling-context")
     sibling = _subscription(
-        MsgActionSpec(text="wake the sibling"),
         subscription_id="subscription-2",
         owner_context_id=sibling_context,
     )
@@ -658,7 +632,7 @@ async def test_event_projection_is_scoped_to_its_owning_context() -> None:
 
 @pytest.mark.anyio
 async def test_public_event_cancel_submits_canonical_context_command() -> None:
-    subscription = _subscription(MsgActionSpec(text="wake up"))
+    subscription = _subscription()
     state = _context_state(
         events=EventState().register(subscription, MessageId("registered")),
     )
@@ -687,16 +661,14 @@ async def test_public_event_cancel_submits_canonical_context_command() -> None:
     assert isinstance(runtime.commands[0].data, CancelEventSubscription)
 
 
-def _paused_spawn_timer(
-    *, fire_count: int, max_fires: int
-) -> tuple[EventState, ScheduleState]:
+def _held_timer(*, fire_count: int, max_fires: int) -> tuple[EventState, ScheduleState]:
     subscription = EventSubscription(
         filesystem_source=None,
         origin=EventSubscriptionOrigin.AGENT,
         subscription_id=SubscriptionId("subscription-1"),
         owner_context_id=_OWNER_CONTEXT_ID,
         source=TimerEverySource(seconds=5.0, max_fires=max_fires),
-        action=SpawnActionSpec(call=ShellSpawnArguments(command=("false",))),
+        action=_ACTION,
     )
     events = EventState(
         subscriptions=(
@@ -704,8 +676,7 @@ def _paused_spawn_timer(
                 subscription=subscription,
                 registered_message_id=MessageId("registered"),
                 fire_count=fire_count,
-                spawn_failure_streak=3,
-                spawn_hold=SpawnHoldReason.CONSECUTIVE_FAILURES,
+                hold=SubscriptionHoldReason.NO_PROGRESS,
             ),
         )
     )
@@ -740,7 +711,7 @@ def _resume(at: float, *, scheduled: bool) -> ResumeEventSubscription:
 
 
 def test_a_resumed_timer_fires_again_at_its_next_regular_time() -> None:
-    events, schedules = _paused_spawn_timer(fire_count=3, max_fires=10)
+    events, schedules = _held_timer(fire_count=3, max_fires=10)
 
     messages = decide_resume_event_subscription(
         _resume(33.0, scheduled=True), events, schedules
@@ -754,14 +725,14 @@ def test_a_resumed_timer_fires_again_at_its_next_regular_time() -> None:
         SubscriptionId("subscription-1")
     )
     assert resumed.status is EventSubscriptionStatus.ACTIVE
-    assert resumed.spawn_failure_streak == 0
+    assert resumed.hold is None
     armed = reduce_schedule_registered(schedules, messages[1].data).pending()
     assert [schedule.due_at for schedule in armed] == [OccurredAt(35.0)]
     assert [schedule.target.fire_ordinal for schedule in armed] == [FireOrdinal(4)]
 
 
 def test_a_resumed_timer_with_no_firing_left_arms_nothing_and_ends() -> None:
-    events, schedules = _paused_spawn_timer(fire_count=3, max_fires=3)
+    events, schedules = _held_timer(fire_count=3, max_fires=3)
 
     messages = decide_resume_event_subscription(
         _resume(33.0, scheduled=False), events, schedules
@@ -777,7 +748,7 @@ def test_a_resumed_timer_with_no_firing_left_arms_nothing_and_ends() -> None:
 
 
 def test_only_a_paused_subscription_resumes() -> None:
-    events, schedules = _paused_spawn_timer(fire_count=3, max_fires=10)
+    events, schedules = _held_timer(fire_count=3, max_fires=10)
     active = reduce_event_message(
         events,
         decide_resume_event_subscription(
@@ -831,8 +802,8 @@ def test_event_definitions_are_internal_and_closed() -> None:
 
 
 def test_update_timer_subscription_atomically_replaces_pending_schedule() -> None:
-    original = _subscription(MsgActionSpec(text="old"))
-    updated = original.model_copy(update={"action": MsgActionSpec(text="new")})
+    original = _subscription()
+    updated = original.model_copy(update={"action": _ACTION})
     old_schedule_id = derive_event_schedule_id(original.subscription_id, FireOrdinal(1))
 
     messages = decide_update_event_subscription(
@@ -925,7 +896,7 @@ def test_webhook_condition_filters_before_event_fired(
     usd: int,
     expected_name: object,
 ) -> None:
-    subscription = _subscription(MsgActionSpec(text="price reached")).model_copy(
+    subscription = _subscription().model_copy(
         update={
             "source": WebhookEventSource(
                 endpoint_id="prices",
@@ -965,7 +936,7 @@ def test_webhook_condition_filters_before_event_fired(
 
 
 def test_webhook_condition_error_records_failure_without_firing() -> None:
-    subscription = _subscription(MsgActionSpec(text="price reached")).model_copy(
+    subscription = _subscription().model_copy(
         update={
             "source": WebhookEventSource(
                 endpoint_id="prices",
@@ -999,7 +970,7 @@ def test_webhook_condition_error_records_failure_without_firing() -> None:
 
 
 def test_webhook_ingress_fire_is_external_and_has_no_job_log_parent() -> None:
-    subscription = _subscription(MsgActionSpec(text="order arrived")).model_copy(
+    subscription = _subscription().model_copy(
         update={"source": WebhookEventSource(endpoint_id="orders")}
     )
     state = EventState().register(subscription, MessageId("registered"))
@@ -1250,17 +1221,10 @@ def _fire_message(subscription: EventSubscription, message_id: str) -> Message:
 
 @pytest.mark.anyio
 async def test_each_action_kind_projects_its_ending_from_its_own_authority() -> None:
-    """Message input and historical CODE effects keep separate outcome authority."""
+    """A wake fire ends as it commits; a code fire ends with its CodeRun."""
 
-    msg = _subscription(MsgActionSpec(text="wake up"), "sub-msg")
-    code = _subscription(
-        CodeActionSpec(
-            name="Normalize CSV",
-            program="print('go')",
-            arguments_ref=python_value_ref("args"),
-        ),
-        "sub-code",
-    )
+    msg = _subscription(subscription_id="sub-msg")
+    code = _subscription(_ACTION, "sub-code")
     fires = {
         "sub-msg": _fire_message(msg, "fired-msg"),
         "sub-code": _fire_message(code, "fired-code"),
@@ -1296,41 +1260,6 @@ async def test_each_action_kind_projects_its_ending_from_its_own_authority() -> 
 
     state = _context_state(
         log_position=LogPosition(position),
-        operations=OperationState(
-            operations=(
-                OperationRecord(
-                    host_handle_source_operation_id=None,
-                    operation_id=OperationId("op-code"),
-                    context_id=_OWNER_CONTEXT_ID,
-                    run_id=None,
-                    origin=EventOperationOrigin(
-                        subscription_id=SubscriptionId("sub-code"),
-                        fired_message_id=MessageId("fired-code"),
-                    ),
-                    request=SyscallRequest(
-                        name=SyscallName("code.run"),
-                        result_authority=MessageAuthority.RUNTIME,
-                        arguments={},
-                    ),
-                    request_message_id=MessageId("op-code:requested"),
-                    requested_at=OccurredAt(16.0),
-                    deadline_at=OccurredAt(40.0),
-                    phase=OperationPhase.SETTLED,
-                    outcome=OperationOutcome.TIMED_OUT,
-                    terminal_message_id=MessageId("op-code:settled"),
-                    terminal_at=OccurredAt(18.0),
-                    error=SyscallError(
-                        category=SyscallErrorCategory.TIMEOUT,
-                        code=SyscallErrorCode("deadline_exceeded"),
-                        developer=DeveloperDiagnostic(
-                            summary="the program exceeded its deadline"
-                        ),
-                        agent_sentence="the program exceeded its deadline",
-                        details=None,
-                    ),
-                ),
-            )
-        ),
         events=events,
     )
     access = _EventQueryAccess(state, tuple(frames))
@@ -1341,9 +1270,9 @@ async def test_each_action_kind_projects_its_ending_from_its_own_authority() -> 
     assert set(by_event) == {"sub-msg", "sub-code"}
     assert by_event["sub-msg"].outcome is None
     assert by_event["sub-msg"].execution.owner_context_id == str(_OWNER_CONTEXT_ID)
-    assert by_event["sub-code"].outcome is OperationOutcome.TIMED_OUT
-    assert by_event["sub-code"].execution.error == "the program exceeded its deadline"
-    assert by_event["sub-code"].execution.phase is OperationPhase.SETTLED
+    assert by_event["sub-code"].outcome is None
+    assert by_event["sub-code"].execution.kind.value == "code"
+    assert by_event["sub-code"].execution.phase is None
     assert set(access.names_read) == {
         EVENT_SUBSCRIPTION_REGISTERED,
         EVENT_FIRED,
@@ -1351,85 +1280,8 @@ async def test_each_action_kind_projects_its_ending_from_its_own_authority() -> 
     }
 
 
-@pytest.mark.anyio
-async def test_a_historical_code_fire_without_an_operation_is_outcome_unknown() -> None:
-    code = _subscription(
-        CodeActionSpec(
-            name="nightly-sweep",
-            program="return {'ran': True}\n",
-            arguments_ref=python_value_ref("nightly-sweep"),
-        ),
-        "sub-code",
-    )
-    (registered,) = decide_register_event_subscription(
-        RegisterEventSubscription(
-            subscription=code,
-            event_message_id=MessageId("registered"),
-            schedule_message_id=MessageId("scheduled"),
-            occurred_at=OccurredAt(10.0),
-        ),
-        EventState(),
-        ScheduleState(),
-        owner_ended=False,
-    )
-    fired = _fire_message(code, "fired-code")
-    events = reduce_event_message(reduce_event_message(EventState(), registered), fired)
-    state = _context_state(
-        log_position=LogPosition(2),
-        events=events,
-    )
-    access = _EventQueryAccess(
-        state,
-        (
-            (LogPosition(1), SchemaVersion(1), registered),
-            (LogPosition(2), SchemaVersion(1), fired),
-        ),
-    )
-
-    activities = await build_context_event_activity(access, _OWNER_CONTEXT_ID)
-
-    assert len(activities) == 1
-    assert activities[0].outcome is OperationOutcome.OUTCOME_UNKNOWN
-    assert activities[0].execution.error == WITHDRAWN_CODE_RESOURCE
-    assert activities[0].execution.operation_id is None
-
-
-def test_an_event_started_operation_reports_no_originating_step() -> None:
-    """An event Code action is dispatched by a fire, not by a running Step.
-
-    Asking which Step submitted it is a fair question with the answer "none".
-    Treating that as an unregistered origin made every projection read fail for
-    any Context holding such an operation, which is what the Dashboard's live
-    update endpoint reads on every poll.
-    """
-
-    operation = OperationRecord(
-        host_handle_source_operation_id=None,
-        operation_id=OperationId("op-event-code"),
-        context_id=_OWNER_CONTEXT_ID,
-        run_id=None,
-        origin=EventOperationOrigin(
-            subscription_id=SubscriptionId("sub-code"),
-            fired_message_id=MessageId("fired-code"),
-        ),
-        request=SyscallRequest(
-            name=SyscallName("code.run"),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={},
-        ),
-        request_message_id=MessageId("op-event-code:requested"),
-        requested_at=OccurredAt(16.0),
-        deadline_at=OccurredAt(40.0),
-        phase=OperationPhase.EXECUTING,
-    )
-
-    assert OperationState(operations=(operation,)).origin_step_id(operation) is None
-
-
 def _stored_without_origin(subscription_id: str) -> dict[str, object]:
-    stored = _subscription(
-        MsgActionSpec(text="x"), subscription_id=subscription_id
-    ).model_dump(mode="json")
+    stored = _subscription(subscription_id=subscription_id).model_dump(mode="json")
     del stored["origin"]
     return stored
 
@@ -1449,7 +1301,7 @@ def test_a_subscription_requires_its_recorded_origin() -> None:
 
 
 def test_a_subscription_without_a_name_decodes() -> None:
-    stored = _subscription(MsgActionSpec(text="wake up")).model_dump(mode="json")
+    stored = _subscription().model_dump(mode="json")
     assert stored["name"] is None
     decoded_null = EventSubscription.model_validate(stored)
     del stored["name"]
@@ -1457,15 +1309,12 @@ def test_a_subscription_without_a_name_decodes() -> None:
 
     assert decoded_null.name is None
     assert decoded.name is None
-    assert isinstance(decoded.action, MsgActionSpec)
-    assert decoded.action.text == "wake up"
-    assert decoded.source == _subscription(MsgActionSpec(text="wake up")).source
+    assert decoded.action is None
+    assert decoded.source == _subscription().source
 
 
 def test_a_stated_name_is_kept_apart_from_the_action() -> None:
-    named = _subscription(MsgActionSpec(text="wake up")).model_copy(
-        update={"name": "  Morning  "}
-    )
+    named = _subscription().model_copy(update={"name": "  Morning  "})
 
     decoded = EventSubscription.model_validate(named.model_dump(mode="json"))
 
@@ -1476,7 +1325,7 @@ def test_a_stated_name_is_kept_apart_from_the_action() -> None:
 
 @pytest.mark.parametrize("name", ["", "   ", "two\nlines", "x" * 81])
 def test_a_subscription_name_must_be_one_short_line(name: str) -> None:
-    stored = _subscription(MsgActionSpec(text="wake up")).model_dump(mode="json")
+    stored = _subscription().model_dump(mode="json")
     stored["name"] = name
 
     with pytest.raises(ValueError):
@@ -1484,7 +1333,7 @@ def test_a_subscription_name_must_be_one_short_line(name: str) -> None:
 
 
 def test_a_stated_origin_is_kept_whatever_the_id_is() -> None:
-    stated = _subscription(MsgActionSpec(text="x")).model_copy(
+    stated = _subscription().model_copy(
         update={"origin": EventSubscriptionOrigin.RUNTIME}
     )
 

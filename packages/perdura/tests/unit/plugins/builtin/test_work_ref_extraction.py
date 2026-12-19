@@ -47,7 +47,7 @@ async def test_runtime_mailbox_wrapper_reduces_to_source_id() -> None:
 @pytest.mark.parametrize(
     "value",
     [
-        "mailbox-13",
+        "",
         42,
         object(),
         ["mailbox-13"],

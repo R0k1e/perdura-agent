@@ -17,7 +17,6 @@ from helpers.declared_waker_fixtures import (
 )
 from perdura.abi.execution.syscall import (
     CodeOperationOrigin,
-    EventOperationOrigin,
     OperationOrigin,
     OperationPhase,
     StepOperationOrigin,
@@ -34,7 +33,6 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.plugin.events import SubscriptionId
 from perdura.abi.plugin.tool_result import (
     PluginToolResultPayload,
     build_plugin_tool_result_definition,
@@ -178,21 +176,6 @@ def test_a_step_origin_reaches_the_run_that_owns_that_step() -> None:
 def test_a_code_resource_origin_reaches_no_run() -> None:
     state = _state(
         (_operation(CodeOperationOrigin(code_operation_id=_PARENT_OPERATION_ID)),)
-    )
-
-    assert _eligible(state) is False
-
-
-def test_an_event_action_origin_reaches_no_run() -> None:
-    state = _state(
-        (
-            _operation(
-                EventOperationOrigin(
-                    subscription_id=SubscriptionId("subscription-1"),
-                    fired_message_id=MessageId("event-fired-1"),
-                )
-            ),
-        )
     )
 
     assert _eligible(state) is False

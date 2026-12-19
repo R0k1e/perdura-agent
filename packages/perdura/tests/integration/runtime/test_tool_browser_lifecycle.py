@@ -491,18 +491,17 @@ def _browser_wait_program(port: int) -> ExecutePythonTurn:
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-page_event = await page.wait_for_event("load")
-dom_change = await page.locator("#late").wait_for(state="visible")
+page_event = await page.wait_for_event("load").handle()
+dom_change = await page.locator("#late").wait_for(state="visible").handle()
 wait_handle_types = [type(item).__name__ for item in [page_event, dom_change]]
-await scenario_work.wait([page_event, dom_change])
 await suspend()""",
     )
 
 
 _BROWSER_WAIT_COLLECT_PROGRAM = execute_python_turn(
     "Collecting durable browser wait results.",
-    """event_result = await page_event.get()
-dom_result = await dom_change.get()
+    """event_result = await page_event
+dom_result = await dom_change
 try:
     await page.wait_for_event("load", predicate=lambda value: True)
     callback_refusal = {"rejected": False}
@@ -563,8 +562,7 @@ async def test_public_browser_event_and_dom_waits_use_handle_ready_and_work_wait
 
 # PAGE- and LOCATOR-CONDITION-WAIT-IS-A-HANDLE, CONDITION-WAIT-RETURNS-NO-LIVE-
 # OBJECT, CONDITION-WAIT-POLLING and CONDITION-WAIT-SURVIVES-NAVIGATION: both
-# condition waits started from Agent code, parked on with work.wait, and read
-# with get() in the next Step. The through-case clicks `Add` on the page its
+# condition waits started from Agent code and awaited in the next Step. The through-case clicks `Add` on the page its
 # wait is pending on, so the third item exists only if that click ran while
 # the wait was pending.
 # KEEP: named_wake — wait then suspend(); the next Provider turn is a new Step.
@@ -580,14 +578,13 @@ items_wait = await page.wait_for_function(
     '(n) => document.querySelectorAll("li").length > n'
     ' && [...document.querySelectorAll("li")].map(e => e.textContent)',
     arg=2,
-)
+).handle()
 await page.get_by_role("button", name="Add").click()
 status_wait = await page.locator("#status").wait_for_function(
     "(el, want) => el.textContent === want", arg="done"
-)
+).handle()
 await page.evaluate("window.rerender(300)")
 condition_handle_types = [type(item).__name__ for item in [items_wait, status_wait]]
-await scenario_work.wait([items_wait, status_wait])
 await suspend()""",
     )
 
@@ -598,23 +595,23 @@ _CONDITION_FAILURES_PROGRAM = execute_python_turn(
     f"""def failure(exc):
     return {{"rejected": True, "type": type(exc).__name__, "message": str(exc)[:400]}}
 
-items_result = await items_wait.get()
-status_result = await status_wait.get()
+items_result = await items_wait
+status_result = await status_wait
 watch = await session.new_page()
 await watch.goto(page_url)
 reload_wait = await watch.wait_for_function(
     '() => {{ const after = document.querySelector("#after");'
     ' return after && after.textContent; }}',
     polling=100,
-)
+).handle()
 await watch.evaluate("sessionStorage.setItem('reloaded', '1')")
 await watch.reload()
-node_wait = await page.wait_for_function("() => document.body")
-oversized_wait = await page.wait_for_function(
+node_wait = page.wait_for_function("() => document.body")
+oversized_wait = page.wait_for_function(
     "(n) => Array.from({{length: n}}, (_, i) => i)", arg={BROWSER_READ_CHAR_BUDGET}
 )
-throwing_wait = await page.wait_for_function("() => null.missing")
-raf_wait = await page.wait_for_function("() => 'painted'", polling="raf")
+throwing_wait = page.wait_for_function("() => null.missing")
+raf_wait = page.wait_for_function("() => 'painted'", polling="raf")
 refusals = {{}}
 for name, options in [
     ("polling_below_100", {{"polling": 50}}),
@@ -625,9 +622,6 @@ for name, options in [
         refusals[name] = {{"rejected": False}}
     except BaseException as exc:
         refusals[name] = failure(exc)
-await scenario_work.wait(
-    [reload_wait, node_wait, oversized_wait, throwing_wait, raf_wait]
-)
 await suspend()""",
 )
 
@@ -639,7 +633,7 @@ _CONDITION_REPORT_PROGRAM = execute_python_turn(
 
 async def outcome(handle):
     try:
-        return {"rejected": False, "value": await handle.get()}
+        return {"rejected": False, "value": await handle}
     except BaseException as exc:
         return failure(exc)
 
@@ -647,8 +641,8 @@ report = {
     "condition_handle_types": condition_handle_types,
     "items_result": items_result,
     "status_result": status_result,
-    "reload_result": await reload_wait.get(),
-    "raf_result": await raf_wait.get(),
+    "reload_result": await reload_wait,
+    "raf_result": await raf_wait,
     "node_outcome": await outcome(node_wait),
     "oversized_outcome": await outcome(oversized_wait),
     "throwing_outcome": await outcome(throwing_wait),
@@ -779,20 +773,20 @@ def _delivered_waits_program(port: int):
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-load_wait = await page.wait_for_load_state()
-await page.locator("#never").wait_for(timeout=300)
-await page.wait_for_function("() => document.querySelector('#ready') !== null")
-await page.locator("#ready").wait_for_function("(el) => el.textContent === 'ready'")
-await page.locator("#ready").wait_for(state="visible")
-await page.wait_for_url(page_url)
-await page.wait_for_function("() => window.late", polling=100)
-await page.locator("#late").wait_for_function("(el) => el.textContent === 'late'")
-await page.locator("#late").wait_for(state="visible")
-await page.wait_for_url("**/held.html#later")
+load_wait = await page.wait_for_load_state().handle()
+await page.locator("#never").wait_for(timeout=300).handle()
+await page.wait_for_function("() => document.querySelector('#ready') !== null").handle()
+await page.locator("#ready").wait_for_function("(el) => el.textContent === 'ready'").handle()
+await page.locator("#ready").wait_for(state="visible").handle()
+await page.wait_for_url(page_url).handle()
+await page.wait_for_function("() => window.late", polling=100).handle()
+await page.locator("#late").wait_for_function("(el) => el.textContent === 'late'").handle()
+await page.locator("#late").wait_for(state="visible").handle()
+await page.wait_for_url("**/held.html#later").handle()
 slow = await session.new_page()
 await slow.goto("http://0.0.0.0:{port}/slow.html", wait_until="commit")
-await slow.wait_for_load_state("load")
-await slow.wait_for_event("load")
+await slow.wait_for_load_state("load").handle()
+await slow.wait_for_event("load").handle()
 await slow.evaluate("fetch('/release-slow-image').then(response => response.text())")
 await page.evaluate("window.makeLate()")
 await slow.evaluate(
@@ -803,8 +797,8 @@ await page.evaluate("new Promise(r => setTimeout(r, 400))")
 await page.evaluate("fetch('/waits-settled').then(response => response.text())")
 # Observe default and unlimited deadlines without leaving their intentionally
 # unsatisfied waits alive to wake a new Run after the final report.
-default_wait = await page.locator("#never").wait_for()
-zero_wait = await page.locator("#never").wait_for(timeout=0)
+default_wait = await page.locator("#never").wait_for().handle()
+zero_wait = await page.locator("#never").wait_for(timeout=0).handle()
 await session.close()
 observation_report = {{
     "default_wait": str(default_wait.operation_id),
@@ -817,7 +811,7 @@ await suspend()""",
 # KEEP: unique assertion is the next Step's mailbox after this get().
 _READ_A_DELIVERED_WAIT_PROGRAM = execute_python_turn(
     "Reading one wait whose readiness this Step was given.",
-    """observation_report["load_value"] = await load_wait.get()""",
+    """observation_report["load_value"] = await load_wait""",
 )
 
 # KEEP: next-Step mailbox after the get; prefix cancel then return True is taken.
@@ -1483,8 +1477,7 @@ try:
     await page.get_by_role("button", name="Late").click()
 except BaseException as exc:
     late_error = str(exc)
-late_wait = await page.get_by_role("button", name="Late").wait_for()
-await scenario_work.wait(late_wait)
+late_wait = await page.get_by_role("button", name="Late").wait_for().handle()
 await suspend()""",
     )
 
@@ -1502,36 +1495,30 @@ clicks_after_fresh_click = await page.evaluate("window.clicks.join(',')")""",
 
 # WAIT-TIMEOUT-DEFAULTS-TO-PLAYWRIGHTS and
 # BROWSER-PW-003-DURABLE-TIMEOUT-ZERO-IS-PLAYWRIGHTS-NO-LIMIT: a wait with no
-# named timeout, and one with timeout=0, outlive the Agent's own one-second
-# WorkItem wait, stay pending, and complete when their button appears -- well
-# inside Playwright's default for the first.
-# KEEP: named_wake — work.wait timeout parks; the next Provider turn is a new Step.
+# named timeout, and one with timeout=0, are still pending a second after they
+# start, and complete when their button appears -- well inside Playwright's
+# default for the first.
 _BUDGET_WAIT_UNBOUNDED_PROGRAM = execute_python_turn(
-    "Waiting without a bound, and parking for one second only.",
-    """import time
+    "Waiting without a bound, finding the waits still pending, then making their button appear.",
+    """import asyncio
+import time
 
-oversized_wait = await page.get_by_role("button", name="Never").wait_for(timeout=300000)
+oversized_wait = await page.get_by_role("button", name="Never").wait_for(timeout=300000).handle()
 oversized_error = type(oversized_wait).__name__
-zero_wait = await page.get_by_role("button", name="Eventually").wait_for(timeout=0)
-unbounded_wait = await page.get_by_role("button", name="Eventually").wait_for()
+zero_wait = await page.get_by_role("button", name="Eventually").wait_for(timeout=0).handle()
+unbounded_wait = await page.get_by_role("button", name="Eventually").wait_for().handle()
 unbounded_parked_at = time.time()
-await scenario_work.wait([unbounded_wait, zero_wait], timeout=1)
-await suspend()""",
-)
-
-# KEEP: named_wake — the unbounded wait parks again; the next Provider turn is a new Step.
-# Each pending Handle is read in turn before making its button appear.
-_BUDGET_AFTER_EXPIRY_PROGRAM = execute_python_turn(
-    "Finding the unbounded wait still pending, then making its button appear.",
-    """import time
-
+await asyncio.sleep(1)
 unbounded_woke_after = time.time() - unbounded_parked_at
 
 
 async def read_pending(wait):
     try:
-        await wait.get()
+        async with asyncio.timeout(0):
+            await wait
         return "ready"
+    except TimeoutError:
+        return "pending"
     except BaseException as exc:
         return type(exc).__name__
 
@@ -1539,15 +1526,8 @@ async def read_pending(wait):
 unbounded_after_expiry = await read_pending(unbounded_wait)
 zero_after_expiry = await read_pending(zero_wait)
 await page.evaluate("window.appear('eventually', 'Eventually', 300)")
-await scenario_work.wait([unbounded_wait, zero_wait])
-await suspend()""",
-)
-
-# KEEP: named_wake — unbounded wait parks; this Step reads the settled Handle.
-_BUDGET_UNBOUNDED_RESULT_PROGRAM = execute_python_turn(
-    "Reading the unbounded wait after its button appeared.",
-    """unbounded_result = await unbounded_wait.get()
-zero_result = await zero_wait.get()""",
+unbounded_result = await unbounded_wait
+zero_result = await zero_wait""",
 )
 
 # The named wait has its own Step so its bound does not depend on how long
@@ -1555,8 +1535,7 @@ zero_result = await zero_wait.get()""",
 # KEEP: named_wake — explicit wait parks; the next Provider turn is a new Step.
 _BUDGET_WAIT_EXPLICIT_PROGRAM = execute_python_turn(
     "Waiting two seconds for a button that never appears.",
-    """explicit_wait = await page.get_by_role("button", name="Never").wait_for(timeout=2000)
-await scenario_work.wait(explicit_wait)
+    """explicit_wait = await page.get_by_role("button", name="Never").wait_for(timeout=2000).handle()
 await suspend()""",
 )
 
@@ -1564,7 +1543,7 @@ _BUDGET_EXPLICIT_RESULT_PROGRAM = execute_python_turn(
     "Reading the explicit wait failure and building the report.",
     """explicit_wait_error = None
 try:
-    await explicit_wait.get()
+    await explicit_wait
 except BaseException as exc:
     explicit_wait_error = str(exc)
 report = {
@@ -1588,7 +1567,7 @@ await scenario_work.complete()
     + written_report_return("report"),
 )
 
-_BUDGET_PROGRAM_COUNT = GROUNDED_WORK_PRELUDE_STEPS + 8
+_BUDGET_PROGRAM_COUNT = GROUNDED_WORK_PRELUDE_STEPS + 6
 
 
 def _set_step_deadline(store_root: Path, seconds: int) -> None:
@@ -1627,8 +1606,6 @@ async def _browser_step_budget_observation(
                 _BUDGET_ACTIONS_PROGRAM,
                 _BUDGET_AFTER_LATE_WAIT_PROGRAM,
                 _BUDGET_WAIT_UNBOUNDED_PROGRAM,
-                _BUDGET_AFTER_EXPIRY_PROGRAM,
-                _BUDGET_UNBOUNDED_RESULT_PROGRAM,
                 _BUDGET_WAIT_EXPLICIT_PROGRAM,
                 _BUDGET_EXPLICIT_RESULT_PROGRAM,
             ),
@@ -1742,13 +1719,12 @@ async def test_a_durable_wait_outlives_the_agents_own_wait_until_its_timeout(
 ) -> None:
     report = await _observed_browser_step_budget(module_temp_root, monkeypatch)
 
-    # work.wait's own one-second expiry woke the Agent while the wait it named
-    # stayed pending; a later work.wait on the same Handle woke when the button
-    # appeared, which it did not do at the wait's start.
+    # A second after it started the wait is still pending; it completes when
+    # the button appears, which it did not do at the wait's start.
     unbounded_woke_after = report["unbounded_woke_after"]
     assert isinstance(unbounded_woke_after, float)
     assert unbounded_woke_after >= 1
-    assert report["unbounded_after_expiry"] == "HandleNotReady"
+    assert report["unbounded_after_expiry"] == "pending"
     assert report["unbounded_result"] == {
         "wait_kind": "locator_state",
         "value": None,
@@ -1756,7 +1732,7 @@ async def test_a_durable_wait_outlives_the_agents_own_wait_until_its_timeout(
     }
 
     # timeout=0 is Playwright's no-limit: pending past the same expiry, then met.
-    assert report["zero_after_expiry"] == "HandleNotReady"
+    assert report["zero_after_expiry"] == "pending"
     assert report["zero_result"] == report["unbounded_result"]
 
     # A named timeout is milliseconds and fails the wait as an Operation outcome.
@@ -1768,7 +1744,7 @@ async def test_a_durable_wait_outlives_the_agents_own_wait_until_its_timeout(
 
 # Mailbox fold of a snapshot longer than the one Mailbox item bound, locator-handle
 # restore across Steps, page-handle restore across Steps, screenshot media in
-# the next Provider prompt, and a durable millisecond wait versus work.wait.
+# the next Provider prompt, and a durable millisecond wait.
 # Playwright equality of those surfaces lives in
 # tests/unit/plugins/builtin/test_browser_playwright_parity.py.
 
@@ -2286,21 +2262,19 @@ _PLAYWRIGHT_WAIT_PROGRAM = execute_python_turn(
 session = await browser.create()
 page = await session.new_page()
 await page.goto("http://0.0.0.0:__PORT__/playwright.html")
-short_wait = await page.wait_for_function("window.never === true", timeout=1500)
-await scenario_work.wait(short_wait, timeout=15)
+short_wait = page.wait_for_function("window.never === true", timeout=1500)
 await suspend()""",
 )
 
 _PLAYWRIGHT_WAIT_RESULT_PROGRAM = execute_python_turn(
     "Reading how the millisecond wait ended.",
     """try:
-    short_wait_error = await short_wait.get()
+    short_wait_error = await short_wait
     short_wait_raised = None
 except BaseException as exc:
     short_wait_error = None
     short_wait_raised = str(exc)
 report = {"short_wait_raised": short_wait_raised}
-await scenario_work.withdraw()
 await scenario_work.complete()
 """
     + written_report_return("report"),
@@ -2802,7 +2776,6 @@ report = {"text": text, "same_identity": same_identity,
           "uncertain_kind": uncertain_kind,
           "sibling_text": await sibling.get_by_role("textbox").input_value(),
           "pages": len(session.pages)}
-await scenario_work.withdraw()
 await scenario_work.complete()
 """
         + written_report_return("report"),
@@ -2891,12 +2864,12 @@ await page.goto("http://0.0.0.0:{fixture.port}/")""",
             # reclaim it, and its page, between the two executions.
             execute_python_turn(
                 "End the initial work.",
-                'keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn {}',
+                "keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn {}",
             ),
             execute_python_turn(
                 "Reuse the same page and park on a durable condition.",
                 """page_title = await page.title()
-condition = await page.wait_for_function("window.release === true", timeout=0)
+condition = page.wait_for_function("window.release === true", timeout=0)
 await suspend()""",
             ),
             # The page meets the condition after this call returns, on its own
@@ -2908,7 +2881,7 @@ await suspend()""",
             ),
             execute_python_turn(
                 "Read the condition's single successful result.",
-                """condition_value = await condition.get()
+                """condition_value = await condition
 report = {"title": page_title, "value": condition_value["value"]}
 """
                 + written_report_return(return_value=True),
@@ -3034,7 +3007,7 @@ await page.goto("http://0.0.0.0:{fixture.port}/")""",
             # reclaim it, and its page, between the two executions.
             execute_python_turn(
                 "End the initially authorized work.",
-                'keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn {}',
+                "keep = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn {}",
             ),
             execute_python_turn(
                 "Attempt navigation after the operator withdrew network access.",
@@ -3301,7 +3274,7 @@ return true;
             )
         )
         tail = (
-            'condition = await page.wait_for_function("window.probeDone", timeout=0)\nawait suspend()'
+            'condition = page.wait_for_function("window.probeDone", timeout=0)\nawait suspend()'
             if native_child
             else f"await step_page.evaluate({step_expression!r})\nawait suspend()"
         )

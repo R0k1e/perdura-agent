@@ -12,13 +12,11 @@ from perdura.abi.execution.run_owned_operations import (
 )
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.kernel.context.work.origin import WorkItemOrigin
-from perdura.kernel.context.work.wait import WorkWait
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
-    LogPosition,
     MessageId,
     OccurredAt,
     RunId,
@@ -68,24 +66,25 @@ class WorkRef(BaseModel):
     channel_id: ChannelId | None = None
 
 
-class WorkWaitRegistration(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-    run_id: RunId
+class WorkWaitKind(StrEnum):
+    """What a WorkItem declares it waits for; each kind ends in its own way."""
 
-    registration_id: MessageId
-    registration_position: LogPosition | None = None
-    # Which Handles this wait names travels on the wait's own matches, one
-    # identity beside each match that names one, so a reader never has to
-    # recover identity from a matching expression and never has to pair an
-    # identity to a match by index.
-    wait: WorkWait
-    # Whether this registration's owner has already been told that its
-    # `cel_condition` cannot be evaluated (WAIT-VIEW-004). Set once, by
-    # `work.wait.condition_failed`, so many failing candidates produce one
-    # mailbox item rather than one each. Optional and defaulted because a
-    # registration persisted before this field existed has told nobody, which
-    # is exactly the wait the fact exists for; no record is back-filled.
-    condition_failure_reported: bool = False
+    # A message of this Context: it ends when someone else replies to it,
+    # which for an interaction request is the answer.
+    MESSAGE = "message"
+    # An Operation: it ends when its outcome is recorded.
+    OPERATION = "operation"
+    # Another WorkItem of this Context: it ends when that item is terminal.
+    WORK_ITEM = "work_item"
+
+
+class WorkWait(BaseModel):
+    """The one thing a WorkItem's owner declared the item waits for."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: WorkWaitKind
+    target_id: str = Field(min_length=1)
 
 
 class WorkResultHead(BaseModel):
@@ -114,7 +113,6 @@ class WorkItemRecord(BaseModel):
     refs: tuple[WorkRef, ...] = ()
     results: tuple[WorkResultHead, ...] = ()
     activity_step_ids: tuple[StepId, ...] = ()
-    active_wait: WorkWaitRegistration | None = None
     # Defaulted so records written before this field existed still decode.
     # Their true origin was never recorded and is not recoverable; this is a
     # permanent gap for pre-existing history, not a value to back-fill from
@@ -125,6 +123,10 @@ class WorkItemRecord(BaseModel):
     # record cancelled before this field existed decodes with None: its
     # outcome is not back-filled.
     cancellation_outcome: WorkCancellationOutcome | None = None
+    # What the owner declared this item waits for; cleared when it ends.
+    waiting_for: WorkWait | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("done_when", mode="before")
     @classmethod
@@ -188,11 +190,6 @@ class WorkState(BaseModel):
             if self.items[position].context_id == context_id
         )
 
-    def waiting_items(self) -> tuple[WorkItemRecord, ...]:
-        return tuple(
-            self.items[position] for position in _work_index(self).wait_positions
-        )
-
     def replace(self, item: WorkItemRecord) -> WorkState:
         index = _work_index(self)
         position = index.positions.get(item.work_item_id)
@@ -230,7 +227,6 @@ class _WorkIndex:
     by_id: Mapping[WorkItemId, WorkItemRecord]
     positions: Mapping[WorkItemId, int]
     open_positions: tuple[int, ...]
-    wait_positions: tuple[int, ...]
 
 
 _WORK_ITEMS: DerivedIndex[WorkState, _WorkIndex] = DerivedIndex()
@@ -246,11 +242,6 @@ def _build_work_index(state: WorkState) -> _WorkIndex:
             position
             for position, item in enumerate(state.items)
             if not item.phase.is_terminal
-        ),
-        wait_positions=tuple(
-            position
-            for position, item in enumerate(state.items)
-            if item.active_wait is not None
         ),
     )
 
@@ -269,13 +260,11 @@ def _carry_work_index(
     by_id = dict(index.by_id)
     positions = dict(index.positions)
     open_positions = set(index.open_positions)
-    wait_positions = set(index.wait_positions)
     for position in range(span.start, span.previous_stop):
         identity = previous.items[position].work_item_id
         del by_id[identity]
         del positions[identity]
         open_positions.discard(position)
-        wait_positions.discard(position)
     for position in range(span.start, span.resulting_stop):
         item = state.items[position]
         identity = item.work_item_id
@@ -285,8 +274,6 @@ def _carry_work_index(
         positions[identity] = position
         if not item.phase.is_terminal:
             open_positions.add(position)
-        if item.active_wait is not None:
-            wait_positions.add(position)
     remember_carried(
         _WORK_ITEMS,
         state,
@@ -294,7 +281,6 @@ def _carry_work_index(
             by_id=MappingProxyType(by_id),
             positions=positions,
             open_positions=tuple(sorted(open_positions)),
-            wait_positions=tuple(sorted(wait_positions)),
         ),
         rebuilt=lambda: _build_work_index(state),
         name="WorkItem index",

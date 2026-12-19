@@ -78,10 +78,6 @@ class ConversationRunNaming(Protocol):
     def in_flight(self, context_id: ContextId) -> bool: ...
 
 
-class SubscriptionSpawnDispatch(Protocol):
-    def reconcile(self, context_id: ContextId, children: TaskGroup) -> None: ...
-
-
 class _PrimedScheduleReconciler:
     """Give ScheduleService the synchronous startup result exactly once."""
 
@@ -222,7 +218,6 @@ class ContextObserverSupervisor:
         restart_policy: ObserverRestartPolicy,
         quarantine: ObserverQuarantine,
         stop_clock: SharedStopClock | None = None,
-        subscription_spawns: SubscriptionSpawnDispatch | None = None,
     ) -> None:
         if cleanup_timeout_seconds <= 0:
             raise ValueError("Context observer cleanup requires a positive timeout")
@@ -236,7 +231,6 @@ class ContextObserverSupervisor:
         self._delivery_catch_up = delivery_catch_up
         self._schedule_clock = schedule_clock
         self._operation_recovery = operation_recovery
-        self._subscription_spawns = subscription_spawns
         self._source_bindings = source_bindings
         self._conversations = conversations
         self._naming = naming
@@ -516,8 +510,6 @@ class ContextObserverSupervisor:
         # here keeps this one task the only caller, so no two reconciles overlap;
         # an advance committed meanwhile waits in the subscription.
         await self._source_bindings.reconcile(entry.context_id)
-        if self._subscription_spawns is not None:
-            self._subscription_spawns.reconcile(entry.context_id, children)
         await self._fanout(entry, children)
 
     async def _run_schedule(
@@ -545,8 +537,6 @@ class ContextObserverSupervisor:
                 entry.delivery_signal.publish(through_position)
             )
             await self._source_bindings.reconcile(entry.context_id)
-            if self._subscription_spawns is not None:
-                self._subscription_spawns.reconcile(entry.context_id, children)
             await self._conversations.dispatch_pending_context_conversation(
                 entry.context_id
             )

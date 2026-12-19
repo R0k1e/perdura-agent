@@ -11,16 +11,14 @@ from perdura.abi.notice.message_name import MessageName
 from perdura.abi.observability import ObservedStepTerminalKind
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.abi.plugin.events import (
-    EventActionKind,
+    EventExecutionKind,
     EventSourceKind,
     FileEventSource,
-    SpawnHoldReason,
     SubscriptionId,
     TimerEventSource,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalDecision, InteractionIntent
 from perdura.abi.plugin.permission import PermissionRequest
-from perdura.abi.tool.handle_ready import HandleIdentityKind
 from perdura.contracts.dashboard.contexts import DashboardContextResultView
 from perdura.contracts.dashboard.steps import DashboardStepTerminalErrorView
 from perdura.primitive.identities import (
@@ -226,94 +224,6 @@ DashboardWorkActivityEventSource = (
 )
 
 
-@unique
-class DashboardWorkActivityWaitKind(StrEnum):
-    TIME = "time"
-    ANSWER = "answer"
-    REPLY = "reply"
-    EVENT = "event"
-    HANDLE = "handle"
-    OPERATION = "operation"
-    MESSAGE = "message"
-
-
-class DashboardWorkActivityWaitTime(_ActivityView):
-    kind: Literal[DashboardWorkActivityWaitKind.TIME] = (
-        DashboardWorkActivityWaitKind.TIME
-    )
-    at: OccurredAt = Field(allow_inf_nan=False)
-
-
-class DashboardWorkActivityWaitAnswer(_ActivityView):
-    """A person's answer to the exact request the wait replies to."""
-
-    kind: Literal[DashboardWorkActivityWaitKind.ANSWER] = (
-        DashboardWorkActivityWaitKind.ANSWER
-    )
-    request_kind: InteractionIntent
-    # The request message this wait replies to. Grouping uses this id and no other coincidence.
-    request_message_id: MessageId
-    title: str | None = Field(default=None, min_length=1)
-    permissions: tuple[PermissionRequest, ...] = ()
-
-
-class DashboardWorkActivityWaitReply(_ActivityView):
-    kind: Literal[DashboardWorkActivityWaitKind.REPLY] = (
-        DashboardWorkActivityWaitKind.REPLY
-    )
-
-
-class DashboardWorkActivityWaitEvent(_ActivityView):
-    kind: Literal[DashboardWorkActivityWaitKind.EVENT] = (
-        DashboardWorkActivityWaitKind.EVENT
-    )
-    event_id: SubscriptionId
-    source_kind: EventSourceKind | None
-    source: DashboardWorkActivityEventSource
-
-
-class DashboardWorkActivityWaitHandle(_ActivityView):
-    kind: Literal[DashboardWorkActivityWaitKind.HANDLE] = (
-        DashboardWorkActivityWaitKind.HANDLE
-    )
-    handle_kind: HandleIdentityKind
-    label: str | None
-
-
-class DashboardWorkActivityWaitOperation(_ActivityView):
-    kind: Literal[DashboardWorkActivityWaitKind.OPERATION] = (
-        DashboardWorkActivityWaitKind.OPERATION
-    )
-    tool_names: tuple[str, ...]
-    count: int = Field(ge=1)
-
-
-class DashboardWorkActivityWaitMessage(_ActivityView):
-    kind: Literal[DashboardWorkActivityWaitKind.MESSAGE] = (
-        DashboardWorkActivityWaitKind.MESSAGE
-    )
-
-
-DashboardWorkActivityWaitSubject = Annotated[
-    DashboardWorkActivityWaitTime
-    | DashboardWorkActivityWaitAnswer
-    | DashboardWorkActivityWaitReply
-    | DashboardWorkActivityWaitEvent
-    | DashboardWorkActivityWaitHandle
-    | DashboardWorkActivityWaitOperation
-    | DashboardWorkActivityWaitMessage,
-    Field(discriminator="kind"),
-]
-
-
-class DashboardWorkActivityWait(_ActivityView):
-    """What one registered wait waits for, in the order it was declared."""
-
-    subjects: tuple[DashboardWorkActivityWaitSubject, ...] = Field(min_length=1)
-    registered_at: OccurredAt = Field(allow_inf_nan=False)
-    deadline_at: OccurredAt | None = None
-
-
 class DashboardWorkActivityCreation(_ActivityItem):
     kind: Literal[DashboardWorkActivityKind.CREATION] = (
         DashboardWorkActivityKind.CREATION
@@ -336,8 +246,6 @@ class DashboardWorkActivityWorkChange(_ActivityItem):
     # The plan item's current goal, also when the fact itself does not state it.
     goal: str | None = None
     prerequisite_goal: str | None = None
-    wait: DashboardWorkActivityWait | None = None
-    resolution_message_ids: tuple[MessageId, ...] | None = None
     cancellation_outcome: WorkCancellationOutcome | None = None
     note: str | None = None
     execution: DashboardWorkActivityStepDetail | None = None
@@ -511,29 +419,6 @@ class DashboardWorkActivityInteractionResponse(_ActivityItem):
     answered_by_policy: bool = False
 
 
-@unique
-class DashboardSpawnActivityStatus(StrEnum):
-    PENDING = "pending"
-    RUNNING = "running"
-    COMPLETED = "completed"
-    FAILED = "failed"
-    TIMED_OUT = "timed_out"
-    CANCELLED = "cancelled"
-    OUTCOME_UNKNOWN = "outcome_unknown"
-    COALESCED = "coalesced"
-
-
-class DashboardSpawnActivity(_ActivityView):
-    subscription_name: str | None = None
-    occurrence_count: int = Field(ge=1)
-    attempted_count: int = Field(ge=0)
-    coalesced_count: int = Field(ge=0)
-    latest_status: DashboardSpawnActivityStatus
-    pause_reason: SpawnHoldReason | None = None
-    executing_seconds: float = Field(ge=0, allow_inf_nan=False)
-    model_calls: int = Field(default=0, ge=0, le=0)
-
-
 class DashboardWorkActivityEventFired(_ActivityItem):
     kind: Literal[DashboardWorkActivityKind.EVENT_FIRED] = (
         DashboardWorkActivityKind.EVENT_FIRED
@@ -544,10 +429,7 @@ class DashboardWorkActivityEventFired(_ActivityItem):
     event_id: SubscriptionId
     source_kind: EventSourceKind
     source: DashboardWorkActivityEventSource = None
-    action_kind: EventActionKind
-    spawn: DashboardSpawnActivity | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
+    action_kind: EventExecutionKind
     detail: DashboardWorkActivityEventDetail
 
 

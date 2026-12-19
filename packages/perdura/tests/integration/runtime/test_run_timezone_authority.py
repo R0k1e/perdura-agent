@@ -17,8 +17,6 @@ from perdura.infra.runtime.execution.run_owned_operation_factory import (
 )
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.settings_reading import read_context_settings
-from perdura.kernel.context.work.wait import DeadlineWorkWait
-from perdura.kernel.context.work.wait_render import render_work_wait
 from perdura.kernel.execution.agent_projection import build_agent_data_plane
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -114,7 +112,3 @@ async def test_run_operation_and_prompt_keep_the_admitted_timezone(
         )
         assert readings["user_timezone"].value == settings.user_timezone
         assert executor.user_timezone == plane.timezone_policy.user_timezone
-        wait = DeadlineWorkWait(due_at=OccurredAt(1767225600))
-        assert render_work_wait(
-            wait, user_timezone=executor.user_timezone
-        ) == render_work_wait(wait, user_timezone=plane.timezone_policy.user_timezone)

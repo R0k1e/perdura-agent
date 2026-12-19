@@ -95,9 +95,9 @@ def _leave_a_transfer_and_a_command_in_flight_code(base_url: str) -> ExecutePyth
 
     return execute_python_turn(
         "Starting a transfer and a long command that outlive this run.",
-        f"""held = await web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r})
+        f"""held = await web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r}).handle()
 session = await shell.new_session()
-running = await session.spawn(["bash", "-c", "sleep 600"])
+running = await session.spawn(["bash", "-c", "sleep 600"]).handle()
 report = {{
     "held_download_id": held.download_id,
     "running_operation": str(running.operation_id),

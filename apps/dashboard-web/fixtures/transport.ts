@@ -10,7 +10,7 @@ import navigationReport from "./resources/navigation.html?raw";
 import readingBoard from "./resources/reading-board.html?raw";
 import fixture from "./workspace.json";
 import systemDiagnostics from "@/domains/observability/fixtures/system-diagnostics.json";
-import { receiptFixture, waitsReceiptFixture } from "./receipt";
+import { receiptFixture } from "./receipt";
 
 const fixtureMode = new URLSearchParams(location.search).get("fixture");
 const manyWorkspaces = fixtureMode === "home-many";
@@ -146,7 +146,7 @@ const applications = firstRun ? [] : [valid("DashboardContextApplicationView", D
 const results = [valid("DashboardContextResultView", DashboardContextResultView, { unseen: true, context_id: "supplier", result_id: "submission-comparison", title: "供应商报价对比与采购建议", primary_resource_id: "supplier-summary", version: 2, source_context_id: "supplier", source_run_id: "supplier-run-1", work_item_id: "supplier-plan-10", resources: [{resource_id:"supplier-summary",name:"supplier-comparison.md",media_type:"text/markdown"},{resource_id:"supplier-report",name:"supplier-comparison.html",media_type:"text/html"}], committed_at: now - 300 }), valid("DashboardContextResultView", DashboardContextResultView, { context_id: "personal", result_id: "investment", title: "个人投资助手 · 极简离线版", primary_resource_id: null, version: 1, source_context_id: "personal", source_run_id: null, work_item_id: "investment-plan", resources: [{resource_id:"investment-tool",name:"investment-bot.html",media_type:"text/html"}], committed_at: now - 1600 })];
 const receipt = fixtureMode === "receipt" || fixtureMode === "receipt-short" || fixtureMode === "receipt-activity"
   ? receiptFixture(activity, results[0], now, new URLSearchParams(location.search).get("locale") === "en", fixtureMode !== "receipt-short")
-  : fixtureMode === "receipt-waits" ? waitsReceiptFixture(activity, now, new URLSearchParams(location.search).get("locale") === "en") : null;
+  : null;
 if (receipt !== null) {
   const supplier = contexts.find(item => item.context_id === "supplier");
   const run = runs.find(item => item.context_id === "supplier");
@@ -509,33 +509,33 @@ function permissionObjectCatalog(id: string) {
   return valid("DashboardPermissionObjectCatalogView", DashboardPermissionObjectCatalogView, { context_id: id, revision: document?.revision ?? 0, objects: unique });
 }
 const bodyOf = (init?: RequestInit): unknown => typeof init?.body === "string" ? JSON.parse(init.body) : {};
-const longTriggerAction = ["Review every supplier quote before the morning export.", "Keep each price, package size, and delivery date exactly as the source recorded it.", "Do not translate this instruction, and do not replace it with a shorter summary."].join("\n");
+const longTriggerAction = ["async def review_quotes(event):", "    # Review every supplier quote before the morning export.", "    # Keep each price, package size, and delivery date exactly as the source recorded it.", "    await compare_supplier_quotes(keep_recorded_values=True)"].join("\n");
 const failedProgramError = "The comparison stopped before a price was written.";
 function presentationEvents() {
   const owner = { owner_context_id: "supplier", origin: "agent" as const, registered_at: now - 5000 };
   return valid("DashboardContextEventListResponse", DashboardContextEventListResponse, [
-    { ...owner, event_id: "morning-export", name: "Morning export", status: "active", source_runtime: "starting", fire_count: 0, last_fired_at: null, next_fire_at: now + 86400, action: { kind: "msg", text: "Export the morning sheet." }, source: { kind: "timer", schedule: "every", seconds: 86400, max_fires: 4 } },
-    { ...owner, event_id: "overnight-cron", name: null, status: "active", source_runtime: "unavailable", fire_count: 2, last_fired_at: now - 3600, next_fire_at: now + 3600, action: { kind: "msg", text: "Check the overnight quotes." }, source: { kind: "timer", schedule: "cron", cron_expr: "0 8 * * *", timezone_name: "Asia/Shanghai", max_fires: 30 } },
-    { ...owner, event_id: "stopped-digest", name: "已停止的摘要", status: "cancelled", source_runtime: "unavailable", fire_count: 1, last_fired_at: now - 7200, next_fire_at: null, action: { kind: "msg", text: "Send the digest." }, source: { kind: "timer", schedule: "every", seconds: 3600, max_fires: 10 } },
-    { ...owner, event_id: "weekly-limit", name: new URLSearchParams(location.search).has("long-trigger-name") ? "Long trigger name " + "x".repeat(62) : "Weekly limit", status: "exhausted", source_runtime: "failed", fire_count: 3, last_fired_at: now - 50, next_fire_at: null, action: { kind: "msg", text: "Close the weekly comparison." }, source: { kind: "timer", schedule: "every", seconds: 604800, max_fires: 3 } },
-    { ...owner, event_id: "failed-instruction", name: "长指令失败", status: "active", source_runtime: "ready", fire_count: 1, last_fired_at: now - 50, next_fire_at: now + 120, action: { kind: "code", name: "review-quotes", program: longTriggerAction, arguments_ref: { python_value_id: "a".repeat(64) }, arguments_excerpt: "supplier quotes" }, source: { kind: "timer", schedule: "every", seconds: 3600, max_fires: 8 } },
-    { ...owner, event_id: "inbox-check", name: "每 15 分钟检查 Inbox", status: "paused", source_runtime: "ready", fire_count: 41, last_fired_at: now - 900, next_fire_at: null, last_run: { fired_at: now - 900, outcome: "succeeded", exit_code: 1 }, pause_reason: "consecutive_failures", action: { kind: "spawn" }, source: { kind: "timer", schedule: "every", seconds: 900, max_fires: 96 } },
+    { ...owner, event_id: "morning-export", name: "Morning export", status: "active", source_runtime: "starting", fire_count: 0, last_fired_at: null, next_fire_at: now + 86400, action: null, source: { kind: "timer", schedule: "every", seconds: 86400, max_fires: 4 } },
+    { ...owner, event_id: "overnight-cron", name: null, status: "active", source_runtime: "unavailable", fire_count: 2, last_fired_at: now - 3600, next_fire_at: now + 3600, action: null, source: { kind: "timer", schedule: "cron", cron_expr: "0 8 * * *", timezone_name: "Asia/Shanghai", max_fires: 30 } },
+    { ...owner, event_id: "stopped-digest", name: "已停止的摘要", status: "cancelled", source_runtime: "unavailable", fire_count: 1, last_fired_at: now - 7200, next_fire_at: null, action: null, source: { kind: "timer", schedule: "every", seconds: 3600, max_fires: 10 } },
+    { ...owner, event_id: "weekly-limit", name: new URLSearchParams(location.search).has("long-trigger-name") ? "Long trigger name " + "x".repeat(62) : "Weekly limit", status: "exhausted", source_runtime: "failed", fire_count: 3, last_fired_at: now - 50, next_fire_at: null, action: null, source: { kind: "timer", schedule: "every", seconds: 604800, max_fires: 3 } },
+    { ...owner, event_id: "failed-instruction", name: "长指令失败", status: "active", source_runtime: "ready", fire_count: 1, last_fired_at: now - 50, next_fire_at: now + 120, action: { name: "review_quotes", code: longTriggerAction }, notify: "on_failure" as const, source: { kind: "timer", schedule: "every", seconds: 3600, max_fires: 8 } },
+    { ...owner, event_id: "inbox-check", name: "每 15 分钟检查 Inbox", status: "paused", source_runtime: "ready", fire_count: 41, last_fired_at: now - 900, next_fire_at: null, pause_reason: "no_progress", action: { name: "check_inbox", code: "async def check_inbox(event):\n    await sort_inbox('/srv/notes/MindAtlas/00_Inbox')" }, notify: "always" as const, source: { kind: "timer", schedule: "every", seconds: 900, max_fires: 96 } },
   ]);
 }
 const inboxDenied = "PermissionError: [Errno 13] Permission denied: '/srv/notes/MindAtlas/00_Inbox/2026-11-27-evening-notes-and-everything-else-captured-today.md'";
-function commandRun(activityId: string, ordinal: number, at: number, exitCode: number, stderrLine: string | null) {
-  return { activity_id: activityId, event_id: "inbox-check", kind: "fired" as const, occurred_at: at, occurrence: { kind: "timer" as const, schedule_id: "schedule-inbox-check", fire_ordinal: ordinal, fired_at: at }, execution: { kind: "spawn" as const, selected: true, operation_id: `op-${activityId}`, phase: "settled" as const, exit_code: exitCode, stderr_line: stderrLine }, outcome: "succeeded" as const };
+function functionRun(activityId: string, ordinal: number, at: number, error: string | null) {
+  return { activity_id: activityId, event_id: "inbox-check", kind: "fired" as const, occurred_at: at, occurrence: { kind: "timer" as const, schedule_id: "schedule-inbox-check", fire_ordinal: ordinal, fired_at: at }, execution: { kind: "code" as const, phase: "settled" as const, error }, outcome: error === null ? "succeeded" as const : "failed" as const };
 }
 function deliveredActivity(eventId: string, activityId: string, ordinal: number, at: number) {
-  return { activity_id: activityId, event_id: eventId, kind: "fired" as const, occurred_at: at, occurrence: { kind: "timer" as const, schedule_id: `schedule-${eventId}`, fire_ordinal: ordinal, fired_at: at }, execution: { kind: "msg" as const, owner_context_id: "supplier" }, outcome: null };
+  return { activity_id: activityId, event_id: eventId, kind: "fired" as const, occurred_at: at, occurrence: { kind: "timer" as const, schedule_id: `schedule-${eventId}`, fire_ordinal: ordinal, fired_at: at }, execution: { kind: "wake" as const, owner_context_id: "supplier" }, outcome: null };
 }
 let triggerEvents = fixtureMode === "trigger-presentation" ? presentationEvents() : [];
 const triggerActivity = new Map<string, z.output<typeof DashboardEventActivityListResponse>>(fixtureMode === "trigger-presentation" ? [
   ["overnight-cron", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [deliveredActivity("overnight-cron", "cron-1", 1, now - 7200), deliveredActivity("overnight-cron", "cron-2", 2, now - 3600)])],
   ["stopped-digest", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [deliveredActivity("stopped-digest", "digest-1", 1, now - 7200)])],
   ["weekly-limit", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [deliveredActivity("weekly-limit", "week-1", 1, now - 172800), deliveredActivity("weekly-limit", "week-2", 2, now - 86400), deliveredActivity("weekly-limit", "week-3", 3, now - 50)])],
-  ["inbox-check", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [commandRun("inbox-38", 38, now - 3600, 0, null), commandRun("inbox-39", 39, now - 2700, 1, inboxDenied), commandRun("inbox-40", 40, now - 1800, 1, inboxDenied), commandRun("inbox-41", 41, now - 900, 1, inboxDenied)])],
-  ["failed-instruction", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [{ activity_id: "failed-1", event_id: "failed-instruction", kind: "fired" as const, occurred_at: now - 50, occurrence: { kind: "timer" as const, schedule_id: "schedule-failed-instruction", fire_ordinal: 1, fired_at: now - 50 }, execution: { kind: "code" as const, operation_id: "op-failed-instruction", phase: "settled" as const, error: failedProgramError }, outcome: "failed" as const }])],
+  ["inbox-check", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [functionRun("inbox-38", 38, now - 3600, null), functionRun("inbox-39", 39, now - 2700, inboxDenied), functionRun("inbox-40", 40, now - 1800, inboxDenied), functionRun("inbox-41", 41, now - 900, inboxDenied)])],
+  ["failed-instruction", valid("DashboardEventActivityListResponse", DashboardEventActivityListResponse, [{ activity_id: "failed-1", event_id: "failed-instruction", kind: "fired" as const, occurred_at: now - 50, occurrence: { kind: "timer" as const, schedule_id: "schedule-failed-instruction", fire_ordinal: 1, fired_at: now - 50 }, execution: { kind: "code" as const, phase: "settled" as const, error: failedProgramError }, outcome: "failed" as const }])],
 ] : []);
 const progressHold = fixtureMode === "loading" || fixtureMode === "receipts-loading" ? new Promise<void>(resolve => {
   Object.defineProperty(window, "releaseFixtureProgress", { value: resolve });
@@ -620,13 +620,13 @@ export const fixtureApi: ApiClient = {
           context_id: item.context_id, updated_at: now - index * 60, working,
           totals: { active_seconds: totals.active_seconds, cost: totals.cost, cost_basis: totals.cost_basis, step_count: totals.step_count, input_tokens: totals.input_tokens, output_tokens: totals.output_tokens, received_count: 0, answered_count: 0 },
           work: working ? { context_id: item.context_id, work_item_id: item.context_id + "-work", goal,
-            activity: manyWorkspaces ? [{
-              kind: "work_change", category: "progress", context_id: item.context_id, message_id: item.context_id + "-wait", source_seq: 2, recorded_at: now - index * 30,
-              message_name: "work.wait.resolved", goal, work_item_ids: [item.context_id + "-work"],
-              wait: { registered_at: now - index * 30 - 60, subjects: [{ kind: "time", at: now - index * 30 }] },
-              associations: { plans: { availability: "unavailable", references: [] }, results: { availability: "unavailable", references: [] } },
-              detail: { kind: "raw_message", context_id: item.context_id, message_id: item.context_id + "-wait" },
-            }] : [],
+            activity: manyWorkspaces ? [((result) => ({
+              kind: "result_submission" as const, category: "results" as const, context_id: item.context_id, message_id: item.context_id + "-draft", source_seq: 2, recorded_at: result.committed_at,
+              result, title: result.title, version: result.version, work_item_id: result.work_item_id,
+              source_context_id: result.source_context_id, source_run_id: result.source_run_id,
+              associations: { plans: { availability: "unavailable" as const, references: [] }, results: { availability: "unavailable" as const, references: [] } },
+              detail: { kind: "result" as const, context_id: item.context_id, result_id: result.result_id },
+            }))({ ...results[0]!, unseen: false, context_id: item.context_id, result_id: item.context_id + "-draft", title: goal, version: 1, source_context_id: item.context_id, source_run_id: null, work_item_id: item.context_id + "-work", resources: [{ resource_id: item.context_id + "-draft", name: "draft.md", media_type: "text/markdown" }], primary_resource_id: item.context_id + "-draft", committed_at: now - index * 30 })] : [],
           } : null,
           triggers: trigger ? [{
             event_id: item.context_id + "-timer", source_message_id: item.context_id + "-registered",
@@ -779,7 +779,7 @@ export const fixtureApi: ApiClient = {
       (!firstRun && (global || item.context_id === id)) &&
       (query.since == null || item.recorded_at >= query.since) &&
       (query.until == null || item.recorded_at < query.until) &&
-      (query.filter === "all" || query.filter === "work" || query.filter === "replies" && item.kind === "goal_returned" && item.trigger === "message" && !item.produced || query.filter === "briefing" && (item.kind === "result_submission" || item.kind === "goal_returned" || item.kind === "step_outcome" || item.kind === "interaction_request" || item.kind === "interaction_response" || item.kind === "work_change" && ["work.started", "work.completed", "work.cancelled", "work.wait.registered", "work.wait.condition_failed"].includes(item.message_name)) || query.filter === "steps" && ["step", "step_outcome"].includes(item.kind) || query.filter === "results" && item.kind === "result_submission" || query.filter === "decisions" && item.kind.startsWith("interaction_") || query.filter === "plan" && item.kind === "work_change" || query.filter === "events" && item.kind.startsWith("event_"))
+      (query.filter === "all" || query.filter === "work" || query.filter === "replies" && item.kind === "goal_returned" && item.trigger === "message" && !item.produced || query.filter === "briefing" && (item.kind === "result_submission" || item.kind === "goal_returned" || item.kind === "step_outcome" || item.kind === "interaction_request" || item.kind === "interaction_response" || item.kind === "work_change" && ["work.started", "work.completed", "work.cancelled"].includes(item.message_name)) || query.filter === "steps" && ["step", "step_outcome"].includes(item.kind) || query.filter === "results" && item.kind === "result_submission" || query.filter === "decisions" && item.kind.startsWith("interaction_") || query.filter === "plan" && item.kind === "work_change" || query.filter === "events" && item.kind.startsWith("event_"))
     ).sort((left, right) => right.recorded_at - left.recorded_at);
     const cursor = query.cursor;
     const offset = global && cursor !== null && cursor !== undefined && typeof cursor !== "string"

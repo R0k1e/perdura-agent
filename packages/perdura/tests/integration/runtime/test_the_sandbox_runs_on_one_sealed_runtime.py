@@ -46,8 +46,8 @@ _REPORT_THE_ENVIRONMENT = execute_python_turn(
 import sys
 from pathlib import Path
 import pydantic
-listing = await me.packages.list()
-listed = json.loads((await listing.get())["stdout"])
+listing = me.packages.list()
+listed = json.loads((await listing)["stdout"])
 runtime_root = str(Path(pydantic.__file__).resolve().parents[1])
 context_root = next(
     entry for entry in sys.path
@@ -98,8 +98,8 @@ async def test_every_sandbox_of_two_hosts_imports_one_proven_runtime_over_an_emp
 
 _INSTALL_ANOTHER_PYDANTIC = execute_python_turn(
     "Install a different pydantic.",
-    """installing = await me.packages.install("pydantic-0.0.1-py3-none-any.whl")
-installed = await installing.get()""",
+    """installing = me.packages.install("pydantic-0.0.1-py3-none-any.whl")
+installed = await installing""",
 )
 _READ_PYDANTIC = execute_python_turn(
     "Read which pydantic this Step imports.",

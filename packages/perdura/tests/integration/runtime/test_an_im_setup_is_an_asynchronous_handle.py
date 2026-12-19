@@ -82,19 +82,19 @@ _SLOW_RESERVATION_SECONDS = 2.0
 # call's Step ends while the Handle remains available to the following Step.
 _BEGIN_PROGRAM = execute_python_turn(
     "Starting the Weixin setup session.",
-    """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
-handle_type = type(setup_handle).__name__
+    """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
+handle_type = type(await setup_handle.handle()).__name__
 await suspend()""",
 )
 
 _SETTLE_AND_STOP_PROGRAM = execute_python_turn(
     "Showing the challenge, then stopping the session.",
-    """challenge = await setup_handle.get()
-settlement_handle = await setup_handle.settle()
+    """challenge = await setup_handle
+settlement_handle = await setup_handle.settle().handle()
 first_cancel = await settlement_handle.cancel()
 second_cancel = await settlement_handle.cancel()
 try:
-    await settlement_handle.get()
+    await settlement_handle
     settlement_error = None
 except BaseException as exc:
     settlement_error = type(exc).__name__
@@ -367,11 +367,11 @@ async def test_missing_setup_fields_end_the_first_handle_round(
 ) -> None:
     attempt = execute_python_turn(
         "Try setting up email and Telegram without the required fields.",
-        """email = await comms.email.setup.begin(
+        """email = comms.email.setup.begin(
     name="mailbox" + "@" + "outlook.com", scope="context"
 )
-telegram = await comms.telegram.setup.begin(name="bot", scope="context")
-report = {"email": await email.get(), "telegram": await telegram.get()}
+telegram = comms.telegram.setup.begin(name="bot", scope="context")
+report = {"email": await email, "telegram": await telegram}
 """
         + written_report_return(),
     )
@@ -422,10 +422,10 @@ async def test_a_setup_begin_returns_its_handle_while_the_host_is_slow_to_reserv
     monkeypatch.setattr(GatewaySetupCoordinator, "reserve_setup_session", slow_reserve)
     attempt = execute_python_turn(
         "Start an email setup while the Host is slow to reserve it.",
-        """email = await comms.email.setup.begin(
+        """email = comms.email.setup.begin(
     name="mailbox" + "@" + "outlook.com", scope="context"
 )
-report = {"handle_type": type(email).__name__, "first_round": await email.get()}
+report = {"handle_type": type(await email.handle()).__name__, "first_round": await email}
 """
         + written_report_return(),
     )

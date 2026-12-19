@@ -49,9 +49,13 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCode,
     SyscallName,
 )
+from perdura.abi.execution.syscall_wait import (
+    SYSCALL_WAIT_ABANDONED,
+    WAIT_ONLY_SYSCALLS,
+    bind_wait_abandonment,
+)
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
-from perdura.abi.tool.async_result import PendingHandleReference
 from perdura.abi.tool.documentation_snapshot import (
     canonical_code_attribute_call_targets,
 )
@@ -790,6 +794,10 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
             msg.get("operation_id"),
         )
         return
+    if msg.get("name") in WAIT_ONLY_SYSCALLS:
+        # Registered before the handler runs, so an abandonment that arrives
+        # while the request is still queued is not lost.
+        proc._abandoned_waits[str(msg.get("operation_id"))] = anyio.Event()
     with logger.contextualize(
         context_id=proc._context_id,
         run_id=proc._run_id,
@@ -809,6 +817,14 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
             f"operation_id={msg.get('operation_id')!r}"
         ),
     )
+
+
+def _handle_syscall_wait_abandoned(
+    proc: SandboxProcess, msg: dict[str, object]
+) -> None:
+    abandoned = proc._abandoned_waits.get(str(msg.get("operation_id")))
+    if abandoned is not None:
+        abandoned.set()
 
 
 def _handle_terminal_log(proc: SandboxProcess, msg: dict[str, Any]) -> None:
@@ -927,6 +943,7 @@ _DISPATCH_BY_MESSAGE_TYPE: dict[
     "exec_result": _handle_exec_result,
     CODE_RUN_RESULT: _handle_code_run_result,
     "syscall_request": _handle_syscall_request,
+    SYSCALL_WAIT_ABANDONED: _handle_syscall_wait_abandoned,
     "terminal_log": _handle_terminal_log,
     "shm_created": _handle_shm_created,
     "shm_consumed": _handle_shm_consumed,
@@ -1203,8 +1220,13 @@ async def handle_syscall(
                     ),
                 )
             else:
+                abandoned = proc._abandoned_waits.get(str(request.operation_id))
                 try:
-                    reply = await proc._on_syscall(request)
+                    if abandoned is None:
+                        reply = await proc._on_syscall(request)
+                    else:
+                        with bind_wait_abandonment(abandoned):
+                            reply = await proc._on_syscall(request)
                 except AuthorizationWaitSuspended:
                     # The operation stays at its recorded phase. A result would
                     # finish the call, and a normal return would grant it.
@@ -1277,6 +1299,7 @@ async def handle_syscall(
             proc.abort_current_step(step_abort)
     finally:
         proc._pending_operation_ids.discard(str(request.operation_id))
+        proc._abandoned_waits.pop(str(request.operation_id), None)
 
 
 def _syscall_boundary_error(
@@ -1396,11 +1419,7 @@ async def deserialize_result(
         case "suspend":
             return SandboxWaitOutcome(
                 output=empty_output,
-                reason=RunWaitReason(
-                    kind=_suspend_reason_kind(msg),
-                    not_ready_handle=_not_ready_handle(msg.get("not_ready_handle")),
-                    timeout_seconds=_suspend_timeout(msg.get("timeout_seconds")),
-                ),
+                reason=RunWaitReason(kind=_suspend_reason_kind(msg)),
                 resource_usage=resource_usage,
                 text_output=text_output,
                 assert_executed=assert_executed,
@@ -1545,24 +1564,6 @@ def _suspend_reason_kind(
     if msg.get("suspend_signal_swallowed") is not True:
         return RunWaitReasonKind.REQUESTED
     return RunWaitReasonKind.REQUESTED_SIGNAL_SWALLOWED
-
-
-def _suspend_timeout(raw: object) -> float | None:
-    """The seconds a suspend may park before its deadline, when it named one."""
-    if raw is None:
-        return None
-    if isinstance(raw, bool) or not isinstance(raw, int | float):
-        raise ValueError(
-            f"Sandbox suspend timeout_seconds must be a number; got={raw!r}"
-        )
-    return float(raw)
-
-
-def _not_ready_handle(raw: object) -> PendingHandleReference | None:
-    """Historical Step-report field. get() never parks; new Steps leave this None."""
-    if raw is None:
-        return None
-    return PendingHandleReference.model_validate(raw)
 
 
 def _invoked_name_at_line(

@@ -97,10 +97,9 @@ export function workListState({ row, conditions = [] }: WorkListEntry): { label:
     tone,
   };
   if (row.outcome === "waiting") {
-    const wait = recordedWait({ continuation_conditions: conditions, work_items: [] }, { wait: row.wait ?? null });
+    const wait = recordedWait({ continuation_conditions: conditions });
     if (wait.timerPhrase !== null) return { label: wait.timerPhrase, tone };
-    const detail = wait.subject ?? (wait.kind === null ? undefined : t(`personal.planState.wait.${wait.kind}`));
-    return { label, detail: [detail, wait.deadlineAt === null ? undefined : t("personal.waitingUntil", { at: formatAbsoluteInstant(wait.deadlineAt) })].filter(Boolean).join(" · "), tone };
+    return { label, ...(wait.subject === null ? {} : { detail: wait.subject }), tone };
   }
   if (row.outcome === "delivered") return { label, detail: row.summary.outcome_at == null ? undefined : formatAbsoluteInstant(row.summary.outcome_at), tone };
   if (row.outcome === "not_finished") {

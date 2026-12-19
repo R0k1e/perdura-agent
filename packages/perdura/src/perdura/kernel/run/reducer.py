@@ -19,8 +19,6 @@ from perdura.kernel.context.goal import (
     ContextGoalReturned,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.reducer import reduce_wait_resolved
-from perdura.kernel.context.work.wait import WorkWaitWakeReason
 from perdura.kernel.execution.code_history_state import (
     advance_code_history_window,
     complete_code_history_compaction,
@@ -216,16 +214,6 @@ def _reduce_step_started(context: ContextState, message: Message) -> ContextStat
         message.data, model_type=StepStarted, location="run.reducer.step_started"
     )
     step = started.step
-    work = context.work
-    for resolution in started.wait_resolutions:
-        if (
-            step.mode is not StepMode.NORMAL
-            or resolution.data.wake_reason is not WorkWaitWakeReason.MATCHING_MESSAGE
-        ):
-            raise ValueError("Only a normal Step admits matching-message wait outcomes")
-        work = reduce_wait_resolved(work, resolution.data)
-    if work is not context.work:
-        context = context.model_copy(update={"work": work})
     run = context.run(step.run_id)
     if context.has_active_step():
         raise ValueError("The conversation already has an active Step")

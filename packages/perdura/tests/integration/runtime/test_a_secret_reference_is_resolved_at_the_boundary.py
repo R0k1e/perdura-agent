@@ -75,8 +75,8 @@ def _telegram_setup(arguments: str) -> object:
         "Storing a bot token and starting Telegram setup.",
         f"""ref = await workspace.secrets.store({_SECRET_NAME!r}, {_BOT_TOKEN!r})
 try:
-    handle = await comms.telegram.setup.begin(name="main", scope="context", {arguments})
-    state = await handle.get()
+    handle = comms.telegram.setup.begin(name="main", scope="context", {arguments})
+    state = await handle
     outcome = {{"status": state["status"]}}
 except BaseException as exc:
     outcome = {{"refused": type(exc).__name__}}
@@ -172,8 +172,8 @@ async def test_a_secret_reference_in_a_web_header_and_url_reaches_the_origin_as_
             tmp_path,
             monkeypatch,
             origin,
-            'handle = await web.request("GET", {url!r} + "?token=" + str(ref), '
-            'headers={{"Authorization": ref}})\n    await handle.get()',
+            'handle = web.request("GET", {url!r} + "?token=" + str(ref), '
+            'headers={{"Authorization": ref}})\n    await handle',
         )
         received = origin.only_request_for("/get")
 
@@ -190,7 +190,7 @@ async def test_a_secret_reference_in_the_web_method_is_refused_and_nothing_is_se
             tmp_path,
             monkeypatch,
             origin,
-            "handle = await web.request(str(ref), {url!r})\n    await handle.get()",
+            "handle = web.request(str(ref), {url!r})\n    await handle",
         )
 
         assert outcome["refused"] is not None
@@ -203,12 +203,10 @@ _SHELL_PROGRAM = execute_python_turn(
 report = {{}}
 try:
     session = await shell.new_session()
-    done = await (
-        await session.spawn(
-            ["bash", "-c", 'printf "%s" "$API_TOKEN" | wc -c'],
-            env={{"API_TOKEN": ref}},
-        )
-    ).get()
+    done = await session.spawn(
+        ["bash", "-c", 'printf "%s" "$API_TOKEN" | wc -c'],
+        env={{"API_TOKEN": ref}},
+    )
     report["length"] = str(done)
 except BaseException as exc:
     report["length_error"] = type(exc).__name__ + ": " + str(exc)[:300]

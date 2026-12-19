@@ -220,6 +220,7 @@ from perdura.kernel.execution.namespace_generation import (
     dump_namespace,
 )
 from perdura.kernel.execution.namespace_state import (
+    CodeRunContextBinding,
     CodeRuntimePreparation,
     StepRuntimePreparation,
 )
@@ -1191,6 +1192,8 @@ class SandboxProcess:
         self._close_finished: asyncio.Event = asyncio.Event()
         self._patch_config_path: Path | None = None
         self._pending_operation_ids: set[str] = set()
+        # Set when the sandbox code awaiting a wait-only syscall stops waiting.
+        self._abandoned_waits: dict[str, anyio.Event] = {}
         # Lock to prevent concurrent exec_step calls
         self._exec_lock: asyncio.Lock = asyncio.Lock()
         self._stderr_logger_task: asyncio.Task[None] | None = None
@@ -3055,8 +3058,11 @@ class SandboxProcess:
         submission: SandboxSubmission,
         canonical_code: str,
         code_preparation: CodeRuntimePreparation,
+        context: CodeRunContextBinding,
     ) -> SandboxCodeRunResult:
         """Start one CodeRun beside any already running and await its end.
+
+        `context` travels with the CodeRun's preparation and becomes `me`.
 
         No deadline bounds it: it ends when its code ends or when
         `cancel_code` cancels it. A dead process ends it with
@@ -3072,7 +3078,7 @@ class SandboxProcess:
             asyncio.get_running_loop().create_future()
         )
         preparation_uid = self._namespace_ipc_store.put(
-            dump_namespace({"preparation": code_preparation})
+            dump_namespace({"preparation": code_preparation, "context": context})
         )
         self._code_run_submissions[token] = submission
         self._code_run_futures[token] = future

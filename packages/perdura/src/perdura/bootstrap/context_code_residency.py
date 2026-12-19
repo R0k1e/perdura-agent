@@ -1,24 +1,36 @@
 """Open the independent Context Python residency with the Host's sandbox policy."""
 
+import ast
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from secrets import token_hex
-from typing import TYPE_CHECKING, Annotated, Never
+from typing import TYPE_CHECKING, Never
 
 from anyio import CancelScope, Lock, move_on_after, to_thread
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context_operations import (
     ContextHistoryRequest,
     ContextHostOperation,
     ContextSendRequest,
+    ContextTargetRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.event_operations import (
+    EventCancelRequest,
+    EventRegisterRequest,
+    EventResumeRequest,
+)
 from perdura.abi.execution.expected_failure import expected_syscall_error
 from perdura.abi.execution.process_boundary import ProcessBoundaryKind
+from perdura.abi.execution.run_owned_operations import (
+    EventOperation,
+    InteractionOperation,
+)
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
     OperationOrigin,
@@ -35,19 +47,34 @@ from perdura.abi.execution.web_transfer_admission import WebTransferAdmission
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.execution.workdir import PRIVATE_DOWNLOADS_ROOT_RELATIVE, FileAccess
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
+from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.plugin.channel import ChannelOperation, ChannelSendIntent
+from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
+    CANCEL_EVENT_SUBSCRIPTION,
     REGISTER_EVENT_SUBSCRIPTION,
-    CodeActionSpec,
+    RESUME_EVENT_SUBSCRIPTION,
+    CancelEventSubscription,
     EventSubscription,
     EventSubscriptionOrigin,
+    EventSubscriptionStatus,
     RegisterEventSubscription,
-    SubscriptionName,
+    ResumeEventSubscription,
+    SubscriptionId,
+    TimerAtSource,
+    TimerCronSource,
     TimerEverySource,
     WorkItemEventSource,
     registered_subscription_id,
 )
+from perdura.abi.plugin.interaction_protocol import (
+    INTERACTION_REQUEST_HANDLE_TYPES,
+    InteractionIntent,
+    interaction_answer,
+)
 from perdura.abi.plugin.ownership import contribution_owner_chain
 from perdura.abi.plugin.permission import (
+    ChannelPermissionObject,
     ContextPermissionObject,
     PermissionDeniedError,
     PermissionLevel,
@@ -58,14 +85,27 @@ from perdura.abi.plugin.secret_boundary import bound_secret_arguments
 from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
 from perdura.abi.result_reference import PublicationFile
 from perdura.abi.tool.availability import AgentRole
-from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
+from perdura.abi.tool.communication_message import (
+    AWAIT_MESSAGE_REPLY,
+    COMMUNICATION_MESSAGE_HANDLE_TYPE,
+)
+from perdura.abi.tool.object_reference import (
+    OBJECT_GET,
+    ObjectGetRequest,
+    ResolvedObject,
+)
 from perdura.app.context_actor_access import (
     ContextNotFoundError,
     ContextRuntimeUnavailableError,
     require_context_control_access,
 )
 from perdura.app.context_agent_reads import context_execution_history
+from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.app.interaction_use_cases import (
+    agent_interaction_request_lifecycle,
+    interaction_request_lifecycle,
+)
 from perdura.app.plugin_host.hooks import RuntimeHookRegistry
 from perdura.app.plugin_host.tool_links import link_map_for_tools
 from perdura.bootstrap.context_python_execution import ContextPythonRuntimeFactory
@@ -101,6 +141,12 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     normalize_vfs_error,
     step_operation_origin,
 )
+from perdura.infra.runtime.execution.run_communication_operations import (
+    required_text,
+)
+from perdura.infra.runtime.execution.run_interaction_operations import (
+    interaction_request,
+)
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
@@ -114,10 +160,26 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
 )
 from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
 from perdura.kernel.communication.context_opening import parent_context_channel_id
-from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.communication.message_commands import (
+    POST_MESSAGE,
+    PostCommunicationMessage,
+)
+from perdura.kernel.communication.models import (
+    ImEndpointDescriptor,
+    InteractionRequestContent,
+    InteractionResponseContent,
+    MessageContentKind,
+    TextMessageContent,
+    resolve_endpoint_authority,
+)
+from perdura.kernel.communication.queries import (
+    channel_by_id,
+    interaction_response_for,
+    members_for_channel,
+    message_by_id,
+)
 from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
-    inference_reply_input,
 )
 from perdura.kernel.context.code_run_state import (
     CodeRunClaim,
@@ -127,13 +189,34 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
 )
 from perdura.kernel.context.conversation_projection import pending_code_reply
+from perdura.kernel.context.events.commands import (
+    first_event_timer_due,
+    resumed_timer_due,
+)
+from perdura.kernel.context.events.models import (
+    EventSubscriptionNotOwned,
+    EventSubscriptionRecord,
+    RuntimeSubscriptionNotCancellable,
+)
+from perdura.kernel.context.events.registration import (
+    refuse_personal_source,
+    subscription_list_row,
+    subscription_row,
+)
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.observation import active_agent_subscriptions
-from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.commands import (
+    COMPLETE_WORK,
+    CREATE_WORK,
+    START_WORK,
+    UPDATE_WORK,
+)
 from perdura.kernel.context.work.models import (
     CompleteWorkItem,
     CreateWorkItem,
     StartWorkItem,
+    UpdateWorkItem,
     WorkCancelled,
     WorkCompleted,
     WorkState,
@@ -144,13 +227,16 @@ from perdura.kernel.context.work.projection import (
     project_work_terminal_fact,
 )
 from perdura.kernel.context.work.publications import PublishedResult
+from perdura.kernel.context.work.waits import work_wait_ended, work_wait_for
 from perdura.kernel.context.workspace_handoff import code_sent_handoff
+from perdura.kernel.execution.code_run_context import code_run_context_binding
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
 from perdura.kernel.execution.namespace_generation import (
     NamespaceCodeRunOwner,
     NamespaceGenerationCommit,
 )
 from perdura.kernel.execution.namespace_publication import NamespacePublication
+from perdura.kernel.execution.namespace_state import CodeRunContextBinding
 from perdura.kernel.execution.namespace_transport import (
     decode_generation,
     encode_namespace_restore,
@@ -173,6 +259,7 @@ from perdura.kernel.run.generation_recovery import (
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
+    ChannelId,
     CommandId,
     ContextId,
     LogPosition,
@@ -182,6 +269,7 @@ from perdura.primitive.identities import (
     StepId,
     WorkItemId,
 )
+from perdura.primitive.object_identity import ObjectKind, is_short_object_id
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 if TYPE_CHECKING:
@@ -191,7 +279,7 @@ if TYPE_CHECKING:
     )
     from perdura.plugins.tool.download_files import DownloadDestination
 
-_WORK_ITEM_MUTATIONS = frozenset({CREATE_WORK, START_WORK, COMPLETE_WORK})
+_WORK_ITEM_MUTATIONS = frozenset({CREATE_WORK, START_WORK, UPDATE_WORK, COMPLETE_WORK})
 
 
 def _created_work_item_id(work: WorkState, operation_id: str) -> WorkItemId:
@@ -221,14 +309,20 @@ class WorkSettlementRequest(WorkCompletionRequest):
     title: str | None = None
 
 
-class NativeCodeRegistration(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+class WorkUpdateRequest(WorkCompletionRequest):
+    goal: str | None = None
+    done_when: tuple[str, ...] | None = None
+    waiting_for: str | None = Field(default=None, min_length=1)
 
-    source: Annotated[
-        TimerEverySource | WorkItemEventSource, Field(discriminator="kind")
-    ]
-    action: CodeActionSpec
-    name: SubscriptionName = None
+
+_TIMER_SOURCES = (TimerAtSource, TimerEverySource, TimerCronSource)
+# The events surface a CodeRun can register: subscriptions and the sources
+# the CodeRun path watches. File and webhook sources stay on the Step path.
+_CODE_RUN_EVENT_MODULES = frozenset({"events", "events.source.timer"})
+
+_SUBSCRIPTION_CONTROLS = frozenset(
+    {EventOperation.LIST, EventOperation.CANCEL, EventOperation.RESUME}
+)
 
 
 class CodeHandleRead(BaseModel):
@@ -237,10 +331,117 @@ class CodeHandleRead(BaseModel):
     settle_seconds: float | None = Field(default=0, ge=0, allow_inf_nan=False)
 
 
+class CodeCardQuery(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="ignore")
+    request_message_id: MessageId = Field(min_length=1)
+    interaction_intent: InteractionIntent
+
+
+# The cards a CodeRun asks a person. An approval is asked by the operation
+# that needs the permission, never by code.
+_CARD_OPERATIONS = frozenset(
+    {
+        InteractionOperation.REQUEST_CONFIRMATION.value,
+        InteractionOperation.COLLECT_INPUT.value,
+        InteractionOperation.COLLECT_SECRET.value,
+        InteractionOperation.CHOOSE_ONE.value,
+        InteractionOperation.CHOOSE_MANY.value,
+    }
+)
+
+
 class CodeDownloadCancel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
     operation_id: OperationId = Field(min_length=1)
     download_id: str = Field(min_length=1)
+
+
+def _require_live_code_run_operation(
+    state: ContextState, origin: CodeRunOperationOrigin, operation_id: OperationId
+) -> None:
+    """Refuse a read unless it is the current operation of a live CodeRun."""
+
+    claim = state.code_runs.running_claim(origin.claim_message_id)
+    operation = state.current_operations.get(operation_id)
+    if (
+        state.record.lifecycle is not ContextLifecycle.OPEN
+        or state.record.paused
+        or claim is None
+        or claim.claim_id != origin.claim_message_id
+        or claim.goal_revision != state.code_runs.goal_revision.value
+        or operation is None
+        or operation.origin != origin
+        or operation.phase is not OperationPhase.EXECUTING
+    ):
+        raise PermissionError("This read requires its live CodeRun operation")
+
+
+def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
+    """The Handle of one message, WorkItem, Channel or subscription of this Context."""
+
+    own = context_endpoint_id(state.record.context_id)
+    posted = message_by_id(state.communication, MessageId(object_id))
+    if posted is not None:
+        if isinstance(posted.content, InteractionRequestContent):
+            return ResolvedObject(
+                handle_type=INTERACTION_REQUEST_HANDLE_TYPES[
+                    posted.content.request.intent
+                ],
+                fields={"message_id": object_id},
+            )
+        if posted.sender_endpoint_id == own:
+            return ResolvedObject(
+                handle_type=COMMUNICATION_MESSAGE_HANDLE_TYPE,
+                fields={"message_id": object_id},
+            )
+        sender = state.communication.endpoint(posted.sender_endpoint_id)
+        descriptor = sender.endpoint.descriptor
+        return ResolvedObject(
+            handle_type="ChannelHandle",
+            fields={
+                "channel_id": str(posted.channel_id),
+                "owner_context_id": str(state.record.context_id),
+                "reply_to_message_id": object_id,
+                "person_present": isinstance(descriptor, ImEndpointDescriptor)
+                and bool(descriptor.session),
+            },
+        )
+    item = state.work.get(WorkItemId(object_id))
+    if item is not None:
+        return ResolvedObject(
+            handle_type="WorkItemHandle",
+            fields={
+                "context_id": str(item.context_id),
+                "work_item_id": object_id,
+                "goal": item.goal,
+                "phase": item.phase.value,
+            },
+        )
+    channel = channel_by_id(state.communication, ChannelId(object_id))
+    if channel is not None and state.communication.is_member(ChannelId(object_id), own):
+        return ResolvedObject(
+            handle_type="ChannelHandle",
+            fields={
+                "channel_id": object_id,
+                "owner_context_id": str(state.record.context_id),
+                "person_present": any(
+                    resolve_endpoint_authority(member.endpoint.descriptor)
+                    is MessageAuthority.USER
+                    for member in members_for_channel(
+                        state.communication, ChannelId(object_id)
+                    )
+                ),
+            },
+        )
+    if any(
+        str(row.subscription_id) == object_id
+        for row in active_agent_subscriptions(state)
+    ):
+        return ResolvedObject(
+            handle_type="EventSubscriptionHandle",
+            fields={"subscription_id": object_id},
+        )
+    return None
 
 
 @dataclass(frozen=True)
@@ -251,6 +452,7 @@ class ContextCodeEffects:
     conversations: ContextConversationDispatcher
     downloads: "WebDownloadDriver"
     network: TaskEgressAuthority
+    capabilities: ContextCapabilitiesQuery
 
     async def execute(
         self,
@@ -271,6 +473,29 @@ class ContextCodeEffects:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
                         refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name == ChannelOperation.SEND.value:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A message requires its current CodeRun")
+                intent = ChannelSendIntent.model_validate(request.arguments)
+                value = await self._send_channel(intent, origin, operation_id, deadline)
+            except (PermissionDeniedError, ValidationError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            except PermissionError as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("channel_send_refused"),
+                        summary=str(refusal),
+                        details={},
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
@@ -325,6 +550,56 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name in _CARD_OPERATIONS:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A card requires its current CodeRun")
+                if not isinstance(request.arguments, dict):
+                    raise ValueError("A card's arguments are a JSON object")
+                value = await self._post_card(
+                    InteractionOperation(request.name),
+                    request.arguments,
+                    origin,
+                    operation_id,
+                    deadline,
+                )
+            except (PermissionDeniedError, ValidationError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            except PermissionError as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("card_refused"),
+                        summary=str(refusal),
+                        details={},
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name in {
+            InteractionOperation.GET.value,
+            InteractionOperation.STATE.value,
+        }:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A card read requires its current CodeRun")
+                query = CodeCardQuery.model_validate(request.arguments)
+                value = (
+                    await self._await_card_answer(query, origin, operation_id)
+                    if request.name == InteractionOperation.GET.value
+                    else await self._card_state(query, origin, operation_id)
+                )
+            except (PermissionError, ValidationError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
         if request.name == AWAIT_MESSAGE_REPLY:
             try:
                 arguments = request.arguments
@@ -335,9 +610,9 @@ class ContextCodeEffects:
                     anchor, str
                 ):
                     raise PermissionError(
-                        "Reply waiting requires a CodeRun and its exact input"
+                        "Reply waiting requires a CodeRun and a message id"
                     )
-                result = await self._await_input_reply(
+                result = await self._await_message_reply(
                     MessageId(anchor), origin, operation_id
                 )
             except (PermissionError, ValueError) as refusal:
@@ -347,6 +622,21 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=result))
+        if request.name == OBJECT_GET:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("me.get requires a CodeRun claim")
+                lookup = ObjectGetRequest.model_validate(request.arguments)
+                resolved = await self._get_object(lookup, origin, operation_id)
+            except (LookupError, PermissionDeniedError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(
+                result=SyscallResult(value=resolved.model_dump(mode="json"))
+            )
         if request.name == ContextHostOperation.HISTORY:
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
@@ -360,13 +650,44 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=result))
-        if request.name == "event.register_subscription":
+        if request.name == ContextHostOperation.CAPABILITIES:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("Capabilities require a CodeRun claim")
+                target = ContextTargetRequest.model_validate(request.arguments)
+                result = await self._read_capabilities(target, origin, operation_id)
+            except (LookupError, PermissionDeniedError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=result))
+        if request.name == EventOperation.REGISTER:
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
                     raise PermissionError("Event registration requires a CodeRun claim")
-                registration = NativeCodeRegistration.model_validate(request.arguments)
+                registration = EventRegisterRequest.model_validate(request.arguments)
                 value = await self._register_event_code(
                     registration, origin, operation_id, deadline
+                )
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name in _SUBSCRIPTION_CONTROLS:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("Subscriptions are read from a CodeRun")
+                value = await self._control_subscription(
+                    EventOperation(str(request.name)),
+                    request.arguments,
+                    origin,
+                    operation_id,
+                    deadline,
                 )
             except (PermissionError, ValueError) as refusal:
                 return RecordedSyscallFailure(
@@ -413,6 +734,89 @@ class ContextCodeEffects:
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
         raise PermissionError("This operation has no CodeRun authority")
+
+    async def _send_channel(
+        self,
+        intent: ChannelSendIntent,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> JsonObject:
+        """Post one text message from this Context on a Channel it belongs to.
+
+        This is the only way code speaks: the model's own text reaches nobody.
+        """
+
+        if not isinstance(intent.text, str) or intent.files or intent.alert:
+            raise ValueError("A message from code carries plain text only")
+        runtime = self.runtime
+        sender = context_endpoint_id(self.context_id)
+        command_id = CommandId(
+            derive_intent_digest("native-code.channel-send", str(operation_id))
+        )
+        message_id = derive_message_id(command_id, 0)
+        async with runtime.coordinator.hold():
+            await runtime.configurations.require_context_access_held(self.context_id)
+            state = await runtime.contexts.current(self.context_id)
+            if state.code_runs.running_claim(origin.claim_message_id) is None:
+                raise PermissionError("A message requires its current CodeRun")
+            communication = state.communication
+            channel_id = intent.channel_id
+            if not communication.is_member(channel_id, sender):
+                raise PermissionError("This Agent is not a member of the Channel")
+            reply_to = (
+                MessageId(intent.reply_to_message_id)
+                if intent.reply_to_message_id
+                else None
+            )
+            if reply_to is not None:
+                original = message_by_id(communication, reply_to)
+                if original is None or original.channel_id != channel_id:
+                    raise PermissionError(
+                        "A reply must answer a message of the same Channel"
+                    )
+            if message_by_id(communication, message_id) is None:
+                policy = await runtime.configurations.runtime_file_policy(state)
+                channel = PermissionRequirement(
+                    object=ChannelPermissionObject(
+                        instance_id=policy.instance_id,
+                        context_id=self.context_id,
+                        channel_id=channel_id,
+                    ),
+                    level=PermissionLevel.READ_WRITE,
+                )
+                decision = policy.resolve((channel,), ownership=(channel,))
+                if not decision.permits_effect:
+                    raise PermissionDeniedError(
+                        tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                        refusal=decision.refusal,
+                    )
+                await runtime.contexts.submit(
+                    self.context_id,
+                    Command(
+                        command_id=command_id,
+                        name=POST_MESSAGE,
+                        data=PostCommunicationMessage(
+                            channel_id=channel_id,
+                            sender_endpoint_id=sender,
+                            content=TextMessageContent(
+                                kind=MessageContentKind.TEXT, text=intent.text
+                            ),
+                            attachments=(),
+                            message_id=message_id,
+                            occurred_at=runtime.clock(),
+                            reply_to=reply_to,
+                            origin=None,
+                        ),
+                    ),
+                    deadline=deadline,
+                )
+        return {
+            "channel_id": str(channel_id),
+            "message_id": str(message_id),
+            "text": intent.text,
+            "reply_to_message_id": intent.reply_to_message_id,
+        }
 
     async def _send_workspace(
         self,
@@ -662,25 +1066,18 @@ class ContextCodeEffects:
             with CancelScope(shield=True):
                 await subscription.aclose()
 
-    async def _await_input_reply(
+    async def _await_message_reply(
         self,
         anchor: MessageId,
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
     ) -> JsonObject:
+        """Wait for the first reply someone else posts to one message of this Context."""
+
         runtime = self.runtime
         async with runtime.coordinator.hold():
-            state = await runtime.contexts.current(self.context_id)
-            incoming = inference_reply_input(state, anchor)
-            if incoming is None:
-                # The mailbox ID alone conveys no cross-Context authority. Resolve it
-                # against the exact successful send issued by this live CodeRun.
-                retained = await runtime.contexts.snapshot(self.context_id)
-                workspace_id = code_sent_handoff(
-                    retained, origin.claim_message_id, anchor
-                )
-            else:
-                workspace_id = None
+            retained = await runtime.contexts.snapshot(self.context_id)
+            workspace_id = code_sent_handoff(retained, origin.claim_message_id, anchor)
         if workspace_id is not None:
             return await self._await_workspace_acceptance(
                 anchor, workspace_id, origin, operation_id
@@ -695,35 +1092,33 @@ class ContextCodeEffects:
                     state = await runtime.contexts.current(self.context_id)
                     queue = state.code_runs
                     claim = queue.running_claim(origin.claim_message_id)
-                    running = queue.running_submission(origin.claim_message_id)
                     recorded = state.current_operations.get(operation_id)
-                    request = inference_reply_input(state, anchor)
+                    request = message_by_id(state.communication, anchor)
                     if (
                         claim is None
                         or claim.claim_id != origin.claim_message_id
                         or claim.goal_revision != queue.goal_revision.value
                         or state.record.paused
-                        or running is None
-                        or running.conversation_reply_to != anchor
                         or recorded is None
                         or recorded.origin != origin
                         or recorded.phase is not OperationPhase.EXECUTING
-                        or request is None
                     ):
+                        raise PermissionError("Reply waiting requires a live CodeRun")
+                    if request is None:
                         raise PermissionError(
-                            "Reply waiting requires the active CodeRun's input"
+                            "A reply can be awaited only for a message of this Agent"
                         )
                     first_wait = next(
                         operation
                         for operation in state.current_operations.operations
-                        if operation.origin == origin
-                        and operation.request == recorded.request
+                        if operation.request == recorded.request
+                        and isinstance(operation.origin, CodeRunOperationOrigin)
                         and operation.phase
                         in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
                     )
                     if first_wait.operation_id != operation_id:
                         raise PermissionError(
-                            "A CodeRun can await one reply to its input at a time"
+                            "Other code already awaits the reply to this message"
                         )
                     reply = pending_code_reply(state, request)
                     if reply is not None and isinstance(
@@ -733,6 +1128,165 @@ class ContextCodeEffects:
                             "message_id": reply.message_id,
                             "text": reply.content.text,
                         }
+                await subscription.receive()
+        finally:
+            with CancelScope(shield=True):
+                await subscription.aclose()
+
+    async def _post_card(
+        self,
+        operation: InteractionOperation,
+        arguments: JsonObject,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> JsonObject:
+        """Post one card this Context asks a person on a Channel it belongs to.
+
+        The card belongs to the Context: an answer reaches the code awaiting
+        it, or the model as an input when no code awaits it.
+        """
+
+        card = interaction_request(operation, arguments)
+        channel_id = ChannelId(required_text(arguments, "channel_id"))
+        runtime = self.runtime
+        sender = context_endpoint_id(self.context_id)
+        command_id = CommandId(
+            derive_intent_digest("native-code.card", str(operation_id))
+        )
+        message_id = derive_message_id(command_id, 0)
+        async with runtime.coordinator.hold():
+            await runtime.configurations.require_context_access_held(self.context_id)
+            state = await runtime.contexts.current(self.context_id)
+            if state.code_runs.running_claim(origin.claim_message_id) is None:
+                raise PermissionError("A card requires its current CodeRun")
+            communication = state.communication
+            if not communication.is_member(channel_id, sender):
+                raise PermissionError("This Agent is not a member of the Channel")
+            if not any(
+                resolve_endpoint_authority(member.endpoint.descriptor)
+                is MessageAuthority.USER
+                for member in members_for_channel(communication, channel_id)
+            ):
+                raise PermissionError("A card needs a person in the Channel")
+            if message_by_id(communication, message_id) is None:
+                policy = await runtime.configurations.runtime_file_policy(state)
+                channel = PermissionRequirement(
+                    object=ChannelPermissionObject(
+                        instance_id=policy.instance_id,
+                        context_id=self.context_id,
+                        channel_id=channel_id,
+                    ),
+                    level=PermissionLevel.READ_WRITE,
+                )
+                decision = policy.resolve((channel,), ownership=(channel,))
+                if not decision.permits_effect:
+                    raise PermissionDeniedError(
+                        tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                        refusal=decision.refusal,
+                    )
+                await runtime.contexts.submit(
+                    self.context_id,
+                    Command(
+                        command_id=command_id,
+                        name=POST_MESSAGE,
+                        data=PostCommunicationMessage(
+                            channel_id=channel_id,
+                            sender_endpoint_id=sender,
+                            content=InteractionRequestContent(
+                                kind=MessageContentKind.INTERACTION_REQUEST,
+                                context_id=self.context_id,
+                                run_id=None,
+                                request=card,
+                            ),
+                            attachments=(),
+                            message_id=message_id,
+                            occurred_at=runtime.clock(),
+                            reply_to=None,
+                            origin=None,
+                        ),
+                    ),
+                    deadline=deadline,
+                )
+        return {
+            "request_message_id": str(message_id),
+            "interaction_intent": card.intent.value,
+        }
+
+    def _own_card(
+        self, state: ContextState, query: CodeCardQuery
+    ) -> InteractionRequestContent:
+        posted = message_by_id(state.communication, query.request_message_id)
+        if posted is None or not isinstance(posted.content, InteractionRequestContent):
+            raise PermissionError("No card of this Agent has this id")
+        content = posted.content
+        if content.context_id != self.context_id:
+            raise PermissionError("The card belongs to another Agent")
+        if content.request.intent is not query.interaction_intent:
+            raise ValueError("The card asks a different kind of question")
+        return content
+
+    async def _card_state(
+        self,
+        query: CodeCardQuery,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.snapshot(self.context_id)
+            _require_live_code_run_operation(state, origin, operation_id)
+            content = self._own_card(state, query)
+            owning_run_phase = (
+                None if content.run_id is None else state.run(content.run_id).phase
+            )
+            lifecycle = interaction_request_lifecycle(
+                communication=state.communication,
+                delivery=state.delivery,
+                request_message_id=query.request_message_id,
+                owning_run_phase=owning_run_phase,
+                owned_without_run=content.run_id is None,
+            )
+        return {
+            "request_message_id": str(query.request_message_id),
+            **agent_interaction_request_lifecycle(
+                content=content, lifecycle=lifecycle
+            ).model_dump(mode="json"),
+        }
+
+    async def _await_card_answer(
+        self,
+        query: CodeCardQuery,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        """Wait for the answer to one card of this Context, then return it.
+
+        The first live CodeRun awaiting the card takes the answer; an answer
+        that arrived before is the card's terminal value and returns at once.
+        """
+
+        runtime = self.runtime
+        subscription = runtime.contexts.subscribe(self.context_id)
+        try:
+            while True:
+                async with runtime.coordinator.hold():
+                    await runtime.configurations.require_context_access_held(
+                        self.context_id
+                    )
+                    state = await runtime.contexts.current(self.context_id)
+                    _require_live_code_run_operation(state, origin, operation_id)
+                    self._own_card(state, query)
+                    response = interaction_response_for(
+                        state.communication, query.request_message_id
+                    )
+                    if response is not None:
+                        if not isinstance(response.content, InteractionResponseContent):
+                            raise ValueError("The card's answer is not a response")
+                        return interaction_answer(
+                            response_message_id=str(response.message_id),
+                            response=response.content.response,
+                        )
                 await subscription.receive()
         finally:
             with CancelScope(shield=True):
@@ -813,6 +1367,71 @@ class ContextCodeEffects:
             with CancelScope(shield=True):
                 await subscription.aclose()
 
+    async def _get_object(
+        self,
+        request: ObjectGetRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> ResolvedObject:
+        """Resolve one id this Agent can name to the Handle type and fields it has."""
+
+        object_id = request.object_id
+        if is_short_object_id(object_id, ObjectKind.CODE_RUN):
+            raise ValueError(
+                "me.get does not return CodeRuns: an r_ id names code the model "
+                "runs, which the code tool controls"
+            )
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.snapshot(self.context_id)
+            _require_live_code_run_operation(state, origin, operation_id)
+            await runtime.configurations.require_context_access_held(self.context_id)
+            local = _local_object(state, object_id)
+            if local is not None:
+                return local
+            if not is_short_object_id(object_id) or is_short_object_id(
+                object_id, ObjectKind.AGENT
+            ):
+                try:
+                    target = await runtime.contexts.snapshot(ContextId(object_id))
+                except LookupError:
+                    target = None
+                if target is not None:
+                    require_context_control_access(
+                        await runtime.configurations.lineage_for_held(target),
+                        self.context_id,
+                        FileAccess.READ_ONLY,
+                    )
+                    return ResolvedObject(
+                        handle_type="AgentHandle",
+                        fields={
+                            "context_id": object_id,
+                            **(
+                                {"goal": target.record.goal}
+                                if target.record.goal
+                                else {}
+                            ),
+                        },
+                    )
+        raise LookupError(f"No object this Agent can reach has the id {object_id!r}")
+
+    async def _read_capabilities(
+        self,
+        request: ContextTargetRequest,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        if request.context_id != self.context_id:
+            raise PermissionError("A CodeRun reads only its own Context's capabilities")
+        async with self.runtime.coordinator.hold():
+            state = await self.runtime.contexts.snapshot(self.context_id)
+            _require_live_code_run_operation(state, origin, operation_id)
+            await self.runtime.configurations.require_context_access_held(
+                self.context_id
+            )
+            view = await self.capabilities.read_held(state)
+        return view.model_dump(mode="json")
+
     async def _read_agent_history(
         self,
         request: ContextHistoryRequest,
@@ -822,21 +1441,7 @@ class ContextCodeEffects:
         runtime = self.runtime
         async with runtime.coordinator.hold():
             state = await runtime.contexts.snapshot(self.context_id)
-            claim = state.code_runs.running_claim(origin.claim_message_id)
-            operation = state.current_operations.get(operation_id)
-            if (
-                state.record.lifecycle is not ContextLifecycle.OPEN
-                or state.record.paused
-                or claim is None
-                or claim.claim_id != origin.claim_message_id
-                or claim.goal_revision != state.code_runs.goal_revision.value
-                or operation is None
-                or operation.origin != origin
-                or operation.phase is not OperationPhase.EXECUTING
-            ):
-                raise PermissionError(
-                    "Agent history requires its live CodeRun operation"
-                )
+            _require_live_code_run_operation(state, origin, operation_id)
             await runtime.configurations.require_context_access_held(self.context_id)
             target = (
                 state
@@ -893,16 +1498,34 @@ class ContextCodeEffects:
 
     async def _register_event_code(
         self,
-        registration: NativeCodeRegistration,
+        registration: EventRegisterRequest,
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
         deadline: LocalDeadline,
-    ) -> str:
-        parsed = parse_agent_code(registration.action.program)
-        if parsed.error is not None or parsed.tree is None or not parsed.tree.body:
-            raise ValueError(
-                parsed.error or "Event Code action requires executable Python"
+    ) -> JsonObject:
+        source = registration.source
+        if not isinstance(source, (*_TIMER_SOURCES, WorkItemEventSource)):
+            raise OperationRefused(
+                "Code here subscribes to timer and WorkItem sources; a file or "
+                "webhook source is not watched for it, so nothing was "
+                "subscribed.",
+                details={"source": source.kind.value},
             )
+        action = registration.action
+        if action is not None:
+            parsed = parse_agent_code(action.code)
+            if (
+                parsed.error is not None
+                or parsed.tree is None
+                or not any(
+                    isinstance(node, ast.AsyncFunctionDef) and node.name == action.name
+                    for node in parsed.tree.body
+                )
+            ):
+                raise ValueError(
+                    parsed.error
+                    or "An event action must be the definition of its async function"
+                )
         runtime = self.runtime
         async with runtime.coordinator.hold():
             state = await runtime.contexts.current(self.context_id)
@@ -917,33 +1540,32 @@ class ContextCodeEffects:
                 raise PermissionError(
                     "Event registration requires a live CodeRun claim"
                 )
-            running = state.code_runs.running_submission(origin.claim_message_id)
-            inference = None if running is None else running.inference_origin
-            if inference is None:
-                raise PermissionError(
-                    "Event registration requires an originating conversation"
-                )
-            policy = await runtime.configurations.runtime_file_policy(state)
-            write = PermissionRequirement(
-                object=ContextPermissionObject(
-                    instance_id=policy.instance_id, context_id=self.context_id
-                ),
-                level=PermissionLevel.READ_WRITE,
+            refuse_personal_source(state.record.layer, source)
+            await self._require_subscription_access_held(
+                state, PermissionLevel.READ_WRITE
             )
-            decision = policy.resolve((write,), ownership=(write,))
-            if decision.denied:
-                raise PermissionDeniedError(
-                    decision.denied,
-                    writable_roots_only=decision.writable_roots_only,
-                    refusal=decision.refusal,
-                )
-            if isinstance(registration.source, WorkItemEventSource):
-                item = state.work.get(registration.source.work_item_id)
+            if isinstance(source, WorkItemEventSource):
+                item = state.work.get(source.work_item_id)
                 if item is None or item.phase.is_terminal:
                     raise ValueError(
                         "The WorkItem event requires a live local WorkItem"
                     )
-            subscription_id = registered_subscription_id(str(operation_id))
+            running = state.code_runs.running_submission(origin.claim_message_id)
+            inference = None if running is None else running.inference_origin
+            occurred_at = runtime.clock()
+            if isinstance(source, _TIMER_SOURCES):
+                first_event_timer_due(source, occurred_at)
+            subscription = EventSubscription(
+                subscription_id=registered_subscription_id(str(operation_id)),
+                owner_context_id=self.context_id,
+                registered_by_run_id=None if inference is None else inference.run_id,
+                source=source,
+                filesystem_source=None,
+                action=action,
+                notify=registration.notify,
+                origin=EventSubscriptionOrigin.AGENT,
+                name=registration.name,
+            )
             command_id = CommandId(
                 derive_intent_digest("native-code.register-timer", str(operation_id))
             )
@@ -953,31 +1575,150 @@ class ContextCodeEffects:
                     command_id=command_id,
                     name=REGISTER_EVENT_SUBSCRIPTION,
                     data=RegisterEventSubscription(
-                        subscription=EventSubscription(
-                            subscription_id=subscription_id,
-                            owner_context_id=self.context_id,
-                            registered_by_run_id=inference.run_id,
-                            source=registration.source,
-                            filesystem_source=None,
-                            action=registration.action.model_copy(
-                                update={"program": parsed.canonical_code}
-                            ),
-                            origin=EventSubscriptionOrigin.AGENT,
-                            name=registration.name,
-                        ),
+                        subscription=subscription,
                         event_message_id=derive_message_id(command_id, 0),
                         schedule_message_id=(
                             derive_message_id(command_id, 1)
-                            if isinstance(registration.source, TimerEverySource)
+                            if isinstance(source, _TIMER_SOURCES)
                             else None
                         ),
                         code_goal_revision=active.goal_revision,
-                        occurred_at=runtime.clock(),
+                        occurred_at=occurred_at,
                     ),
                 ),
                 deadline=deadline,
             )
-            return str(subscription_id)
+            return subscription_row(subscription)
+
+    async def _require_subscription_access_held(
+        self, state: ContextState, level: PermissionLevel
+    ) -> None:
+        policy = await self.runtime.configurations.runtime_file_policy(state)
+        requirement = PermissionRequirement(
+            object=ContextPermissionObject(
+                instance_id=policy.instance_id, context_id=self.context_id
+            ),
+            level=level,
+        )
+        decision = policy.resolve((requirement,), ownership=(requirement,))
+        if decision.denied:
+            raise PermissionDeniedError(
+                decision.denied,
+                writable_roots_only=decision.writable_roots_only,
+                refusal=decision.refusal,
+            )
+
+    async def _control_subscription(
+        self,
+        operation: EventOperation,
+        arguments: object,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> JsonValue:
+        """List, cancel or resume this Context's subscriptions from a CodeRun."""
+
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.current(self.context_id)
+            if state.code_runs.running_claim(origin.claim_message_id) is None:
+                raise PermissionError("A subscription call requires its live CodeRun")
+            await self._require_subscription_access_held(
+                state,
+                PermissionLevel.READ
+                if operation is EventOperation.LIST
+                else PermissionLevel.READ_WRITE,
+            )
+            if operation is EventOperation.LIST:
+                return [
+                    subscription_list_row(record)
+                    for record in state.events.subscriptions
+                    if record.subscription.owner_context_id == self.context_id
+                ]
+            command_id = CommandId(
+                derive_intent_digest(
+                    "native-code.subscription-control", str(operation_id)
+                )
+            )
+            occurred_at = runtime.clock()
+            if operation is EventOperation.CANCEL:
+                cancel = EventCancelRequest.model_validate(arguments)
+                record = self._owned_subscription(state, cancel.subscription_id)
+                if record.subscription.origin is EventSubscriptionOrigin.RUNTIME:
+                    raise RuntimeSubscriptionNotCancellable(cancel.subscription_id)
+                if record.status not in {
+                    EventSubscriptionStatus.ACTIVE,
+                    EventSubscriptionStatus.PAUSED,
+                }:
+                    return {
+                        "subscription_id": str(cancel.subscription_id),
+                        "cancelled": False,
+                    }
+                command = Command(
+                    command_id=command_id,
+                    name=CANCEL_EVENT_SUBSCRIPTION,
+                    data=CancelEventSubscription(
+                        subscription_id=cancel.subscription_id,
+                        event_message_id=derive_message_id(command_id, 0),
+                        schedule_message_id=derive_message_id(command_id, 1),
+                        occurred_at=occurred_at,
+                    ),
+                )
+                await runtime.contexts.submit(
+                    self.context_id, command, deadline=deadline
+                )
+                return {"subscription_id": str(cancel.subscription_id)}
+            resume = EventResumeRequest.model_validate(arguments)
+            record = self._owned_subscription(state, resume.subscription_id)
+            if record.status is not EventSubscriptionStatus.PAUSED:
+                raise OperationRefused(
+                    "Only a paused subscription resumes, and this one is not "
+                    "paused, so nothing changed.",
+                    details={
+                        "subscription_id": str(resume.subscription_id),
+                        "status": record.status.value,
+                    },
+                )
+            source = record.subscription.source
+            has_next = isinstance(source, _TIMER_SOURCES) and (
+                resumed_timer_due(
+                    source,
+                    record.fire_count,
+                    state.schedules,
+                    resume.subscription_id,
+                    occurred_at,
+                )
+                is not None
+            )
+            await runtime.contexts.submit(
+                self.context_id,
+                Command(
+                    command_id=command_id,
+                    name=RESUME_EVENT_SUBSCRIPTION,
+                    data=ResumeEventSubscription(
+                        subscription_id=resume.subscription_id,
+                        event_message_id=derive_message_id(command_id, 0),
+                        schedule_message_id=(
+                            derive_message_id(command_id, 1) if has_next else None
+                        ),
+                        occurred_at=occurred_at,
+                    ),
+                ),
+                deadline=deadline,
+            )
+            current = await runtime.contexts.current(self.context_id)
+            return {
+                "subscription_id": str(resume.subscription_id),
+                "status": current.events.require(resume.subscription_id).status.value,
+            }
+
+    def _owned_subscription(
+        self, state: ContextState, subscription_id: SubscriptionId
+    ) -> EventSubscriptionRecord:
+        record = state.events.get(subscription_id)
+        if record is None or record.subscription.owner_context_id != self.context_id:
+            raise EventSubscriptionNotOwned(subscription_id)
+        return record
 
     async def _mutate_work_item(
         self,
@@ -1021,7 +1762,7 @@ class ContextCodeEffects:
             )
             message_id = derive_message_id(command_id, 0)
             at = runtime.clock()
-            data: CreateWorkItem | StartWorkItem | CompleteWorkItem
+            data: CreateWorkItem | StartWorkItem | UpdateWorkItem | CompleteWorkItem
             if request.name == "work.create":
                 creation = WorkCreationRequest.model_validate(request.arguments)
                 anchor = running.conversation_reply_to
@@ -1052,7 +1793,9 @@ class ContextCodeEffects:
             else:
                 target = (
                     WorkSettlementRequest.model_validate(request.arguments)
-                    if request.name == "work.complete"
+                    if request.name == COMPLETE_WORK
+                    else WorkUpdateRequest.model_validate(request.arguments)
+                    if request.name == UPDATE_WORK
                     else WorkCompletionRequest.model_validate(request.arguments)
                 )
                 if (
@@ -1068,6 +1811,37 @@ class ContextCodeEffects:
                         files=await self._publication_files(
                             target.files, policy, command_id, at
                         ),
+                        message_id=message_id,
+                        occurred_at=at,
+                    )
+                elif isinstance(target, WorkUpdateRequest):
+                    wait = (
+                        None
+                        if target.waiting_for is None
+                        else work_wait_for(state, target.waiting_for)
+                    )
+                    if target.waiting_for is not None and wait is None:
+                        raise ValueError(
+                            "waiting_for names nothing this Agent holds: pass a "
+                            "card, a sent message, an Operation, a WorkItem or its id"
+                        )
+                    if wait is not None and work_wait_ended(state, wait):
+                        # What it would wait for has already ended: no wait.
+                        wait = None
+                        if target.goal is None and target.done_when is None:
+                            return project_work_item_handle_data(
+                                state.work,
+                                target.work_item_id,
+                                user_timezone=None,
+                                ref_locations={},
+                                results=state.results,
+                            )
+                    name = UPDATE_WORK
+                    data = UpdateWorkItem(
+                        work_item_id=target.work_item_id,
+                        goal=target.goal,
+                        done_when=validate_claim(target.done_when),
+                        waiting_for=wait,
                         message_id=message_id,
                         occurred_at=at,
                     )
@@ -1284,7 +2058,9 @@ class _ResidentCodeRuns:
         publication: NamespacePublication,
         contexts: ContextSupervisor,
         owner: ContextId,
+        value_limit: int,
     ) -> None:
+        self._value_limit = value_limit
         self._execute = execute
         self._process = process
         self._publication = publication
@@ -1299,6 +2075,7 @@ class _ResidentCodeRuns:
         settle: SettleCodeRunCallback,
     ) -> CodeRunSettlement:
         settlement = await self._execute(submission, claim)
+        namespace = None
         async with self._commit:
             if (
                 submission.maintenance_input is None
@@ -1322,7 +2099,10 @@ class _ResidentCodeRuns:
                         )
                     }
                 )
-            await settle(settlement)
+                namespace = await self._process.observe_data_plane_namespace(
+                    value_limit=self._value_limit
+                )
+            await settle(settlement, namespace=namespace)
         return settlement
 
     async def cancel(self, claim: CodeRunClaim) -> None:
@@ -1336,6 +2116,7 @@ class _ResidentCodeRuns:
 class ContextCodeRuntimeFactory:
     runtime: ContextPythonRuntimeFactory
     conversations: ContextConversationDispatcher
+    capabilities: ContextCapabilitiesQuery
 
     async def workspace_routes(
         self, personal_id: ContextId
@@ -1421,6 +2202,8 @@ class ContextCodeRuntimeFactory:
                 tool
                 for tool in tools
                 if (tool.module, tool.name) in {("work", "create"), ("web", "download")}
+                or tool.module in _CODE_RUN_EVENT_MODULES
+                or (tool.module, tool.name) == ("events.source", "work_item")
             )
             modules = registry.build_module_specs_for(link_map_for_tools(native_tools))
             for directory in (artifacts, media, runtime_root / "package-cache"):
@@ -1501,6 +2284,7 @@ class ContextCodeRuntimeFactory:
                     self.conversations,
                     downloads,
                     network,
+                    self.capabilities,
                 ),
                 argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
                     repository=values, transfer_reader=process, clock=runtime.clock
@@ -1549,12 +2333,26 @@ class ContextCodeRuntimeFactory:
                 await process.restore_current_task_namespace(
                     encode_namespace_restore(generation, handles=recovery.handles)
                 )
+            user_timezone = configuration.settings.user_timezone
+
+            async def context_binding() -> CodeRunContextBinding:
+                return code_run_context_binding(
+                    await runtime.contexts.snapshot(owner),
+                    workspace=filesystem.workdir,
+                    agentdir=filesystem.shared_root,
+                    userdir=filesystem.user_root,
+                    user_timezone=user_timezone,
+                )
+
             yield _ResidentCodeRuns(
-                ResidentCodeRunExecutor(owner, process, values, runtime.clock),
+                ResidentCodeRunExecutor(
+                    owner, process, values, runtime.clock, context_binding
+                ),
                 process,
                 publication,
                 runtime.contexts,
                 owner,
+                runtime.security.max_var_value_len,
             )
         finally:
             with CancelScope(shield=True):

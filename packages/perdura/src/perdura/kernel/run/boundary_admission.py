@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
-from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
+from perdura.kernel.context.work.records import WorkItemRecord
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepError,
@@ -24,28 +24,21 @@ from perdura.kernel.run.boundary_refusal import (
 )
 from perdura.kernel.run.boundary_refusal_sentence import boundary_refusal_sentence
 from perdura.kernel.run.boundary_refusal_summary import render_refusal_summary
-from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn, RunWait
-from perdura.kernel.run.unread_wait_outcome import (
-    work_items_with_an_unread_wait_outcome,
-)
+from perdura.kernel.run.commands import RecordStepExit, RunContinue, RunReturn
 
 if TYPE_CHECKING:
     from perdura.kernel.context.state import ContextState
 
-RUN_WAIT_REJECTION_LOCATION = "kernel.run.boundary_admission.admit_run_boundary.wait"
 RUN_RETURN_REJECTION_LOCATION = (
     "kernel.run.boundary_admission.admit_run_boundary.return"
 )
 
 
-def admit_run_boundary(
-    command: RecordStepExit, state: ContextState, *, will_be_woken: bool
-) -> RecordStepExit:
-    """Refuse a boundary that open Context Work holds.
+def admit_run_boundary(command: RecordStepExit, state: ContextState) -> RecordStepExit:
+    """Refuse a return that open Context Work holds.
 
     A return is refused while any WorkItem of the Context is open, whichever
-    Run created it. A park is refused while ACTIVE Work has nothing to wake
-    the Run. A refused boundary fails its Step and the Run continues.
+    Run created it. A refused boundary fails its Step and the Run continues.
     """
     open_items = state.work.open_items(command.context_id)
     error = command.terminal.error
@@ -68,30 +61,15 @@ def admit_run_boundary(
                 )
             }
         )
-    if isinstance(command.transition, RunReturn):
-        if not open_items:
-            return command
-        return _refuse(
-            command,
-            state,
-            boundary=RunBoundaryKind.SUCCEED,
-            held=open_items,
-            next_action=RunBoundaryNextAction.OPEN_AT_RETURN,
-            compliant_open_items=0,
-        )
-    if not isinstance(command.transition, RunWait) or will_be_woken:
-        return command
-    active = tuple(item for item in open_items if item.phase is WorkPhase.ACTIVE)
-    unread = work_items_with_an_unread_wait_outcome(state, state.run(command.run_id))
-    if not active or any(item.work_item_id in unread for item in open_items):
+    if not isinstance(command.transition, RunReturn) or not open_items:
         return command
     return _refuse(
         command,
         state,
-        boundary=RunBoundaryKind.WAIT,
-        held=active,
-        next_action=RunBoundaryNextAction.ACTIVE_WITH_NO_WAKER,
-        compliant_open_items=len(open_items) - len(active),
+        boundary=RunBoundaryKind.SUCCEED,
+        held=open_items,
+        next_action=RunBoundaryNextAction.OPEN_AT_RETURN,
+        compliant_open_items=0,
     )
 
 
@@ -113,9 +91,6 @@ def _refuse(
                 work_item_id=item.work_item_id,
                 goal=build_value_excerpt(item.goal, 400),
                 phase=item.phase,
-                wait_kind=None
-                if item.active_wait is None
-                else item.active_wait.wait.kind,
                 next_action=next_action,
             )
             for item in held
@@ -133,9 +108,7 @@ def _refuse(
                         summary=render_refusal_summary(refusal)
                     ),
                     agent_sentence=boundary_refusal_sentence(refusal),
-                    location=RUN_RETURN_REJECTION_LOCATION
-                    if boundary is RunBoundaryKind.SUCCEED
-                    else RUN_WAIT_REJECTION_LOCATION,
+                    location=RUN_RETURN_REJECTION_LOCATION,
                     boundary_refusal=refusal,
                 ),
                 failure_origin=StepFailureOrigin.LIVE,

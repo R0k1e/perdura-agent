@@ -31,8 +31,8 @@ pytestmark = pytest.mark.contract_family("runtime.handles")
 _OPENS = execute_python_turn(
     "Open a session, use it once and finish.",
     "session = await shell.new_session()\n"
-    'first = await session.spawn(["true"], timeout=30)\n'
-    "await first.get()\n"
+    'first = session.spawn(["true"], timeout=30)\n'
+    "await first\n"
     'return "opened"',
 )
 _AFTER_REOPEN = execute_python_turn(
@@ -45,8 +45,8 @@ except Exception as gone:
 else:
     outcome = "served"
 fresh = await shell.new_session()
-check = await fresh.spawn(["true"], timeout=30)
-await check.get()
+check = fresh.spawn(["true"], timeout=30)
+await check
 return outcome""",
 )
 

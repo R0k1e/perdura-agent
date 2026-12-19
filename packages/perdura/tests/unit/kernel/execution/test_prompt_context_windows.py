@@ -212,7 +212,7 @@ def _namespace(
         handles=(
             AgentDataPlaneHandleObservation(
                 public_path="me.dashboard",
-                handle_type="UserChannelHandle",
+                handle_type="ChannelHandle",
                 lifecycle_kind=HandleLifecycleKind.RESOURCE,
                 state=HandleStateResult(
                     kind="dashboard",

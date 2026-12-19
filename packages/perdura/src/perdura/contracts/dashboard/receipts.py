@@ -10,7 +10,6 @@ from perdura.contracts.dashboard.contexts import (
     DashboardContextResultView,
     DashboardContextSummaryView,
     DashboardContextWorkPhase,
-    DashboardContextWorkWaitView,
     DashboardJobCostBasis,
 )
 from perdura.contracts.dashboard.runs import DashboardRunSummaryView
@@ -40,7 +39,6 @@ class DashboardReceiptRow(_ReceiptView):
     unseen: bool = False
     unread_message_count: int = Field(default=0, ge=0)
     latest_unread_excerpt: str | None = None
-    wait: DashboardContextWorkWaitView | None = None
     latest_run: DashboardRunSummaryView | None = None
     cancellation_note: str | None = None
     pending_requests: tuple[DashboardContextRequestView, ...] = ()

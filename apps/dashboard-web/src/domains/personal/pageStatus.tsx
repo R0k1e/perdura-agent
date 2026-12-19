@@ -53,22 +53,17 @@ function timerWaitPhrase(nextAt: number | null): string {
   return nextAt === null ? t("personal.waitingForTimer") : t("personal.waitingForTimerAt", { at: formatAbsoluteInstant(nextAt) });
 }
 
-/** Resolve an item’s own wait sources. A Context with no item wait can still be kept open by its subscriptions. */
-export function recordedWait(progress: { continuation_conditions: WaitSources; work_items: DashboardContextProgressViewOutput["work_items"] }, item?: Pick<DashboardContextWorkItemViewOutput, "wait">): { subject: string | null; kind: "deadline" | "message" | "operation" | null; deadlineAt: number | null; timerPhrase: string | null } {
-  const wait = (item === undefined ? progress.work_items.find(candidate => candidate.wait !== null) : item)?.wait?.wait;
-  const watched = agentSubscriptions(progress.continuation_conditions);
-  const awaited = wait?.kind === "message" ? watched.filter(condition => wait.matches.some(match => match.cel_condition?.expression.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g)?.some(literal => literal === JSON.stringify(condition.event_id) || literal === `'${condition.event_id.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`))) : [];
-  const sources = item === undefined && wait === undefined ? watched : awaited;
+/** What a parked Context waits on: the Event subscriptions the Agent registered. */
+export function recordedWait(progress: { continuation_conditions: WaitSources }): { subject: string | null; timerPhrase: string | null } {
+  const sources = agentSubscriptions(progress.continuation_conditions);
   const timers = sources.filter(condition => condition.source.kind === "timer");
   const nextTimes = timers.flatMap(timer => timer.next_fire_at === null ? [] : [timer.next_fire_at]);
-  const timer = wait?.kind === "deadline" ? timerWaitPhrase(wait.due_at)
-    : timers.length > 0 ? timerWaitPhrase(nextTimes.length === 0 ? null : Math.min(...nextTimes)) : null;
+  const timer = timers.length > 0 ? timerWaitPhrase(nextTimes.length === 0 ? null : Math.min(...nextTimes)) : null;
   const subjects = sources.flatMap(condition => condition.source.kind === "timer" ? [] :
     ["paths" in condition.source ? watchedPaths(condition.source).join(", ") : describeSource(condition).headline]);
   const subject = subjects.length > 0 ? subjects.join(" · ") : null;
   return {
-    subject, kind: wait?.kind ?? null,
-    deadlineAt: wait === undefined || wait.kind === "deadline" ? null : wait.deadline_at,
+    subject,
     timerPhrase: timer === null || subject === null ? timer : `${timer} · ${t("personal.waitingFor", { subject })}`,
   };
 }
@@ -112,14 +107,13 @@ export function stepStatus(detail: Pick<DashboardRunStepDetailViewOutput, "statu
   return { tone, word: t(`personal.stepPhase.${detail.status}`) };
 }
 
-type PlanItem = Pick<DashboardContextWorkItemViewOutput, "work_item_id" | "goal" | "phase" | "wait" | "result_version">;
+type PlanItem = Pick<DashboardContextWorkItemViewOutput, "work_item_id" | "goal" | "phase" | "result_version">;
 
-/** One state phrase from the recorded phase, wait and latest result version. */
+/** One state phrase from the recorded phase and latest result version. */
 export function planItemStatus(item: PlanItem, _items: readonly PlanItem[]): PageHeadStatus {
   const version = item.result_version == null ? "" : ` · v${item.result_version}`;
   if (item.phase === "completed") return { tone: "done", word: t("personal.planState.done") + version };
   if (item.phase === "cancelled") return { tone: "neutral", word: t("personal.planState.cancelled") };
-  if (item.wait !== null) return { tone: "wait", word: t(`personal.planState.wait.${item.wait.wait.kind}`) };
   if (item.phase === "active") return { tone: "active", word: t("personal.planState.active") + version };
   return { tone: "neutral", word: t("personal.planState.ready") };
 }

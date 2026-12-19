@@ -149,7 +149,6 @@ def _register_and_subscribe_program() -> object:
         """endpoint = await events.webhook.register("orders", endpoint_id="orders-proposal")
 subscription = await events.subscribe(
     source=events.source.webhook(endpoint["endpoint_id"]),
-    action=events.action.msg(text="a delivery arrived"),
 )
 listed = await events.webhook.list()
 report = {
@@ -174,7 +173,6 @@ else:
 endpoint = await events.webhook.register("orders", endpoint_id="orders-proposal")
 subscription = await events.subscribe(
     source=events.source.webhook(endpoint["endpoint_id"]),
-    action=events.action.msg(text="a delivery arrived"),
 )
 listed = await events.webhook.list()
 report = {{
@@ -1045,7 +1043,6 @@ report = {{
     "listed": await events.webhook.list(),
     "subscribe": await refused(lambda: events.subscribe(
         source=events.source.webhook({endpoint_id!r}),
-        action=events.action.msg(text="stolen"),
     )),
     "unknown": await refused(lambda: events.webhook.remove("wh-nobody")),
     "foreign": await refused(lambda: events.webhook.remove({endpoint_id!r})),

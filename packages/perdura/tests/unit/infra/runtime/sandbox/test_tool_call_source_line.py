@@ -17,9 +17,7 @@ from perdura.infra.runtime.sandbox.process_state import (
 from perdura.primitive.identities import ContextId, RunId, StepId, StepSeq
 from perdura.primitive.operation_identity import FIRST_SANDBOX_OPERATION_ORDINAL
 
-from packages.perdura.tests.unit.infra.runtime.sandbox.test_exec_flow_handle_not_ready import (
-    run_step,
-)
+from packages.perdura.tests.helpers.sandbox_step_flow import run_step
 
 
 def _started_context() -> SandboxProcessContext:

@@ -69,9 +69,6 @@ BROWSER_WAIT_HANDLE_TYPE = "BrowserWaitHandle"
 LOCAL_STATE_HANDLE_TYPES = frozenset(
     {
         "ChannelHandle",
-        "ChannelReplyHandle",
-        "UserChannelHandle",
-        "UserChannelReplyHandle",
         "IMConfiguredProfileHandle",
         "IMSessionHandle",
         "PackagesHandle",
@@ -389,7 +386,10 @@ class EventSubscriptionAuthority:
                 "fire_count": found.fire_count,
                 "subscription_id": raw_id,
                 "source": subscription.source.model_dump(mode="json"),
-                "action": subscription.action.model_dump(mode="json"),
+                "action": None
+                if subscription.action is None
+                else subscription.action.model_dump(mode="json"),
+                "notify": subscription.notify.value,
             },
         )
 
@@ -402,7 +402,7 @@ def _interaction_request_result_state(
     """Report whether one interaction request has an answer to read.
 
     An abandoned delivery is an ending the reference reports faithfully through
-    ``get()``, which raises ``InteractionDeliveryFailed`` - a result rather than
+    ``await``, which raises ``InteractionDeliveryFailed`` - a result rather than
     a breakage, and therefore completed rather than cancelled.
     """
 

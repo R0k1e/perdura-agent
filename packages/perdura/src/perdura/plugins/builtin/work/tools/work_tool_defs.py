@@ -50,12 +50,6 @@ def work_item_handle_from_data(item: JsonObject) -> WorkItemHandle:
         else ()
     )
     raw_displays = item.get("ref_displays")
-    raw_wait = item.get("active_wait")
-    active_wait = (
-        {str(key): value for key, value in raw_wait.items()}
-        if isinstance(raw_wait, dict)
-        else None
-    )
     return WorkItemHandle(
         work_item_id=str(item["work_item_id"]),
         context_id=str(item["context_id"]),
@@ -68,7 +62,6 @@ def work_item_handle_from_data(item: JsonObject) -> WorkItemHandle:
             if isinstance(raw_displays, list | tuple)
             else ()
         ),
-        active_wait=active_wait,
         result=validate_json_object_projection(
             item["result"], location="WorkItem result"
         )

@@ -15,20 +15,16 @@ import importlib.util
 import perdura.abi.execution.driver_spec as driver_spec_module
 import perdura.abi.plugin.events as events_abi
 import pytest
-from helpers.python_values import python_value_ref
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
 from perdura.abi.plugin.events import (
-    CodeActionSpec,
-    EventActionKind,
+    EventFunctionAction,
     EventSourceKind,
     EventSubscription,
     EventSubscriptionOrigin,
     FileChangeKind,
     FileEventSource,
-    MsgActionSpec,
-    SpawnActionSpec,
     SubscriptionId,
     TimerAtSource,
     TimerCronSource,
@@ -36,13 +32,19 @@ from perdura.abi.plugin.events import (
     TimerScheduleKind,
     WebhookEventSource,
 )
-from perdura.abi.tool.shell_arguments import ShellSpawnArguments
 from perdura.primitive.identities import ContextId
 from pydantic import ValidationError
 
 # Every symbol this convergence deletes. A name that still resolves is a
 # second authority for knowledge that now has exactly one.
 _DELETED_EVENT_ABI_NAMES = (
+    # An action is one async function, or none; the per-kind action specs
+    # and their kind vocabulary are gone.
+    "CodeActionSpec",
+    "EventActionKind",
+    "EventActionSpec",
+    "MsgActionSpec",
+    "SpawnActionSpec",
     "AlwaysEventFilter",
     "CelEventFilter",
     "EventFilterKind",
@@ -68,17 +70,14 @@ _DELETED_EVENT_ABI_NAMES = (
 @pytest.mark.parametrize(
     "action",
     [
-        MsgActionSpec(text="wake up"),
-        CodeActionSpec(
-            name="reaction",
-            program="result = args",
-            arguments_ref=python_value_ref("reaction"),
+        None,
+        EventFunctionAction(
+            name="react", code="async def react(event):\n    return event\n"
         ),
-        SpawnActionSpec(call=ShellSpawnArguments(command=("printf", "check"))),
     ],
 )
 def test_a_timer_subscription_retains_its_action(
-    action: MsgActionSpec | CodeActionSpec | SpawnActionSpec,
+    action: EventFunctionAction | None,
 ) -> None:
     subscription = EventSubscription(
         subscription_id=SubscriptionId("timer"),
@@ -98,43 +97,16 @@ def test_driver_kind_is_the_only_run_provenance_vocabulary() -> None:
     assert set(DriverKind) == {DriverKind.LLM}
 
 
-def test_code_action_is_a_resource_action_not_a_task_driver() -> None:
-    code_action = CodeActionSpec(
-        name="code reaction",
-        program="value = 1\n",
-        arguments_ref=python_value_ref("code-reaction"),
-    )
-
-    assert code_action.kind is EventActionKind.CODE
-    assert set(CodeActionSpec.model_fields) == {
-        "kind",
-        "name",
-        "program",
-        "arguments_ref",
-        "arguments_excerpt",
-    }
-
-
-def test_action_argument_excerpt_is_bounded_display_evidence_next_to_the_ref() -> None:
-    code_action = CodeActionSpec(
-        name="reaction",
-        program="result = args",
-        arguments_ref=python_value_ref("reaction"),
-        arguments_excerpt="{'channel': 'ops'}",
-    )
-    assert code_action.arguments_excerpt == "{'channel': 'ops'}"
-    assert code_action.arguments_ref != code_action.arguments_excerpt
-
-
-def test_an_empty_inline_body_is_rejected_naming_the_field() -> None:
+def test_an_action_without_its_definition_is_rejected_naming_the_field() -> None:
     with pytest.raises(ValidationError) as rejected:
-        CodeActionSpec(
-            name="empty",
-            program="",
-            arguments_ref=python_value_ref("empty-code"),
-        )
+        EventFunctionAction(name="empty", code="")
 
-    assert "program" in str(rejected.value)
+    assert "code" in str(rejected.value)
+
+
+def test_an_action_name_must_be_a_python_identifier() -> None:
+    with pytest.raises(ValidationError):
+        EventFunctionAction(name="not a name", code="async def f(event): pass\n")
 
 
 # ── the LLM's instruction has one authority ──────────────────────────────────
@@ -333,7 +305,13 @@ def test_the_retired_event_declaration_no_longer_exists(deleted_name: str) -> No
 
 @pytest.mark.parametrize(
     "deleted_tool",
-    ["CodeActionBuilderTool", "WebhookGenericSourceTool", "WebhookGithubSourceTool"],
+    [
+        "CodeActionBuilderTool",
+        "MsgActionBuilderTool",
+        "SpawnActionBuilderTool",
+        "WebhookGenericSourceTool",
+        "WebhookGithubSourceTool",
+    ],
 )
 def test_the_retired_events_tool_no_longer_exists(deleted_tool: str) -> None:
     events_plugin = importlib.import_module("perdura.plugins.builtin.events.events")

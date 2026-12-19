@@ -15,7 +15,6 @@ from perdura.abi.plugin.tool_result import (
 from perdura.abi.tool.specification import ModuleTier
 from perdura.plugins.builtin.events.docs import (
     EVENTS_TAUGHT_PASSAGES,
-    get_action_module_docs,
     get_file_module_docs,
     get_module_docs,
     get_module_shape_docs,
@@ -29,10 +28,8 @@ from perdura.plugins.builtin.events.events import (
     FileWatchSourceTool,
     ListSubscriptionsTool,
     ListWebhookEndpointsTool,
-    MsgActionBuilderTool,
     RegisterWebhookEndpointTool,
     RemoveWebhookEndpointTool,
-    SpawnActionBuilderTool,
     SubscribeTool,
     TimerAfterSourceTool,
     TimerAtSourceTool,
@@ -40,6 +37,7 @@ from perdura.plugins.builtin.events.events import (
     TimerEverySourceTool,
     UnsubscribeTool,
     WebhookSourceTool,
+    WorkItemSourceTool,
 )
 from perdura.plugins.builtin.events.execution_provider import EventExecutionProvider
 from perdura.plugins.tool._module_plugin import (
@@ -80,15 +78,8 @@ def register(ctx: PluginContext) -> None:
     )
     register_builtin_tool_module(
         ctx,
-        "events.action",
-        tools=(MsgActionBuilderTool, SpawnActionBuilderTool),
-        module_docs=get_action_module_docs(),
-        parent_module_name="events",
-    )
-    register_builtin_tool_module(
-        ctx,
         "events.source",
-        tools=(WebhookSourceTool,),
+        tools=(WebhookSourceTool, WorkItemSourceTool),
         module_docs=get_source_module_docs(),
         parent_module_name="events",
     )

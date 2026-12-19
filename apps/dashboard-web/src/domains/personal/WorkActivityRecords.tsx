@@ -20,7 +20,7 @@ import { SurfaceEmptyState } from "@/primitives/SurfaceEmptyState";
 import { StatusDot } from "@/primitives/StatusDot";
 import { formatAbsoluteInstant, formatClockInstant } from "@/primitives/timeFormat";
 import { hasRecordedWorkNote, useRecordedWorkNote } from "./RecordedWorkNote";
-import { ActivityParts, ActivityTechnicalDetails, activityIdentity, activityLine } from "./activityLine";
+import { ActivityTechnicalDetails, activityIdentity, activityLine } from "./activityLine";
 import { isConversationReply, type GoalReturn } from "./recentActivity";
 import { useContextActivity, useGlobalActivity } from "./activityQueries";
 import { BriefingCalendar, briefingDate } from "./BriefingCalendar";
@@ -139,10 +139,8 @@ function DetailCaret({ open }: { open?: boolean }) {
 }
 
 function FactRow({ item, ownerLabels, onOpen }: { item: Item; ownerLabels: ReadonlyMap<string, string> | undefined; onOpen: () => void }) {
-  const parts = activityLine(item);
-  const { lead, subject, after, meta, details } = parts;
+  const { lead, subject, after, meta, details } = activityLine(item);
   const step = item.kind === "step" ? item : null;
-  const scheduledShell = item.kind === "event_fired" && item.spawn != null;
   const [expanded, setExpanded] = useState(false);
   const detailId = useId();
   const hasRelated = item.detail.kind !== "raw_message" || item.kind === "creation" || item.kind === "work_change" && item.work_item_ids.length > 0;
@@ -152,12 +150,12 @@ function FactRow({ item, ownerLabels, onOpen }: { item: Item; ownerLabels: Reado
   const separateDetails = hasRelated && inlineDetails.length > 0;
   const toggle = () => setExpanded(value => !value);
   return <>
-    <FeedRow data-kind={item.kind} data-scheduled-shell={scheduledShell || undefined} className={separateDetails ? "records-row--with-details" : undefined}
+    <FeedRow data-kind={item.kind} className={separateDetails ? "records-row--with-details" : undefined}
       aria-haspopup={hasRecordedWorkNote(item) ? "dialog" : undefined}
       aria-expanded={inlineOnly ? expanded : undefined} aria-controls={inlineOnly ? detailId : undefined}
       onClick={event => { event.currentTarget.focus({ preventScroll: true }); if (inlineOnly) toggle(); else onOpen(); }}
       time={<Clock at={item.recorded_at} />} owner={ownerLabel(ownerLabels, item.context_id)} ending={<>{stepEnding(step)}{separateDetails ? null : <DetailCaret open={expanded} />}</>} endingTone={step !== null && stepFailed(step) ? "error" : undefined}>
-      {scheduledShell ? <ActivityParts parts={parts} /> : <>{lead}{subject === undefined ? null : <> <strong>{subject}</strong></>}{after}{(step !== null && !stepFailed(step) && !step.terminal?.interrupted) || meta === undefined ? null : <span className="records-row-note">{meta}</span>}</>}
+      {lead}{subject === undefined ? null : <> <strong>{subject}</strong></>}{after}{(step !== null && !stepFailed(step) && !step.terminal?.interrupted) || meta === undefined ? null : <span className="records-row-note">{meta}</span>}
     </FeedRow>
     {separateDetails ? <Button variant="icon" className="records-detail-button" aria-label={t("personal.activityDetail.technical")} aria-expanded={expanded} aria-controls={detailId} onClick={toggle}><CaretRight className="records-detail-caret" data-expanded={expanded || undefined} size={14} aria-hidden="true" /></Button> : null}
     {inlineDetails.length > 0 ? <div className="activity-technical" id={detailId} hidden={!expanded}><ActivityTechnicalDetails details={inlineDetails} /></div> : null}

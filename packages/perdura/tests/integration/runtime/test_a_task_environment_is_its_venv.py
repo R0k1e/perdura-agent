@@ -79,16 +79,16 @@ def wheel_bytes(source: str) -> bytes:
 async def run(args):
     session = await shell.new_session()
     try:
-        spawned = await session.spawn(list(args))
-        completed = await spawned.get()
+        spawned = session.spawn(list(args))
+        completed = await spawned
     finally:
         await session.close()
     return completed
 
 wheel = Path(me.workspace) / f"{PACKAGE}-{VERSION}-py3-none-any.whl"
 wheel.write_bytes(wheel_bytes(FIRST))
-installation = await me.packages.install(str(wheel))
-await installation.get()
+installation = me.packages.install(str(wheel))
+await installation
 imported = None
 reloaded = None
 import_error = None
@@ -107,8 +107,8 @@ try:
     reloaded = taskenvprobe.VALUE
 except Exception as error:
     import_error = f"{type(error).__name__}: {error}"
-removal = await me.packages.remove(PACKAGE)
-await removal.get()
+removal = me.packages.remove(PACKAGE)
+await removal
 fresh = await run([sys.executable, "-c", "import taskenvprobe"])
 report = {
     "imported": imported,

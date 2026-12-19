@@ -161,17 +161,13 @@ def _connect_program(*, handles: int, wait: bool) -> ExecutePythonTurn:
 
     names = [f"connecting_{index}" for index in range(handles)]
     connects = "\n".join(
-        f'{name} = await comms.email.connect(name="default")' for name in names
+        f'{name} = comms.email.connect(name="default")' for name in names
     )
-    parked = (
-        f"await scenario_work.wait([{', '.join(names)}])\nawait suspend()\n"
-        if wait
-        else ""
-    )
+    parked = "await suspend()\n" if wait else ""
     return execute_python_turn(
         "Starting to connect the committed mailbox.",
         f"""{connects}
-submitted_types = [type(item).__name__ for item in [{", ".join(names)}]]
+submitted_types = [type(await item.handle()).__name__ for item in [{", ".join(names)}]]
 {parked}""",
     )
 
@@ -181,7 +177,7 @@ _CONNECT_WITH_SECONDARY_HANDLE_WAKE = execute_python_turn(
     "Waiting on mailbox setup and a separate Run-owned Handle wake.",
     f"""from pathlib import Path
 
-connecting_0 = await comms.email.connect(name="default")
+connecting_0 = comms.email.connect(name="default")
 wake_work = await work.create(
     goal="Observe an independent Handle wake while the mailbox connects",
     refs=[me.mailbox[0][0]],
@@ -190,7 +186,7 @@ wake_work = await work.create(
 await wake_work.start()
 wake_session = await shell.new_session()
 wake_marker = str(Path(me.agentdir) / {_WAKE_MARKER!r})
-wake_handle = await wake_session.spawn(
+wake_handle = wake_session.spawn(
     [
         "bash",
         "-c",
@@ -200,16 +196,14 @@ wake_handle = await wake_session.spawn(
     ],
     timeout=None,
 )
-await scenario_work.wait(connecting_0)
-await wake_work.wait(wake_handle)
 await suspend()""",
 )
 
 
 _COLLECT_AFTER_SECONDARY_HANDLE_WAKE = execute_python_turn(
     "Reading both terminal Handles and closing their WorkItems.",
-    """mailbox = await connecting_0.get()
-wake_result = await wake_handle.get()
+    """mailbox = await connecting_0
+wake_result = await wake_handle
 await wake_session.close()
 await scenario_work.complete()
 await wake_work.complete()
@@ -230,7 +224,7 @@ observation_report = {
 )
 def _collect_program(*, handles: int, list_folders: bool) -> ExecutePythonTurn:
     gets = "\n".join(
-        f"mailbox_{index} = await connecting_{index}.get()" for index in range(handles)
+        f"mailbox_{index} = await connecting_{index}" for index in range(handles)
     )
     folders = "list(await mailbox_0.list_folders())" if list_folders else "None"
     return execute_python_turn(
@@ -571,25 +565,12 @@ async def test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_gre
 
                 smtp.release_greeting()
                 imap.release_greeting()
-                settled = await _wait_for_connect_operation_terminal(
+                await _wait_for_connect_operation_terminal(
                     state,
                     RuntimeContextId(str(started.context_id)),
                     connect_run_id,
                     operation.operation_id,
                 )
-                connect_wait = next(
-                    item
-                    for item in settled.work.items
-                    if item.goal == "Perform this scenario's own workspace effects."
-                )
-                wake_wait = next(
-                    item
-                    for item in settled.work.items
-                    if item.goal
-                    == "Observe an independent Handle wake while the mailbox connects"
-                )
-                assert connect_wait.active_wait is None
-                assert wake_wait.active_wait is None
                 assert woken_steps[-1].terminal is None
             finally:
                 release_held_turn.set()
@@ -839,7 +820,7 @@ _MAILBOX_SIZE = 60
 # KEEP: named_wake — connect wait=True parks; listing is the next Provider turn.
 _LIST_PROGRAM = execute_python_turn(
     "Listing the connected mailbox twice, with different page sizes.",
-    """account = await connecting_0.get()
+    """account = await connecting_0
 short_page = await account.list(limit=5)
 rows = await account.list(limit=20)
 listing_report = [
@@ -854,7 +835,7 @@ listing_report = [
 
 _READ_PROGRAM = execute_python_turn(
     "Reading the newest message the listing named.",
-    """detail = await rows[0].get()
+    """detail = await rows[0].read()
 observation_report = {
     "short_page": len(short_page),
     "rows": listing_report,
@@ -1000,9 +981,9 @@ _DOWNLOAD_PROGRAM = execute_python_turn(
     """import hashlib
 import os
 
-account = await connecting_0.get()
+account = await connecting_0
 (message,) = await account.list(limit=5)
-detail = await message.get()
+detail = await message.read()
 first = await message.download_attachment(0)
 escaped = await message.download_attachment(0, filename="../escape.pdf")
 again = await message.download_attachment(0)

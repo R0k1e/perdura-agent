@@ -14,7 +14,7 @@ vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: creat
 afterEach(() => vi.unstubAllGlobals());
 
 const target = { connectionId: "remote", contextId: "owner", runId: null };
-const pausedRule = { owner_context_id: "owner", event_id: "check", origin: "agent", name: "Inbox check", registered_at: 100, status: "paused", source_runtime: "ready", fire_count: 3, next_fire_at: null, last_fired_at: 1786000300, last_run: { fired_at: 1786000300, outcome: "succeeded", exit_code: 1 }, pause_reason: "consecutive_failures", action: { kind: "spawn" }, source: { kind: "timer", schedule: "every", seconds: 900, max_fires: 96 } };
+const pausedRule = { owner_context_id: "owner", event_id: "check", origin: "agent", name: "Inbox check", registered_at: 100, status: "paused", source_runtime: "ready", fire_count: 3, next_fire_at: null, last_fired_at: 1786000300, pause_reason: "no_progress", action: { name: "check_inbox", code: "async def check_inbox(event):\n    pass" }, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 900, max_fires: 96 } };
 
 /** A Host whose one rule is paused until a resume request arrives. */
 function pausedHost() {
@@ -49,12 +49,12 @@ it("resumes a paused subscription from its row in the subscription list", async 
   try {
     await act(async () => { await vi.waitFor(() => expect(view.container.querySelector('.trigger-rule[data-event-id="check"]')).not.toBeNull(), untilObserved); });
     const row = view.container.querySelector<HTMLElement>('.trigger-rule[data-event-id="check"]')!;
-    expect(row.querySelector(".trigger-rule-facts")?.textContent).toContain(t("events.pauseReason.consecutive_failures"));
+    expect(row.querySelector(".trigger-rule-facts")?.textContent).toContain(t("events.pauseReason.no_progress"));
     await act(async () => resumeButton(row)?.click());
     await act(async () => { await vi.waitFor(() => expect(view.container.querySelector(".trigger-rule-facts")?.textContent).toContain(t("events.subscriptionStatus.active")), untilObserved); });
     expect(resumed).toEqual(["https://events/ui-api/v1/contexts/owner/events/check/resume"]);
     expect(resumeButton(view.container)).toBeUndefined();
-    expect(view.container.querySelector(".trigger-rule-facts")?.textContent).not.toContain(t("events.pauseReason.consecutive_failures"));
+    expect(view.container.querySelector(".trigger-rule-facts")?.textContent).not.toContain(t("events.pauseReason.no_progress"));
   } finally { await view.unmount(); }
 });
 

@@ -1,8 +1,8 @@
-"""Starting background downloads does not wait; reading them shares one settle.
+"""Starting background downloads does not wait; a zero-bounded read stops at once.
 
 The origin holds the slow responses until the Agent has started every
 transfer, read the quick result, and observed the pending slow Handles.
-The performance variant also measures start latency and the shared settle window.
+The performance variant also measures start latency and the bounded reads.
 """
 
 from __future__ import annotations
@@ -91,13 +91,10 @@ class _Origin:
     reason="Emit one web download from the repr-quoted loopback origin with a fixed data filename, then wait for it and suspend; no dependency installer is involved.",
 )
 def _quick_program(origin: _Origin):
-    # The quick result is read in the next Step, once the Work wait has seen
-    # it settle: an Agent Step's get() waits five seconds and then refuses,
-    # and a loaded machine can take longer than that to finish a transfer.
+    # The quick result is awaited in the next Step.
     return execute_python_turn(
         "Download the quick file and wait for it.",
-        f"""quick = await web.download({origin.url("quick")!r}, filename="quick.bin")
-await scenario_work.wait(quick)
+        f"""quick = web.download({origin.url("quick")!r}, filename="quick.bin")
 await suspend()""",
     )
 
@@ -110,28 +107,29 @@ def _start_program(origin: _Origin, measure: bool):
     slow_urls = [origin.url(f"slow-{index}") for index in range(_SLOW_DOWNLOADS)]
     return execute_python_turn(
         "Start every slow download, then try to read each once.",
-        f"""import os
+        f"""import asyncio
+import os
 import time
 
 measure = {measure!r}
-quick_size = os.path.getsize(await quick.get())
+quick_size = os.path.getsize(await quick)
 started_at = time.monotonic() if measure else None
 slow = []
 for index, url in enumerate({slow_urls!r}):
-    slow.append(await web.download(url, filename=f"slow-{{index}}.bin"))
+    slow.append(web.download(url, filename=f"slow-{{index}}.bin"))
 start_seconds = time.monotonic() - started_at if measure else None
 
 read_at = time.monotonic() if measure else None
 refusals = []
 for download in slow:
     try:
-        await download.get()
+        async with asyncio.timeout(0):
+            await download
         refusals.append(None)
     except Exception as exc:
         refusals.append(type(exc).__name__)
 read_seconds = time.monotonic() - read_at if measure else None
-await scenario_work.wait(slow)
-await web.download({origin.url("release")!r}, filename="release.bin")
+web.download({origin.url("release")!r}, filename="release.bin")
 await suspend()""",
     )
 
@@ -146,7 +144,7 @@ report = {
     "handles": len({str(download.operation_id) for download in slow}),
     "quick_size": quick_size,
     "refusals": refusals,
-    "sizes": [os.path.getsize(await download.get()) for download in slow],
+    "sizes": [os.path.getsize(await download) for download in slow],
 }""",
 )
 
@@ -184,7 +182,7 @@ async def test_starting_downloads_returns_handles_without_waiting(
 
     assert report["handles"] == _SLOW_DOWNLOADS
     assert report["quick_size"] == len(_BODY)
-    assert report["refusals"] == ["HandleNotReady"] * _SLOW_DOWNLOADS
+    assert report["refusals"] == ["TimeoutError"] * _SLOW_DOWNLOADS
     assert report["sizes"] == [len(_BODY)] * _SLOW_DOWNLOADS
     if measure:
         with (

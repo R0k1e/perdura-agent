@@ -3,10 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Coroutine, MutableMapping
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar
 from typing import Protocol, TypedDict, Unpack, runtime_checkable
+
+from perdura.abi.tool.submitted_handle import (
+    CURRENT_SUBMISSIONS,
+    SubmittedHandle,
+    settle_submissions,
+)
+
+
+def bind_submitted_handles(ns: MutableMapping[str, object]) -> None:
+    """Name each committed submission's Handle itself in the shared namespace."""
+
+    for name, value in tuple(ns.items()):
+        if isinstance(value, SubmittedHandle) and value.submitted:
+            ns[name] = value.resolved()
 
 
 class TaskOptions(TypedDict, total=False):
@@ -58,11 +72,16 @@ async def managed_code_tasks() -> AsyncIterator[None]:
         return task
 
     token = owning_scope.set(True)
+    submissions: list[SubmittedHandle] = []
+    submissions_token = CURRENT_SUBMISSIONS.set(submissions)
     loop.set_task_factory(create_task)
     try:
         yield
     finally:
         try:
+            # A call that submits work commits before the scope ends, as the
+            # submission is the call's own effect, not a child left running.
+            await settle_submissions(submissions)
             # A cancelled child can start more cleanup tasks. Drain until no
             # owned task still needs the submission's runtime context.
             while pending := tuple(task for task in tasks if not task.done()):
@@ -71,4 +90,5 @@ async def managed_code_tasks() -> AsyncIterator[None]:
                 await asyncio.gather(*pending, return_exceptions=True)
         finally:
             loop.set_task_factory(previous_factory)
+            CURRENT_SUBMISSIONS.reset(submissions_token)
             owning_scope.reset(token)

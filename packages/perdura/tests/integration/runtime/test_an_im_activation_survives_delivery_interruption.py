@@ -188,16 +188,15 @@ def _hold_sends_open(monkeypatch: pytest.MonkeyPatch) -> None:
 
 _SETUP = execute_python_turn(
     "Prepare the isolated IM profile.",
-    """setup = await comms.feishu.setup.begin(name="work", scope="context", app_id="cli_interruption", app_secret="test-only")
+    """setup = comms.feishu.setup.begin(name="work", scope="context", app_id="cli_interruption", app_secret="test-only")
 item = await work.create("Prepare IM", refs=[me.context], done_when="The IM profile is configured.")
 await item.start()
-await item.wait(setup)
 await suspend()
 """,
 )
 _STAGE = execute_python_turn(
     "Park before choosing the operator-authorized conversation.",
-    """assert (await setup.get())["status"] == "completed"
+    """assert (await setup)["status"] == "completed"
 await item.complete()
 await suspend()
 """,
@@ -207,20 +206,19 @@ _ACTIVATE = execute_python_turn(
     """profile = next(p for p in await comms.list_configured() if p.name == "work")
 item = await work.create("Connect IM", refs=[me.context], done_when="The confirmation send has ended.")
 await item.start()
-activation = await profile.activate_for_context(chat_id="oc_interrupted", greeting="You can chat here now.")
-await item.wait(activation)
+activation = profile.activate_for_context(chat_id="oc_interrupted", greeting="You can chat here now.")
 await suspend()
 """,
 )
 _RETAINED_INPUT = execute_python_turn(
     "Accept the preserved discovery message while the confirmation is pending.",
-    "await item.wait(activation)\nawait suspend()\n",
+    "await suspend()\n",
 )
 _REPORT = execute_python_turn(
     "Read the recovered activation outcome without sending again.",
     """try:
-    result = await activation.get()
-    assert await activation.get() == result
+    result = await activation
+    assert await activation == result
     report = {"status": result["status"], "verified": result["verification_delivered"]}
 except Exception:
     report = {"failed": True}
@@ -231,9 +229,8 @@ await item.complete()
 _CANCEL = execute_python_turn(
     "Cancel the pending activation and read its terminal outcome.",
     """await activation.cancel()
-await item.withdraw()
 try:
-    await activation.get()
+    await activation
 except Exception:
     report = {"cancelled_get_failed": True}
 else:

@@ -1851,63 +1851,6 @@
         "title": "BrowserBackend",
         "type": "string"
       },
-      "BrowserWaitIdentity": {
-        "additionalProperties": false,
-        "description": "The Host-owned browser wait that one durable Handle names.",
-        "properties": {
-          "browser_id": {
-            "minLength": 1,
-            "title": "Browser Id",
-            "type": "string"
-          },
-          "event": {
-            "default": "",
-            "title": "Event",
-            "type": "string"
-          },
-          "kind": {
-            "const": "browser_wait",
-            "default": "browser_wait",
-            "title": "Kind",
-            "type": "string"
-          },
-          "page_id": {
-            "minLength": 1,
-            "title": "Page Id",
-            "type": "string"
-          },
-          "state": {
-            "default": "",
-            "title": "State",
-            "type": "string"
-          },
-          "wait_id": {
-            "minLength": 1,
-            "title": "Wait Id",
-            "type": "string"
-          },
-          "wait_kind": {
-            "enum": [
-              "page_event",
-              "locator_state",
-              "page_url",
-              "page_load",
-              "page_function",
-              "locator_function"
-            ],
-            "title": "Wait Kind",
-            "type": "string"
-          }
-        },
-        "required": [
-          "wait_id",
-          "browser_id",
-          "page_id",
-          "wait_kind"
-        ],
-        "title": "BrowserWaitIdentity",
-        "type": "object"
-      },
       "BrowserWorkspacePermissionObject": {
         "additionalProperties": false,
         "properties": {
@@ -2879,72 +2822,15 @@
         "title": "ChooseOneResponse",
         "type": "object"
       },
-      "CodeActionSpec": {
-        "additionalProperties": false,
-        "properties": {
-          "arguments_excerpt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Arguments Excerpt"
-          },
-          "arguments_ref": {
-            "$ref": "#/components/schemas/PythonValueRef"
-          },
-          "kind": {
-            "const": "code",
-            "default": "code",
-            "title": "Kind",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "program": {
-            "title": "Program",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "program",
-          "arguments_ref"
+      "CodeRunNotify": {
+        "description": "Which settlements of a CodeRun wake the model.",
+        "enum": [
+          "always",
+          "on_failure",
+          "never"
         ],
-        "title": "CodeActionSpec",
-        "type": "object"
-      },
-      "CodeHandleIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "code_id": {
-            "minLength": 1,
-            "title": "Code Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "code",
-            "default": "code",
-            "title": "Kind",
-            "type": "string"
-          },
-          "name": {
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "code_id",
-          "name"
-        ],
-        "title": "CodeHandleIdentity",
-        "type": "object"
+        "title": "CodeRunNotify",
+        "type": "string"
       },
       "CollectInputRequest": {
         "additionalProperties": false,
@@ -3578,27 +3464,6 @@
         ],
         "title": "ContextGoalErrorCode",
         "type": "string"
-      },
-      "ContextGoalIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "context_goal",
-            "default": "context_goal",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "required": [
-          "context_id"
-        ],
-        "title": "ContextGoalIdentity",
-        "type": "object"
       },
       "ContextGoalStatus": {
         "enum": [
@@ -5656,26 +5521,14 @@
         "description": "One retained source-to-action rule with disposable runtime readiness.",
         "properties": {
           "action": {
-            "discriminator": {
-              "mapping": {
-                "code": "#/components/schemas/CodeActionSpec",
-                "msg": "#/components/schemas/MsgActionSpec",
-                "spawn": "#/components/schemas/SpawnActionView"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
+            "anyOf": [
               {
-                "$ref": "#/components/schemas/MsgActionSpec"
+                "$ref": "#/components/schemas/EventFunctionAction"
               },
               {
-                "$ref": "#/components/schemas/CodeActionSpec"
-              },
-              {
-                "$ref": "#/components/schemas/SpawnActionView"
+                "type": "null"
               }
-            ],
-            "title": "Action"
+            ]
           },
           "event_id": {
             "minLength": 1,
@@ -5697,16 +5550,6 @@
               }
             ],
             "title": "Last Fired At"
-          },
-          "last_run": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/EventLastRunView"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "name": {
             "anyOf": [
@@ -5732,6 +5575,10 @@
             ],
             "title": "Next Fire At"
           },
+          "notify": {
+            "$ref": "#/components/schemas/CodeRunNotify",
+            "default": "on_failure"
+          },
           "origin": {
             "$ref": "#/components/schemas/EventSubscriptionOrigin"
           },
@@ -5743,7 +5590,7 @@
           "pause_reason": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/SpawnHoldReason"
+                "$ref": "#/components/schemas/SubscriptionHoldReason"
               },
               {
                 "type": "null"
@@ -5801,7 +5648,6 @@
           "owner_context_id",
           "origin",
           "source",
-          "action",
           "status",
           "source_runtime",
           "fire_count",
@@ -7163,16 +7009,6 @@
             "title": "Steps",
             "type": "array"
           },
-          "wait": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DashboardContextWorkWaitView"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "work_item_id": {
             "minLength": 1,
             "title": "Work Item Id",
@@ -7188,7 +7024,6 @@
           "result_ids",
           "steps",
           "refs",
-          "wait",
           "origin",
           "created_by_run_id",
           "created_from_step_id",
@@ -7261,16 +7096,6 @@
             "title": "Steps",
             "type": "array"
           },
-          "wait": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DashboardContextWorkWaitView"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "work_item_id": {
             "minLength": 1,
             "title": "Work Item Id",
@@ -7285,8 +7110,7 @@
           "phase",
           "result_ids",
           "steps",
-          "refs",
-          "wait"
+          "refs"
         ],
         "title": "DashboardContextWorkItemView",
         "type": "object"
@@ -7300,55 +7124,6 @@
         ],
         "title": "DashboardContextWorkPhase",
         "type": "string"
-      },
-      "DashboardContextWorkWaitView": {
-        "additionalProperties": false,
-        "properties": {
-          "condition_failure_reported": {
-            "title": "Condition Failure Reported",
-            "type": "boolean"
-          },
-          "registration_id": {
-            "minLength": 1,
-            "title": "Registration Id",
-            "type": "string"
-          },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
-          },
-          "wait": {
-            "discriminator": {
-              "mapping": {
-                "deadline": "#/components/schemas/DashboardDeadlineWorkWaitView",
-                "message": "#/components/schemas/DashboardMessageWorkWaitView",
-                "operation": "#/components/schemas/DashboardOperationWorkWaitView"
-              },
-              "propertyName": "kind"
-            },
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/DashboardDeadlineWorkWaitView"
-              },
-              {
-                "$ref": "#/components/schemas/DashboardMessageWorkWaitView"
-              },
-              {
-                "$ref": "#/components/schemas/DashboardOperationWorkWaitView"
-              }
-            ],
-            "title": "Wait"
-          }
-        },
-        "required": [
-          "run_id",
-          "registration_id",
-          "condition_failure_reported",
-          "wait"
-        ],
-        "title": "DashboardContextWorkWaitView",
-        "type": "object"
       },
       "DashboardDamagedWorkspaceDeleteRequest": {
         "additionalProperties": false,
@@ -7401,27 +7176,6 @@
           "backup_location"
         ],
         "title": "DashboardDamagedWorkspaceDeletionView",
-        "type": "object"
-      },
-      "DashboardDeadlineWorkWaitView": {
-        "additionalProperties": false,
-        "properties": {
-          "due_at": {
-            "minimum": 0.0,
-            "title": "Due At",
-            "type": "number"
-          },
-          "kind": {
-            "const": "deadline",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "due_at"
-        ],
-        "title": "DashboardDeadlineWorkWaitView",
         "type": "object"
       },
       "DashboardDeliveryPage": {
@@ -7583,7 +7337,7 @@
       },
       "DashboardEventCodeExecutionView": {
         "additionalProperties": false,
-        "description": "The durable Operation this fire started.",
+        "description": "The background CodeRun this fire ran its action as.",
         "properties": {
           "error": {
             "anyOf": [
@@ -7601,17 +7355,6 @@
             "default": "code",
             "title": "Kind",
             "type": "string"
-          },
-          "operation_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Operation Id"
           },
           "phase": {
             "anyOf": [
@@ -7645,20 +7388,16 @@
             "discriminator": {
               "mapping": {
                 "code": "#/components/schemas/DashboardEventCodeExecutionView",
-                "msg": "#/components/schemas/DashboardEventMsgExecutionView",
-                "spawn": "#/components/schemas/EventSpawnExecutionView"
+                "wake": "#/components/schemas/DashboardEventWakeExecutionView"
               },
               "propertyName": "kind"
             },
             "oneOf": [
               {
-                "$ref": "#/components/schemas/DashboardEventMsgExecutionView"
+                "$ref": "#/components/schemas/DashboardEventWakeExecutionView"
               },
               {
                 "$ref": "#/components/schemas/DashboardEventCodeExecutionView"
-              },
-              {
-                "$ref": "#/components/schemas/EventSpawnExecutionView"
               }
             ],
             "title": "Execution"
@@ -7718,28 +7457,6 @@
           "execution"
         ],
         "title": "DashboardEventFiredView",
-        "type": "object"
-      },
-      "DashboardEventMsgExecutionView": {
-        "additionalProperties": false,
-        "description": "The owner a msg action addressed.\n\nCommitting the fire is the whole action, so a msg fire has no later\nlifecycle: it names its owner and nothing else, and its ending is always\nthe instant it occurred.",
-        "properties": {
-          "kind": {
-            "const": "msg",
-            "default": "msg",
-            "title": "Kind",
-            "type": "string"
-          },
-          "owner_context_id": {
-            "minLength": 1,
-            "title": "Owner Context Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "owner_context_id"
-        ],
-        "title": "DashboardEventMsgExecutionView",
         "type": "object"
       },
       "DashboardEventResumption": {
@@ -7936,6 +7653,28 @@
           "url"
         ],
         "title": "DashboardEventTransportFrame",
+        "type": "object"
+      },
+      "DashboardEventWakeExecutionView": {
+        "additionalProperties": false,
+        "description": "The owner a firing with no action woke.\n\nCommitting the fire is the whole effect, so it has no later lifecycle: it\nnames its owner and nothing else, and its ending is always the instant it\noccurred.",
+        "properties": {
+          "kind": {
+            "const": "wake",
+            "default": "wake",
+            "title": "Kind",
+            "type": "string"
+          },
+          "owner_context_id": {
+            "minLength": 1,
+            "title": "Owner Context Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner_context_id"
+        ],
+        "title": "DashboardEventWakeExecutionView",
         "type": "object"
       },
       "DashboardFileLinkRequest": {
@@ -10133,145 +9872,6 @@
         "title": "DashboardMessageSearchHit",
         "type": "object"
       },
-      "DashboardMessageWorkWaitMatchView": {
-        "additionalProperties": false,
-        "properties": {
-          "awaited_identity": {
-            "anyOf": [
-              {
-                "discriminator": {
-                  "mapping": {
-                    "browser_wait": "#/components/schemas/BrowserWaitIdentity",
-                    "code": "#/components/schemas/CodeHandleIdentity",
-                    "context_goal": "#/components/schemas/ContextGoalIdentity",
-                    "email_connect": "#/components/schemas/EmailConnectIdentity",
-                    "im_activation": "#/components/schemas/IMActivationIdentity",
-                    "im_setup": "#/components/schemas/IMSetupIdentity",
-                    "mcp_call": "#/components/schemas/McpCallIdentity",
-                    "runtime_install": "#/components/schemas/RuntimeInstallIdentity",
-                    "runtime_package": "#/components/schemas/RuntimePackageIdentity",
-                    "shell_invocation": "#/components/schemas/ShellInvocationIdentity",
-                    "web_download": "#/components/schemas/WebDownloadIdentity",
-                    "web_request": "#/components/schemas/WebRequestIdentity",
-                    "web_search": "#/components/schemas/WebSearchIdentity"
-                  },
-                  "propertyName": "kind"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/CodeHandleIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/ShellInvocationIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/McpCallIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/WebDownloadIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/RuntimeInstallIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/RuntimePackageIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/WebSearchIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/WebRequestIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/EmailConnectIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/IMSetupIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/IMActivationIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/ContextGoalIdentity"
-                  },
-                  {
-                    "$ref": "#/components/schemas/BrowserWaitIdentity"
-                  }
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Awaited Identity"
-          },
-          "cel_condition": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CelCondition"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "reply_to": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reply To"
-          }
-        },
-        "required": [
-          "reply_to",
-          "cel_condition",
-          "awaited_identity"
-        ],
-        "title": "DashboardMessageWorkWaitMatchView",
-        "type": "object"
-      },
-      "DashboardMessageWorkWaitView": {
-        "additionalProperties": false,
-        "properties": {
-          "deadline_at": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Deadline At"
-          },
-          "kind": {
-            "const": "message",
-            "title": "Kind",
-            "type": "string"
-          },
-          "matches": {
-            "items": {
-              "$ref": "#/components/schemas/DashboardMessageWorkWaitMatchView"
-            },
-            "title": "Matches",
-            "type": "array"
-          }
-        },
-        "required": [
-          "kind",
-          "matches",
-          "deadline_at"
-        ],
-        "title": "DashboardMessageWorkWaitView",
-        "type": "object"
-      },
       "DashboardModelFailureView": {
         "additionalProperties": false,
         "description": "The typed failure the reason is chosen by, and the upstream's own words.\n\n`code` decides the sentence a person reads, in their language. `upstream`\nis what the provider answered, masked by its adapter, kept as detail. The\nrest is the technical detail a person can act on or report: the category,\nthe exception type and its masked message, the HTTP status, the reply\nshape that was rejected, how long the request ran and how many provider\ncalls it made.",
@@ -10517,43 +10117,6 @@
           "type_label"
         ],
         "title": "DashboardNamespaceItemDiffView",
-        "type": "object"
-      },
-      "DashboardOperationWorkWaitView": {
-        "additionalProperties": false,
-        "properties": {
-          "deadline_at": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Deadline At"
-          },
-          "kind": {
-            "const": "operation",
-            "title": "Kind",
-            "type": "string"
-          },
-          "operation_ids": {
-            "items": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "title": "Operation Ids",
-            "type": "array"
-          }
-        },
-        "required": [
-          "kind",
-          "operation_ids",
-          "deadline_at"
-        ],
-        "title": "DashboardOperationWorkWaitView",
         "type": "object"
       },
       "DashboardOriginatingRequestView": {
@@ -12397,16 +11960,6 @@
             "default": 0,
             "title": "Version",
             "type": "integer"
-          },
-          "wait": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DashboardContextWorkWaitView"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "work_item_id": {
             "minLength": 1,
@@ -14270,85 +13823,6 @@
         "title": "DashboardSignInCode",
         "type": "object"
       },
-      "DashboardSpawnActivity": {
-        "additionalProperties": false,
-        "properties": {
-          "attempted_count": {
-            "minimum": 0.0,
-            "title": "Attempted Count",
-            "type": "integer"
-          },
-          "coalesced_count": {
-            "minimum": 0.0,
-            "title": "Coalesced Count",
-            "type": "integer"
-          },
-          "executing_seconds": {
-            "minimum": 0.0,
-            "title": "Executing Seconds",
-            "type": "number"
-          },
-          "latest_status": {
-            "$ref": "#/components/schemas/DashboardSpawnActivityStatus"
-          },
-          "model_calls": {
-            "default": 0,
-            "maximum": 0.0,
-            "minimum": 0.0,
-            "title": "Model Calls",
-            "type": "integer"
-          },
-          "occurrence_count": {
-            "minimum": 1.0,
-            "title": "Occurrence Count",
-            "type": "integer"
-          },
-          "pause_reason": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SpawnHoldReason"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "subscription_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Subscription Name"
-          }
-        },
-        "required": [
-          "occurrence_count",
-          "attempted_count",
-          "coalesced_count",
-          "latest_status",
-          "executing_seconds"
-        ],
-        "title": "DashboardSpawnActivity",
-        "type": "object"
-      },
-      "DashboardSpawnActivityStatus": {
-        "enum": [
-          "pending",
-          "running",
-          "completed",
-          "failed",
-          "timed_out",
-          "cancelled",
-          "outcome_unknown",
-          "coalesced"
-        ],
-        "title": "DashboardSpawnActivityStatus",
-        "type": "string"
-      },
       "DashboardStateSegmentForm": {
         "description": "The wire mirror of `perdura.kernel.execution.agent_prompt_segments\n.StateSegmentForm`, in the same spelling (PROMPT-TAIL-011). Contracts do\nnot import Kernel, so this restates that module's closed vocabulary for\nthe wire rather than sharing its type -- the same pattern\n`DashboardMilestoneKind` (`contracts/dashboard/jobs.py`) already follows\nfor a Kernel-owned vocabulary.",
         "enum": [
@@ -15047,17 +14521,6 @@
         "additionalProperties": false,
         "description": "One Agent-visible Work item paired with its Dashboard-only identity.\n\n`work_item_id` is never sent to the Provider (the Agent addresses Work\nitems by goal); it is captured only at Data Plane assembly time so a\nhistorical Step keeps its identity pairing even after the live Work\nitem's goal is later revised.",
         "properties": {
-          "active_wait": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Active Wait"
-          },
           "done_when": {
             "default": [],
             "items": {
@@ -15083,8 +14546,7 @@
         "required": [
           "work_item_id",
           "goal",
-          "phase",
-          "active_wait"
+          "phase"
         ],
         "title": "DashboardStepWorkItemContextView",
         "type": "object"
@@ -15864,7 +15326,7 @@
         "additionalProperties": false,
         "properties": {
           "action_kind": {
-            "$ref": "#/components/schemas/EventActionKind"
+            "$ref": "#/components/schemas/EventExecutionKind"
           },
           "associations": {
             "$ref": "#/components/schemas/DashboardWorkActivityAssociations"
@@ -15955,16 +15417,6 @@
               }
             ],
             "title": "Source Subposition"
-          },
-          "spawn": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DashboardSpawnActivity"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
@@ -17316,295 +16768,6 @@
         "title": "DashboardWorkActivityTrigger",
         "type": "string"
       },
-      "DashboardWorkActivityWait": {
-        "additionalProperties": false,
-        "description": "What one registered wait waits for, in the order it was declared.",
-        "properties": {
-          "deadline_at": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Deadline At"
-          },
-          "registered_at": {
-            "minimum": 0.0,
-            "title": "Registered At",
-            "type": "number"
-          },
-          "subjects": {
-            "items": {
-              "discriminator": {
-                "mapping": {
-                  "answer": "#/components/schemas/DashboardWorkActivityWaitAnswer",
-                  "event": "#/components/schemas/DashboardWorkActivityWaitEvent",
-                  "handle": "#/components/schemas/DashboardWorkActivityWaitHandle",
-                  "message": "#/components/schemas/DashboardWorkActivityWaitMessage",
-                  "operation": "#/components/schemas/DashboardWorkActivityWaitOperation",
-                  "reply": "#/components/schemas/DashboardWorkActivityWaitReply",
-                  "time": "#/components/schemas/DashboardWorkActivityWaitTime"
-                },
-                "propertyName": "kind"
-              },
-              "oneOf": [
-                {
-                  "$ref": "#/components/schemas/DashboardWorkActivityWaitTime"
-                },
-                {
-                  "$ref": "#/components/schemas/DashboardWorkActivityWaitAnswer"
-                },
-                {
-                  "$ref": "#/components/schemas/DashboardWorkActivityWaitReply"
-                },
-                {
-                  "$ref": "#/components/schemas/DashboardWorkActivityWaitEvent"
-                },
-                {
-                  "$ref": "#/components/schemas/DashboardWorkActivityWaitHandle"
-                },
-                {
-                  "$ref": "#/components/schemas/DashboardWorkActivityWaitOperation"
-                },
-                {
-                  "$ref": "#/components/schemas/DashboardWorkActivityWaitMessage"
-                }
-              ]
-            },
-            "minItems": 1,
-            "title": "Subjects",
-            "type": "array"
-          }
-        },
-        "required": [
-          "subjects",
-          "registered_at"
-        ],
-        "title": "DashboardWorkActivityWait",
-        "type": "object"
-      },
-      "DashboardWorkActivityWaitAnswer": {
-        "additionalProperties": false,
-        "description": "A person's answer to the exact request the wait replies to.",
-        "properties": {
-          "kind": {
-            "const": "answer",
-            "default": "answer",
-            "title": "Kind",
-            "type": "string"
-          },
-          "permissions": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/PermissionRequest"
-            },
-            "title": "Permissions",
-            "type": "array"
-          },
-          "request_kind": {
-            "$ref": "#/components/schemas/InteractionIntent"
-          },
-          "request_message_id": {
-            "minLength": 1,
-            "title": "Request Message Id",
-            "type": "string"
-          },
-          "title": {
-            "anyOf": [
-              {
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Title"
-          }
-        },
-        "required": [
-          "request_kind",
-          "request_message_id"
-        ],
-        "title": "DashboardWorkActivityWaitAnswer",
-        "type": "object"
-      },
-      "DashboardWorkActivityWaitEvent": {
-        "additionalProperties": false,
-        "properties": {
-          "event_id": {
-            "minLength": 1,
-            "title": "Event Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "event",
-            "default": "event",
-            "title": "Kind",
-            "type": "string"
-          },
-          "source": {
-            "anyOf": [
-              {
-                "discriminator": {
-                  "mapping": {
-                    "at": "#/components/schemas/TimerAtSource",
-                    "cron": "#/components/schemas/TimerCronSource",
-                    "every": "#/components/schemas/TimerEverySource"
-                  },
-                  "propertyName": "schedule"
-                },
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/TimerAtSource"
-                  },
-                  {
-                    "$ref": "#/components/schemas/TimerEverySource"
-                  },
-                  {
-                    "$ref": "#/components/schemas/TimerCronSource"
-                  }
-                ]
-              },
-              {
-                "$ref": "#/components/schemas/FileEventSource"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source"
-          },
-          "source_kind": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/EventSourceKind"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "event_id",
-          "source_kind",
-          "source"
-        ],
-        "title": "DashboardWorkActivityWaitEvent",
-        "type": "object"
-      },
-      "DashboardWorkActivityWaitHandle": {
-        "additionalProperties": false,
-        "properties": {
-          "handle_kind": {
-            "$ref": "#/components/schemas/HandleIdentityKind"
-          },
-          "kind": {
-            "const": "handle",
-            "default": "handle",
-            "title": "Kind",
-            "type": "string"
-          },
-          "label": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Label"
-          }
-        },
-        "required": [
-          "handle_kind",
-          "label"
-        ],
-        "title": "DashboardWorkActivityWaitHandle",
-        "type": "object"
-      },
-      "DashboardWorkActivityWaitMessage": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "message",
-            "default": "message",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "title": "DashboardWorkActivityWaitMessage",
-        "type": "object"
-      },
-      "DashboardWorkActivityWaitOperation": {
-        "additionalProperties": false,
-        "properties": {
-          "count": {
-            "minimum": 1.0,
-            "title": "Count",
-            "type": "integer"
-          },
-          "kind": {
-            "const": "operation",
-            "default": "operation",
-            "title": "Kind",
-            "type": "string"
-          },
-          "tool_names": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Tool Names",
-            "type": "array"
-          }
-        },
-        "required": [
-          "tool_names",
-          "count"
-        ],
-        "title": "DashboardWorkActivityWaitOperation",
-        "type": "object"
-      },
-      "DashboardWorkActivityWaitReply": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "reply",
-            "default": "reply",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "title": "DashboardWorkActivityWaitReply",
-        "type": "object"
-      },
-      "DashboardWorkActivityWaitTime": {
-        "additionalProperties": false,
-        "properties": {
-          "at": {
-            "minimum": 0.0,
-            "title": "At",
-            "type": "number"
-          },
-          "kind": {
-            "const": "time",
-            "default": "time",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "required": [
-          "at"
-        ],
-        "title": "DashboardWorkActivityWaitTime",
-        "type": "object"
-      },
       "DashboardWorkActivityWorkChange": {
         "additionalProperties": false,
         "properties": {
@@ -17698,21 +16861,6 @@
             "title": "Recorded At",
             "type": "number"
           },
-          "resolution_message_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolution Message Ids"
-          },
           "source_seq": {
             "minimum": 1.0,
             "title": "Source Seq",
@@ -17729,16 +16877,6 @@
               }
             ],
             "title": "Source Subposition"
-          },
-          "wait": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DashboardWorkActivityWait"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "work_item_ids": {
             "items": {
@@ -17970,9 +17108,7 @@
           "ref_added",
           "ref_removed",
           "dependency_added",
-          "dependency_removed",
-          "wait_registered",
-          "wait_resolved"
+          "dependency_removed"
         ],
         "title": "DashboardWorkTransitionKind",
         "type": "string"
@@ -18389,33 +17525,6 @@
         "title": "DeveloperDiagnostic",
         "type": "object"
       },
-      "EmailConnectIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "connect_id": {
-            "minLength": 1,
-            "title": "Connect Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "email_connect",
-            "default": "email_connect",
-            "title": "Kind",
-            "type": "string"
-          },
-          "name": {
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "connect_id",
-          "name"
-        ],
-        "title": "EmailConnectIdentity",
-        "type": "object"
-      },
       "EndpointMessageSource": {
         "additionalProperties": false,
         "properties": {
@@ -18448,49 +17557,33 @@
         "title": "EscalationKind",
         "type": "string"
       },
-      "EventActionKind": {
+      "EventExecutionKind": {
+        "description": "What one firing did: woke the owner's model, or ran its action's code.",
         "enum": [
-          "msg",
-          "spawn",
+          "wake",
           "code"
         ],
-        "title": "EventActionKind",
+        "title": "EventExecutionKind",
         "type": "string"
       },
-      "EventLastRunView": {
+      "EventFunctionAction": {
         "additionalProperties": false,
-        "description": "The latest run a spawn subscription started.\n\n``outcome`` is absent while the run has not ended; ``exit_code`` is the\ncommand's exit status when it ran to an end.",
+        "description": "The ``async def`` function each firing of a subscription calls.\n\n``code`` is the function's definition as it was registered. A firing's\nCodeRun calls ``name`` in the Agent's namespace, and defines it from\n``code`` first when the namespace no longer holds that name.",
         "properties": {
-          "exit_code": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exit Code"
+          "code": {
+            "title": "Code",
+            "type": "string"
           },
-          "fired_at": {
-            "title": "Fired At",
-            "type": "number"
-          },
-          "outcome": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperationOutcome"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "name": {
+            "title": "Name",
+            "type": "string"
           }
         },
         "required": [
-          "fired_at"
+          "name",
+          "code"
         ],
-        "title": "EventLastRunView",
+        "title": "EventFunctionAction",
         "type": "object"
       },
       "EventSourceKind": {
@@ -18512,81 +17605,6 @@
         ],
         "title": "EventSourceRuntimeStatus",
         "type": "string"
-      },
-      "EventSpawnExecutionView": {
-        "additionalProperties": false,
-        "description": "The command a spawn fire ran.\n\n``exit_code`` is the command's exit status once it ran to an end, and\n``stderr_line`` the first non-empty line it wrote to standard error.",
-        "properties": {
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "exit_code": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Exit Code"
-          },
-          "kind": {
-            "const": "spawn",
-            "default": "spawn",
-            "title": "Kind",
-            "type": "string"
-          },
-          "operation_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Operation Id"
-          },
-          "phase": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperationPhase"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "selected": {
-            "title": "Selected",
-            "type": "boolean"
-          },
-          "stderr_line": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Stderr Line"
-          }
-        },
-        "required": [
-          "selected"
-        ],
-        "title": "EventSpawnExecutionView",
-        "type": "object"
       },
       "EventSubscriptionOrigin": {
         "description": "Who set a subscription up: an Agent's own call, or the runtime for it.",
@@ -19995,87 +19013,6 @@
         "title": "IMAccountPermissionIdentity",
         "type": "object"
       },
-      "IMActivationDelivery": {
-        "additionalProperties": false,
-        "description": "The immutable attachment and canonical greeting an activation observes.",
-        "properties": {
-          "channel_id": {
-            "minLength": 1,
-            "title": "Channel Id",
-            "type": "string"
-          },
-          "message_id": {
-            "minLength": 1,
-            "title": "Message Id",
-            "type": "string"
-          },
-          "session_id": {
-            "default": "",
-            "title": "Session Id",
-            "type": "string"
-          },
-          "setup_person": {
-            "default": "",
-            "title": "Setup Person",
-            "type": "string"
-          },
-          "setup_person_conversation": {
-            "default": false,
-            "title": "Setup Person Conversation",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "channel_id",
-          "message_id"
-        ],
-        "title": "IMActivationDelivery",
-        "type": "object"
-      },
-      "IMActivationIdentity": {
-        "additionalProperties": false,
-        "description": "Which configured IM profile one activation waits to attach.",
-        "properties": {
-          "activation_id": {
-            "minLength": 1,
-            "title": "Activation Id",
-            "type": "string"
-          },
-          "delivery": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/IMActivationDelivery"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "kind": {
-            "const": "im_activation",
-            "default": "im_activation",
-            "title": "Kind",
-            "type": "string"
-          },
-          "name": {
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
-          },
-          "platform": {
-            "minLength": 1,
-            "title": "Platform",
-            "type": "string"
-          }
-        },
-        "required": [
-          "activation_id",
-          "platform",
-          "name"
-        ],
-        "title": "IMActivationIdentity",
-        "type": "object"
-      },
       "IMIngressMechanism": {
         "enum": [
           "webhook",
@@ -20202,40 +19139,6 @@
           "label"
         ],
         "title": "IMSetupField",
-        "type": "object"
-      },
-      "IMSetupIdentity": {
-        "additionalProperties": false,
-        "description": "Which provider onboarding session one setup round belongs to.\n\nOnly the session's address: no setup field value, credential or QR content\nis part of a Handle identity or of the request arguments recorded with it.",
-        "properties": {
-          "kind": {
-            "const": "im_setup",
-            "default": "im_setup",
-            "title": "Kind",
-            "type": "string"
-          },
-          "name": {
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
-          },
-          "platform": {
-            "minLength": 1,
-            "title": "Platform",
-            "type": "string"
-          },
-          "session_id": {
-            "minLength": 1,
-            "title": "Session Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "session_id",
-          "platform",
-          "name"
-        ],
-        "title": "IMSetupIdentity",
         "type": "object"
       },
       "IMSetupMode": {
@@ -20853,45 +19756,6 @@
           "total"
         ],
         "title": "MailboxObservationView",
-        "type": "object"
-      },
-      "McpCallIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "call_id": {
-            "minLength": 1,
-            "title": "Call Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "mcp_call",
-            "default": "mcp_call",
-            "title": "Kind",
-            "type": "string"
-          },
-          "server_name": {
-            "minLength": 1,
-            "title": "Server Name",
-            "type": "string"
-          },
-          "session_id": {
-            "minLength": 1,
-            "title": "Session Id",
-            "type": "string"
-          },
-          "tool_name": {
-            "minLength": 1,
-            "title": "Tool Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "call_id",
-          "session_id",
-          "server_name",
-          "tool_name"
-        ],
-        "title": "McpCallIdentity",
         "type": "object"
       },
       "McpCredentialBinding": {
@@ -22015,26 +20879,6 @@
         "title": "ModelSettingsView",
         "type": "object"
       },
-      "MsgActionSpec": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "msg",
-            "default": "msg",
-            "title": "Kind",
-            "type": "string"
-          },
-          "text": {
-            "title": "Text",
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "title": "MsgActionSpec",
-        "type": "object"
-      },
       "NamespaceCategoryView": {
         "additionalProperties": false,
         "properties": {
@@ -22581,7 +21425,7 @@
       },
       "PendingHandleReference": {
         "additionalProperties": false,
-        "description": "The one structured name of a Handle whose result was not ready.\n\nCarried by the ``HandleNotReady`` a read raised, so the exception names\nthe same Handle the ``[Handles]`` row and its later ``handle.ready`` do.",
+        "description": "A Handle a historical Step report named as not ready; never written now.",
         "properties": {
           "handle_type": {
             "minLength": 1,
@@ -24847,22 +23691,6 @@
         "title": "PythonEnvironmentPermissionObject",
         "type": "object"
       },
-      "PythonValueRef": {
-        "additionalProperties": false,
-        "description": "Opaque durable identity stored by canonical state and Messages.",
-        "properties": {
-          "python_value_id": {
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Python Value Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "python_value_id"
-        ],
-        "title": "PythonValueRef",
-        "type": "object"
-      },
       "ReasoningEffort": {
         "description": "Reasoning-effort levels accepted by configured models.",
         "enum": [
@@ -25439,18 +24267,6 @@
                 "type": "null"
               }
             ]
-          },
-          "timeout_seconds": {
-            "anyOf": [
-              {
-                "exclusiveMinimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Timeout Seconds"
           }
         },
         "required": [
@@ -25691,36 +24507,6 @@
         "title": "RuntimeDiagnosticSeverity",
         "type": "string"
       },
-      "RuntimeInstallIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "install_id": {
-            "minLength": 1,
-            "title": "Install Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "runtime_install",
-            "default": "runtime_install",
-            "title": "Kind",
-            "type": "string"
-          },
-          "requirements": {
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "title": "Requirements",
-            "type": "array"
-          }
-        },
-        "required": [
-          "install_id",
-          "requirements"
-        ],
-        "title": "RuntimeInstallIdentity",
-        "type": "object"
-      },
       "RuntimeMessageSource": {
         "additionalProperties": false,
         "properties": {
@@ -25744,44 +24530,6 @@
           "content_authority"
         ],
         "title": "RuntimeMessageSource",
-        "type": "object"
-      },
-      "RuntimePackageIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "action": {
-            "minLength": 1,
-            "title": "Action",
-            "type": "string"
-          },
-          "kind": {
-            "const": "runtime_package",
-            "default": "runtime_package",
-            "title": "Kind",
-            "type": "string"
-          },
-          "package_id": {
-            "minLength": 1,
-            "title": "Package Id",
-            "type": "string"
-          },
-          "spec": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Spec"
-          }
-        },
-        "required": [
-          "package_id",
-          "action"
-        ],
-        "title": "RuntimePackageIdentity",
         "type": "object"
       },
       "RuntimeProcessBoundaryView": {
@@ -26691,66 +25439,6 @@
         "title": "SharedContextResource",
         "type": "string"
       },
-      "ShellInvocationExecutionBoundary": {
-        "enum": [
-          "task_sandbox",
-          "host"
-        ],
-        "title": "ShellInvocationExecutionBoundary",
-        "type": "string"
-      },
-      "ShellInvocationExecutionKind": {
-        "enum": [
-          "persistent_session",
-          "sudo",
-          "external"
-        ],
-        "title": "ShellInvocationExecutionKind",
-        "type": "string"
-      },
-      "ShellInvocationIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "command": {
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1,
-            "title": "Command",
-            "type": "array"
-          },
-          "execution_boundary": {
-            "$ref": "#/components/schemas/ShellInvocationExecutionBoundary",
-            "default": "task_sandbox"
-          },
-          "execution_kind": {
-            "$ref": "#/components/schemas/ShellInvocationExecutionKind",
-            "default": "persistent_session"
-          },
-          "invocation_id": {
-            "minLength": 1,
-            "title": "Invocation Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "shell_invocation",
-            "default": "shell_invocation",
-            "title": "Kind",
-            "type": "string"
-          },
-          "session_id": {
-            "default": "",
-            "title": "Session Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "invocation_id",
-          "command"
-        ],
-        "title": "ShellInvocationIdentity",
-        "type": "object"
-      },
       "ShellSpawnArguments": {
         "additionalProperties": false,
         "properties": {
@@ -26916,28 +25604,6 @@
         ],
         "title": "SpanRecord",
         "type": "object"
-      },
-      "SpawnActionView": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "spawn",
-            "default": "spawn",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "title": "SpawnActionView",
-        "type": "object"
-      },
-      "SpawnHoldReason": {
-        "enum": [
-          "consecutive_failures",
-          "outcome_unknown",
-          "no_progress"
-        ],
-        "title": "SpawnHoldReason",
-        "type": "string"
       },
       "StepMode": {
         "description": "Kernel-selected execution policy of one durable Step.",
@@ -27414,6 +26080,14 @@
         ],
         "title": "SubscriptionAction",
         "type": "object"
+      },
+      "SubscriptionHoldReason": {
+        "description": "Why a subscription stopped firing until it is resumed.",
+        "enum": [
+          "no_progress"
+        ],
+        "title": "SubscriptionHoldReason",
+        "type": "string"
       },
       "SubscriptionSourceKind": {
         "description": "What a subscription a card asks for observes.",
@@ -28521,33 +27195,6 @@
         "title": "UsageView",
         "type": "object"
       },
-      "WebDownloadIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "download_id": {
-            "minLength": 1,
-            "title": "Download Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "web_download",
-            "default": "web_download",
-            "title": "Kind",
-            "type": "string"
-          },
-          "url": {
-            "minLength": 1,
-            "title": "Url",
-            "type": "string"
-          }
-        },
-        "required": [
-          "download_id",
-          "url"
-        ],
-        "title": "WebDownloadIdentity",
-        "type": "object"
-      },
       "WebRequestAction": {
         "additionalProperties": false,
         "description": "The method and URL of one web request, as the Agent wrote them.",
@@ -28574,66 +27221,6 @@
           "url"
         ],
         "title": "WebRequestAction",
-        "type": "object"
-      },
-      "WebRequestIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "web_request",
-            "default": "web_request",
-            "title": "Kind",
-            "type": "string"
-          },
-          "method": {
-            "minLength": 1,
-            "title": "Method",
-            "type": "string"
-          },
-          "request_id": {
-            "minLength": 1,
-            "title": "Request Id",
-            "type": "string"
-          },
-          "url": {
-            "minLength": 1,
-            "title": "Url",
-            "type": "string"
-          }
-        },
-        "required": [
-          "request_id",
-          "method",
-          "url"
-        ],
-        "title": "WebRequestIdentity",
-        "type": "object"
-      },
-      "WebSearchIdentity": {
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "const": "web_search",
-            "default": "web_search",
-            "title": "Kind",
-            "type": "string"
-          },
-          "query": {
-            "minLength": 1,
-            "title": "Query",
-            "type": "string"
-          },
-          "search_id": {
-            "minLength": 1,
-            "title": "Search Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "search_id",
-          "query"
-        ],
-        "title": "WebSearchIdentity",
         "type": "object"
       },
       "WebSearchProvider": {

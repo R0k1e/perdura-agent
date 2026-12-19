@@ -40,9 +40,7 @@ _MANAGEMENT = {
     "AgentHandle.send",
     "AgentHandle.result",
     "AgentHandle.cancel",
-    "AgentHandle.pause",
-    "AgentHandle.resume",
-    "AgentHandle.close",
+    "AgentHandle.reopen",
     "AgentHandle.history",
 }
 _COLLECT = """
@@ -56,7 +54,7 @@ def _items(value, key):
         return value[key]
     return getattr(value, key)
 
-catalog = await me.context.capabilities()
+catalog = await me.capabilities()
 tools = catalog["tools"]
 tool_names = sorted(
     (str(row["module"]) + "." + str(row["name"])) if row.get("module") else str(row["name"])
@@ -120,7 +118,6 @@ child = await agents.create({_CHILD_GOAL!r}, returns=str)
 child_id = str(child.context_id)
 item = await work.create("Read the child result", done_when="the child result was read")
 await item.start()
-await item.wait(child)
 await suspend()
 """,
 )

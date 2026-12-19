@@ -29,7 +29,6 @@ from perdura.abi.execution.native_admission import NativeOperationAdmission
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.plugin_operations import PluginRequest
 from perdura.abi.execution.python_value import (
-    HandleIdentityField,
     HandleResultRef,
     PythonValueRef,
 )
@@ -55,7 +54,6 @@ from perdura.abi.execution.search_admission import (
 )
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
-    EventOperationOrigin,
     OperationAuthorizationState,
     OperationOrigin,
     OperationOutcome,
@@ -180,7 +178,6 @@ from perdura.abi.tool.handle_ready import (
     HandleOperationSubmission,
     HandlePublicIdentity,
     IMActivationDelivery,
-    ShellInvocationIdentity,
     WebDownloadIdentity,
     WebRequestIdentity,
     WebSearchIdentity,
@@ -254,7 +251,10 @@ from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
-from perdura.kernel.communication.held_reply import require_held_user_reply
+from perdura.kernel.communication.held_reply import (
+    answers_a_person,
+    require_held_user_reply,
+)
 from perdura.kernel.communication.interaction_commands import (
     ADMIT_PERMISSION_APPROVAL,
     AdmitPermissionApproval,
@@ -264,8 +264,6 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.context.definitions import validate_live_operation_permission_origin
-from perdura.kernel.context.events.models import EventFired, SpawnFireReference
-from perdura.kernel.context.events.spawn import retained_spawn_identity
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.permissions import (
@@ -332,7 +330,6 @@ from perdura.primitive.identities import (
     RunId,
     SecretRevision,
     StepId,
-    SubscriptionId,
 )
 from perdura.primitive.text_redaction import secret_argument_replacements
 from pydantic import BaseModel, ConfigDict, TypeAdapter
@@ -859,7 +856,11 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     def _require_recorded_user_reply(
         self, state: ContextState, arguments: JsonObject
     ) -> None:
-        if self._source(state).request.tool_name == "user_channel_reply.reply":
+        if self._source(
+            state
+        ).request.tool_name == "channel.reply" and answers_a_person(
+            arguments, state.communication
+        ):
             require_held_user_reply(
                 owner=self.context_id,
                 sender_endpoint_id=state.run(self.run_id).responsible_endpoint_id,
@@ -2619,11 +2620,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> HandleSpec:
         self.coordinator.require_held()
         queries = self.services.configurations
-        if isinstance(record.origin, EventOperationOrigin):
-            spec, _ = await self._require_spawn_handle_held(
-                caller_state, owner_state, record
-            )
-            return spec
         if queries is None or record.run_id is None:
             raise ContextAccessDenied("Handle result has no admitted owner runtime")
         configuration = await queries.configuration_for_held(owner_state, record.run_id)
@@ -2669,103 +2665,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 "Handle result is not available to this caller and actual owner"
             )
         return spec
-
-    async def _require_spawn_handle_held(
-        self, caller: ContextState, owner: ContextState, record: OperationRecord
-    ) -> tuple[HandleSpec, ShellInvocationIdentity]:
-        self.coordinator.require_held()
-        origin = record.origin
-        identity = retained_spawn_identity(owner.events, record)
-        queries = self.services.configurations
-        if (
-            queries is None
-            or caller.record.context_id != owner.record.context_id
-            or record.context_id != self.context_id
-            or not isinstance(record, NativeOperationRecord)
-            or record.host_handle_source_operation_id is not None
-            or identity is None
-            or not isinstance(origin, EventOperationOrigin)
-        ):
-            raise ContextAccessDenied(
-                "Handle result has no exact subscription invocation"
-            )
-        positioned = await self.contexts.get_message(
-            record.context_id, origin.fired_message_id
-        )
-        fire = None if positioned is None else positioned[2].data
-        subscription = owner.events.require(origin.subscription_id)
-        if (
-            not isinstance(fire, EventFired)
-            or fire.subscription_id != origin.subscription_id
-            or not isinstance(fire.action, SpawnFireReference)
-            or not fire.action.selected
-            or fire.action.registration_id != subscription.registered_message_id
-        ):
-            raise ContextAccessDenied(
-                "Shell invocation has no exact committed timer fire"
-            )
-        configuration = await queries.configuration_for_held(caller, self.run_id)
-        registry = queries.runtime_for(configuration).registry
-        try:
-            spec = registry.resolve_native_handle_spec(
-                HandleIdentityKind.SHELL_INVOCATION
-            )
-            if spec != registry.resolve_produced_handle_spec(
-                str(record.request.tool_name)
-            ):
-                raise ContextAccessDenied(
-                    "Shell invocation does not match its declared producer"
-                )
-        except (LookupError, ValueError) as error:
-            raise ContextAccessDenied(
-                "Shell invocation producer is unavailable"
-            ) from error
-        reader = spec.result_reader()
-        if reader is None or not all(
-            condition.allows(
-                configuration.layer, caller=self.context_id, target=record.context_id
-            )
-            for condition in (spec.availability, reader.availability)
-        ):
-            raise ContextAccessDenied("Shell invocation is unavailable to this caller")
-        return spec, identity
-
-    async def subscription_spawn_history(
-        self, subscription_id: SubscriptionId, limit: int
-    ) -> JsonValue:
-        self.coordinator.require_held()
-        state = self.snapshot()
-        state.events.require(subscription_id)
-        records = [
-            record
-            for record in state.operations.operations
-            if isinstance(record.origin, EventOperationOrigin)
-            and record.origin.subscription_id == subscription_id
-            and retained_spawn_identity(state.events, record) is not None
-        ]
-        results: list[JsonValue] = []
-        for record in records[-limit:]:
-            spec, identity = await self._require_spawn_handle_held(state, state, record)
-            values: JsonObject = {
-                "operation_id": str(record.operation_id),
-                **identity.model_dump(mode="json", exclude={"kind"}),
-            }
-            reference = HandleResultRef(
-                handle_type=spec.handle_type,
-                identity=tuple(
-                    HandleIdentityField(name=name, value=value)
-                    for name, value in values.items()
-                ),
-            )
-            results.append(reference.model_dump(mode="json"))
-        return results
-
-    async def require_subscription_spawn(self, operation_id: OperationId) -> None:
-        async with self.coordinator.hold():
-            state = await self._validate_source()
-            await self._require_spawn_handle_held(
-                state, state, state.operations.require(operation_id)
-            )
 
     async def _require_context_goal_source_held(self, record: OperationRecord) -> None:
         if record.request.name not in CONTEXT_CREATION_OPERATIONS:

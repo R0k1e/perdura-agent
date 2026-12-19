@@ -11,7 +11,7 @@ from __future__ import annotations
 from perdura.abi.execution.expected_failure import quoted_goal
 from perdura.kernel.context.work.models import WorkPhase
 
-_ACTIVE_ONLY_CALLS = frozenset({"wait", "withdraw", "complete"})
+_ACTIVE_ONLY_CALLS = frozenset({"complete"})
 
 
 def phase_refusal_sentence(call: str, goal: str, phase: WorkPhase) -> str:
@@ -75,23 +75,3 @@ def over_long_cancel_note_sentence(goal: str, *, note_chars: int) -> str:
         "short account of what it tried and where it got stuck, and put the "
         "detail in a WorkItem ref or a message before cancelling."
     )
-
-
-def complete_while_waiting_sentence(goal: str) -> str:
-    return (
-        f"The complete method refused for {quoted_goal(goal)}: it still holds an unresolved "
-        "wait; call await item.withdraw() on the held WorkItem or let it resolve first."
-    )
-
-
-UNCONSTRAINED_WAIT_SENTENCE = (
-    "A wait on a message needs a ReplyAnchor target; without one it can "
-    "resolve on this Task's own tool result. Name the ReplyAnchor of the "
-    "interaction or message you are waiting on; cel_condition narrows that "
-    "wait and cannot stand alone."
-)
-
-
-def unresolvable_operation_sentence(goal: str, *, foreign: bool) -> str:
-    cause = "belongs to another Task" if foreign else "is unknown"
-    return f"The wait method refused for {quoted_goal(goal)}: an awaited operation {cause}."

@@ -13,7 +13,7 @@ vi.mock("./useResumeSubscription", () => ({ useResumeSubscription: () => ({ isPe
 vi.mock("./eventsQueries", () => ({ useContextEvents: () => ({ isPending: false, isError: false, error: null, data: rules.items }) }));
 vi.mock("@/domains/personal/contextQueries", () => ({ useContextProgressQuery: () => ({ data: { firings_held_until: progress.firingsHeldUntil } }) }));
 
-const rule = (event_id: string, status: string, origin = "agent") => ({ owner_context_id: "owner", event_id, origin, registered_at: 1, status, source_runtime: "ready", fire_count: 3, next_fire_at: 1_900_000_000, last_fired_at: 1_800_000_000, action: { kind: "msg", text: `Continue ${event_id}` }, source: { kind: "timer", schedule: "every", seconds: 86_400, max_fires: 5 } });
+const rule = (event_id: string, status: string, origin = "agent") => ({ owner_context_id: "owner", event_id, origin, registered_at: 1, status, source_runtime: "ready", fire_count: 3, next_fire_at: 1_900_000_000, last_fired_at: 1_800_000_000, action: null, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 86_400, max_fires: 5 } });
 
 it("lists the Agent's rules, active first, each opening its existing detail on Triggers", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,8 +39,8 @@ it("lists the Agent's rules, active first, each opening its existing detail on T
 it("uses a recorded name or the source kind, and does not quote the action or pair zero fires with never fired", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   rules.items = [
-    { ...rule("named", "active"), name: "Morning export", fire_count: 0, last_fired_at: null, action: { kind: "msg", text: "Do not use this paragraph as the title" } },
-    { ...rule("cron", "active"), name: null, fire_count: 2, source_runtime: "ready", source: { kind: "timer", schedule: "cron", cron_expr: "0 8 * * *", timezone_name: "Asia/Shanghai", max_fires: 5 }, action: { kind: "msg", text: "A long instruction that must not be the title" } },
+    { ...rule("named", "active"), name: "Morning export", fire_count: 0, last_fired_at: null, action: { name: "do_not_use_this_paragraph", code: "async def do_not_use_this_paragraph(event):\n    pass" } },
+    { ...rule("cron", "active"), name: null, fire_count: 2, source_runtime: "ready", source: { kind: "timer", schedule: "cron", cron_expr: "0 8 * * *", timezone_name: "Asia/Shanghai", max_fires: 5 }, action: { name: "must_not_be_the_title", code: "async def must_not_be_the_title(event):\n    pass" } },
     { ...rule("failed", "exhausted"), name: "Nightly close", source_runtime: "failed", fire_count: 4, next_fire_at: null },
     { ...rule("starting", "active"), name: "Morning sheet", source_runtime: "starting", fire_count: 0, last_fired_at: null },
     { ...rule("stopped", "cancelled"), name: "Old digest", source_runtime: "unavailable", fire_count: 1 },
@@ -53,7 +53,7 @@ it("uses a recorded name or the source kind, and does not quote the action or pa
   const namedFacts = rows[0]?.querySelector(".trigger-rule-facts")?.textContent ?? "";
   expect(namedFacts).toContain(t("personal.eventNeverFired"));
   expect(namedFacts).not.toContain(t("personal.eventFireCount", { count: 0 }));
-  expect(namedFacts).not.toContain("Do not use this paragraph");
+  expect(namedFacts).not.toContain("do_not_use_this_paragraph");
   const cronFacts = rows[1]?.querySelector(".trigger-rule-facts")?.textContent ?? "";
   expect(rows[1]?.querySelector(".trigger-rule-name")?.textContent).toBe(t("events.sourceKind.timer"));
   expect(cronFacts).toContain(t("events.source.cronScheduled"));
@@ -87,10 +87,10 @@ it("shows the empty state when the Agent has no rules", async () => {
   await act(async () => root.unmount());
 });
 
-it("shows a paused scheduled command with its last run and why it paused", async () => {
+it("shows a paused function subscription with why it paused", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   rules.items = [
-    { ...rule("check", "paused"), name: "Vault check", action: { kind: "spawn" }, last_run: { fired_at: 1_800_000_000, outcome: "succeeded", exit_code: 3 }, pause_reason: "consecutive_failures" },
+    { ...rule("check", "paused"), name: "Vault check", action: { name: "check_vault", code: "async def check_vault(event):\n    pass" }, pause_reason: "no_progress" },
     { ...rule("digest", "active"), name: "Digest" },
   ];
   const container = document.createElement("div"); const root = createRoot(container);
@@ -99,10 +99,9 @@ it("shows a paused scheduled command with its last run and why it paused", async
   expect(rows.map(row => row.dataset.eventId)).toEqual(["digest", "check"]);
   const paused = rows[1]?.querySelector(".trigger-rule-facts")?.textContent ?? "";
   expect(paused).toContain(t("events.subscriptionStatus.paused"));
-  expect(paused).toContain(t("events.lastRun.exited", { at: formatTimestamp(1_800_000_000), code: 3 }));
-  expect(paused).toContain(t("events.pauseReason.consecutive_failures"));
+  expect(paused).toContain(t("events.pauseReason.no_progress"));
   const active = rows[0]?.querySelector(".trigger-rule-facts")?.textContent ?? "";
-  expect(active).not.toContain(t("events.pauseReason.consecutive_failures"));
+  expect(active).not.toContain(t("events.pauseReason.no_progress"));
   await act(async () => root.unmount());
 });
 

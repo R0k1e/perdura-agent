@@ -124,18 +124,6 @@ def _restatement_command_id(
     )
 
 
-def context_goal_readiness_message_id(
-    operation: OperationRecord, outcome_message_id: MessageId
-) -> MessageId:
-    """The readiness that states this exact goal outcome, before or after delivery."""
-    completion = _completion_command_id(operation, outcome_message_id)
-    if operation.outcome is None or operation.terminal_message_id == derive_message_id(
-        completion, 0
-    ):
-        return derive_message_id(completion, 1)
-    return derive_message_id(_restatement_command_id(operation, outcome_message_id), 0)
-
-
 def _creator_readiness(
     context_id: ContextId,
     signature: ContextGoalSignature,

@@ -314,10 +314,10 @@ _APPROVAL_SURFACE_LABELS = ("approve_label", "always_label", "deny_label")
 
 
 class VisibleInteractionResponseContent(BaseModel):
-    """An interaction answer, stated as the value its request Handle's ``get()`` returns.
+    """An interaction answer, stated as the value its request Handle awaits to.
 
     The reply is the delivery of the request's result, so it states the answer
-    once, in the one shape ``interaction_answer`` gives the Handle's ``get()``
+    once, in the one shape ``interaction_answer`` gives the awaited Handle
     (INTERACTION-ANSWER-IS-ITS-RESULT), not the wire response it was built from.
     """
 

@@ -36,7 +36,7 @@ export type RuleFact = Pick<DashboardContextEventOutput, "action" | "next_fire_a
 // kind vocabularies directly (`EventsBrowserPanel.tsx`), and this module
 // already owns the one place each is derived from the generated union.
 export type EventSourceKind = NonNullable<EventSource["kind"]>;
-export type EventActionKind = NonNullable<EventAction["kind"]>;
+export type EventActionKind = "wake" | "code";
 
 // The generated members carry `kind` as an optional literal, which cannot
 // discriminate: `undefined` matches every member. Each member's own required
@@ -44,8 +44,7 @@ export type EventActionKind = NonNullable<EventAction["kind"]>;
 type TimerSource = Extract<EventSource, { schedule: string }>;
 type WebhookSource = Extract<EventSource, { endpoint_id: string }>;
 type FileSource = Extract<EventSource, { paths: string[] }>;
-type MsgAction = Extract<EventAction, { text: string }>;
-type CodeAction = Extract<EventAction, { program: string }>;
+type FunctionAction = NonNullable<EventAction>;
 
 export type EventActivity = DashboardEventActivityListResponseOutput[number];
 
@@ -176,9 +175,8 @@ const SOURCE_KIND_KEY: Readonly<Record<EventSourceKind, TranslationKey>> =
 
 const ACTION_KIND_KEY: Readonly<Record<EventActionKind, TranslationKey>> =
   Object.freeze({
-    msg: "events.actionKind.msg",
+    wake: "events.actionKind.wake",
     code: "events.actionKind.code",
-    spawn: "events.actionKind.spawn",
   });
 
 export function sourceKindLabel(kind: EventSourceKind): string {
@@ -428,56 +426,24 @@ export function describeSource(event: Pick<RuleFact, "source" | "next_fire_at">)
 }
 
 /**
- * What the rule does when it fires, in its own terms: the message it sends, the
- * program it starts.
+ * What the rule does when it fires, in its own terms: with no action it wakes
+ * the owning Agent with the event; with one it runs the registered function.
  */
 export function describeAction(event: RuleFact): RuleSide {
   const action: EventAction = event.action;
-  if ("text" in action) {
-    return withoutRestatedDetail(messageSide(action));
+  if (action == null) {
+    return { kind: t(ACTION_KIND_KEY.wake), headline: t("events.action.wakeHeadline"), detail: [] };
   }
-  if ("program" in action) {
-    return withoutRestatedDetail(codeSide(action));
-  }
-  const kind = t(ACTION_KIND_KEY.spawn);
-  return { kind, headline: kind, detail: [] };
+  return withoutRestatedDetail(functionSide(action));
 }
 
-function messageSide(action: MsgAction): RuleSide {
-  return {
-    kind: t(ACTION_KIND_KEY.msg),
-    headline: t("events.action.messageHeadline", {
-      text: clampToHeadline(action.text),
-    }),
-    detail: [
-      { label: t("events.action.textLabel"), value: action.text, verbatim: false },
-    ],
-  };
-}
-
-function codeSide(action: CodeAction): RuleSide {
-  const detail: SummaryField[] = [
-    {
-      label: t("events.action.resourceNameLabel"),
-      value: action.name,
-      verbatim: false,
-    },
-    ...(action.arguments_excerpt == null
-      ? []
-      : [
-          {
-            label: t("events.action.argumentsLabel"),
-            value: action.arguments_excerpt,
-            verbatim: true,
-          },
-        ]),
-  ];
+function functionSide(action: FunctionAction): RuleSide {
   return {
     kind: t(ACTION_KIND_KEY.code),
-    headline: clampToHeadline(action.program),
+    headline: clampToHeadline(action.name),
     detail: [
-      ...detail,
-      { label: t("events.action.programLabel"), value: action.program, verbatim: true },
+      { label: t("events.action.functionLabel"), value: action.name, verbatim: true },
+      { label: t("events.action.codeLabel"), value: action.code, verbatim: true },
     ],
   };
 }
@@ -591,62 +557,48 @@ export function triggerExecutionSummary(
   return readiness == null ? executed : `${executed} · ${readiness}`;
 }
 
-/**
- * A spawn rule's latest run and, while it is paused, why. A run that ended with
- * its command's exit status states that status; any other ending states the
- * outcome. A rule that never ran a command states nothing here.
- */
-const RUN_OUTCOME_KEY: Readonly<Record<OperationOutcome, TranslationKey>> = Object.freeze({
-  succeeded: "events.lastRun.outcome.succeeded",
-  failed: "events.lastRun.outcome.failed",
-  timed_out: "events.lastRun.outcome.timed_out",
-  cancelled: "events.lastRun.outcome.cancelled",
-  outcome_unknown: "events.lastRun.outcome.outcome_unknown",
-});
-
+/** Why a paused subscription stopped firing, or nothing when it did not hold itself. */
 const PAUSE_REASON_KEY: Readonly<Record<NonNullable<DashboardContextEventOutput["pause_reason"]>, TranslationKey>> = Object.freeze({
-  consecutive_failures: "events.pauseReason.consecutive_failures",
-  outcome_unknown: "events.pauseReason.outcome_unknown",
   no_progress: "events.pauseReason.no_progress",
 });
 
-export function lastRunSummary(rule: {
-  last_run?: DashboardContextEventOutput["last_run"];
+export function pauseReasonNote(rule: {
   pause_reason?: DashboardContextEventOutput["pause_reason"];
 }): string | null {
-  const run = rule.last_run;
-  const facts: string[] = [];
-  if (run != null) {
-    const at = formatTimestamp(run.fired_at);
-    if (run.outcome == null) facts.push(t("events.lastRun.running", { at }));
-    else if (run.outcome === "succeeded" && run.exit_code != null) facts.push(t("events.lastRun.exited", { at, code: run.exit_code }));
-    else facts.push(t("events.lastRun.ended", { at, outcome: t(RUN_OUTCOME_KEY[run.outcome]) }));
-  }
-  if (rule.pause_reason != null) facts.push(t(PAUSE_REASON_KEY[rule.pause_reason]));
-  return facts.length === 0 ? null : facts.join(" · ");
+  return rule.pause_reason == null ? null : t(PAUSE_REASON_KEY[rule.pause_reason]);
 }
+
+const NOTIFY_KEY: Readonly<Record<DashboardContextEventOutput["notify"], TranslationKey>> = Object.freeze({
+  always: "events.notify.always",
+  on_failure: "events.notify.on_failure",
+  never: "events.notify.never",
+});
 
 const ACTION_BODY_LIMIT = 120;
 
-/** The registered action once. A long or multiline body can collapse visually; the string is not copied. */
-export function actionBody(action: EventAction): {
+/**
+ * The registered action once: the wake sentence, or the function's source with
+ * its name and notify setting as facts. A long or multiline body can collapse
+ * visually; the string is not copied.
+ */
+export function actionBody(rule: Pick<DashboardContextEventOutput, "action" | "notify">): {
   text: string;
   code: boolean;
   collapses: boolean;
   facts: readonly SummaryField[];
 } {
-  if (action.kind === "spawn") {
-    return { text: t(ACTION_KIND_KEY.spawn), code: false, collapses: false, facts: [] };
+  const action = rule.action;
+  if (action == null) {
+    return { text: t("events.action.wakeHeadline"), code: false, collapses: false, facts: [] };
   }
-  const code = "program" in action;
-  const text = code ? action.program : action.text;
-  const side = code ? codeSide(action) : messageSide(action);
-  const omitted = new Set<string>([t("events.action.textLabel"), t("events.action.programLabel")]);
   return {
-    text,
-    code,
-    collapses: text.length > ACTION_BODY_LIMIT || text.includes("\n"),
-    facts: side.detail.filter((field) => !omitted.has(field.label)),
+    text: action.code,
+    code: true,
+    collapses: action.code.length > ACTION_BODY_LIMIT || action.code.includes("\n"),
+    facts: [
+      { label: t("events.action.functionLabel"), value: action.name, verbatim: true },
+      { label: t("events.action.notifyLabel"), value: t(NOTIFY_KEY[rule.notify]), verbatim: false },
+    ],
   };
 }
 

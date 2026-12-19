@@ -119,7 +119,6 @@ from perdura.kernel.context.metadata_commands import (
     metadata_message_definitions,
 )
 from perdura.kernel.context.operation_state import (
-    enrich_spawn_terminals,
     plugin_is_visible,
     reduce_context_operations,
     select_context_operations,
@@ -163,10 +162,6 @@ from perdura.kernel.context.work.definitions import (
     WorkCommandDependencies,
     work_command_definitions,
     work_message_definitions,
-)
-from perdura.kernel.context.work.operation_wait_admission import (
-    OPERATION_WAIT_SETTLEMENT_MESSAGE_NAMES,
-    plan_operation_terminal_settlement,
 )
 from perdura.kernel.context.work.publication_commands import (
     publication_message_definitions,
@@ -223,10 +218,6 @@ from perdura.kernel.run.naming_commands import (
 from perdura.kernel.run.special_requests import (
     special_run_command_definitions,
     special_run_message_definitions,
-)
-from perdura.kernel.run.suspend_deadline import (
-    suspend_deadline_command_definition,
-    suspend_deadline_message_definition,
 )
 from perdura.kernel.syscall.definitions import (
     SyscallCommandDependencies,
@@ -838,6 +829,19 @@ def validate_context_post_source(
                 "A subscription's approval requires its active subscription"
             )
         return
+    if (
+        isinstance(command.content, InteractionRequestContent)
+        and command.content.run_id is None
+    ):
+        # A CodeRun's card belongs to its Context, which sends it itself.
+        if (
+            origin is not None
+            or command.content.context_id != current.record.context_id
+            or not isinstance(sender, ContextEndpointDescriptor)
+            or sender.context_id != current.record.context_id
+        ):
+            raise ContextCommandRefused("A CodeRun's card is sent by its own Context")
+        return
     if isinstance(command.content, InteractionRequestContent):
         content = command.content
         if (
@@ -963,7 +967,6 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *context_budget_unrelievable_message_definitions(),
         run_opening_brief_message_definition(reduce_context_observation),
         step_report_message_definition(reduce_context_observation),
-        suspend_deadline_message_definition(reduce_context_observation),
         step_write_receipt_message_definition(reduce_context_observation),
         step_check_receipt_message_definition(reduce_context_observation),
         *syscall_message_definitions(reduce_context_operations),
@@ -1036,7 +1039,6 @@ def context_command_definitions(
     )
     return (
         assign_input,
-        suspend_deadline_command_definition(),
         *received_message_commands(),
         *settings_command_definitions(),
         *metadata_command_definitions(),
@@ -1068,18 +1070,10 @@ def context_command_definitions(
                 active_origin_validator=syscall_origin_is_active,
                 visible_plugin_validator=plugin_is_visible,
                 message_definitions=message_definitions,
-                terminal_settlement_planner=plan_operation_terminal_settlement,
-                enrich_terminal_records=enrich_spawn_terminals,
-                terminal_settlement_message_names=frozenset(
-                    OPERATION_WAIT_SETTLEMENT_MESSAGE_NAMES
-                ),
             )
         ),
         *work_command_definitions(
-            WorkCommandDependencies(
-                state_selector=select_context_work,
-                message_definitions=message_definitions,
-            )
+            WorkCommandDependencies(state_selector=select_context_work)
         ),
         *schedule_command_definitions(select_context_schedules),
         *code_run_command_definitions(),

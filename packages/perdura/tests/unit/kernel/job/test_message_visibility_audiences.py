@@ -26,7 +26,6 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import (
     ChannelMemberAudience,
     OwnRunAudience,
-    WakeWhen,
 )
 from perdura.abi.plugin.channel import CommunicationOrigin
 from perdura.abi.tool.handle_ready import CodeHandleIdentity, HandleReady
@@ -37,12 +36,6 @@ from perdura.kernel.communication.models import (
     MessageAddressing,
     MessageContentKind,
     TextMessageContent,
-)
-from perdura.kernel.context.change import (
-    CONTEXT_CHANGED,
-    ContextChanged,
-    WorkChangeLine,
-    WorkChangeTransition,
 )
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.execution.step_report import (
@@ -261,28 +254,3 @@ def test_ambient_channel_traffic_is_narrowed_by_the_admit_condition() -> None:
 
     assert directed is not None
     assert ambient is None
-
-
-def test_a_wait_outcome_wakes_the_run_in_its_owning_context() -> None:
-    definitions = context_message_registry()
-    message = _message(
-        CONTEXT_CHANGED,
-        ContextChanged(
-            lines=(
-                WorkChangeLine(
-                    transition=WorkChangeTransition.WAIT_RESOLVED,
-                    goal="Wait for the answer",
-                    owner_context_id=CONTEXT_ID,
-                ),
-            )
-        ),
-        message_id="context-changed-wait-resolved-1",
-    )
-    state = state_with_active_step()
-    delivery = _resolve(state, RUN_ID, message)
-    visibility = definitions.resolve_visibility(CONTEXT_CHANGED)
-
-    assert isinstance(visibility.wake, WakeWhen)
-    assert visibility.wake.condition.rule.strip() != ""
-    assert delivery is not None
-    assert _wakes(state, RUN_ID, message) is True

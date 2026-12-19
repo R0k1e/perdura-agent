@@ -16,13 +16,11 @@ from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
     CodeOperationOrigin,
     CodeRunOperationOrigin,
-    EventOperationOrigin,
     OperationPhase,
     OperationRecord,
     StepOperationOrigin,
 )
 from perdura.abi.notice.message_name import parse_message_name
-from perdura.abi.plugin.events import MsgActionSpec
 from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
 )
@@ -46,7 +44,6 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
 )
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
-from perdura.kernel.context.events.spawn import retained_spawn_identity
 from perdura.kernel.context.goal import (
     ContextGoalFailed,
     ContextGoalReturned,
@@ -84,13 +81,6 @@ from perdura.kernel.run.models import (
 )
 from perdura.kernel.run.progress_history import StepProgressHistory
 from perdura.kernel.run.projections import StepProjection
-from perdura.kernel.syscall.messages import (
-    SYSCALL_FAILED,
-    SYSCALL_OUTCOME_UNKNOWN,
-    SYSCALL_SUCCEEDED,
-    SYSCALL_TIMED_OUT,
-    SpawnTerminalNotice,
-)
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
 from perdura.primitive.identities import (
@@ -415,11 +405,9 @@ class ContextState(BaseModel):
                         return None
             span = identity_span(previous.work.items, admitted.work.items)
             if span is not None:
-                index = _INDEXES.of(previous, lambda: _index(previous))
                 try:
                     admitted._require_owned_work(
                         admitted.work.items[span.start : span.resulting_stop],
-                        index.runs,
                         previous.find_step,
                     )
                 except ValueError:
@@ -519,7 +507,7 @@ class ContextState(BaseModel):
                 )
             )
         ):
-            # Replacing a subscription can invalidate retained spawn inputs and
+            # Replacing a subscription can invalidate retained event inputs and
             # belongs to full validation. Updating its execution facts cannot.
             return None
         if added_runs:
@@ -650,7 +638,6 @@ class ContextState(BaseModel):
                 return None
             admitted._require_owned_work(
                 admitted.work.items[work_span.start : work_span.resulting_stop],
-                index.runs,
                 admitted.find_step,
             )
         if sum(run.phase in MUTATING_RUN_PHASES for run in admitted.open_runs()) > 1:
@@ -869,7 +856,7 @@ class ContextState(BaseModel):
                     )
         for operation in self.operations.operations:
             _require_operation_owner(self, operation, known_runs)
-        self._require_owned_work(self.work.items, known_runs, indexed_steps.get)
+        self._require_owned_work(self.work.items, indexed_steps.get)
         for step in self.steps:
             self._require_step_work(step)
         if any(int(step.seq) != position for position, step in enumerate(self.steps)):
@@ -951,30 +938,6 @@ class ContextState(BaseModel):
                     raise ValueError(
                         "Missed timer input requires its owning Context's fact"
                     )
-            elif frame.meta.name in {
-                SYSCALL_SUCCEEDED,
-                SYSCALL_FAILED,
-                SYSCALL_TIMED_OUT,
-                SYSCALL_OUTCOME_UNKNOWN,
-            }:
-                payload = frame.payload
-                if not isinstance(payload, dict) or not isinstance(
-                    identity := payload.get("operation_id"), str
-                ):
-                    raise ValueError("Spawn input requires its terminal invocation")
-                notice = SpawnTerminalNotice.model_validate(payload.get("spawn_notice"))
-                operation = self.operations.get(OperationId(identity))
-                if (
-                    operation is None
-                    or operation.terminal_message_id != item.message_id
-                    or operation.context_id != self.record.context_id
-                    or notice.context_id != self.record.context_id
-                    or operation.origin != notice.origin
-                    or retained_spawn_identity(self.events, operation) is None
-                ):
-                    raise ValueError(
-                        "Spawn input does not match its retained invocation"
-                    )
             elif frame.meta.name != parse_message_name("event.fired"):
                 raise ValueError(
                     "Non-channel input requires its canonical event firing"
@@ -982,14 +945,15 @@ class ContextState(BaseModel):
             else:
                 fired = EventFired.model_validate(frame.payload)
                 if (
-                    not isinstance(fired.action, MsgActionSpec)
+                    fired.action is not None
                     or self.events.require(
                         fired.subscription_id
                     ).subscription.owner_context_id
                     != self.record.context_id
                 ):
                     raise ValueError(
-                        "Event input requires its owning Context message action"
+                        "Event input requires its owning Context's subscription "
+                        "without an action"
                     )
         elif posted is None or posted.channel_id != item.channel_id:
             raise ValueError(
@@ -1071,17 +1035,11 @@ class ContextState(BaseModel):
     def _require_owned_work(
         self,
         items: tuple[WorkItemRecord, ...],
-        known_runs: Container[RunId],
         find_step: Callable[[StepId], StepProjection | None],
     ) -> None:
         for item in items:
             if item.context_id != self.record.context_id:
                 raise ValueError("WorkItems must belong to their owning Context")
-            if (
-                item.active_wait is not None
-                and item.active_wait.run_id not in known_runs
-            ):
-                raise ValueError("Work wait must belong to an actual Context Run")
             if (item.created_by_run_id is None) != (item.created_from_step_id is None):
                 raise ValueError("Work creation provenance requires both Run and Step")
             if item.created_from_step_id is not None:
@@ -1531,14 +1489,6 @@ def _require_operation_owner(
         step = state.find_step(operation.origin.step_id)
         if step is None or step.run_id != operation.run_id:
             raise ValueError("Step operation must name its exact Context Run")
-    if isinstance(operation.origin, EventOperationOrigin):
-        if (
-            state.events.require(
-                operation.origin.subscription_id
-            ).subscription.owner_context_id
-            != context_id
-        ):
-            raise ValueError("Event operation belongs to another Context subscription")
     if isinstance(operation.origin, AppPortOperationOrigin):
         if operation.origin.context_id != context_id:
             raise ValueError("App port operation belongs to another Context")

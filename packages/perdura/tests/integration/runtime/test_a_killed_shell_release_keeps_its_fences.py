@@ -38,7 +38,7 @@ _MARKER = "shell-release-marker.txt"
 _PROGRAM = execute_python_turn(
     "Write a file with an ordinary shell invocation.",
     f"""session = await shell.new_session()
-job = await session.spawn(["bash", "-c", "echo executed >> {_MARKER}"])
+job = session.spawn(["bash", "-c", "echo executed >> {_MARKER}"])
 await suspend()""",
 )
 

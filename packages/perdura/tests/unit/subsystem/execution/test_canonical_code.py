@@ -243,7 +243,7 @@ def test_a_value_that_calls_awaits_binds_or_opens_a_scope_cannot_be_taken(
     "code",
     [
         "answer = 42\nreturn {'answer': answer, 'files': paths}\n",
-        "x = await h.get()\nreturn x.field\n",
+        "x = await h\nreturn x.field\n",
         "x: int = 1\nreturn [x]\n",
         "x += 1\nreturn x - failed\n",
         "x.sort()\nreturn x[0]\n",
@@ -305,7 +305,7 @@ def _causes(code: str) -> dict[int, tuple[str, list[tuple[str, str | None]]]]:
         ("return len(rows)\n", [("call", "len")]),
         ("return report.path.resolve()\n", [("call", "report.path.resolve")]),
         ("return make()()\n", [("call", None), ("call", "make")]),
-        ("return await handle.get()\n", [("await", None), ("call", "handle.get")]),
+        ("return await handle\n", [("await", None)]),
         ("return [p for p in paths]\n", [("comprehension", None)]),
         ("return {p for p in paths}\n", [("comprehension", None)]),
         ("return {p: 1 for p in paths}\n", [("comprehension", None)]),

@@ -248,7 +248,6 @@ _SUBSCRIBE_AND_SUSPEND = execute_python_turn(
     "Subscribing to new text files in the Run workspace, then waiting.",
     """await events.subscribe(
     source=events.source.file.watch([\"*.txt\"], changes=[\"created\"]),
-    action=events.action.msg(text=\"a text file arrived\"),
 )
 await suspend()""",
 )
@@ -256,7 +255,6 @@ _SUBSCRIBE_FOR_EVENT_EXECUTION = execute_python_turn(
     "Keep a Context Event that starts a Run when a file arrives.",
     """await events.subscribe(
     source=events.source.file.watch(["arrivals/*.txt"], changes=["created"]),
-    action=events.action.msg(text="Observe this file arrival"),
 )
 await suspend()""",
 )

@@ -204,8 +204,6 @@ export const zhCNWorkbench = {
     "workPhaseReadyNotRunnable": "不可运行",
     "workPhaseActive": "进行中",
     "workPhaseWaiting": "等待中",
-    "workPhaseWaitingDeadline": "等待截止时间",
-    "workPhaseWaitingMessage": "等待消息",
     "workPhaseCompleted": "已完成",
     "workPhaseCancelled": "已取消",
     "stepModeCompression": "压缩",
@@ -268,8 +266,6 @@ export const zhCNWorkbench = {
     "actionCompleted": "已完成",
     "actionCancelled": "已取消",
     "actionRemoved": "已删除",
-    "actionWaitRegistered": "已登记等待",
-    "actionWaitResolved": "已解除等待",
     "workItemFallback": "工作项",
   },
 } as const satisfies CatalogShape<typeof workbench>;

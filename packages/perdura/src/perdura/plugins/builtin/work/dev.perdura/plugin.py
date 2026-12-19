@@ -10,16 +10,13 @@ from perdura.abi.plugin.tool_result import (
     build_plugin_tool_result_definition,
     build_plugin_tool_result_presentation_registration,
 )
-from perdura.abi.tool.availability import WORKERS_ONLY
 from perdura.abi.tool.specification import ModuleTier
-from perdura.abi.tool.taught_passage import TaughtPassage
 from perdura.plugins.builtin.work.docs import get_module_docs, get_module_shape_docs
 from perdura.plugins.builtin.work.execution_provider import WorkExecutionProvider
 from perdura.plugins.builtin.work.tools import (
     WorkCreateTool,
     WorkItemHandle,
 )
-from perdura.plugins.builtin.work.tools.work_handle import ABSOLUTE_TIMER_WAIT
 from perdura.plugins.tool._module_plugin import register_builtin_tool_module
 from perdura.plugins.tool.communication_send_result_visibility import (
     COMMUNICATION_SEND_TOOL_RESULT_ADMIT,
@@ -35,13 +32,6 @@ def register(ctx: PluginContext) -> None:
         module_docs=get_module_docs(),
         module_shape_docs=get_module_shape_docs(),
         tier=ModuleTier.STANDARD,
-        taught_passages=(
-            TaughtPassage(
-                module="events.source.timer",
-                passage=ABSOLUTE_TIMER_WAIT,
-                availability=WORKERS_ONLY,
-            ),
-        ),
         kernel_op_registrars=(
             kernel_registrar_document(
                 PluginCallableReference(

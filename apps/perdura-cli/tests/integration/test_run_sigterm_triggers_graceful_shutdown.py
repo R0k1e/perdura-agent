@@ -107,7 +107,7 @@ def _held_step_code(base_url: str) -> ExecutePythonTurn:
 
     return execute_python_turn(
         "Starting a download that holds this Step active.",
-        f"""held = await web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r})
+        f"""held = web.download({base_url + "/" + _HELD_NAME!r}, filename={_HELD_NAME!r})
 report = {{"held_download_id": held.download_id}}
 await held.get()""",
     )

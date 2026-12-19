@@ -23,9 +23,6 @@ from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.reply_anchor import reply_anchor_message_id
 from perdura.abi.tool.visible_handles import (
     ChannelHandle,
-    ChannelReplyHandle,
-    UserChannelHandle,
-    UserChannelReplyHandle,
 )
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
@@ -174,10 +171,10 @@ def test_a_member_outside_reply_capability_is_an_ordinary_missing_attribute(
 def mailbox_record(workdir, *, visible):
     """Read the record installed by the public Step namespace preparation."""
     for declaration in (
-        UserChannelHandle,
         ChannelHandle,
-        ChannelReplyHandle,
-        UserChannelReplyHandle,
+        ChannelHandle,
+        ChannelHandle,
+        ChannelHandle,
         AgentHandle,
         PackagesHandle,
     ):

@@ -1,7 +1,7 @@
 """One thing handed off is one workspace, through a real Host and scripted Agents.
 
-Personal subscribes nothing and opens a workspace. No Agent closes itself: an
-Agent ends its goal with return, and Perdura archives a workspace whose goal
+Personal watches no timer, file or webhook and opens a workspace. No Agent
+closes itself: an Agent ends its goal with return, and Perdura archives a workspace whose goal
 returned once nothing in it still runs, holds open work, subscribes, waits on
 the person or serves an app. A message reopens a workspace Perdura reclaimed, from the person
 or from Personal alike, and one that meets the reclaim still closing waits for
@@ -131,7 +131,7 @@ async def test_no_agent_closes_itself_and_personal_reopens_an_archived_workspace
             inference.enqueue_response(
                 execute_python_turn(
                     "Keep the operator workspace watching.",
-                    'tick = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn True',
+                    "tick = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn True",
                 )
             )
             await _state(
@@ -143,8 +143,8 @@ async def test_no_agent_closes_itself_and_personal_reopens_an_archived_workspace
             inference.enqueue_response(
                 execute_python_turn(
                     "Hand the reminder to its own workspace.",
-                    """names = {row['module'] + '.' + row['name'] for row in (await me.context.capabilities())['tools']['tool_specs']}
-assert not {name for name in names if name.startswith('events.')}, names
+                    """names = {row['module'] + '.' + row['name'] for row in (await me.capabilities())['tools']['tool_specs']}
+assert not {name for name in names if name.startswith(('events.source.timer.', 'events.source.file.', 'events.webhook.'))}, names
 try:
     await me.context.close()
 except OperationFailed:
@@ -158,15 +158,15 @@ return""",
             inference.enqueue_response(
                 execute_python_turn(
                     "Watch the time and the inbox, start a helper and wait.",
-                    """for control in (me.context.close(), me.context.pause()):
+                    """for control in ("close", "pause"):
     try:
-        await control
-    except OperationFailed:
+        await getattr(me.context, control)()
+    except (AttributeError, OperationFailed):
         pass
     else:
         raise RuntimeError("A workspace Agent ended itself by a control")
-await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))
-await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]), action=events.action.msg(text="files"))
+await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))
+await events.subscribe(source=events.source.file.watch(["inbox/*.txt"]))
 helper = await agents.create("Park until closed.")
 await suspend()""",
                 )
@@ -176,7 +176,7 @@ await suspend()""",
                     "Park.",
                     """try:
     await me.context.close()
-except OperationFailed:
+except (AttributeError, OperationFailed):
     pass
 else:
     raise RuntimeError("A child closed itself")
@@ -389,7 +389,7 @@ async def test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it(
         ),
         execute_python_turn(
             "Wait for the reminder time.",
-            'await events.subscribe(source=events.source.timer.after(0.5), action=events.action.msg(text="time"))\nawait suspend()',
+            "await events.subscribe(source=events.source.timer.after(0.5))\nawait suspend()",
         ),
         execute_python_turn("Remind and finish.", "return"),
         execute_python_turn("The reminder went out.", "return"),
@@ -600,7 +600,7 @@ async def test_failed_subscribed_and_app_workspaces_stay_open(
             inference.enqueue_response(
                 execute_python_turn(
                     "Watch every hour.",
-                    'tick = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), action=events.action.msg(text="tick"))\nreturn True',
+                    "tick = await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn True",
                 )
             )
             subscribed_id = await _create(host, "subscribed")
@@ -751,7 +751,7 @@ _SHELL_LISTENER_TURN = execute_python_turn(
     "Start a listener and exercise the requested shell lifecycle.",
     """stop = me.context.args["stop"]
 session = await shell.new_session()
-job = await session.spawn([
+job = session.spawn([
     "bash", "-c",
     'python listener.py "$1" & '
     'if [ "$1" = reclaim ]; then '
@@ -769,7 +769,7 @@ _SHELL_CANCEL_TURN = execute_python_turn(
     "Cancel the listener and try the system process inspection program.",
     """await job.cancel()
 pid = (me.workspace / "listening").read_text().split()[0]
-inspection = await session.spawn(["/bin/ps", "-p", pid, "-o", "pid=,command="])
+inspection = session.spawn(["/bin/ps", "-p", pid, "-o", "pid=,command="])
 return "finished"
 """,
 )

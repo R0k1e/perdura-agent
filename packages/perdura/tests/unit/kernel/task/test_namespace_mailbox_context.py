@@ -32,9 +32,6 @@ from perdura.abi.temporal import render_iso_timestamp
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.visible_handles import (
     ChannelHandle,
-    ChannelReplyHandle,
-    UserChannelHandle,
-    UserChannelReplyHandle,
 )
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
@@ -43,7 +40,6 @@ from perdura.kernel.communication.transform import DurableCommunicationMessagePr
 from perdura.kernel.execution.handle_registry import HANDLE_CLASS_REGISTRY
 from perdura.kernel.execution.namespace_state import (
     MailboxTimeline,
-    RuntimeMailboxHandleType,
     RuntimeMailboxMessage,
     StepMailboxBodyBinding,
     StepMailboxSnapshotBinding,
@@ -163,10 +159,10 @@ def _step_binding(
 ) -> StepRuntimeBinding:
     HANDLE_CLASS_REGISTRY.register_class(AgentHandle)
     HANDLE_CLASS_REGISTRY.register_class(ChannelHandle)
-    HANDLE_CLASS_REGISTRY.register_class(UserChannelHandle)
+    HANDLE_CLASS_REGISTRY.register_class(ChannelHandle)
     HANDLE_CLASS_REGISTRY.register_class(PackagesHandle)
-    HANDLE_CLASS_REGISTRY.register_class(ChannelReplyHandle)
-    HANDLE_CLASS_REGISTRY.register_class(UserChannelReplyHandle)
+    HANDLE_CLASS_REGISTRY.register_class(ChannelHandle)
+    HANDLE_CLASS_REGISTRY.register_class(ChannelHandle)
     native = runtime_context(
         context_id=_CONTEXT_ID,
         run_id=_RUN_ID,
@@ -203,11 +199,8 @@ def _step_binding(
                     StepRuntimeMailboxHandleBinding(
                         step=StepSeq(binding_step),
                         message_id=message.meta.message_id,
-                        handle_type=(
-                            RuntimeMailboxHandleType.USER_CHANNEL_REPLY
-                            if str(message.meta.message_id) in user_channel_message_ids
-                            else RuntimeMailboxHandleType.CHANNEL_REPLY
-                        ),
+                        person_present=str(message.meta.message_id)
+                        in user_channel_message_ids,
                         channel_id=ChannelId("channel-mailbox"),
                         owner_context_id=native.context_id,
                         reply_to_message_id=message.meta.message_id,
@@ -421,13 +414,12 @@ def test_context_message_exposes_channel_reply_handle_only(tmp_path: Path) -> No
     item = binding.mailbox[binding.step][0]
 
     assert isinstance(item, _ReplyItem)
-    assert type(item.handle) is ChannelReplyHandle
+    assert type(item.handle) is ChannelHandle
     assert not hasattr(item, "send")
     assert hasattr(item, "messages")
-    assert not hasattr(item.handle, "request_input")
-    assert hasattr(item.handle, "reply")
+    assert not hasattr(item, "request_input")
+    assert item.handle.person_present is False
     assert hasattr(item, "reply")
-    assert not hasattr(item.handle, "send")
 
 
 def test_context_message_direct_reply_and_messages_access_are_directed(
@@ -442,7 +434,7 @@ def test_context_message_direct_reply_and_messages_access_are_directed(
     item = binding.mailbox[binding.step][0]
 
     assert isinstance(item, _ReplyItem)
-    assert isinstance(item.handle, ChannelReplyHandle)
+    assert isinstance(item.handle, ChannelHandle)
 
     # HandleTool descriptors bind a new wrapper on each access, so identity
     # is not stable. The contract is that the item forwards the Handle.
@@ -475,13 +467,11 @@ def test_dashboard_message_exposes_user_channel_reply_handle(tmp_path: Path) -> 
     item = binding.mailbox[binding.step][0]
 
     assert isinstance(item, _ReplyItem)
-    assert type(item.handle) is UserChannelReplyHandle
+    assert type(item.handle) is ChannelHandle
     assert not hasattr(item, "send")
     assert hasattr(item, "request_input")
-    assert hasattr(item.handle, "reply")
     assert hasattr(item, "reply")
-    assert not hasattr(item.handle, "send")
-    assert hasattr(item.handle, "request_input")
+    assert item.handle.person_present is True
 
 
 def test_dashboard_is_the_context_owned_user_channel(tmp_path: Path) -> None:
@@ -489,7 +479,7 @@ def test_dashboard_is_the_context_owned_user_channel(tmp_path: Path) -> None:
 
     dashboard = binding.dashboard
 
-    assert type(dashboard) is UserChannelHandle
+    assert type(dashboard) is ChannelHandle
     assert dashboard.channel_id == "dashboard-1"
     assert dashboard.owner_context_id == _CONTEXT_ID
     assert callable(dashboard.send)
@@ -510,7 +500,7 @@ def test_im_message_exposes_user_channel_reply_handle(tmp_path: Path) -> None:
     item = binding.mailbox[binding.step][0]
 
     assert isinstance(item, _ReplyItem)
-    assert type(item.handle) is UserChannelReplyHandle
+    assert type(item.handle) is ChannelHandle
     assert item.handle.channel_id == "channel-mailbox"
     assert item.handle.reply_to_message_id == "im-message"
 

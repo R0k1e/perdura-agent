@@ -116,17 +116,15 @@ from perdura.abi.plugin.web_search_configuration import (
     web_search_endpoint,
 )
 from perdura.abi.temporal import admit_duration_seconds
-from perdura.abi.tool.async_result import AsyncResultMixin, read_async_result
+from perdura.abi.tool.async_result import AsyncResultMixin
 from perdura.abi.tool.definition import (
     Tool,
     ToolCallKind,
-    ToolCallOutcome,
     ToolReturnKind,
     tool_contract,
 )
 from perdura.abi.tool.gist import (
     PREVIEW_KEYS,
-    digest_outcome,
     first_items,
     shape_digest,
     text_digest,
@@ -134,7 +132,6 @@ from perdura.abi.tool.gist import (
 from perdura.abi.tool.handle import (
     BaseHandle,
     CancellableMixin,
-    HandleTool,
 )
 from perdura.abi.tool.handle_ready import (
     HandleCompletionWithError,
@@ -160,7 +157,6 @@ from perdura.abi.tool.specification import (
     HandleScalarProjection,
     HandleSpec,
     HandleStateSpec,
-    ToolEffect,
     ToolGist,
     ToolTier,
     handle_method_contract,
@@ -223,9 +219,9 @@ class WebSearchItem(BaseModel):
 
 
 class WebSearchResultsView(BaseModel):
-    """What ``WebSearchHandle.get()`` returns on every route.
+    """What ``await WebSearchHandle`` returns on every route.
 
-    A search that failed raises from ``get()``, so the value states only the
+    A search that failed raises from ``await``, so the value states only the
     query and its ranked rows. A value committed with route fields beside
     them still reads as these two.
     """
@@ -255,30 +251,19 @@ class WebSearchHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
         native_identity_kind=HandleIdentityKind.WEB_SEARCH,
         handle_type="WebSearchHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Await or cancel one asynchronous web search.",
+        description=(
+            "Await or cancel one asynchronous web search. await handle returns "
+            "the query and its ranked results; a search past its timeout raises "
+            "OperationTimedOut, a failed one OperationFailed, a cancelled one "
+            "OperationCancelled."
+        ),
         visible_prefix="web.search",
         resource_type="web_search",
         identity_fields=("operation_id", "search_id"),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the query and its ranked results. A search that "
-                        "ran past its timeout raises OperationTimedOut, a "
-                        "search that failed raises OperationFailed, and a "
-                        "cancelled search raises OperationCancelled, instead of "
-                        "returning."
-                    ),
-                    signature="async def get() -> WebSearchResultsDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.EXTERNAL,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.EXTERNAL,
             ),
             CancellableProtocol(
@@ -312,15 +297,6 @@ class WebSearchHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     def result_value(cls, committed: object) -> dict[str, object]:
         return WebSearchResultsView.model_validate(committed).model_dump(mode="json")
 
-    class get(HandleTool):
-        async def __call__(self) -> dict[str, object]:
-            handle = self._handle
-            if not isinstance(handle, WebSearchHandle):
-                raise TypeError("WebSearchHandle.get called on wrong handle type")
-            return WebSearchHandle.result_value(
-                await read_async_result(handle, operation_id=str(handle.operation_id))
-            )
-
 
 @builtin_tool(module="web")
 class WebSearchTool(Tool):
@@ -334,14 +310,14 @@ class WebSearchTool(Tool):
         ),
         description=(
             "Start a web search and return its handle at once; await "
-            "handle.get() reads the ranked results with titles, URLs and "
+            "handle returns the ranked results with titles, URLs and "
             "snippets from its result reader. It returns at most "
             "num_results rows and does not say whether more exist: search "
             "again with other words. Split a complex boolean OR "
             "into multiple calls."
         ),
         signature=(
-            "await web.search(query: str, num_results: int = 10, *, "
+            "web.search(query: str, num_results: int = 10, *, "
             f"timeout: float = {DEFAULT_WEB_SEARCH_TIMEOUT_S:g}) -> WebSearchHandle"
         ),
         tier=ToolTier.SIGNED,
@@ -395,7 +371,7 @@ class WebRedirectView(BaseModel):
 
 
 class WebResponseView(BaseModel):
-    """The snapshot ``WebRequestHandle.get()`` returns.
+    """The snapshot ``await WebRequestHandle`` returns.
 
     It is also the one reader of a snapshot committed before the body rule:
     ``read`` restates such a record in today's keys.
@@ -449,36 +425,23 @@ class WebRequestHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
         native_identity_kind=HandleIdentityKind.WEB_REQUEST,
         handle_type="WebRequestHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Await or cancel one asynchronous HTTP request.",
+        description=(
+            "Await or cancel one asynchronous HTTP request. await handle returns "
+            "the response as a plain dict: read result['status_code'] and "
+            "result['json'], not result.status_code or result.json(). Any HTTP "
+            "status is a response: test its ok. A request past its timeout raises "
+            "OperationTimedOut, one that got no response OperationFailed, and a "
+            "cancelled one OperationCancelled. Text or JSON up to 1 MiB is under "
+            "text or json; binary or larger bodies are saved under "
+            "me.agentdir/downloads/ and named by content_path."
+        ),
         visible_prefix="web.request",
         resource_type="web_request",
         identity_fields=("operation_id", "request_id"),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the response as a plain dict, not a "
-                        "requests.Response: read result['status_code'] and "
-                        "result['json'], not result.status_code or "
-                        "result.json(). Any HTTP status is a "
-                        "response: test its ok. A request that ran past its "
-                        "timeout raises OperationTimedOut, one that got no "
-                        "response raises OperationFailed, and a cancelled "
-                        "request raises OperationCancelled, instead of "
-                        "returning. Text or JSON up to 1 MiB is under text or "
-                        "json; binary or larger bodies are saved under "
-                        "me.agentdir/downloads/ and named by content_path."
-                    ),
-                    signature="async def get() -> WebResponseDict",
-                    executor_kind=HandleMethodExecutorKind.PYTHON_HANDLER,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.DIGEST,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    effect=ToolEffect.OBSERVE,
-                    result_authority=MessageAuthority.EXTERNAL,
-                ),
+                gist=ToolGist.DIGEST,
                 result_authority=MessageAuthority.EXTERNAL,
             ),
             CancellableProtocol(
@@ -559,20 +522,6 @@ class WebRequestHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
         if response.body is WebBodyPlace.NOT_KEPT:
             digest["body"] = response.body.value
         return digest
-
-    class get(HandleTool):
-        async def __call__(self) -> ToolCallOutcome[dict[str, object]]:
-            handle = self._handle
-            if not isinstance(handle, WebRequestHandle):
-                raise TypeError("WebRequestHandle.get called on wrong handle type")
-            return digest_outcome(
-                WebRequestHandle.result_value(
-                    await read_async_result(
-                        handle, operation_id=str(handle.operation_id)
-                    )
-                ),
-                WebRequestHandle.result_digest,
-            )
 
 
 def _names_digest(named: Mapping[str, str]) -> dict[str, object]:
@@ -662,7 +611,7 @@ class WebRequestTool(Tool):
         ),
         description=(
             "Start an HTTP request with the arguments requests takes and "
-            "return its handle at once; await handle.get() reads the "
+            "return its handle at once; await handle reads the "
             "response. data wins if json is also passed. timeout is seconds "
             "for the whole request, or (connect, read). auth is (user, "
             f"password), or ({DIGEST_AUTH!r}, user, password) for Digest. "
@@ -671,7 +620,7 @@ class WebRequestTool(Tool):
             "one, including URL paths and query values, but never a key, method, scheme, host or port. Perdura substitutes it when sending and masks it as *** in responses."
         ),
         signature=(
-            "await web.request(method: str, url: str, *, "
+            "web.request(method: str, url: str, *, "
             "params: dict[str, object] | list[tuple[str, object]] | str | None = None, "
             "data: dict[str, object] | list[tuple[str, object]] | str | bytes | None = None, "
             "json: object | None = None, "
@@ -763,7 +712,7 @@ class WebRequestTool(Tool):
 class WebDownloadHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
     """Handle for a background web download.
 
-    `get()` is explicit and returns only the downloaded file path. Use
+    Awaiting it returns only the downloaded file path. Use
     show(path=...) afterwards to inspect images or make a selected PDF page
     visible; pass page=n for another PDF page.
     """
@@ -775,29 +724,16 @@ class WebDownloadHandle(CancellableMixin, AsyncResultMixin, BaseHandle):
         native_identity_kind=HandleIdentityKind.WEB_DOWNLOAD,
         handle_type="WebDownloadHandle",
         tier=HandleDisclosureTier.CHAIN,
-        description="Cancel or await one asynchronous web download.",
+        description=(
+            "Cancel or await one asynchronous web download. await handle returns "
+            "the absolute path of the downloaded file under me.agentdir/downloads/."
+        ),
         visible_prefix="web.download",
         resource_type="web_download",
         identity_fields=("operation_id", "download_id"),
         protocols=(
             AsyncResultProtocol(
-                method=handle_method_contract(
-                    "get",
-                    description=(
-                        "Return the absolute path of the downloaded file, "
-                        "under me.agentdir/downloads/: the return is the plain "
-                        "path string "
-                        "itself, with no get(key) method. A download that "
-                        "produced no file raises instead of returning an "
-                        "error object."
-                    ),
-                    signature="async def get() -> str",
-                    executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.VALUE,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
+                gist=ToolGist.VALUE,
                 result_authority=MessageAuthority.RUNTIME,
             ),
             CancellableProtocol(
@@ -843,11 +779,11 @@ class WebDownloadTool(Tool):
         ),
         description=(
             "Start downloading a URL into me.agentdir/downloads/ and return a "
-            "cancellable Handle. Awaiting the Handle, or calling get(), returns the "
-            "absolute path under me.agentdir/downloads/. Secret references follow web.request rules."
+            "cancellable Handle. Awaiting the Handle returns the absolute path under "
+            "me.agentdir/downloads/. Secret references follow web.request rules."
         ),
         signature=(
-            "await web.download(url: str, *, filename: str | None = None, "
+            "web.download(url: str, *, filename: str | None = None, "
             f"timeout: float = {DEFAULT_WEB_DOWNLOAD_TIMEOUT_S:g}, max_bytes: int | None = None, "
             "headers: dict[str, str] | None = None) -> WebDownloadHandle"
         ),

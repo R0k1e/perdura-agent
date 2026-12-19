@@ -13,7 +13,6 @@ import anyio
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.communication_state import operator_channel_state
-from helpers.compound_context_facts import observations
 from helpers.context_definitions import fixture_delivery_policy, no_effective_skills
 from helpers.context_execution import responsible_descriptor
 from helpers.conversation_state import conversation_of
@@ -130,18 +129,9 @@ from perdura.kernel.context.presentation_catalog import (
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_decision import context_input_wakes
-from perdura.kernel.context.work.message_wait_admission import (
-    positioned_work_wait_registrations,
-)
-from perdura.kernel.context.work.messages import WORK_WAIT_RESOLVED
 from perdura.kernel.context.work.models import (
-    WorkItemRecord,
-    WorkPhase,
     WorkState,
-    WorkWaitRegistration,
-    WorkWaitResolved,
 )
-from perdura.kernel.context.work.wait import MessageMatch, MessageWorkWait
 from perdura.kernel.execution.code_history import CodeHistoryState
 from perdura.kernel.execution.code_history_compaction import (
     CodeHistoryCompactionPlan,
@@ -192,7 +182,6 @@ from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.operation.records import (
     NativeOperationState as OperationState,
 )
-from perdura.kernel.run.admission_wait_facts import admission_wait_messages
 from perdura.kernel.run.commands import (
     CancelRun,
     FailRun,
@@ -201,7 +190,6 @@ from perdura.kernel.run.commands import (
     RunFail,
     RunReturn,
     RunWait,
-    StartStep,
 )
 from perdura.kernel.run.compression_continuation import compression_request_continuation
 from perdura.kernel.run.context_budget_unrelievable import (
@@ -213,7 +201,7 @@ from perdura.kernel.run.continuation_planner import (
     RunAdmissionFailure,
     RunStepAdmission,
 )
-from perdura.kernel.run.definitions import CANCEL_RUN, RECORD_STEP_EXIT, START_STEP
+from perdura.kernel.run.definitions import CANCEL_RUN, RECORD_STEP_EXIT
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
 from perdura.kernel.run.fault_policy import (
     RunChildFaultStage,
@@ -235,7 +223,6 @@ from perdura.kernel.run.maintenance_continuation import (
 from perdura.kernel.run.messages import (
     RUN_STARTED,
     STEP_EXIT_RECORDED,
-    STEP_STARTED,
     RunStarted,
     StepExitRecorded,
 )
@@ -274,7 +261,6 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     SchemaVersion,
     StepSeq,
-    WorkItemId,
 )
 from perdura.primitive.operation_identity import (
     DECISION_OPERATION_ORDINAL,
@@ -533,27 +519,6 @@ def _post(
     )
 
 
-def _work_wait(state):
-    return WorkState(
-        items=(
-            WorkItemRecord(
-                work_item_id=WorkItemId("work"),
-                context_id=state.record.context_id,
-                goal="Await reply",
-                phase=WorkPhase.ACTIVE,
-                active_wait=WorkWaitRegistration(
-                    run_id=state.runs[0].invocation.run_id,
-                    registration_id=MessageId("registered"),
-                    registration_position=LogPosition(1),
-                    wait=MessageWorkWait(
-                        matches=(MessageMatch(reply_to=MessageId("request")),)
-                    ),
-                ),
-            ),
-        )
-    )
-
-
 def test_native_first_step_selects_the_complete_eligible_inbox_stably():
     state = _history()
     member = _post()
@@ -579,18 +544,9 @@ def test_active_run_replans_from_the_latest_current_state():
 
 
 @pytest.mark.parametrize(
-    ("owner", "transition", "expected"),
-    (
-        (ContextId("long-context"), WorkChangeTransition.STARTED, ()),
-        (ContextId("other-context"), WorkChangeTransition.STARTED, ()),
-        (
-            ContextId("long-context"),
-            WorkChangeTransition.WAIT_RESOLVED,
-            (MessageId("work-event"),),
-        ),
-    ),
+    "owner", (ContextId("long-context"), ContextId("other-context"))
 )
-def test_work_lines_wake_only_for_the_owners_wait_outcome(owner, transition, expected):
+def test_a_work_line_wakes_no_parked_run(owner):
     state = _waiting(_history(1))
     message = _message(
         "work-event",
@@ -598,67 +554,15 @@ def test_work_lines_wake_only_for_the_owners_wait_outcome(owner, transition, exp
         ContextChanged(
             lines=(
                 WorkChangeLine(
-                    transition=transition, goal="External work", owner_context_id=owner
+                    transition=WorkChangeTransition.STARTED,
+                    goal="External work",
+                    owner_context_id=owner,
                 ),
             )
         ),
     )
     state = _project(state, message)
-    assert _wake_ids(state) == expected
-
-
-@pytest.mark.parametrize(
-    ("mode", "expected_count"),
-    ((StepMode.NORMAL, 1), (StepMode.COMPRESSION, 0), (StepMode.MAINTENANCE, 0)),
-)
-def test_positioned_message_waits_are_selected_by_step_mode(mode, expected_count):
-    state = _history()
-    selected = positioned_work_wait_registrations(
-        mode=mode,
-        work=_work_wait(state),
-        registration_positions={MessageId("registered"): LogPosition(1)},
-    )
-    assert len(selected) == expected_count
-
-
-def test_step_admission_atomically_resolves_consumed_reply_before_start():
-    state = _history()
-    response = _post(reply_to=MessageId("request"))
-    state = _project(state.model_copy(update={"work": _work_wait(state)}), response)
-    admission = _plan(state)
-    assert isinstance(admission, RunStepAdmission)
-    command = StartStep(
-        context_id=state.record.context_id,
-        run_id=state.runs[0].invocation.run_id,
-        step_id=state.record.context_id + ":step",
-        seq=StepSeq(0),
-        attempt=AttemptOrdinal(1),
-        inbox_message_ids=admission.inbox_message_ids,
-        wake_message_ids=admission.wake_message_ids,
-        retained_turn_window=admission.retained_turn_window,
-        message_id=MessageId("started"),
-        occurred_at=OccurredAt(14),
-        source=_SOURCE,
-    )
-    definition = next(
-        item
-        for item in context_command_definitions(
-            NATIVE_EXECUTION_CONFIG,
-            message_definitions=_definitions(),
-            skill_is_effective=no_effective_skills,
-            delivery_policies=fixture_delivery_policy,
-        )
-        if item.name == START_STEP
-    )
-    committed = definition.decision(command, state)
-    notice, started = observations(committed)
-    assert notice.meta.name == CONTEXT_CHANGED
-    assert started.meta.name == STEP_STARTED
-    (resolution,) = admission_wait_messages(started)
-    assert resolution.meta.name == WORK_WAIT_RESOLVED
-    assert isinstance(resolution.data, WorkWaitResolved)
-    assert resolution.data.resolution_ids == (response.meta.id,)
-    assert resolution.data.work_item_id == WorkItemId("work")
+    assert _wake_ids(state) == ()
 
 
 def test_interaction_response_resumes_waiting_run_in_same_attempt():

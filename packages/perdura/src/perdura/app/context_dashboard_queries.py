@@ -15,7 +15,6 @@ from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     CodeRunOperationOrigin,
-    EventOperationOrigin,
     OperationPhase,
 )
 from perdura.abi.notice.message import Message, MessageAuthority
@@ -23,7 +22,6 @@ from perdura.abi.observability import ContextUnavailableCause
 from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
-    SpawnActionSpec,
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.provider import CostBasis
@@ -52,9 +50,7 @@ from perdura.app.context_receipt_period import (
 from perdura.app.context_receipt_projection import (
     ReceiptStepIndex,
     opening_receipt_item,
-    read_receipt_spawn_subscriptions,
     receipt_outcome,
-    receipt_spawn_subscriptions,
     receipt_step_groups,
 )
 from perdura.app.context_result_page import ResultSource, read_result_page
@@ -98,7 +94,6 @@ from perdura.contracts.dashboard.contexts import (
     DashboardContextSummaryView,
     DashboardContextWorkItemView,
     DashboardContextWorkPhase,
-    DashboardContextWorkWaitView,
     DashboardFiringsHeldUntil,
     DashboardJobCostBasis,
     DashboardOriginatingRequestView,
@@ -171,11 +166,9 @@ from perdura.kernel.context.goal_status import (
     run_needing_attention,
 )
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
-from perdura.kernel.context.scheduling.models import SchedulePhase, SchedulePurpose
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import event_firings_held
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
-from perdura.kernel.context.work.wait import MessageWorkWait
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.context.workspace_handoff import WorkspaceHandoff
 from perdura.kernel.delivery.attention import unread_failed_sends
@@ -214,11 +207,6 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 from perdura.primitive.text import clip_cell
-
-_DEADLINE_PURPOSES = frozenset(
-    {SchedulePurpose.WORK_DEADLINE, SchedulePurpose.SUSPEND_DEADLINE}
-)
-
 
 _ACTIVE_OR_PAUSED_PHASES = frozenset(
     {
@@ -279,10 +267,9 @@ def _waits_only_for_reply(state: ContextState) -> bool:
     """Whether the Agent is parked with nothing to await but someone speaking.
 
     The one rule every Dashboard surface reads an idle Agent from. A parked Run
-    awaits something only when it holds an active wait on more than a reply, an
-    Event subscription the Agent registered, a pending deadline or an operation
-    still in flight; a bare park, or one on a Message wait with no condition, is
-    a conversation waiting for someone to speak.
+    awaits something only when it holds an Event subscription the Agent
+    registered, a pending deadline or an operation still in flight; a bare
+    park is a conversation waiting for someone to speak.
     """
 
     # Any parked Run is the park: a Run that settled after it does not undo it,
@@ -290,24 +277,10 @@ def _waits_only_for_reply(state: ContextState) -> bool:
     phases = {run.phase for run in state.runs}
     if RunPhase.WAITING not in phases or phases & _ACTIVE_OR_PAUSED_PHASES:
         return False
-    for item in state.work.items:
-        wait = item.active_wait.wait if item.active_wait else None
-        if wait is not None and not (
-            isinstance(wait, MessageWorkWait)
-            and wait.deadline_at is None
-            and all(match.cel_condition is None for match in wait.matches)
-        ):
-            return False
     if any(
         record.status is EventSubscriptionStatus.ACTIVE
         and record.subscription.origin is EventSubscriptionOrigin.AGENT
         for record in state.events.subscriptions
-    ):
-        return False
-    if any(
-        schedule.phase is SchedulePhase.PENDING
-        and schedule.purpose in _DEADLINE_PURPOSES
-        for schedule in state.schedules.schedules
     ):
         return False
     # Every unsettled Operation is current state, so a Context whose history
@@ -363,8 +336,6 @@ def _active_seconds(
     state: ContextState,
     now: float,
     elapsed: float | None,
-    *,
-    include_scheduled: bool = True,
 ) -> float:
     """Wall time the Steps spent executing, never beyond the job's elapsed time.
 
@@ -374,14 +345,6 @@ def _active_seconds(
     elapsed bound only matters if recorded clocks disagree.
     """
 
-    shell_spans = [
-        (float(span.started_at), float(span.started_at) + span.seconds)
-        for operation in state.operations.operations
-        if include_scheduled
-        and isinstance(operation.origin, EventOperationOrigin)
-        and (span := operation.shell_execution) is not None
-    ]
-    step_spans = []
     total = 0.0
     for step in state.steps:
         if step.terminal is None:
@@ -393,12 +356,6 @@ def _active_seconds(
             )
             seconds = sum(ms for ms in measured if ms is not None) / 1000
         total += seconds
-        if shell_spans and seconds > 0:
-            step_spans.append(
-                (float(step.started_at), float(step.started_at) + seconds)
-            )
-    if shell_spans:
-        total = _union_length([*shell_spans, *step_spans])
     return total if elapsed is None else min(total, elapsed)
 
 
@@ -785,11 +742,7 @@ class ContextDashboardQueries:
             ):
                 if at is not None:
                     updated.append(at)
-            if (
-                not running
-                and row.item.waits_only_for_reply
-                and not state.work.waiting_items()
-            ):
+            if not running and row.item.waits_only_for_reply:
                 continue
             for item in state.work.open_items(state.record.context_id):
                 scoped = (
@@ -898,10 +851,6 @@ class ContextDashboardQueries:
         single_opening = (
             len(state.work.items) == 1 and state.record.layer is AgentRole.WORKSPACE
         )
-        spawning = any(
-            isinstance(event.subscription.action, SpawnActionSpec)
-            for event in state.events.subscriptions
-        )
         source = state
         read_step = None
         if isinstance(state, CurrentContextState):
@@ -952,28 +901,10 @@ class ContextDashboardQueries:
         )
         if result is not None:
             identities.append(result.ref.version_id)
-        if spawning:
-            spawns = (
-                await read_receipt_spawn_subscriptions(
-                    source,
-                    owner,
-                    partial(self._read_operation, call, source.record.context_id),
-                    read_step,
-                )
-                if read_step is not None and self._read_operation is not None
-                else receipt_spawn_subscriptions(source, owner)
-            )
-            identities.extend(
-                event.last_fired_message_id
-                for event in source.events.subscriptions
-                if event.subscription.subscription_id in spawns
-                and event.last_fired_message_id is not None
-            )
         return await self._receipt_activity_queries().receipt_facts(
             call,
             source,
             tuple(identities),
-            frozenset(),
             kept=kept,
             read_operation=self._read_operation,
         )
@@ -984,14 +915,6 @@ class ContextDashboardQueries:
         opening_item: WorkItemId | None,
         read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None = None,
     ) -> defaultdict[WorkItemId | None, list[PostedCommunicationMessage]]:
-        waiting_for = {
-            match.reply_to: item.work_item_id
-            for item in state.work.items
-            if item.active_wait is not None
-            and isinstance(item.active_wait.wait, MessageWorkWait)
-            for match in item.active_wait.wait.matches
-            if match.reply_to is not None
-        }
         asked: defaultdict[WorkItemId | None, list[PostedCommunicationMessage]] = (
             defaultdict(list)
         )
@@ -999,7 +922,7 @@ class ContextDashboardQueries:
         for message in state.communication.messages:
             if not isinstance(message.content, InteractionRequestContent):
                 continue
-            owner = opening_item or waiting_for.get(message.message_id)
+            owner = opening_item
             origin = message.origin
             if owner is None and origin is not None and origin.context_id == context_id:
                 step = (
@@ -1902,7 +1825,6 @@ class ContextDashboardQueries:
             call,
             state,
             ids if stop_id is None else (*ids, stop_id),
-            receipt_spawn_subscriptions(state, item_id),
         )
         record, counts = await receipt_step_groups(
             activity,
@@ -2263,7 +2185,6 @@ class ContextDashboardQueries:
                 if not unread_by_item[item_id]
                 else _message_start(unread_by_item[item_id][-1]),
                 phase=DashboardContextWorkPhase(item.phase.value),
-                wait=self._work_wait_view(item),
                 updated_at=max(
                     (
                         at
@@ -2533,20 +2454,6 @@ class ContextDashboardQueries:
                 )
                 for ref in item.refs
             ),
-            wait=self._work_wait_view(item),
-        )
-
-    @staticmethod
-    def _work_wait_view(item: WorkItemRecord) -> DashboardContextWorkWaitView | None:
-        if item.active_wait is None:
-            return None
-        return DashboardContextWorkWaitView.model_validate(
-            {
-                "run_id": item.active_wait.run_id,
-                "registration_id": item.active_wait.registration_id,
-                "condition_failure_reported": item.active_wait.condition_failure_reported,
-                "wait": item.active_wait.wait.model_dump(mode="json"),
-            }
         )
 
     async def _pending_requests(

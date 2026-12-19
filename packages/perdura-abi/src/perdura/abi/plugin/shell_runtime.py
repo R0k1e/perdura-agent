@@ -27,7 +27,7 @@ from perdura.abi.execution.network import (
 )
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.sandbox import SandboxProfile
-from perdura.abi.execution.syscall import AppPortOperationOrigin, EventOperationOrigin
+from perdura.abi.execution.syscall import AppPortOperationOrigin
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
 from perdura.abi.plugin.permission import ExecutionEnvironmentPermissionObject
 from perdura.abi.plugin.permission_refusal import PermissionRefusal
@@ -186,7 +186,7 @@ class StepShellLaunchOwner:
     run_id: RunId
 
 
-ContextShellLaunchOwner = EventOperationOrigin | AppPortOperationOrigin
+ContextShellLaunchOwner = AppPortOperationOrigin
 ShellLaunchOwner = StepShellLaunchOwner | ContextShellLaunchOwner
 
 

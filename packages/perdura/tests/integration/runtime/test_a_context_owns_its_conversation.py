@@ -282,7 +282,7 @@ _WAKES = 3
 async def test_runs_its_own_wakes_start_are_not_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Context that suspends with a timeout and wakes several times pays
+    """A Context that parks on a one-shot timer and wakes several times pays
     one naming inference, for its first Run; every woken Run is listed under
     a label of its own anyway."""
 
@@ -290,7 +290,11 @@ async def test_runs_its_own_wakes_start_are_not_named(
     goal = "Poll the build until it is green"
     turns = (
         *(
-            execute_python_turn("Waiting for the build.", "await suspend(timeout=0.1)")
+            execute_python_turn(
+                "Waiting for the build.",
+                "await events.subscribe(source=events.source.timer.after(0.1), "
+                ")\nawait suspend()",
+            )
             for _ in range(_WAKES)
         ),
         execute_python_turn("The build is green.", "return"),
@@ -503,7 +507,7 @@ async def test_an_event_input_continues_its_context_conversation(
     root = tmp_path / "event-conversation"
     subscribe = execute_python_turn(
         "Scheduling a follow-up input.",
-        'await events.subscribe(source=events.source.timer.after(0.2), action=events.action.msg("Follow up once"))\nawait suspend()',
+        "await events.subscribe(source=events.source.timer.after(0.2))\nawait suspend()",
     )
     follow_up = execute_python_turn(
         "Following up.", 'await me.dashboard.send("followed up")\nreturn'

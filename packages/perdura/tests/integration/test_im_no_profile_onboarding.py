@@ -81,13 +81,13 @@ from .email_test_support import (
 # KEEP: named_wake — setup.begin parks on the Handle; the next Provider turn is a new Step.
 _NO_PROFILE_WEIXIN_PROGRAM = execute_python_turn(
     "Starting the requested Weixin setup.",
-    """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
+    """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
 await suspend()""",
 )
 
 _OBSERVE_WEIXIN_SETUP_PROGRAM = execute_python_turn(
     "Reading the state the Weixin setup Handle reached.",
-    """setup = await setup_handle.get()
+    """setup = await setup_handle
 weixin_setup_report = {
     "setup": setup,
 }
@@ -107,7 +107,7 @@ _OWNED_SETUP_PERMISSIONS = PermissionRulesDraft()
 def _email_setup_program(fields: dict[str, object]) -> ExecutePythonTurn:
     return execute_python_turn(
         "Starting the requested Email setup.",
-        f"""setup_handle = await comms.email.setup.begin(
+        f"""setup_handle = comms.email.setup.begin(
     name="default", scope="context", **{fields!r},
     **{{"pass" + "word": "agent-passphrase"}})
 await suspend()""",
@@ -149,7 +149,7 @@ _EMAIL_GMAIL_SERVERS = {
 
 _OBSERVE_EMAIL_SETUP_PROGRAM = execute_python_turn(
     "Reading the completed Email setup.",
-    """setup = await setup_handle.get()
+    """setup = await setup_handle
 email_setup_report = {
     "platform": setup["platform"],
     "name": setup["name"],
@@ -162,13 +162,13 @@ email_setup_report = {
 # KEEP: named_wake — setup.begin parks on the Handle; the next Provider turn is a new Step.
 _WEIXIN_WIRE_PROGRAM = execute_python_turn(
     "Starting the requested Weixin setup.",
-    """setup_handle = await comms.weixin.setup.begin(name="main", scope="context")
+    """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
 await suspend()""",
 )
 
 _OBSERVE_WIRE_PROGRAM = execute_python_turn(
     "Reading the state the Weixin setup Handle reached.",
-    """setup = await setup_handle.get()
+    """setup = await setup_handle
 wire_report = {"setup": setup}
 """
     + written_report_return("wire_report"),
@@ -1035,18 +1035,18 @@ async def test_microsoft_mailbox_setup_uses_a_browser_challenge(
 
     begin = execute_python_turn(
         "Starting mailbox setup.",
-        f"""setup_handle = await comms.email.setup.begin(
+        f"""setup_handle = comms.email.setup.begin(
     name="default", scope="context", **{fields!r})
 await suspend()""",
     )
     settle = execute_python_turn(
         "Reading the browser challenge and waiting for sign-in.",
-        """challenge = await setup_handle.get()
-settling = await setup_handle.settle()
+        """challenge = await setup_handle
+settling = setup_handle.settle()
 await suspend()""",
     )
     read_connection_failure = """try:
-    await connecting.get()
+    await connecting
 except Exception as error:
     outcome = {
         "code": str(error.error.code), "expected": error.error.expected,
@@ -1060,13 +1060,13 @@ else:
         read_connection_failure
         + 'report = {"challenge": challenge, "setup": setup, "connection": outcome}\n'
         if terminal == "invalid_grant" or refused or graph_denied
-        else """account = await connecting.get()
+        else """account = await connecting
 report = {"challenge": challenge, "setup": setup, "folders": await account.list_folders()}
 """
     )
     if terminal == "invalid_grant":
         connected_program += """try:
-    await (await comms.email.connect(name="default")).get()
+    await (comms.email.connect(name="default"))
 except OperationFailed as failure:
     report["unavailable_sign_in"] = {
         "code": str(failure.error.code),
@@ -1078,8 +1078,8 @@ except OperationFailed as failure:
         (
             execute_python_turn(
                 "Connecting the configured mailbox.",
-                """setup = await settling.get()
-connecting = await comms.email.connect(name="default")
+                """setup = await settling
+connecting = comms.email.connect(name="default")
 await suspend()""",
             ),
             execute_python_turn(
@@ -1091,7 +1091,7 @@ await suspend()""",
         else (
             execute_python_turn(
                 "Reading the sign-in outcome.",
-                'report = {"challenge": challenge, "setup": await settling.get()}\n'
+                'report = {"challenge": challenge, "setup": await settling}\n'
                 + written_report_return("report"),
             ),
         )
@@ -1103,15 +1103,15 @@ await suspend()""",
                 "Starting a new sign-in for the same mailbox.",
                 read_connection_failure
                 + f"""legacy_connection = outcome
-setup_handle = await comms.email.setup.begin(
+setup_handle = comms.email.setup.begin(
     name="default", scope="context", force_new_login=True, **{fields!r})
 await suspend()""",
             ),
             settle,
             execute_python_turn(
                 "Refreshing the expired sign-in for the same mailbox.",
-                """expired_setup = await settling.get()
-setup_handle = await comms.email.setup.refresh(setup_handle.session_id)
+                """expired_setup = await settling
+setup_handle = comms.email.setup.refresh(setup_handle.session_id)
 await suspend()""",
             ),
             settle,

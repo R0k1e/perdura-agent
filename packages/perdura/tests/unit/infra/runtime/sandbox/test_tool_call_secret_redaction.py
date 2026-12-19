@@ -244,7 +244,7 @@ def _reported_value(recorder: _InvocationRecorder) -> object:
 
 async def test_a_returned_descriptor_signature_is_recorded_as_returned() -> None:
     recorder = _InvocationRecorder()
-    descriptors = [{"name": "a", "signature": "await s.call('a') -> MCPCallHandle"}]
+    descriptors = [{"name": "a", "signature": "s.call('a') -> MCPCallHandle"}]
 
     result = await _invoke_returning(recorder, descriptors)
 
@@ -308,7 +308,7 @@ async def test_a_raised_message_keeps_masking_an_argument() -> None:
 
 def test_the_synchronous_path_records_a_returned_signature_as_returned() -> None:
     recorder = _InvocationRecorder()
-    returned = {"signature": "await s.call('a')", "token": "abc"}
+    returned = {"signature": "s.call('a')", "token": "abc"}
 
     result = invoke_visible_tool_sync(
         recorder,

@@ -42,10 +42,7 @@ from perdura.plugins.builtin.plugin.plugin_tools import (
 _AUTHORING_SKILL_WORK_PASSAGES = (
     "Select the currently visible authoring `WorkItemHandle` and keep it in\n"
     "`authoring_work`; do not infer a WorkItem from the Channel or silently choose\n"
-    "among several open WorkItems. Every request below registers that exact\n"
-    "request as `authoring_work`'s wait before suspension. ",
-    "await authoring_work.wait(intake_request)\n",
-    "await authoring_work.wait(refinement_request)\n",
+    "among several open WorkItems. ",
     "    await authoring_work.cancel()\n",
     "await authoring_work.complete()\n",
 )
@@ -59,6 +56,7 @@ _AUTHORING_SKILL_BROWSER_PASSAGE = (
     "theme and the owning Context's authority for the declared ports.\n"
     "\n"
     "```python\n"
+    "import asyncio\n"
     "from urllib.parse import quote\n"
     "\n"
     "session = await browser.create()\n"
@@ -85,11 +83,11 @@ _AUTHORING_SKILL_BROWSER_PASSAGE = (
     'await plugin_ui.get_by_label("<request-specific input label>").fill("<reviewed test input>")\n'
     'await plugin_ui.get_by_role("button", name="<request-specific action label>").click()\n'
     'shown = await plugin_ui.get_by_test_id("<request-specific result id>").wait_for()\n'
-    "await authoring_work.wait(shown, timeout=30)\n"
-    "await suspend()\n"
+    "async with asyncio.timeout(30):\n"
+    "    await shown\n"
     "```\n"
     "\n"
-    "When the wait wakes the execution, compare the visible result with the agreed\n"
+    "Once the result control is shown, compare the visible result with the agreed\n"
     "acceptance criteria. Read console errors and uncaught page errors after exercising the\n"
     "actions, then close the browser session when the checks are done.\n"
     "\n"
@@ -114,11 +112,6 @@ _AUTHORING_SKILL_BROWSER_PASSAGE = (
     "send operation.\n"
 )
 
-# The line of that passage that parks on a WorkItem.
-_AUTHORING_SKILL_BROWSER_WORK_PASSAGES = (
-    "await authoring_work.wait(shown, timeout=30)\n",
-)
-
 # The sentence of the module docs that sends an Agent to a Plugin UI's URL.
 _PLUGIN_UI_URL_SENTENCE = (
     " The reserved Plugin UI location opens the exact enabled app in the Agent's"
@@ -140,7 +133,7 @@ def get_module_taught_passages() -> tuple[TaughtPassage, ...]:
     )
 
 
-_AUTHORING_INSTALL_PASSAGE = "Install the exact authored source path directly when a ZIP is not required.\nPacking is not part of this path:\n\n```python\ninstalled = await workspace.plugins.install(path=plugin_path)\n```\n\nWhen a portable ZIP is required, pack the exact path returned by `workspace.plugins.dev.new()`\nor `workspace.plugins.dev.checkout()`, then install the returned ZIP:\n\n```python\npacked = await workspace.plugins.dev.pack(path=plugin_path)\ninstalled = await workspace.plugins.install(path=packed[\"path\"])\n```\n\nThe install enables the exact immutable identity it returns in this workspace.\nVerify the exact effective identity through `await me.context.capabilities()`;\ndo not infer a status field on the install receipt. Enabling an installed\npackage in another workspace is that workspace's own decision. A declaration change does not rewrite an already admitted execution's\nfrozen authority.\n\n"
+_AUTHORING_INSTALL_PASSAGE = "Install the exact authored source path directly when a ZIP is not required.\nPacking is not part of this path:\n\n```python\ninstalled = await workspace.plugins.install(path=plugin_path)\n```\n\nWhen a portable ZIP is required, pack the exact path returned by `workspace.plugins.dev.new()`\nor `workspace.plugins.dev.checkout()`, then install the returned ZIP:\n\n```python\npacked = await workspace.plugins.dev.pack(path=plugin_path)\ninstalled = await workspace.plugins.install(path=packed[\"path\"])\n```\n\nThe install enables the exact immutable identity it returns in this workspace.\nVerify the exact effective identity through `await me.capabilities()`;\ndo not infer a status field on the install receipt. Enabling an installed\npackage in another workspace is that workspace's own decision. A declaration change does not rewrite an already admitted execution's\nfrozen authority.\n\n"
 
 
 def get_skill_taught_passages() -> tuple[SkillTaughtPassages, ...]:
@@ -149,8 +142,6 @@ def get_skill_taught_passages() -> tuple[SkillTaughtPassages, ...]:
     return (
         SkillTaughtPassages(
             skill="plugin-authoring",
-            # The browser passage comes first so a Host that withdrew both removes
-            # it whole, before the work lines inside it are taken out of it.
             passages=(
                 TaughtPassage(
                     module="workspace.plugins",
@@ -164,10 +155,7 @@ def get_skill_taught_passages() -> tuple[SkillTaughtPassages, ...]:
                 ),
                 *(
                     TaughtPassage(module="work", passage=passage)
-                    for passage in (
-                        *_AUTHORING_SKILL_WORK_PASSAGES,
-                        *_AUTHORING_SKILL_BROWSER_WORK_PASSAGES,
-                    )
+                    for passage in _AUTHORING_SKILL_WORK_PASSAGES
                 ),
             ),
         ),
@@ -177,9 +165,9 @@ def get_skill_taught_passages() -> tuple[SkillTaughtPassages, ...]:
 def get_module_docs() -> ModuleDocs:
     prompt_summary = "Manage capability packages available in your space."
     info_doc = (
-        "await me.context.capabilities() shows effective Plugin bindings, their configuration and each Plugin UI. "
+        "await me.capabilities() shows effective Plugin bindings, their configuration and each Plugin UI. "
         + _PLUGIN_UI_URL_SENTENCE
-        + ' Installation and binding changes apply when you continue after suspend; end this execution with await suspend(timeout=1). For App page kinds, read await man("workspace.plugins.dev"). For a Skill directory, installation also enables the package: after continuing, call skill.list(), activate its exact name, then read [Instructions] the following Step. A child asks the Agent managing its workspace to install it.'
+        + ' Installation and binding changes apply from your next execution, which starts when something wakes you after this one ends. For App page kinds, read await man("workspace.plugins.dev"). For a Skill directory, installation also enables the package: in your next execution, call skill.list(), activate its exact name, then read [Instructions] the following Step. A child asks the Agent managing its workspace to install it.'
     )
     return ModuleDocs(
         prompt_summary=prompt_summary,

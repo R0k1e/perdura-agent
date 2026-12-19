@@ -36,7 +36,7 @@ from perdura.kernel.execution.observation_render import failure_boundary_stateme
 from perdura.kernel.execution.step_failure_guide import (
     step_failure_guides,
 )
-from perdura.kernel.run.boundary_admission import RUN_WAIT_REJECTION_LOCATION
+from perdura.kernel.run.boundary_admission import RUN_RETURN_REJECTION_LOCATION
 from perdura.kernel.run.boundary_refusal import (
     RunBoundaryRefusal,
 )
@@ -140,7 +140,7 @@ def test_guide_adds_no_candidates_without_a_docs_snapshot() -> None:
     snapshot, never fabricate. The boundary is a field and is unaffected."""
 
     guides = step_failure_guides(
-        _step_error(location=RUN_WAIT_REJECTION_LOCATION),
+        _step_error(location=RUN_RETURN_REJECTION_LOCATION),
         AgentViewContext(),
     )
 

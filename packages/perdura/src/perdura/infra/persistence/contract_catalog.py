@@ -353,11 +353,8 @@ _MESSAGE_LOG_CONTRACT_PATTERNS = (
     "packages/perdura/src/perdura/kernel/context/settings_commands.py",
     "packages/perdura/src/perdura/kernel/context/skill/commands.py",
     "packages/perdura/src/perdura/kernel/context/state.py",
-    "packages/perdura/src/perdura/kernel/context/work/condition_failure.py",
     "packages/perdura/src/perdura/kernel/context/work/models.py",
     "packages/perdura/src/perdura/kernel/context/work/records.py",
-    "packages/perdura/src/perdura/kernel/context/work/reply_refusal.py",
-    "packages/perdura/src/perdura/kernel/context/work/wait.py",
     "packages/perdura/src/perdura/kernel/delivery/messages.py",
     "packages/perdura/src/perdura/kernel/delivery/models.py",
     "packages/perdura/src/perdura/kernel/execution/agent_prompt_cache.py",
@@ -544,8 +541,6 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 "test_a_killed_store_writer_restarts.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_a_killed_timer_transaction_restarts.py",
-                "packages/perdura/tests/integration/runtime/"
-                "test_step_admission_settles_a_bounded_wait.py",
                 "packages/perdura/tests/integration/runtime/"
                 "test_large_syscall_results_share_resource_bytes.py",
                 "packages/perdura/tests/integration/runtime/"

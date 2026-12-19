@@ -62,8 +62,6 @@
 .records-row-text strong { font-weight: var(--weight-medium); }
 .records-row-note { color: var(--text-secondary); }
 .records-row-note::before { content: " \00B7  "; }
-.records-row[data-scheduled-shell] .records-row-text,
-.records-row[data-scheduled-shell] .activity-line-meta { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
 .records-row-caret { position: absolute; inset-inline-start: -2px; inset-block-start: 0.2em; width: 12px; color: var(--text-tertiary); transition: transform var(--dur-base) var(--ease); }
 .records-row--group[aria-expanded="true"] .records-row-caret { transform: rotate(90deg); }
 

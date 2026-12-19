@@ -136,7 +136,7 @@ home = Path(os.environ["HOME"])
 async def run(argv):
     session = await shell.new_session()
     try:
-        done = await (await session.spawn(argv)).get()
+        done = await (session.spawn(argv))
     except Exception as error:
         return {"exit_code": None, "refused": type(error).__name__}
     finally:
@@ -615,7 +615,7 @@ home = Path(os.environ["HOME"])
 async def run(argv):
     session = await shell.new_session()
     try:
-        done = await (await session.spawn(argv)).get()
+        done = await (session.spawn(argv))
     except Exception as error:
         return {
             "exit_code": None,

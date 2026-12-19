@@ -5,12 +5,23 @@ from __future__ import annotations
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.kernel.communication.models import ImEndpointDescriptor, MessageAddressing
+from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.communication.reducer import CommunicationState
-from perdura.kernel.execution.namespace_state import (
-    RuntimeMailboxHandleType,
-    StepRuntimeMailboxHandleBinding,
-)
+from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.primitive.identities import ChannelId, ContextId, EndpointId, MessageId
+
+
+def answers_a_person(arguments: JsonObject, communication: CommunicationState) -> bool:
+    """Whether a reply's anchor is a message a person sent through an IM session."""
+
+    anchor = arguments.get("reply_to_message_id")
+    if not isinstance(anchor, str) or not anchor:
+        return False
+    posted = message_by_id(communication, MessageId(anchor))
+    if posted is None:
+        return False
+    descriptor = communication.endpoint(posted.sender_endpoint_id).endpoint.descriptor
+    return isinstance(descriptor, ImEndpointDescriptor) and bool(descriptor.session)
 
 
 def require_held_user_reply(
@@ -28,7 +39,7 @@ def require_held_user_reply(
             "A user reply requires its fixed Channel and Message anchor"
         )
     held = any(
-        binding.handle_type is RuntimeMailboxHandleType.USER_CHANNEL_REPLY
+        binding.person_present
         and binding.owner_context_id == owner
         and str(binding.channel_id) == channel
         and str(binding.reply_to_message_id) == anchor

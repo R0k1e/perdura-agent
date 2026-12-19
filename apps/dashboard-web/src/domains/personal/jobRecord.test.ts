@@ -6,7 +6,7 @@ import { jobRecord, recordRowParts, shortRecord, RECORD_ROWS } from "./jobRecord
 let seq = 0;
 const fact = (kind: string, extra: Record<string, unknown> = {}) => ({ kind, context_id: "w", message_id: `m${++seq}`, source_seq: seq, recorded_at: 1000 + seq, ...extra }) as unknown as ActivityItem;
 const step = (id: string) => fact("step", { run_id: "run", step_id: id });
-const fired = (event: string) => fact("event_fired", { event_id: event, source_kind: "file", source: null, action_kind: "msg" });
+const fired = (event: string) => fact("event_fired", { event_id: event, source_kind: "file", source: null, action_kind: "wake" });
 const asked = () => fact("interaction_request", { title: "Q", permissions: [] });
 const never = () => null;
 const kinds = (items: ActivityItem[], stopped: () => string | null = never) => jobRecord(items, stopped).map(row => row.kind === "fact" ? `${row.item.kind}${row.stop ? ":stop" : ""}` : row.kind === "steps" || row.kind === "fired" ? `${row.kind}:${row.count}` : row.kind);
@@ -28,12 +28,6 @@ describe("the record of a job", () => {
     expect(kinds([fired("e"), fired("e"), fired("e"), fired("other"), fired("e")])).toEqual(["fired:3", "fired:1", "fired:1"]);
     seq = 0;
     expect(kinds([fired("e"), step("s"), fired("e")])).toEqual(["fired:1", "steps:1", "fired:1"]);
-  });
-
-  it("ends a group of firings at a wait on another subscription", () => {
-    seq = 0;
-    const waitOn = (event: string) => fact("work_change", { message_name: "work.wait.registered", work_item_ids: ["a"], goal: "g", wait: { registered_at: 900, subjects: [{ kind: "event", event_id: event, source_kind: "timer", source: null }] } });
-    expect(kinds([fired("e"), waitOn("e"), fired("e"), waitOn("other"), fired("e")])).toEqual(["fired:2", "work_change", "fired:1"]);
   });
 
   it("leaves a recovered failed Step as an ordinary Step and keeps the one the execution stopped on", () => {
@@ -70,13 +64,7 @@ describe("the record of a job", () => {
     expect(shortRecord([rows[0]!, count, { ...count, key: "second", count: 2 }, rows[2]!])[1]).toEqual({ ...count, count: 3 });
   });
 
-  it("reads a firing and the wait it resolved as one row, and an answer as the choice alone", () => {
-    seq = 0;
-    const firing = fired("e");
-    const resolved = fact("work_change", { message_name: "work.wait.resolved", work_item_ids: ["a"], goal: "g", wait: { registered_at: 900, subjects: [{ kind: "event", event_id: "e", source_kind: "file", source: null }] } });
-    const rows = jobRecord([firing, resolved], never);
-    expect(rows.map(row => row.kind)).toEqual(["fired"]);
-    expect(recordRowParts(rows[0]!, activityLine, null).meta).toBeDefined();
+  it("reads an answer as the choice alone", () => {
     seq = 0;
     const answer = fact("interaction_response", { request_title: "Skip?", request_permissions: [], summary: { intent: "choose_one", selected_label: "Skip", custom_text: "" } });
     const [row] = jobRecord([answer], never);

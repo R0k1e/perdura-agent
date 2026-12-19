@@ -21,10 +21,10 @@ import { useContextProgressQuery } from "@/domains/personal/contextQueries";
 import { useContextEvents, useContextEventActivity } from "./eventsQueries";
 import { EventFireRow } from "./EventFireRow";
 import { useResumeSubscription } from "./useResumeSubscription";
-import { actionBody, lastRunSummary, presentedSubscription, sourceReadinessNote, sourceRecordFields, triggerExecutionSummary, triggerScheduleFacts, triggerTitle } from "./eventsFormat";
+import { actionBody, pauseReasonNote, presentedSubscription, sourceReadinessNote, sourceRecordFields, triggerExecutionSummary, triggerScheduleFacts, triggerTitle } from "./eventsFormat";
 
-function EventActionBody({ action }: { action: DashboardContextEventOutput["action"] }) {
-  const body = actionBody(action);
+function EventActionBody({ rule }: { rule: DashboardContextEventOutput }) {
+  const body = actionBody(rule);
   const [expanded, setExpanded] = useState(false);
   const shown = expanded || !body.collapses;
   return <section>
@@ -76,18 +76,18 @@ export function ContextEventDetail({ target, eventId, activityId, onNavigate, on
               {schedule.nextAt == null ? null : <div><dt>{t("events.detail.nextFire")}</dt><dd>{schedule.nextAt}</dd></div>}
             </dl>}
           </section>
-          <EventActionBody key={rule.event_id} action={rule.action} />
+          <EventActionBody key={rule.event_id} rule={rule} />
           <section>
             <h3>{t("events.detail.execution")}</h3>
             <p>{triggerExecutionSummary(rule, { source: false })}</p>
-            {lastRunSummary(rule) == null ? null : <p className="personal-event-last-run">{lastRunSummary(rule)}</p>}
+            {pauseReasonNote(rule) == null ? null : <p className="personal-event-last-run">{pauseReasonNote(rule)}</p>}
             {activityId === null ? null : <ContextQueryView connectionId={target.connectionId} query={activity}>{(records) => {
               const recorded = records.filter((item) => item.activity_id === activityId);
               if (recorded.length === 0) return <p>{t("events.fireTimeline.empty")}</p>;
               return recorded.map((item) => <EventFireRow key={item.activity_id} item={item} />);
             }}</ContextQueryView>}
           </section>
-          {activityId === null && rule.action.kind !== "msg" ? <EventRecentRuns target={target} eventId={rule.event_id} /> : null}
+          {activityId === null && rule.action != null ? <EventRecentRuns target={target} eventId={rule.event_id} /> : null}
           <DisclosurePanel summary={t("events.detail.sourceRecord")}><dl>{record.map((field) => <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>)}</dl></DisclosurePanel>
         </Grid>
         {cancel.isError ? <FailureNote failure={cancel.error} /> : null}

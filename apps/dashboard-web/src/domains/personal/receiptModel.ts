@@ -94,7 +94,7 @@ function receiptRecord(rows: readonly RecordRow[]): ReceiptRow[] {
   const visible: ReceiptRow[] = [];
   let previousVersion: string | null = null;
   for (const row of rows) {
-    if ((row.kind === "fired" || row.kind === "waited") && row.count > 1) {
+    if (row.kind === "fired" && row.count > 1) {
       visible.push(row);
       previousVersion = null;
       continue;
@@ -107,8 +107,7 @@ function receiptRecord(rows: readonly RecordRow[]): ReceiptRow[] {
       if (version === previousVersion) continue;
       previousVersion = version;
     } else {
-      if (!row.stop && item.kind !== "interaction_request" && item.kind !== "interaction_response"
-        && !(item.kind === "event_fired" && item.spawn != null)) continue;
+      if (!row.stop && item.kind !== "interaction_request" && item.kind !== "interaction_response") continue;
       if (item.kind === "interaction_response" && item.answered_by_policy === true) continue;
       previousVersion = null;
     }

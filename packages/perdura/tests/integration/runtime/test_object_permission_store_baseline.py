@@ -9,12 +9,20 @@ from pathlib import Path
 import pytest
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.plugin.events import FileEventSource, TimerAtSource
+from perdura.abi.plugin.events import (
+    EventSubscriptionStatus,
+    FileEventSource,
+    TimerAtSource,
+)
 from perdura.abi.plugin.permission import PermissionLevel, PermissionRuleLifetime
 from perdura.infra.persistence.context.layout import context_store_root
 from perdura.infra.persistence.instance.generation_upgrade_runner import (
     run_message_log_generation_upgrades,
 )
+from perdura.infra.persistence.message_log.generation_upgrade import (
+    default_generation_migrator_chain,
+)
+from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.persistence.message_log.schema import (
     CURRENT_MESSAGE_LOG_GENERATION,
     read_store_generation,
@@ -69,8 +77,133 @@ async def test_retained_checkpoint_reopens_with_current_typed_state(tmp_path):
             restored.events.require(TIMER_SUBSCRIPTION).subscription.source,
             TimerAtSource,
         )
+        # Their retained message actions become firings that wake the model.
+        for subscription_id in (FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION):
+            record = restored.events.require(subscription_id)
+            assert record.subscription.action is None
+            assert record.status is EventSubscriptionStatus.ACTIVE
     finally:
         await log.close()
+
+
+@pytest.mark.anyio
+async def test_retained_spawn_and_program_actions_reopen_cancelled(tmp_path):
+    root = tmp_path / "checkpoint"
+    shutil.copytree(MESSAGE_LOG_FIXTURE, root)
+    context_path = context_store_root(root / "instance", CONTEXT_ID) / "domain.db"
+    instance_path = root / "instance" / "_instance" / "db" / "domain.db"
+    _set_retained_action(
+        context_path,
+        TIMER_SUBSCRIPTION,
+        {"kind": "spawn", "call": {"command": "date"}},
+    )
+    _set_retained_action(
+        context_path,
+        FILE_SUBSCRIPTION,
+        {"kind": "code", "name": "on_change", "program": "print(1)"},
+    )
+    await run_message_log_generation_upgrades(
+        root / "instance", (instance_path, context_path)
+    )
+    log = await SQLiteMessageLog.open(
+        context_path,
+        definitions=current_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(CONTEXT_ID),
+        existing_only=True,
+    )
+    try:
+        restored = assemble_context_state(await log.read_complete_state())
+    finally:
+        await log.close()
+    for subscription_id in (FILE_SUBSCRIPTION, TIMER_SUBSCRIPTION):
+        record = restored.events.require(subscription_id)
+        assert record.subscription.action is None
+        assert record.status is EventSubscriptionStatus.CANCELLED
+
+
+@pytest.mark.anyio
+async def test_a_packed_revision_three_store_retires_its_program_action(tmp_path):
+    root = tmp_path / "checkpoint"
+    shutil.copytree(MESSAGE_LOG_FIXTURE, root)
+    context_path = context_store_root(root / "instance", CONTEXT_ID) / "domain.db"
+    instance_path = root / "instance" / "_instance" / "db" / "domain.db"
+    # A program long enough that revision 3 stores its subscription packed.
+    _set_retained_action(
+        context_path,
+        FILE_SUBSCRIPTION,
+        {"kind": "code", "name": "on_change", "program": "print(1)\n" * 200},
+    )
+    # Bring both stores to revision 3 with the registered steps before it, as
+    # a build at revision 3 would have left them.
+    for database in (instance_path, context_path):
+        for step in default_generation_migrator_chain().steps:
+            if step.to_generation <= 3:
+                connection = sqlite3.connect(database)
+                try:
+                    step.upgrade(connection)
+                    connection.commit()
+                finally:
+                    connection.close()
+    assert read_store_generation(context_path) == 3
+    with sqlite3.connect(context_path) as connection:
+        (stored,) = connection.execute(
+            "SELECT payload_json FROM actor_state_record "
+            "WHERE partition = 'context.event_subscription' AND record_key = ?",
+            (FILE_SUBSCRIPTION,),
+        ).fetchone()
+    connection.close()
+    assert isinstance(stored, bytes)
+    assert json.loads(unpack_record_payload(stored))["subscription"]["action"]
+
+    await run_message_log_generation_upgrades(
+        root / "instance", (instance_path, context_path)
+    )
+
+    assert read_store_generation(context_path) == CURRENT_MESSAGE_LOG_GENERATION
+    with sqlite3.connect(context_path) as connection:
+        (stored, digest) = connection.execute(
+            "SELECT payload_json, payload_sha256 FROM actor_state_record "
+            "WHERE partition = 'context.event_subscription' AND record_key = ?",
+            (FILE_SUBSCRIPTION,),
+        ).fetchone()
+    connection.close()
+    text = unpack_record_payload(stored)
+    assert sha256(text.encode("utf-8")).hexdigest() == digest
+    log = await SQLiteMessageLog.open(
+        context_path,
+        definitions=current_definitions(),
+        scope=MessageScope.CONTEXT,
+        owner_id=ActorStateOwnerId(CONTEXT_ID),
+        existing_only=True,
+    )
+    try:
+        restored = assemble_context_state(await log.read_complete_state())
+    finally:
+        await log.close()
+    record = restored.events.require(FILE_SUBSCRIPTION)
+    assert record.subscription.action is None
+    assert record.status is EventSubscriptionStatus.CANCELLED
+
+
+def _set_retained_action(path: Path, subscription_id: str, action: dict) -> None:
+    """Give a retained subscription an action shape an older build wrote."""
+
+    with sqlite3.connect(path) as connection:
+        (payload_json,) = connection.execute(
+            "SELECT payload_json FROM actor_state_record "
+            "WHERE partition = 'context.event_subscription' AND record_key = ?",
+            (subscription_id,),
+        ).fetchone()
+        record = json.loads(payload_json)
+        record["subscription"]["action"] = action
+        payload = json.dumps(record, sort_keys=True, separators=(",", ":"))
+        connection.execute(
+            "UPDATE actor_state_record SET payload_json = ?, payload_sha256 = ? "
+            "WHERE partition = 'context.event_subscription' AND record_key = ?",
+            (payload, sha256(payload.encode()).hexdigest(), subscription_id),
+        )
+    connection.close()
 
 
 @pytest.mark.anyio

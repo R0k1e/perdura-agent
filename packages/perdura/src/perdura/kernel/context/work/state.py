@@ -7,7 +7,6 @@ from typing import TypedDict
 from perdura.kernel.context.work.models import WorkItemRecord, WorkPhase, WorkState
 from perdura.kernel.context.work.refusal_sentences import phase_refusal_sentence
 from perdura.kernel.messaging.command_refusal import CommandRefusal
-from perdura.primitive.identities import MessageId
 from transitions import Machine
 
 
@@ -32,8 +31,8 @@ class WorkRefusal(WorkTransitionError):
     """An Agent-correctable outcome of the Work domain's own rules.
 
     Its constructor requires the one plain sentence the Agent reads, computed by
-    the raise site from the typed facts it holds (the WorkItem's goal, the phase,
-    the registered wait). The message stays the developer text the log and the
+    the raise site from the typed facts it holds (the WorkItem's goal and its
+    phase). The message stays the developer text the log and the
     Dashboard keep. `phase`, `trigger` and `allowed_triggers` keep the meaning
     they have on the base class, so the SyscallError codes and details the Work
     guides read are unchanged. A `WorkTransitionError` that is
@@ -61,19 +60,6 @@ class WorkRefusal(WorkTransitionError):
     @property
     def agent_sentence(self) -> str:
         return self._agent_sentence
-
-
-class WorkWaitRefusal(WorkRefusal):
-    """A wait operation refused for a reason that is not a phase/trigger error.
-
-    ``next_phase`` refuses an illegal transition and its refusal already
-    carries the legal alternatives. This one refuses a legal transition whose
-    own precondition does not hold -- no wait is registered, or the Message
-    offered as a resolution has not settled -- and carries the WorkItem's
-    phase so a caller can be told what it may do instead. It is kept distinct
-    from its base because a refusal that classifies as every other kernel
-    refusal cannot carry guidance.
-    """
 
 
 class _WorkTransition(TypedDict):
@@ -155,24 +141,6 @@ def require_phase(item: WorkItemRecord, trigger: str, *, call: str) -> None:
             trigger=cause.trigger,
             allowed_triggers=cause.allowed_triggers,
         ) from cause
-
-
-def item_for_registration(
-    state: WorkState,
-    registration_id: MessageId,
-) -> WorkItemRecord:
-    item = next(
-        (
-            value
-            for value in state.waiting_items()
-            if value.active_wait is not None
-            and value.active_wait.registration_id == registration_id
-        ),
-        None,
-    )
-    if item is None:
-        raise WorkTransitionError("unresolved Work wait registration does not exist")
-    return item
 
 
 def replace_item(state: WorkState, replacement: WorkItemRecord) -> WorkState:

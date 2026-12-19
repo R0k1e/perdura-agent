@@ -52,7 +52,6 @@ from perdura.abi.execution.verification import (
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.plugin.module_reference import PluginModulePackage
 from perdura.abi.plugin.sandbox_bindings import ToolClassSpec
-from perdura.abi.tool.async_result import PendingHandleReference
 from perdura.abi.tool.definition import Tool, tool_contract
 from perdura.abi.tool.specification import (
     ToolCallKind,
@@ -83,11 +82,6 @@ from perdura.infra.runtime.sandbox.process_env import build_patch_config
 from perdura.infra.runtime.sandbox.process_ipc import deserialize_result
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus, sys_call
-from perdura.infra.runtime.sandbox.unawaited_calls import (
-    UNAWAITED_CALL_SUMMARY,
-    UnawaitedCall,
-    unawaited_calls_sentence,
-)
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.work.models import WorkPhase
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
@@ -531,26 +525,25 @@ async def _submit(
     )
 
 
-@pytest.mark.parametrize("prepared", [True, False])
-async def test_only_prepared_managed_code_imports_native_asyncio(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepared: bool
+async def test_prepared_managed_code_imports_native_asyncio(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     context, channel, namespace = _sandbox_runtime(tmp_path / "code")
-    context.patch["execution_mode"] = "agent_step"
-    request: dict[str, object] = {"type": "prepare_code_runtime", "_seq": 1}
-    if prepared:
-        payload = dump_namespace(
-            {"preparation": CodeRuntimePreparation(args=encoded_python_value({}))}
-        )
-        monkeypatch.setattr(bootstrap_commands, "read_shm", lambda *_a, **_kw: payload)
-        request["preparation_shm_uid"] = "code-preparation"
+    payload = dump_namespace(
+        {"preparation": CodeRuntimePreparation(args=encoded_python_value({}))}
+    )
+    monkeypatch.setattr(bootstrap_commands, "read_shm", lambda *_a, **_kw: payload)
+    request: dict[str, object] = {
+        "type": "prepare_code_runtime",
+        "_seq": 1,
+        "preparation_shm_uid": "code-preparation",
+    }
     dispatch_command(
         request, context, namespace, ToolMaps(), asyncio.get_running_loop()
     )
-    expected_preparation = "ok" if prepared else "error"
-    assert (
-        channel.messages[-1]["type"] == f"prepare_code_runtime_{expected_preparation}"
-    ), channel.messages[-1]
+    assert channel.messages[-1]["type"] == "prepare_code_runtime_ok", channel.messages[
+        -1
+    ]
 
     await _submit(
         context,
@@ -572,34 +565,25 @@ async def test_only_prepared_managed_code_imports_native_asyncio(
             "await asyncio.sleep(0)\n"
         ),
         step_id="asyncio-import",
-        submission_kind=(
-            SandboxSubmissionKind.CODE_RESOURCE
-            if prepared
-            else SandboxSubmissionKind.AGENT_STEP
-        ),
+        submission_kind=SandboxSubmissionKind.CODE_RESOURCE,
     )
 
     result = channel.exec_result()
-    if prepared:
-        assert result["exit"] == "normal"
-        assert namespace["values"] == [1, 2]
-        assert namespace["drained"] is True
-        channel.messages.clear()
-        await _submit(
-            context,
-            namespace,
-            ToolMaps(),
-            code="values.append(await asyncio.sleep(0, result=sum(values)))",
-            step_id="asyncio-reuse",
-            seq=2,
-            submission_kind=SandboxSubmissionKind.CODE_RESOURCE,
-        )
-        assert channel.exec_result()["exit"] == "normal"
-        assert namespace["values"] == [1, 2, 3]
-    else:
-        assert result["exit"] == "failure"
-        assert "asyncio" in str(result["reason"])
-        assert "values" not in namespace
+    assert result["exit"] == "normal"
+    assert namespace["values"] == [1, 2]
+    assert namespace["drained"] is True
+    channel.messages.clear()
+    await _submit(
+        context,
+        namespace,
+        ToolMaps(),
+        code="values.append(await asyncio.sleep(0, result=sum(values)))",
+        step_id="asyncio-reuse",
+        seq=2,
+        submission_kind=SandboxSubmissionKind.CODE_RESOURCE,
+    )
+    assert channel.exec_result()["exit"] == "normal"
+    assert namespace["values"] == [1, 2, 3]
 
 
 @pytest.mark.anyio
@@ -1336,7 +1320,6 @@ async def test_a_step_that_newly_shadows_a_runtime_name_is_told_once(
     "assignment",
     [
         "time = []\n",
-        "def HandleNotReady():\n    return None\n",
         "me = 1\n",
     ],
 )
@@ -1559,186 +1542,6 @@ def _probe_module(context: SandboxProcessContext) -> Module:
     )
 
 
-async def test_an_unawaited_tool_call_names_the_await_it_needs(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    namespace.update_kernel("probe", _probe_module(context))
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="pending = probe.increment(1)\nvalue = await pending.get()\n",
-        step_id="step-unawaited-tool-call",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert exec_result["tool_calls"] == []
-    assert not [
-        message
-        for message in channel.messages
-        if message.get("type") == "syscall_request"
-        and message.get("name") == "probe.increment"
-    ]
-
-
-def _assert_unawaited_failure(
-    exec_result: StepMessage, pending: tuple[UnawaitedCall, ...]
-) -> None:
-    """UNAWAITED-001/002/003: the failure, its constant signature, its sentence."""
-
-    assert exec_result["exit"] == "failure", exec_result
-    assert exec_result["reason"] == UNAWAITED_CALL_SUMMARY
-    assert exec_result["failed_line"] is None
-    assert exec_result["failure_sentence"] == unawaited_calls_sentence(pending)
-    assert exec_result["tool_calls"] == []
-
-
-async def test_a_bare_suspend_fails_its_step(tmp_path: Path) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    namespace.update_kernel(
-        "suspend", bind_top_level_tool(_primitive_tool_spec("suspend"), context)
-    )
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="x = 1\nsuspend()\n",
-        step_id="step-bare-suspend",
-    )
-
-    _assert_unawaited_failure(
-        channel.exec_result(), (UnawaitedCall(callee="suspend", line=2),)
-    )
-
-
-async def test_a_timed_suspend_carries_its_timeout_to_the_exit(tmp_path: Path) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    namespace.update_kernel(
-        "suspend", bind_top_level_tool(_primitive_tool_spec("suspend"), context)
-    )
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="await suspend(timeout=1)\n",
-        step_id="step-timed-suspend",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "suspend"
-    assert exec_result["timeout_seconds"] == 1.0
-
-
-async def test_a_bare_module_tool_and_handle_method_fail_their_step(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    namespace.update_kernel("probe", _probe_module(context))
-    namespace["work"] = WorkItemHandle(
-        work_item_id="work-bare",
-        context_id=_CONTEXT_ID,
-        goal="bare",
-        phase=WorkPhase.ACTIVE.value,
-    )
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="probe.increment(1)\nwork.withdraw()\n",
-        step_id="step-bare-tool-and-handle-method",
-    )
-
-    _assert_unawaited_failure(
-        channel.exec_result(),
-        (
-            UnawaitedCall(callee="probe.increment", line=1),
-            UnawaitedCall(callee="<WorkItemHandle>.withdraw", line=2),
-        ),
-    )
-
-
-@pytest.mark.parametrize(
-    ("code", "step_id"),
-    [
-        (
-            "result = 5\nprobe.increment(1)\nreturn result\n",
-            "step-unawaited-before-return",
-        ),
-        (
-            "from perdura.abi.execution.sandbox import SuspendSignal\n"
-            "probe.increment(1)\n"
-            "raise SuspendSignal()\n",
-            "step-unawaited-before-suspend",
-        ),
-    ],
-)
-async def test_a_pending_call_fails_a_step_that_returns_or_suspends(
-    tmp_path: Path, code: str, step_id: str
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    namespace.update_kernel("probe", _probe_module(context))
-
-    await _submit(context, namespace, ToolMaps(), code=code, step_id=step_id)
-
-    line = code.splitlines().index("probe.increment(1)") + 1
-    _assert_unawaited_failure(
-        channel.exec_result(), (UnawaitedCall(callee="probe.increment", line=line),)
-    )
-
-
-async def test_a_call_awaited_later_in_its_block_leaves_the_step_normal(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    namespace.update_kernel("probe", _probe_module(context))
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code=(
-            "pending = probe.increment(1)\n"
-            "shown = repr(pending)\n"
-            "probed = hasattr(pending, 'shape')\n"
-            "value = await pending\n"
-        ),
-        step_id="step-stored-then-awaited",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "normal", exec_result.get("reason")
-    assert namespace["value"] == 2
-    assert namespace["shown"] == "<un-awaited call to probe.increment>"
-    assert namespace["probed"] is False
-    assert [call["tool_name"] for call in exec_result["tool_calls"]] == [
-        "probe.increment"
-    ]
-
-
-async def test_a_raised_error_wins_over_a_pending_call(tmp_path: Path) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    namespace.update_kernel("probe", _probe_module(context))
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="probe.increment(1)\nraise ValueError('boom')\n",
-        step_id="step-raise-wins",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert "ValueError" in str(exec_result["reason"])
-    assert exec_result["failure_sentence"] is None
-
-
 async def test_an_uncaught_typed_operation_failure_crosses_with_its_code(
     tmp_path: Path,
 ) -> None:
@@ -1783,36 +1586,6 @@ async def test_an_untyped_error_crosses_without_a_failure_code(
     )
 
     assert channel.exec_result()["failure_code"] is None
-
-
-async def test_a_pending_call_does_not_reach_the_next_step(tmp_path: Path) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    namespace.update_kernel("probe", _probe_module(context))
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="pending = probe.increment(1)\n",
-        step_id="step-pending-first",
-    )
-    _assert_unawaited_failure(
-        channel.exec_result(), (UnawaitedCall(callee="probe.increment", line=1),)
-    )
-    channel.messages.clear()
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="value = await pending\n",
-        step_id="step-awaited-later",
-        seq=2,
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "normal", exec_result.get("reason")
-    assert namespace["value"] == 2
 
 
 async def test_tool_calls_compose_with_sequential_await(
@@ -2235,7 +2008,7 @@ def _work_module(context: SandboxProcessContext) -> Module:
 async def test_a_handle_method_called_on_its_module_fails_at_that_line(
     tmp_path: Path,
 ) -> None:
-    """MODULE-REFUSAL-001: `wait` belongs to the WorkItem Handle, not work."""
+    """MODULE-REFUSAL-001: `complete` belongs to the WorkItem Handle, not work."""
 
     context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
     HANDLE_CLASS_REGISTRY.register_class(WorkItemHandle)
@@ -2245,7 +2018,7 @@ async def test_a_handle_method_called_on_its_module_fails_at_that_line(
         context,
         namespace,
         ToolMaps(),
-        code="await work.wait(timeout=300)\n",
+        code="await work.complete()\n",
         step_id="step-handle-method-on-module",
     )
 
@@ -3577,91 +3350,6 @@ class _FailedStepProcess:
         self._run_id = _RUN_ID
         self._exec_trace_context = None
         self._exec_canonical_code: str | None = None
-
-
-def _register_wait_requests(channel: _HostChannel) -> list[StepMessage]:
-    return [
-        message
-        for message in channel.messages
-        if message.get("type") == "syscall_request"
-        and message.get("name") == "work.register_wait"
-    ]
-
-
-_PENDING_HANDLE = PendingHandleReference(
-    handle_type="ShellInvocationHandle", operation_id="op-pending"
-)
-
-
-async def test_uncaught_pending_handle_not_ready_fails_the_step(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    context.configure_active_work_items(("work-1",))
-    namespace["pending_handle"] = _PENDING_HANDLE
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="raise HandleNotReady('not ready', handle=pending_handle)\n",
-        step_id="step-uncaught-handle-not-ready",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert "HandleNotReady" in str(exec_result["reason"])
-    assert _register_wait_requests(channel) == []
-
-
-async def test_caught_handle_not_ready_that_continues_does_not_park(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    context.configure_active_work_items(("work-1",))
-    namespace["pending_handle"] = _PENDING_HANDLE
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code=(
-            "try:\n"
-            "    raise HandleNotReady('not ready', handle=pending_handle)\n"
-            "except HandleNotReady:\n"
-            "    print('fallback')\n"
-        ),
-        step_id="step-caught-handle-not-ready",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "normal"
-    assert exec_result["text_output"] == "fallback\n"
-    assert _register_wait_requests(channel) == []
-
-
-async def test_uncaught_structural_handle_not_ready_stays_failure(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-    context.configure_active_work_items(("work-1",))
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code=(
-            "raise HandleNotReady("
-            '"Handle has no operation_id; get() cannot read a result; '
-            "handle_type='X'\")\n"
-        ),
-        step_id="step-structural-handle-not-ready",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert "HandleNotReady" in str(exec_result["reason"])
-    assert _register_wait_requests(channel) == []
 
 
 # Each raise is line 2, after a binding the failure must not take with it. The

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import weakref
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -94,22 +93,6 @@ class SyscallMessageReducer(Protocol):
     def __call__(self, state: BaseModel, message: Message) -> BaseModel: ...
 
 
-class OperationTerminalSettlementPlanner(Protocol):
-    """What else the batch that records Operation terminals must commit.
-
-    Given the state a terminal command is decided against and the Messages it
-    decided, returns the Messages that settle every held wait those terminals
-    complete, so the batch that ends the last awaited Operation also ends the
-    wait on it.
-    """
-
-    def __call__(
-        self,
-        state: BaseModel,
-        batch: tuple[Message, ...],
-    ) -> tuple[Message, ...]: ...
-
-
 class SyscallVisiblePluginValidator(Protocol):
     def __call__(
         self,
@@ -125,12 +108,6 @@ class SyscallCommandDependencies:
     active_origin_validator: ActiveOperationOriginValidator
     visible_plugin_validator: SyscallVisiblePluginValidator
     message_definitions: EffectiveMessageDefinitionRegistry
-    terminal_settlement_planner: OperationTerminalSettlementPlanner
-    terminal_settlement_message_names: frozenset[MessageName]
-    enrich_terminal_records: (
-        Callable[[BaseModel, OperationState, tuple[Message, ...]], tuple[Message, ...]]
-        | None
-    ) = None
 
 
 @dataclass(frozen=True)
@@ -159,16 +136,7 @@ class _Decision:
             for message in decided:
                 if message.meta.name in _SYSCALL_MESSAGE_NAMES:
                     operations = reduce_syscall_message(operations, message)
-            if not isinstance(data, _TERMINAL_COMMAND_MODELS):
-                return decided
-            if self.dependencies.enrich_terminal_records is not None:
-                decided = self.dependencies.enrich_terminal_records(
-                    state, operations, decided
-                )
-            return (
-                *decided,
-                *self.dependencies.terminal_settlement_planner(state, decided),
-            )
+            return decided
         except (ValueError, LookupError) as error:
             raise ContextCommandRefused(str(error)) from error
 
@@ -316,12 +284,6 @@ class _TerminalEmissionPolicy:
             model_type=self.input_model,
             location="syscall.definitions.dynamic_emission.command",
         )
-        if message.meta.name in self.dependencies.terminal_settlement_message_names:
-            # A settlement is admitted only as the exact Message this command's
-            # own decision derives, so the policy cannot drift from the planner.
-            return message in _Decision(self.input_model, self.dependencies)(
-                data, state
-            )
         selected = self.dependencies.state_selector(state)
         operation = selected.require(command.operation_id)
         if message.meta.name == self.internal_name:

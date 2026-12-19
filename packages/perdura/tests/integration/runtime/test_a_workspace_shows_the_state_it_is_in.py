@@ -136,7 +136,6 @@ async def test_a_failed_recurring_workspace_holds_its_firings_until_try_again(
         "Tick every hour and park.",
         "await events.subscribe(\n"
         "    source=events.source.timer.every(3600.0, max_fires=10),\n"
-        '    action=events.action.msg(text="tick"),\n'
         ")\n"
         "await suspend()",
     )

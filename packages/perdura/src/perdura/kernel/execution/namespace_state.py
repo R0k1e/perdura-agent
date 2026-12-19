@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
+from perdura.abi.execution.context_operations import ContextHostOperation
+from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.file_write_capture import (
     GroundedWriteGrant,
 )
@@ -163,6 +164,14 @@ class StepRuntimeBinding:
         default_factory=lambda: MappingProxyType({})
     )
 
+    async def capabilities(self) -> object:
+        """The Plugins, configuration and tool documentation in effect for this Agent."""
+
+        return await get_sandbox_ctx().sys_call(
+            ContextHostOperation.CAPABILITIES.value,
+            {"context_id": str(self.context.context_id)},
+        )
+
     def visible_message(
         self, message_id: str
     ) -> StepAgentHandle | RuntimeMailboxItem | None:
@@ -240,11 +249,6 @@ class StepMailboxBodyBinding(BaseModel):
     text: str
 
 
-class RuntimeMailboxHandleType(StrEnum):
-    CHANNEL_REPLY = "channel_reply"
-    USER_CHANNEL_REPLY = "user_channel_reply"
-
-
 class StepRuntimeMailboxHandleBinding(BaseModel):
     """Private non-durable capability inputs keyed by canonical MessageId."""
 
@@ -252,7 +256,8 @@ class StepRuntimeMailboxHandleBinding(BaseModel):
 
     step: StepSeq
     message_id: MessageId
-    handle_type: RuntimeMailboxHandleType
+    # A person sent the message, so its reply Handle also asks typed cards.
+    person_present: bool
     channel_id: ChannelId
     owner_context_id: ContextId
     reply_to_message_id: MessageId
@@ -264,6 +269,26 @@ class CodeRuntimePreparation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
     args: PythonValueGraph
+
+
+class CodeRunContextBinding(BaseModel):
+    """The Context that every CodeRun of one resident process reads as ``me``.
+
+    The Host sends it with each CodeRun start, beside that CodeRun's
+    preparation, so ``me`` follows the Context's current parent Channel and
+    settings. It is never persisted.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    goal: str
+    workspace: Path
+    agentdir: Path
+    userdir: Path
+    settings: StepSettingsBinding = StepSettingsBinding()
+    dashboard_channel_id: ChannelId
+    parent: StepParentBinding | None = None
 
 
 class StepRuntimePreparation(BaseModel):
@@ -399,10 +424,10 @@ class StepRuntimePreparation(BaseModel):
 
 
 __all__ = [
+    "CodeRunContextBinding",
     "CodeRuntimePreparation",
     "MailboxSnapshotMissingError",
     "MailboxTimeline",
-    "RuntimeMailboxHandleType",
     "RuntimeMailboxItem",
     "RuntimeMailboxMessage",
     "RuntimeMailboxReplyHandle",

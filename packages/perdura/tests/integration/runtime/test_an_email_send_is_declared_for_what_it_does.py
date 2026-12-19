@@ -96,8 +96,7 @@ def _configure_mailbox_then_stop(*, imap_port: int, smtp_port: int):
 
 _CONNECT_PROGRAM = execute_python_turn(
     "Starting to connect the committed mailbox.",
-    """connecting = await comms.email.connect(name="default")
-await scenario_work.wait([connecting])
+    """connecting = comms.email.connect(name="default")
 await suspend()""",
 )
 
@@ -111,7 +110,7 @@ def _send_program():
         "Sending one message with an attachment and returning its receipt.",
         f"""from pathlib import Path
 
-account = await connecting.get()
+account = await connecting
 report = Path(me.agentdir) / "{_ATTACHMENT_NAME}"
 report.write_bytes(bytes(range(256)) * 4096)
 await scenario_work.complete(

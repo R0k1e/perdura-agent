@@ -567,7 +567,7 @@ Plugin UI uses its existing frame surface.
 and tool with trusted widgets. The `own-page` template includes HTML, CSS and
 worker JavaScript that calls its status port and renders the result.
 
-`await me.context.capabilities()` is the Agent inventory for exact effective
+`await me.capabilities()` is the Agent inventory for exact effective
 Plugin bindings. Each `plugins` row carries name, version, digest, declaring
 Context revision, disclosed configuration origins, and an optional `ui` with
 its `app_link` and granted ports. The `app_link` opens the app's page in the

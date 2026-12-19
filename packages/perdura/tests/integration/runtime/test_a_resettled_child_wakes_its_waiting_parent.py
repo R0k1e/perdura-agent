@@ -59,7 +59,6 @@ _PARENT_DELEGATES = execute_python_turn(
     """child = await agents.create("Attempt the task.", returns=dict[str, int])
 item = await work.create("Read the child result", refs=[me.mailbox[0][0]], done_when="the child result was read")
 await item.start()
-await item.wait(child)
 await suspend()""",
 )
 
@@ -77,7 +76,6 @@ except OperationFailed as failed:
 else:
     raise RuntimeError("The failed child had a result")
 await child.send("Retry the task.")
-await item.wait(child)
 await suspend()""",
 )
 

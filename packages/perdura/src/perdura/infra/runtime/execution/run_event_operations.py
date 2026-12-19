@@ -11,7 +11,6 @@ from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.event_operations import (
     EventCancelRequest,
-    EventHistoryRequest,
     EventRegisterRequest,
     EventRequest,
     EventResumeRequest,
@@ -30,7 +29,6 @@ from perdura.abi.plugin.events import (
     REGISTER_EVENT_SUBSCRIPTION,
     RESUME_EVENT_SUBSCRIPTION,
     CancelEventSubscription,
-    EventActionSpec,
     EventSourceKind,
     EventSubscription,
     EventSubscriptionOrigin,
@@ -46,7 +44,6 @@ from perdura.abi.plugin.events import (
     TimerEverySource,
     WebhookEndpointNotRegistered,
     WebhookEventSource,
-    admit_subscription_name,
     registered_subscription_id,
 )
 from perdura.abi.plugin.host_egress import http_destination
@@ -109,6 +106,11 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
     RuntimeSubscriptionNotCancellable,
 )
+from perdura.kernel.context.events.registration import (
+    refuse_personal_source,
+    subscription_list_row,
+    subscription_row,
+)
 from perdura.kernel.context.security_commands import (
     ChangeContextSecret,
     ContextSecretChanged,
@@ -140,7 +142,6 @@ from perdura.primitive.identities import (
 )
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
-_EVENT_ACTION = TypeAdapter(EventActionSpec)
 _EVENT_SOURCE = TypeAdapter(RuntimeEventSourceSpec)
 
 
@@ -214,7 +215,6 @@ class PreparedEventOperation(BaseModel):
     command: Command | None = None
     subscription_id: SubscriptionId | None = None
     cancelled: bool | None = None
-    limit: int = 50
 
 
 class RunEventOperations:
@@ -248,7 +248,6 @@ class RunEventOperations:
             if operation
             in {
                 EventOperation.LIST,
-                EventOperation.HISTORY,
                 EventOperation.WEBHOOK_LIST,
             }
             else PermissionLevel.READ_WRITE
@@ -262,6 +261,14 @@ class RunEventOperations:
         prepared_file: PreparedFileWatch | None = None
         if isinstance(request, EventRegisterRequest):
             source = request.source
+            refuse_personal_source(self.context.snapshot().record.layer, source)
+            if request.action is not None:
+                raise OperationRefused(
+                    "A subscription action runs as a CodeRun, which a Step "
+                    "cannot submit, so nothing was subscribed. Subscribe with "
+                    "action=None to be woken at each firing.",
+                    details={"action": request.action.name},
+                )
             if isinstance(source, FileEventSource):
                 prepared_file = await self.file_sources.prepare(source, ctx)
                 requirements.extend(prepared_file.requirements)
@@ -340,9 +347,6 @@ class RunEventOperations:
                 {"subscription_id": str(subscription_id)},
                 filesystem_source=None,
             )
-        elif isinstance(request, EventHistoryRequest):
-            subscription_id = request.subscription_id
-            self._owned_subscription(subscription_id)
         elif isinstance(request, WebhookRemoveRequest):
             return self.webhooks.prepare_remove(request, ctx, requirement)
         elif isinstance(request, WebhookRegisterRequest):
@@ -379,7 +383,6 @@ class RunEventOperations:
                 command=command,
                 subscription_id=subscription_id,
                 cancelled=cancelled,
-                limit=request.limit if isinstance(request, EventHistoryRequest) else 50,
             ),
             _execute=execute,
             requirements=tuple(requirements),
@@ -400,10 +403,6 @@ class RunEventOperations:
             return self.webhooks.list()
         if prepared.subscription_id is None:
             raise ValueError("Prepared Event effect lacks its subscription identity")
-        if prepared.operation is EventOperation.HISTORY:
-            return await self.context.subscription_spawn_history(
-                prepared.subscription_id, prepared.limit
-            )
         if prepared.command is not None:
             await self.context.submit(prepared.command)
             if isinstance(prepared.command.data, ResumeEventSubscription):
@@ -416,11 +415,7 @@ class RunEventOperations:
                 }
             if isinstance(prepared.command.data, RegisterEventSubscription):
                 subscription = prepared.command.data.subscription
-                return {
-                    "subscription_id": str(prepared.subscription_id),
-                    "source": subscription.source.model_dump(mode="json"),
-                    "action": subscription.action.model_dump(mode="json"),
-                }
+                return subscription_row(subscription)
         result: JsonObject = {"subscription_id": str(prepared.subscription_id)}
         if prepared.cancelled is not None:
             result["cancelled"] = prepared.cancelled
@@ -465,11 +460,7 @@ class RunEventOperations:
                 f"payload_type={type(command.data).__qualname__!r}"
             )
         if isinstance(command.data, RegisterEventSubscription):
-            return {
-                "subscription_id": subscription_id,
-                "source": command.data.subscription.source.model_dump(mode="json"),
-                "action": command.data.subscription.action.model_dump(mode="json"),
-            }
+            return subscription_row(command.data.subscription)
         return {"subscription_id": subscription_id}
 
     def _event_command(
@@ -487,7 +478,7 @@ class RunEventOperations:
             source_spec = _EVENT_SOURCE.validate_python(arguments.get("source"))
             if isinstance(source_spec, WebhookEventSource):
                 self.webhooks.require_registered(source_spec.endpoint_id)
-            action = _EVENT_ACTION.validate_python(arguments.get("action"))
+            request = EventRegisterRequest.model_validate(arguments)
             if isinstance(
                 source_spec,
                 (TimerAtSource, TimerEverySource, TimerCronSource),
@@ -501,9 +492,10 @@ class RunEventOperations:
                     registered_by_run_id=self.context.run_id,
                     source=source_spec,
                     filesystem_source=filesystem_source,
-                    action=action,
+                    action=request.action,
+                    notify=request.notify,
                     origin=EventSubscriptionOrigin.AGENT,
-                    name=admit_subscription_name(arguments.get("name")),
+                    name=request.name,
                 ),
                 event_message_id=derive_message_id(command_id, 0),
                 schedule_message_id=(
@@ -573,15 +565,7 @@ class RunEventOperations:
 
     def _list_events(self) -> list[JsonValue]:
         return [
-            {
-                "subscription_id": str(record.subscription.subscription_id),
-                "source": record.subscription.source.model_dump(mode="json"),
-                "action": record.subscription.action.model_dump(mode="json"),
-                "status": record.status.value,
-                "fire_count": record.fire_count,
-                "origin": record.subscription.origin.value,
-                "name": record.subscription.name,
-            }
+            subscription_list_row(record)
             for record in self.context.snapshot().events.subscriptions
             if record.subscription.owner_context_id == self.context.context_id
         ]

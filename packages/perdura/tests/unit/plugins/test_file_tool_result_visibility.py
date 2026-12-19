@@ -29,7 +29,6 @@ from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.tool_result import (
     PluginToolResultPayload,
-    build_plugin_tool_result_presentation_registration,
 )
 from perdura.abi.tool.definition import (
     Tool,
@@ -255,31 +254,3 @@ def test_a_directory_listing_show_result_is_admitted() -> None:
 
 def test_the_registered_condition_is_the_predicate_under_test() -> None:
     assert TOOL_FILE_TOOL_RESULT_ADMIT.predicate is admits_only_a_refused_or_failed_show
-
-
-def test_the_shared_condition_still_applies_beside_the_plugins_own() -> None:
-    """A Plugin's own condition narrows the shared one; it cannot widen it.
-
-    The file condition admits every failed call, while a HandleNotReady read
-    is refused for every Plugin.
-    """
-
-    registration = build_plugin_tool_result_presentation_registration(
-        _TOOL_FILE, admit=TOOL_FILE_TOOL_RESULT_ADMIT
-    )
-    admit = registration.visibility.admit
-    assert admit is not None
-    (show,) = _names_owned_by(_registry(), _TOOL_FILE)
-    not_ready = _message(
-        PluginToolResultPayload(
-            operation_id=OperationId("op-1"),
-            tool_name=show,
-            error=_FAILURE.model_copy(
-                update={"details": {"exception_type": "HandleNotReady"}}
-            ),
-        )
-    )
-
-    assert admit.predicate(_failed(show), _CONTEXT) is True
-    assert admit.predicate(not_ready, _CONTEXT) is False
-    assert admit.predicate(_succeeded(show, {}), _CONTEXT) is False

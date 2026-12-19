@@ -54,11 +54,11 @@ from returns.result import Success
 # One block asks for a confirmation and reads it. Only a confirmation that was
 # answered as it was posted can be read without the Run waiting for it.
 _CONFIRM_AND_READ = """
-confirmation = await me.dashboard.request_confirmation(
+confirmation = me.dashboard.request_confirmation(
     title="Proceed with the booking?",
     body="Book the selected room.",
 )
-answer = await confirmation.get()
+answer = await confirmation
 settings = await workspace.settings.read()
 schema = await workspace.settings.schema()
 from perdura.abi.execution.context import ExecutionContextSettingsPatch
@@ -94,7 +94,7 @@ _PARK_FOR_THE_REQUESTER = execute_python_turn(
 
 _ASK_AND_WAIT = execute_python_turn(
     "Asking a person for a confirmation and waiting for the answer.",
-    """confirmation = await me.dashboard.request_confirmation(
+    """confirmation = me.dashboard.request_confirmation(
     title="Proceed with the booking?",
     body="Book the selected room.",
 )

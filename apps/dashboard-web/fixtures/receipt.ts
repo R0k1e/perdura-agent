@@ -43,7 +43,6 @@ export function receiptFixture(activity: DashboardWorkActivityPageOutput, result
     items.push({ ...question, detail: { ...request.detail, message_id: question.message_id } });
     addSteps(5, created + 20);
     items.push({ ...answer, ...next(created + 6743), request_message_id: question.message_id, request_title: question.title });
-    items.push({ ...work, ...next(created + 6744), message_name: "work.wait.registered", wait: { registered_at: created + 6744, subjects: [{ kind: "event", event_id: event.event_id, source_kind: event.source_kind, source: null }] } });
     for (let index = 0; index < 12; index++) {
       const at = created + 10_000 + index * 30_000;
       addSteps(index < 11 ? 14 : 293, at);
@@ -74,39 +73,4 @@ export function receiptFixture(activity: DashboardWorkActivityPageOutput, result
     cost_basis: "estimated", cost: long ? 1.86 : 0.02,
   } satisfies DashboardContextSummaryViewOutput;
   return { title, goal, results, summary, activity: { ...activity, items, source_high_water: items.length } };
-}
-
-/**
- * A job that waited out each minute itself, ten times, instead of subscribing
- * a timer: nothing but waits for a time, their resumptions and the Steps they woke.
- */
-export function waitsReceiptFixture(activity: DashboardWorkActivityPageOutput, now: number, english: boolean) {
-  const copy = (en: string, zh: string) => english ? en : zh;
-  const goal = copy("Sample the price every minute for 10 minutes and report the high, the low and the trend.", "十分钟内每分钟记录一次价格，最后报告最高价、最低价和走势。");
-  const step = activity.items.find(item => item.kind === "step");
-  const work = activity.items.find(item => item.kind === "work_change");
-  if (!step || !work) throw new Error("Waits receipt fixture requires Step and work activity");
-  const workItemId = `${work.context_id}-work`;
-  const created = now - 700;
-  const items: DashboardWorkActivityPageOutput["items"] = activity.items.filter(item => item.kind === "creation");
-  const next = (recorded_at: number) => ({ source_seq: items.length + 1, message_id: `waits-activity-${items.length + 1}`, recorded_at });
-  const wait = (message_name: string, registered_at: number, recorded_at: number) => {
-    const fact = next(recorded_at);
-    items.push({ ...work, ...fact, message_name, goal, work_item_ids: [workItemId], resolution_message_ids: null,
-      wait: { registered_at, deadline_at: null, subjects: [{ kind: "time", at: registered_at + 55 }] }, detail: { ...work.detail, message_id: fact.message_id } });
-  };
-  for (let index = 0; index < 10; index++) {
-    const registered = created + 5 + index * 66;
-    wait("work.wait.registered", registered, registered);
-    wait("work.wait.resolved", registered, registered + 55);
-    const step_id = `waits-step-${index + 1}`;
-    items.push({ ...step, ...next(registered + 56), step_id, step_seq: index + 1, terminal: null, detail: { ...step.detail, step_id } });
-  }
-  const summary = {
-    context_id: work.context_id, cursor: "1", observed_at: now, created_at: created, outcome_at: now, goal_status: "returned",
-    originating_requests: [], elapsed_seconds: now - created, active_seconds: 29, waiting_on_person_seconds: 0,
-    step_count: 10, request_count: 0, open_request_count: 0, input_tokens: 68_700, output_tokens: 2_100,
-    cost_basis: "subscription", cost: 0.32,
-  } satisfies DashboardContextSummaryViewOutput;
-  return { title: copy("Price samples", "价格采样"), goal, results: [], summary, activity: { ...activity, items, source_high_water: items.length } };
 }

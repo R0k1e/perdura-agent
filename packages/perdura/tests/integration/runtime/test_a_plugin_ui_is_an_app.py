@@ -53,7 +53,7 @@ from perdura.app.recorded_operation import RecordedOperationRecovery
 from perdura.infra.persistence.context.layout import context_app_data_dir
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.infra.plugin.validator import validate_plugin
-from perdura.infra.runtime.execution.subscription_spawn_executor import (
+from perdura.infra.runtime.execution.context_shell_executor import (
     ContextShellExecutor,
 )
 from perdura.infra.runtime.sandbox.shell import PersistentShell

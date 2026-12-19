@@ -21,11 +21,8 @@ from perdura.kernel.context.work.models import (
     WorkCreated,
     WorkStarted,
     WorkUpdated,
-    WorkWaitResolved,
 )
 from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.run.admission_wait_facts import admission_wait_messages
-from perdura.kernel.run.messages import STEP_STARTED, StepStarted
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -143,10 +140,7 @@ class ReceiptWorkHistory(BaseModel):
             if isinstance(payload, WorkCancelled) and payload.note is not None:
                 updates["cancellation_note"] = payload.note
             if isinstance(payload, RECEIPT_VISIBLE_WORK_EVIDENCE):
-                identities = (message.meta.id,)
-                if isinstance(payload, WorkWaitResolved):
-                    identities += payload.resolution_ids
-                updates["activity"] = (*item.activity, *identities)
+                updates["activity"] = (*item.activity, message.meta.id)
                 if not isinstance(payload, WorkCompleted) or payload.result is not None:
                     previous = next(
                         (
@@ -194,15 +188,12 @@ def receipt_work_names() -> tuple[MessageName, ...]:
         *activity_work_message_names(),
         CONTEXT_OPENED,
         CONTEXT_METADATA_CHANGED,
-        STEP_STARTED,
     )
 
 
 def receipt_work_facts(
     position: LogPosition, message: Message
 ) -> tuple[tuple[LogPosition, Message], ...]:
-    if isinstance(message.data, StepStarted):
-        return tuple((position, fact) for fact in admission_wait_messages(message))
     if message.meta.name in receipt_work_names():
         return ((position, message),)
     return ()

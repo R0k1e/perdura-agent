@@ -5,10 +5,10 @@ unread is the delivery of its Handle's result, for every asynchronous Handle
 kind. The payload carries no result -- the Operation's recorded terminal result
 is the one authority -- so the Step input binds it here, when the input is
 built, together with the call, Step and line that created the Handle. The
-result is what the row of ``get()`` would say: the Handle type's own
+result is what the row of ``await`` would say: the Handle type's own
 ``ResultCapability.result_value`` projection of the recorded value, then the
-one gist that Handle type's ``get`` declares (``result_gist``), and only for a
-succeeded Operation whose ``get()`` declares a value return.
+one gist that Handle type's result declares (``result_gist``), and only for a
+succeeded Operation whose ``await`` declares a value return.
 """
 
 from __future__ import annotations
@@ -126,17 +126,17 @@ def _delivered(
     handle_type: str | None,
     handle_classes: HandleClassRegistry,
 ) -> DeliveredHandleResult | None:
-    """The gist of the value ``get()`` returns, or ``None`` when none is delivered.
+    """The gist of the value ``await`` returns, or ``None`` when none is delivered.
 
     A Context result can be a transferable Python reference, which only
     AgentHandle.result() resolves into a usable value; that reader remains
     the result path instead of displaying the reference as a value.
 
-    A Handle whose ``get()`` returns another Handle has a call left to make, so
+    A Handle whose ``await`` returns another Handle has a call left to make, so
     it delivers nothing. A recorded value its Handle type no longer accepts
     (a shape an older build committed, invalidated rather than migrated) is not
-    delivered either: ``get()`` refuses it the same way. What is delivered is
-    the gist the Handle type's ``get`` declares, from the function ``get()``
+    delivered either: ``await`` refuses it the same way. What is delivered is
+    the gist the Handle type's result declares, from the function ``await``
     itself calls, so a readiness and a read state one result one way.
     """
 

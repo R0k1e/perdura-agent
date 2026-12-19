@@ -56,7 +56,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
 )
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
-    RecordInferenceReply,
+    EndInference,
     SubmitCodeRun,
 )
 from perdura.kernel.context.goal import ContextGoalSignature
@@ -451,14 +451,14 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
         ),
     )
     registry = _Registry(response=response)
-    submitted: list[SubmitCodeRun | RecordInferenceReply] = []
+    submitted: list[SubmitCodeRun | EndInference] = []
 
     class Writer:
         async def submit(
             self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
         ) -> AppendReceipt:
             assert context_id == owner
-            assert isinstance(command.data, (SubmitCodeRun, RecordInferenceReply))
+            assert isinstance(command.data, (SubmitCodeRun, EndInference))
             submitted.append(command.data)
             return AppendReceipt(
                 first_position=LogPosition(1),
@@ -483,7 +483,7 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
                 )
             else:
                 name = "inference.reply_recorded"
-                fact = command.reply
+                fact = command.ended
             return (
                 LogPosition(1),
                 SchemaVersion(1),
@@ -534,8 +534,8 @@ async def test_code_inference_can_answer_or_submit_without_a_step(
         assert result.receipt.message_id == recorded.message_id
         assert recorded.submission.goal_revision == 2
     else:
-        assert isinstance(recorded, RecordInferenceReply)
-        assert recorded.reply.goal_revision == 2
+        assert isinstance(recorded, EndInference)
+        assert recorded.ended.goal_revision == 2
         assert result.receipt is None
     replay = (
         await inference.complete(

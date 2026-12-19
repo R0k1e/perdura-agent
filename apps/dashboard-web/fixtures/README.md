@@ -62,8 +62,6 @@ expands the suppliers and research requests in place on Home.
 `?fixture=receipt&center=work&connection=local&context=supplier&page=progress` shows a five-day
 receipt with 452 Steps, six results, a repeated delivery, and a long goal and
 originating request. Use `fixture=receipt-short` for a receipt with one delivery.
-Use `fixture=receipt-waits` for a job made only of ten waits for a time, which
-folds into one record row in the collapsed receipt and its image.
 Open the receipt from its row in the workspace Overview. These modes support `locale=en`.
 Use `?fixture=receipt-activity` to follow a receipt line into a later page of
 Activity. The fixture also has a record without a work item, visible when the

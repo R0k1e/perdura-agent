@@ -59,7 +59,7 @@ def get_setup_module_docs(platform: str) -> ModuleDocs:
             IMSetupDriver.operation_declarations(), module=IM_MODULE_ROOT
         ),
         info_doc=(
-            "Call this provider's begin(name, scope='context', **fields) using the fields on its provider page; it returns an IMSetupHandle immediately. Read it with get(); settle() returns a Handle for the final state and cancel() stops setup. refresh() creates a fresh challenge only for QR/link providers; credential providers cannot refresh."
+            "Call this provider's begin(name, scope='context', **fields) using the fields on its provider page; it returns an IMSetupHandle immediately. Await it for its state; settle() returns a Handle for the final state and cancel() stops setup. refresh() creates a fresh challenge only for QR/link providers; credential providers cannot refresh."
         ),
     )
 
@@ -69,7 +69,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
     im_setup_state = shape_doc_from_model(
         IMSetupState,
         name="IMSetupStateDict",
-        summary="Setup state returned by await setup_handle.get().",
+        summary="Setup state returned by await setup_handle.",
         descriptions={
             "session_id": "Setup session identifier used for setup state replies and, where the provider has one, refresh.",
             "platform": "Provider platform name.",
@@ -100,7 +100,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
     im_activation_result = shape_doc_from_model(
         IMActivationResult,
         name="IMActivationResultDict",
-        summary="Result of await activation.get() on the IMActivationHandle that profile.activate_for_context(greeting=..., chat_id=...) returns.",
+        summary="Result of await activation on the IMActivationHandle that profile.activate_for_context(greeting=..., chat_id=...) returns.",
         descriptions={
             "status": "Activation status: connected, attached_verification_pending, or attached_verification_failed.",
             "platform": "Provider platform name.",

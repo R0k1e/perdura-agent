@@ -63,8 +63,8 @@ Before asking anything, read what the request already gives: its text, every
 file it names, and the files listed for the execution.
 Select the currently visible authoring `WorkItemHandle` and keep it in
 `authoring_work`; do not infer a WorkItem from the Channel or silently choose
-among several open WorkItems. Every request below registers that exact
-request as `authoring_work`'s wait before suspension. When what you read, or
+among several open WorkItems. Await each request below for the person's
+answer. When what you read, or
 what the person already agreed, settles what the app does and the observable
 behaviors that show it works, build it without asking again. Otherwise ask
 rather than guess, starting with one free-form answer:
@@ -83,10 +83,7 @@ intake_request = await im_handle.request_input(
         },
     ],
 )
-await authoring_work.wait(intake_request)
-# End this Step. In the next Step, after the matching reply resumes the execution:
-await suspend()
-intake = await intake_request.get()
+intake = await intake_request
 if intake["status"] != "answered":
     await authoring_work.cancel()
     await suspend()
@@ -115,10 +112,7 @@ refinement_request = await im_handle.request_choices(
         },
     ],
 )
-await authoring_work.wait(refinement_request)
-# End this Step. In the next Step, after the matching reply resumes the execution:
-await suspend()
-refinement = await refinement_request.get()
+refinement = await refinement_request
 if refinement["status"] != "answered":
     await report_to_user("Plugin refinement was cancelled.")
     await authoring_work.cancel()
@@ -188,7 +182,7 @@ installed = await workspace.plugins.install(path=packed["path"])
 ```
 
 The install enables the exact immutable identity it returns in this workspace.
-Verify the exact effective identity through `await me.context.capabilities()`;
+Verify the exact effective identity through `await me.capabilities()`;
 do not infer a status field on the install receipt. Enabling an installed
 package in another workspace is that workspace's own decision. A declaration change does not rewrite an already admitted execution's
 frozen authority.
@@ -203,14 +197,14 @@ After installation enables the app, verify it in a later execution of the same
 target Context. Keep the install receipt and the agreed acceptance criteria in
 Context state or files. The later execution admits the updated Plugin selection.
 
-`await me.context.capabilities()` returns effective `plugins` rows. Each
+`await me.capabilities()` returns effective `plugins` rows. Each
 row names the exact version and digest, its declaring Context revision, and an
 optional `ui` with `app_link` and granted `ports`. `app_link` is the Host-issued
 Dashboard link that opens the app's page for the person. `workspace.plugins.list()`
 is the shared artifact Catalog and cannot verify effective UI or configuration.
 
 ```python
-capabilities = await me.context.capabilities()
+capabilities = await me.capabilities()
 plugin = next(
     row
     for row in capabilities["plugins"]
@@ -230,6 +224,7 @@ location opens the exact enabled app in the Agent's browser, with the Dashboard
 theme and the owning Context's authority for the declared ports.
 
 ```python
+import asyncio
 from urllib.parse import quote
 
 session = await browser.create()
@@ -256,11 +251,11 @@ For an action whose result arrives asynchronously, wait on the result control:
 await plugin_ui.get_by_label("<request-specific input label>").fill("<reviewed test input>")
 await plugin_ui.get_by_role("button", name="<request-specific action label>").click()
 shown = await plugin_ui.get_by_test_id("<request-specific result id>").wait_for()
-await authoring_work.wait(shown, timeout=30)
-await suspend()
+async with asyncio.timeout(30):
+    await shown
 ```
 
-When the wait wakes the execution, compare the visible result with the agreed
+Once the result control is shown, compare the visible result with the agreed
 acceptance criteria. Read console errors and uncaught page errors after exercising the
 actions, then close the browser session when the checks are done.
 

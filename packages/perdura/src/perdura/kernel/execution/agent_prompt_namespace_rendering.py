@@ -10,6 +10,8 @@ module imports it back -- one direction, no cycle.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneBufferOverLimitOmission,
@@ -28,6 +30,10 @@ from perdura.primitive.text import keep_rows, omission_comment, whole_at
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 _VARIABLES_SECTION_CHAR_LIMIT = 8_000
+
+# A trailing comment for one name, from its public path and the identity of
+# the execution that last wrote it.
+type NameAnnotation = Callable[[str, str | None], str]
 
 
 class AgentDataPlaneNamespaceRenderedSections(BaseModel):
@@ -65,6 +71,8 @@ def agent_namespace_paths(
 
 def render_variables_section(
     namespace: AgentDataPlaneNamespaceObservation,
+    *,
+    annotate: NameAnnotation | None = None,
 ) -> str:
     """Render bounded ordinary namespace variables with memory guidance.
 
@@ -86,6 +94,16 @@ def render_variables_section(
             ""
             if variable.checkpoint_omission is None
             else _checkpoint_omission_comment(variable.checkpoint_omission)
+        )
+        + (
+            ""
+            if annotate is None
+            else annotate(
+                variable.public_path,
+                None
+                if variable.last_changed_step_id is None
+                else str(variable.last_changed_step_id),
+            )
         )
         for variable in namespace.variables
     ]
@@ -192,6 +210,8 @@ def render_agent_data_plane_namespace_sections(
 
 def render_functions_section(
     functions: tuple[AgentDataPlaneFunction, ...],
+    *,
+    annotate: NameAnnotation | None = None,
 ) -> str:
     # Bare Agent-defined names; Functions is the only doc-commented section.
     lines: list[str] = []
@@ -203,7 +223,10 @@ def render_functions_section(
         if function.is_coroutine:
             call_form = f"await {call_form}"
         summary = to_single_line(function.documentation_summary.strip())
-        lines.append(f"{call_form}  # {summary}" if summary else call_form)
+        line = f"{call_form}  # {summary}" if summary else call_form
+        if annotate is not None:
+            line += annotate(function.public_path, str(function.last_modified_step_id))
+        lines.append(line)
     return "\n".join(lines)
 
 

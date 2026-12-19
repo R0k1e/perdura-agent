@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from helpers.builtin_plugins import load_builtin_plugin
 from helpers.shell_runtime import default_shell_runtime_services
-from perdura.abi.context import ReferenceMode
 from perdura.abi.context_capabilities import ContextCapabilitiesView
 from perdura.abi.execution.context_operations import (
     ContextHistoryRequest,
@@ -27,9 +26,7 @@ from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
 from perdura.plugins.builtin.work.tools.work_item_state import work_item_state
 from perdura.primitive.identities import (
     ContextId,
-    MessageId,
     OperationId,
-    ResourceId,
     RunId,
 )
 from pydantic import TypeAdapter
@@ -67,10 +64,7 @@ def test_builtin_package_registers_native_context_tools_and_handles() -> None:
     assert tuple(field.name for field in capabilities.fields) == tuple(
         ContextCapabilitiesView.model_fields
     )
-    reference = snapshot.shape_docs["ContextReferenceDict"]
-    execution_identity_fields = {"run_id", "origin_run_id", "owner_run_id"}
-    exposed_reference_fields = {field.name for field in reference.fields}
-    assert exposed_reference_fields & execution_identity_fields == set()
+    assert "ContextReferenceDict" not in snapshot.shape_docs
     assert {tool.qualified_name for tool in snapshot.tool_specs} == {
         "agents.create",
         "workspace.list",
@@ -90,26 +84,6 @@ def test_builtin_package_registers_native_context_tools_and_handles() -> None:
         "instance.plugins.configure",
         "instance.settings.write",
     }
-
-
-@pytest.mark.asyncio
-async def test_attach_reference_keeps_generic_handle_state_and_exact_source(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    ctx = MagicMock()
-    ctx.context_id = ContextId("parent")
-    ctx.sys_call = AsyncMock(return_value={"accepted": True})
-    monkeypatch.setattr("perdura.abi.tool.agent_handle.get_sandbox_ctx", lambda: ctx)
-    receiver = AgentHandle(context_id=ContextId("research"))
-    before = receiver.reference
-    receipt = await receiver.attach_reference(
-        AgentHandle(context_id=ContextId("library")),
-        resource=ResourceId("paper"),
-        mode=ReferenceMode.PINNED,
-        version=MessageId("published-version"),
-    )
-    assert receipt == {"accepted": True}
-    assert receiver.reference is before
 
 
 @pytest.mark.asyncio

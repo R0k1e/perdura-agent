@@ -608,7 +608,7 @@ async def test_mcp_handle_call_returns_explicit_call_handle() -> None:
 
     set_sandbox_ctx(ctx)
     try:
-        call_handle = await server.call("release_status", verbose=True)
+        call_handle = await server.call("release_status", verbose=True).handle()
     finally:
         set_sandbox_ctx(None)
 
@@ -637,7 +637,7 @@ async def test_mcp_handle_call_returns_call_handle() -> None:
 
     set_sandbox_ctx(ctx)
     try:
-        result = await server.call("release_status", verbose=True)
+        result = await server.call("release_status", verbose=True).handle()
     finally:
         set_sandbox_ctx(None)
 
@@ -675,7 +675,7 @@ async def test_mcp_handle_call_maps_positional_arguments_from_cached_schema() ->
 
     set_sandbox_ctx(ctx)
     try:
-        result = await server.call("release_start_check", "unit", sha="abc123")
+        result = await server.call("release_start_check", "unit", sha="abc123").handle()
     finally:
         set_sandbox_ctx(None)
 
@@ -706,11 +706,13 @@ async def test_mcp_handle_call_rejects_ambiguous_positional_arguments() -> None:
     set_sandbox_ctx(ctx)
     try:
         with pytest.raises(TypeError):
-            await server.call("release_start_check", "unit", name="integration")
+            await server.call(
+                "release_start_check", "unit", name="integration"
+            ).handle()
         with pytest.raises(
             TypeError,
         ):
-            await server.call("release_start_check", "unit", "abc123")
+            await server.call("release_start_check", "unit", "abc123").handle()
     finally:
         set_sandbox_ctx(None)
 
@@ -754,7 +756,7 @@ async def test_mcp_handle_call_rejects_missing_required_arguments() -> None:
                 event_id="review_release_rollback",
                 sha="a17451a24052",
                 note="fixed",
-            )
+            ).handle()
     finally:
         set_sandbox_ctx(None)
 
@@ -816,7 +818,7 @@ async def test_mcp_handle_list_returns_structured_cached_tools() -> None:
             "name": "release_start_check",
             "description": "Start a check.",
             "signature": (
-                "await release.call('release_start_check', name: str, sha?: str) "
+                "release.call('release_start_check', name: str, sha?: str) "
                 "-> MCPCallHandle"
             ),
             "structured": None,
@@ -873,7 +875,7 @@ async def test_mcp_handle_list_caches_schema_for_positional_call() -> None:
     set_sandbox_ctx(ctx)
     try:
         await server.list()
-        result = await server.call("release_start_check", "unit", sha="abc123")
+        result = await server.call("release_start_check", "unit", sha="abc123").handle()
     finally:
         set_sandbox_ctx(None)
 
@@ -909,7 +911,7 @@ async def test_mcp_driver_read_returns_structured_tool_list(monkeypatch) -> None
             "name": "release_start_check",
             "description": "Start a check.",
             "signature": (
-                "await server.call('release_start_check', name: str) -> MCPCallHandle"
+                "server.call('release_start_check', name: str) -> MCPCallHandle"
             ),
             "structured": None,
             "annotations": None,
@@ -991,9 +993,7 @@ async def test_mcp_driver_read_states_absent_output_schema_as_none(
     tools = await driver.read(resource, {}, MagicMock())
 
     assert tools[0]["structured"] is None
-    assert tools[0]["signature"] == (
-        "await server.call('get_local_time') -> MCPCallHandle"
-    )
+    assert tools[0]["signature"] == ("server.call('get_local_time') -> MCPCallHandle")
 
 
 @pytest.mark.asyncio
@@ -1082,7 +1082,7 @@ async def test_perdura_mcp_discovery_skips_nameless_tools_and_coerces_bad_schema
             "name": "release_status",
             "description": "Status.",
             "signature": (
-                "await server.call('release_status', verbose?: any) -> MCPCallHandle"
+                "server.call('release_status', verbose?: any) -> MCPCallHandle"
             ),
             "structured": None,
             "annotations": None,
@@ -1121,7 +1121,7 @@ async def test_mcp_call_handle_get_returns_result(
     )
     set_sandbox_ctx(ctx)
     try:
-        result = await call_handle.get()
+        result = await call_handle
     finally:
         set_sandbox_ctx(None)
     assert result == {"content": [{"type": "text", "text": case_value_2}]}
@@ -1150,7 +1150,7 @@ async def test_mcp_call_handle_get_preserves_structured_mapping_result() -> None
 
     set_sandbox_ctx(ctx)
     try:
-        result = await call_handle.get()
+        result = await call_handle
     finally:
         set_sandbox_ctx(None)
 
@@ -1185,7 +1185,7 @@ async def test_mcp_call_handle_get_raises_outcome_unknown_after_restart() -> Non
         with pytest.raises(
             OperationOutcomeUnknown, match="lost after a runtime restart"
         ):
-            await call_handle.get()
+            await call_handle
     finally:
         set_sandbox_ctx(None)
 
@@ -1545,7 +1545,7 @@ async def test_list_row_expands_nested_schema_and_omits_separate_schema_fields(
     tools = await driver.read(resource, {}, MagicMock())
 
     assert tools[0]["signature"] == (
-        "await server.call('search', query: str, "
+        "server.call('search', query: str, "
         'filters?: dict[status: "open"|"closed", tags?: list[str], '
         "limit: int = 10]) -> MCPCallHandle"
     )
@@ -1589,8 +1589,7 @@ async def test_list_row_stops_a_cyclic_ref_at_its_name(monkeypatch) -> None:
     tools = await driver.read(resource, {}, MagicMock())
 
     assert tools[0]["signature"] == (
-        "await server.call('walk', node: dict[name: str, child?: Node]) "
-        "-> MCPCallHandle"
+        "server.call('walk', node: dict[name: str, child?: Node]) -> MCPCallHandle"
     )
     await resource.close()
 
@@ -1630,7 +1629,7 @@ async def test_output_schema_is_the_structured_field_not_the_return_arrow(
     tools = await driver.read(resource, {}, MagicMock())
 
     assert tools[0]["signature"] == (
-        "await server.call('get_stock_price', symbol: str) -> MCPCallHandle"
+        "server.call('get_stock_price', symbol: str) -> MCPCallHandle"
     )
     assert tools[0]["structured"] == "dict[price: float, currency?: str]"
     await resource.close()
@@ -1719,7 +1718,7 @@ async def test_positional_call_binds_from_the_rendered_signature() -> None:
                 "name": "search",
                 "description": "Search.",
                 "signature": (
-                    "await server.call('search', query: str, "
+                    "server.call('search', query: str, "
                     'filters?: dict[status: "open"|"closed", limit: int = 10]) '
                     "-> MCPCallHandle"
                 ),
@@ -1729,7 +1728,9 @@ async def test_positional_call_binds_from_the_rendered_signature() -> None:
 
     set_sandbox_ctx(ctx)
     try:
-        result = await server.call("search", "perdura", filters={"status": "open"})
+        result = await server.call(
+            "search", "perdura", filters={"status": "open"}
+        ).handle()
     finally:
         set_sandbox_ctx(None)
 
@@ -1770,7 +1771,7 @@ async def test_a_defaulted_parameter_states_its_optionality_once(monkeypatch) ->
     tools = await driver.read(resource, {}, MagicMock())
 
     assert tools[0]["signature"] == (
-        "await server.call('order', item: str, quantity: int = 1, note?: str) "
+        "server.call('order', item: str, quantity: int = 1, note?: str) "
         "-> MCPCallHandle"
     )
     await resource.close()
@@ -1809,9 +1810,9 @@ async def test_call_does_not_require_a_defaulted_parameter(monkeypatch) -> None:
 
     set_sandbox_ctx(ctx)
     try:
-        await server.call("order", "apple")
+        await server.call("order", "apple").handle()
         with pytest.raises(TypeError, match="item"):
-            await server.call("order", quantity=2)
+            await server.call("order", quantity=2).handle()
     finally:
         set_sandbox_ctx(None)
 
@@ -1854,7 +1855,7 @@ async def _call_on(
     ctx.sys_call = AsyncMock(side_effect=server.sys_call)
     set_sandbox_ctx(ctx)
     try:
-        return await handle.call(tool, **arguments)
+        return await handle.call(tool, **arguments).handle()
     finally:
         set_sandbox_ctx(None)
 

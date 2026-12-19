@@ -630,12 +630,13 @@ def test_universal_state_is_supplied_only_by_the_base_handle_root() -> None:
         }
 
 
-def test_message_endpoint_behavior_does_not_depend_on_the_other_capabilities() -> None:
+def test_im_sessions_share_the_channel_endpoint_behavior() -> None:
     endpoint_only = ChannelHandle.contract
     composed = IMSessionHandle.contract
 
     assert {protocol.kind for protocol in endpoint_only.protocols} == {
-        HandleProtocolKind.MESSAGE_ENDPOINT
+        HandleProtocolKind.MESSAGE_ENDPOINT,
+        HandleProtocolKind.INTERACTION_ENDPOINT,
     }
     assert {protocol.kind for protocol in composed.protocols} >= {
         HandleProtocolKind.MESSAGE_ENDPOINT,
@@ -650,8 +651,9 @@ def test_message_endpoint_behavior_does_not_depend_on_the_other_capabilities() -
         # (CAP-008), so the endpoint call and its result shape are now
         # byte-identical across every composing Handle -- there is no
         # per-Handle receiver left to strip before comparing them.
-        assert alone[name].signature == together[name].signature
         assert alone[name].executor_kind is together[name].executor_kind
+    # Only the channel's send takes alert, which needs a person on the channel.
+    assert alone["messages"].signature == together["messages"].signature
 
     bare = HandleSpec(
         handle_type="BareEndpointHandle",
@@ -718,20 +720,17 @@ def test_observation_and_history_are_never_inferred_from_async_result() -> None:
             ),
         ),
     )
-    assert tuple(method.name for method in async_result_only.methods) == (
-        "get",
-        "state",
-    )
+    assert tuple(method.name for method in async_result_only.methods) == ("state",)
+    assert async_result_only.result_reader() is not None
 
     for handle_class in (MCPCallHandle, WebDownloadHandle):
-        methods = _methods_by_name(handle_class.contract)
-        assert "get" in methods
+        assert handle_class.contract.result_reader() is not None
 
     session_history = _methods_by_name(ShellSessionHandle.contract)
     assert "history" in session_history
 
     both = _methods_by_name(ShellInvocationHandle.contract)
-    assert {"get", "observe", "history"} <= both.keys()
+    assert {"observe", "history"} <= both.keys()
     assert both["observe"].kernel_ops != both["history"].kernel_ops
 
 
@@ -774,7 +773,7 @@ async def _spawn_never_finishing_invocation(
     set_sandbox_ctx(sandbox)
     session = ShellSessionHandle(session_id=session_id, workdir=str(tmp_path))
     session.mark_session_live()
-    handle = await session.spawn(["sleep", "600"])
+    handle = await session.spawn(["sleep", "600"]).handle()
     if not isinstance(handle, ShellInvocationHandle) or sandbox.last_executor is None:
         raise AssertionError(
             "spawn must return a Handle backed by a recorded operation"
@@ -879,7 +878,7 @@ async def test_async_result_factory_returns_a_running_handle_without_waiting(
 
 
 @pytest.mark.anyio
-async def test_async_result_get_reads_the_ready_record_and_types_each_outcome(
+async def test_awaiting_an_async_result_reads_the_ready_record_and_types_each_outcome(
     tmp_path: Path,
 ) -> None:
     succeeded = await _spawn_never_finishing_invocation(tmp_path / "succeeded")
@@ -904,7 +903,7 @@ async def test_async_result_get_reads_the_ready_record_and_types_each_outcome(
     assert committed is not None
     assert committed.outcome is OperationOutcome.SUCCEEDED
     assert committed.result is not None
-    result = await succeeded.handle.get()
+    result = await succeeded.handle
     assert isinstance(result, dict)
     assert {key: value for key, value in result.items() if value is not None} == (
         committed.result.value
@@ -936,11 +935,11 @@ async def test_async_result_get_reads_the_ready_record_and_types_each_outcome(
         assert record.outcome is status
 
         with pytest.raises(KernelError) as raised:
-            await pending.handle.get()
+            await pending.handle
         raised_types[status] = type(raised.value).__name__
 
     assert len(set(raised_types.values())) == len(terminal_outcomes), (
-        "get() must report a distinct typed error for each terminal outcome so "
+        "awaiting must report a distinct typed error for each terminal outcome so "
         "the Agent can tell an uncertain effect from a refused one; "
         f"raised={ {status.value: name for status, name in raised_types.items()}!r}"
     )
@@ -1341,10 +1340,10 @@ async def test_settling_an_invocation_releases_its_live_resource_but_keeps_the_r
     )
     await asyncio.wait_for(completed.wait(), RUNTIME_OBSERVATION_BUDGET_SECONDS)
     try:
-        result = await pending.handle.get()
+        result = await pending.handle
         assert result["exit_code"] == 0
         await pending.driver.release_context(pending.operations.context_id)
-        assert await pending.handle.get() == result
+        assert await pending.handle == result
         assert not pending.driver.holds(
             pending.handle.identity_data(), context_id=pending.operations.context_id
         )

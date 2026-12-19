@@ -36,6 +36,11 @@ from perdura.abi.notice.message_transform import (
     AgentVisibleMessageProjection,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
+from perdura.abi.plugin.events import (
+    FireOrdinal,
+    SubscriptionId,
+    TimerEventValue,
+)
 from perdura.abi.temporal import AgentVisibleTimestamp, render_iso_timestamp
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.info_doc import InfoDoc
@@ -48,6 +53,9 @@ from perdura.infra.runtime.sandbox.bootstrap import (
 from perdura.infra.runtime.sandbox.bootstrap_commands import build_tools
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.communication.context_opening import context_endpoint_id
+from perdura.kernel.context.events.messages import EVENT_FIRED
+from perdura.kernel.context.events.models import EventFired
+from perdura.kernel.context.events.visibility import EventFiredNoticePresentation
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.agent_projection import (
@@ -83,11 +91,6 @@ from perdura.kernel.execution.step_prompt_record import (
     recorded_state_segment,
 )
 from perdura.kernel.run.models import RunInvocation, RunRecord
-from perdura.kernel.run.suspend_deadline import (
-    SUSPEND_DEADLINE_REACHED,
-    SuspendDeadlineReached,
-    SuspendDeadlineReachedPresentation,
-)
 from perdura.plugins.tool.docs import ToolDocProvider
 from perdura.primitive.identities import (
     ChannelId,
@@ -97,6 +100,7 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
     RuntimeComponentId,
+    ScheduleId,
     StepId,
     StepSeq,
 )
@@ -407,14 +411,20 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
             opening = opening_messages(run_id, opening_skill, view)
             wake = Message(
                 meta=runtime_meta(
-                    MessageId("reference-wake"), SUSPEND_DEADLINE_REACHED, OccurredAt(2)
+                    MessageId("reference-wake"), EVENT_FIRED, OccurredAt(2)
                 ),
-                data=SuspendDeadlineReached(
-                    run_id=run_id, step_id=StepId("reference-1"), timeout_seconds=1
+                data=EventFired(
+                    subscription_id=SubscriptionId("reference-timer"),
+                    source=TimerEventValue(
+                        schedule_id=ScheduleId("event:reference-timer:1"),
+                        fired_at=OccurredAt(2),
+                        fire_ordinal=FireOrdinal(1),
+                    ),
+                    last_firing=True,
                 ),
             )
             wake_message = visible_runtime_message(
-                wake, SuspendDeadlineReachedPresentation()(wake, view)
+                wake, EventFiredNoticePresentation()(wake, view)
             )
             prior_turns: tuple[AgentGenerationTurn, ...] = ()
             for index, phase in enumerate(PHASES):

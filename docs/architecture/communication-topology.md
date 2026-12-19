@@ -22,11 +22,12 @@ external provider
 
 EndpointId names a sender or receiver address. ChannelId names a Context-owned
 conversation. MessageId names one immutable fact. These identities are never
-interchanged. Explicit `ChannelHandle` remains a channel-bound destination
-capability. A mailbox-origin Message instead binds to an anchored
-`ChannelReplyHandle`, or to `UserChannelReplyHandle` when the canonical sender
-is an IM or Dashboard user; the latter adds the existing interaction methods
-without inheriting destination `send()`.
+interchanged. `ChannelHandle` is the one channel-bound capability. A
+mailbox-origin Message binds to a `ChannelHandle` anchored on that Message
+(`reply_to_message_id`), which admits `reply()`; when the canonical sender is an
+IM or Dashboard user the Handle also carries `person_present`, which admits the
+interaction methods. The mailbox item itself does not expose destination
+`send()`.
 
 All IM providers, including Email, Telegram, Feishu, and Weixin, converge on
 this same canonical Message and reply binding. Provider adapters and transport
@@ -386,7 +387,7 @@ deduplication operate independently of Seen.
 `plugins/builtin/email/imap_fetch.py` is the one BODYSTRUCTURE reader: it lists
 a message's parts in `Message.walk()` order with their section numbers, transfer
 encodings, encoded sizes, dispositions and decoded filenames. A listing derives
-`has_attachments` from it. `message.get()` fetches FLAGS, BODYSTRUCTURE and the
+`has_attachments` from it. `message.read()` fetches FLAGS, BODYSTRUCTURE and the
 header, then one PEEK of only the first non-attachment text/plain and text/html
 sections; it never fetches the whole message or an attachment, and reports each
 attachment's zero-based index, name, content type and server-encoded size.
@@ -411,7 +412,7 @@ whose BODYSTRUCTURE cannot be read is skipped as a malformed response.
 Message text: the folder and UID `EmailHandle.open` takes, subject, sender,
 recipients, date, size and each attachment's index, name, type and encoded size,
 stating that the body was not fetched. Bodies and attachments are read only by
-`message.get()` and `message.download_attachment(index)`.
+`message.read()` and `message.download_attachment(index)`.
 
 Each folder reconciles before waiting for new mail and retains one fetched unit
 until canonical ingress accepts it or explicitly refuses it. An unbound unit

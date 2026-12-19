@@ -1,16 +1,11 @@
 """Closed requests for Context-owned Work operations."""
 
-from typing import Literal
-
-from perdura.abi.execution.done_when import CelCondition
 from perdura.abi.execution.run_owned_operations import (
     WorkCancellationOutcome,
     WorkOperation,
-    WorkWaitKind,
 )
 from perdura.abi.json import JsonObject
-from perdura.abi.plugin.events import SubscriptionId
-from perdura.primitive.identities import ContextId, MessageId, OperationId, WorkItemId
+from perdura.primitive.identities import ContextId, MessageId, WorkItemId
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -50,28 +45,6 @@ class WorkCancelRequest(WorkItemRequest):
     note: str | None = None
 
 
-class WorkMessageMatchRequest(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    reply_to: MessageId | None = None
-    cel_condition: CelCondition | None = None
-
-
-class WorkMessageWaitRequest(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal[WorkWaitKind.MESSAGE] = WorkWaitKind.MESSAGE
-    matches: tuple[WorkMessageMatchRequest, ...] = Field(min_length=1)
-
-
-class WorkRegisterWaitRequest(WorkItemRequest):
-    wait: WorkMessageWaitRequest | None = None
-    awaited_operation_ids: tuple[OperationId, ...] | None = None
-    awaited_subscription_ids: tuple[SubscriptionId, ...] | None = None
-    deadline_at: float | None = None
-    timeout_seconds: float | None = None
-
-
 type WorkOperationRequest = (
     WorkCreateRequest
     | WorkListRequest
@@ -79,7 +52,6 @@ type WorkOperationRequest = (
     | WorkUpdateRequest
     | WorkCompleteRequest
     | WorkCancelRequest
-    | WorkRegisterWaitRequest
 )
 
 _REQUEST_TYPES: dict[WorkOperation, type[WorkRequest]] = {
@@ -89,8 +61,6 @@ _REQUEST_TYPES: dict[WorkOperation, type[WorkRequest]] = {
     WorkOperation.UPDATE: WorkUpdateRequest,
     WorkOperation.COMPLETE: WorkCompleteRequest,
     WorkOperation.CANCEL: WorkCancelRequest,
-    WorkOperation.REGISTER_WAIT: WorkRegisterWaitRequest,
-    WorkOperation.WITHDRAW_WAIT: WorkItemRequest,
     WorkOperation.VIEW: WorkItemRequest,
 }
 

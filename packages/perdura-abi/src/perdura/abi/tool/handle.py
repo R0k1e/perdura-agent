@@ -39,7 +39,7 @@ from perdura.abi.tool.specification import (
     HandleStateResult,
     HandleVectorSummaryProjection,
 )
-from perdura.abi.tool.unawaited_call import UnawaitedCallGuard
+from perdura.abi.tool.submitted_handle import submitting_or_awaitable
 from perdura.primitive.identities import ContextId, OperationId, RunId
 from perdura.primitive.text import clip_cell
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -263,12 +263,10 @@ class HandleToolMeta(ABCMeta):
             )
 
         def _bound(*args: object, **kwargs: object) -> Awaitable[object]:
-            call = _dispatch(*args, **kwargs)
-            ctx = get_sandbox_ctx_optional()
-            if ctx is None or getattr(ctx, "execution_mode", None) == "code":
-                return call
-            return UnawaitedCallGuard(
-                call, callee=f"<{type(obj).__name__}>.{cls.__name__}"
+            return submitting_or_awaitable(
+                lambda: _dispatch(*args, **kwargs),
+                return_kind=method_contract.return_kind.value,
+                handle_type=method_contract.return_handle_type,
             )
 
         _bound.__name__ = cls.__name__
@@ -516,9 +514,9 @@ class SessionHandle(BaseHandle):
 class ResultCapability:
     """The result capability: a value this reference will one day yield.
 
-    Declared by every Handle that can read an ending through ``get`` or reach
-    one through ``cancel``. It carries no methods of its own so that a Handle
-    with a bespoke ``get`` declares the same lifecycle as one using the shared
+    Declared by every Handle whose ending is awaited or reached through
+    ``cancel``. It carries no methods of its own so that a Handle with a
+    bespoke ``await`` declares the same lifecycle as one using the shared
     ``AsyncResultMixin``.
     """
 
@@ -526,10 +524,10 @@ class ResultCapability:
 
     @classmethod
     def result_value(cls, committed: object) -> object:
-        """The value ``get()`` returns for this Handle's committed Operation value.
+        """The value ``await`` returns for this Handle's committed Operation value.
 
         The one declaration of how a Handle type reshapes its committed result:
-        ``get()`` applies it after reading the Operation, and a delivered
+        ``await`` applies it after reading the Operation, and a delivered
         ``handle.ready`` applies it to the same recorded value, so the two
         never state one result in two shapes. A type that does not
         reshape returns the committed value unchanged.
@@ -539,15 +537,15 @@ class ResultCapability:
 
     @classmethod
     def result_digest(cls, value: object) -> object:
-        """The digest of the value ``get()`` returns, for a ``get`` that declares one.
+        """The digest of the awaited value, for a result that declares one.
 
-        A Handle whose ``get`` declares ``ToolGist.DIGEST`` defines it, and
-        registration refuses such a Handle without one. A Handle whose ``get``
+        A Handle whose result declares ``ToolGist.DIGEST`` defines it, and
+        registration refuses such a Handle without one. A Handle whose result
         declares ``ToolGist.VALUE`` defines none.
         """
 
         raise NotImplementedError(
-            f"{cls.__name__}.result_digest: this Handle's get declares no digest"
+            f"{cls.__name__}.result_digest: this Handle's result declares no digest"
         )
 
     @classmethod
@@ -558,10 +556,10 @@ class ResultCapability:
 
     @classmethod
     def result_gist(cls, value: object) -> object:
-        """What the row of ``get()``, and a delivered ``handle.ready``, says of ``value``.
+        """What a delivered ``handle.ready`` says of ``value``.
 
         The one gist of a Handle type's result, so the two never state one
-        result two ways: the value itself for a ``get`` that declares
+        result two ways: the value itself for a result that declares
         ``ToolGist.VALUE`` or when it is small, else ``result_digest``.
         """
 
@@ -571,7 +569,7 @@ class ResultCapability:
 
     @classmethod
     def result_outcome(cls, value: object) -> object:
-        """What the shared ``get()`` hands back: the value, with its gist when digested."""
+        """What ``await`` hands back: the value, with its gist when digested."""
 
         if not cls.declares_result_digest():
             return value

@@ -46,9 +46,6 @@ class RecordedStepVerdict:
     # None for every other kind.
     line: int | None = None
     not_taken: ReturnNotTaken | None = None
-    # The seconds a suspend may park before its deadline wakes the Task; None
-    # for a suspend that waits for a wake alone, and for every other kind.
-    timeout_seconds: float | None = None
     # Set for a suspend the Host asked for because a call of this Step stopped
     # waiting for an approval; the Step ends waiting for it.
     awaiting_approval: bool = False

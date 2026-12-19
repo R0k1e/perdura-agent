@@ -20,7 +20,6 @@ from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.events.events import (
     EventSubscriptionHandle,
     FileWatchSourceTool,
-    MsgActionBuilderTool,
     SubscribeTool,
     TimerAfterSourceTool,
     TimerAtSourceTool,
@@ -31,15 +30,6 @@ from perdura.plugins.builtin.events.events import (
 from perdura.primitive.identities import (
     OperationId,
 )
-
-
-def test_a_msg_action_carries_its_content_as_text() -> None:
-    action = MsgActionBuilderTool()(text="refresh the dashboard")
-
-    assert action.model_dump(mode="json") == {
-        "kind": "msg",
-        "text": "refresh the dashboard",
-    }
 
 
 def test_event_source_builders_retain_timer_file_and_webhook() -> None:
@@ -127,14 +117,6 @@ async def test_awaiting_an_inert_timer_spec_raises_naming_subscribe() -> None:
 
 
 @pytest.mark.anyio
-async def test_awaiting_an_inert_msg_action_spec_raises_naming_subscribe() -> None:
-    action = MsgActionBuilderTool()(text="hi")
-
-    with pytest.raises(TypeError, match=r"events\.subscribe"):
-        await action
-
-
-@pytest.mark.anyio
 @pytest.mark.parametrize("refused", ["", "   ", "two\nlines", "x" * 81])
 async def test_subscribe_sends_a_short_name_and_refuses_one_that_is_not(
     refused: str,
@@ -149,28 +131,28 @@ async def test_subscribe_sends_a_short_name_and_refuses_one_that_is_not(
                 "seconds": 5,
                 "max_fires": 1,
             },
-            "action": {"kind": "msg", "text": "refresh the dashboard"},
+            "action": None,
+            "notify": "on_failure",
         }
     )
     tool = SubscribeTool()
     tool.setup(context)
     source = TimerEverySourceTool()(5.0, max_fires=1)
-    action = MsgActionBuilderTool()(text="refresh the dashboard")
-
-    handle = await tool(source=source, action=action, name="  Morning check  ")
+    handle = await tool(source=source, name="  Morning check  ")
 
     context.sys_call.assert_awaited_once_with(
         "event.register_subscription",
         {
             "source": source.model_dump(mode="json"),
-            "action": action.model_dump(mode="json"),
+            "action": None,
+            "notify": "on_failure",
             "name": "Morning check",
         },
     )
     assert handle.subscription_id == "event:named"
     context.sys_call.reset_mock()
     with pytest.raises(ValueError):
-        await tool(source=source, action=action, name=refused)
+        await tool(source=source, name=refused)
     context.sys_call.assert_not_awaited()
 
 

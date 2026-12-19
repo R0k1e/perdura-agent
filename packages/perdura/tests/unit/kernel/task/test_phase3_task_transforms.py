@@ -11,17 +11,12 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED, AgentViewContex
 from perdura.kernel.agent.notice.message_transform_pipeline import (
     run_message_presentation_pipeline,
 )
-from perdura.kernel.context.change import CONTEXT_CHANGED
 from perdura.kernel.context.definitions import context_message_definitions
 from perdura.kernel.context.messages import RUN_ADMITTED
 from perdura.kernel.context.presentation_catalog import (
     install_context_message_presentations,
 )
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
-from perdura.kernel.context.work.messages import (
-    WORK_WAIT_CONDITION_FAILED,
-    WORK_WAIT_REPLY_REFUSED,
-)
 from perdura.kernel.context.work.tool_guide import WORK_TOOL_RESULT
 from perdura.kernel.execution.code_history_compaction import (
     CodeHistoryCompactionPlan,
@@ -160,13 +155,10 @@ def test_core_guide_registry_matches_the_exact_action_and_observation_ledger() -
         (str(RUN_MAINTENANCE_REQUESTED), "special-lane"),
         (str(WORK_TOOL_RESULT), "work-transition-next-call"),
         ("plugin.tool-events.tool_result", "events-subscribe-next-call"),
-        (str(CONTEXT_CHANGED), "job-change-next-call"),
         (str(HANDLE_READY), "terminal-read"),
         (str(CONTEXT_RESULT_DELIVERED), "delivered-file-fetch"),
         (str(STEP_WRITE_RECEIPT), "step-write-receipt"),
         (str(RUN_OPENING_BRIEF), "task-opening-brief"),
-        (str(WORK_WAIT_CONDITION_FAILED), "wait-condition-reregister"),
-        (str(WORK_WAIT_REPLY_REFUSED), "wait-reply-refused"),
     }
 
 

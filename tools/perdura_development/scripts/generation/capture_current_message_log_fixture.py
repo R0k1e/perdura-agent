@@ -26,7 +26,6 @@ from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     FileEventSource,
     FilesystemWatchSource,
-    MsgActionSpec,
     SubscriptionId,
     TimerAtSource,
 )
@@ -192,7 +191,6 @@ def _constructed_state(workspace: Path) -> ContextState:
             registered_by_run_id=RunId("fixture-registering-run"),
             source=FileEventSource(paths=("watched/*.txt",)),
             filesystem_source=source,
-            action=MsgActionSpec(text="The watched file changed"),
             origin=EventSubscriptionOrigin.AGENT,
         )
         timer = EventSubscription(
@@ -200,7 +198,6 @@ def _constructed_state(workspace: Path) -> ContextState:
             owner_context_id=CONTEXT_ID,
             source=TimerAtSource(fire_at=1893456000.0),
             filesystem_source=None,
-            action=MsgActionSpec(text="The timer fired"),
             origin=EventSubscriptionOrigin.AGENT,
         )
         permission = ObjectPermissionRule(

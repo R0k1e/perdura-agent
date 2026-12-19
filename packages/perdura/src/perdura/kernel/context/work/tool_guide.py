@@ -1,4 +1,4 @@
-"""State-determined next calls for the work result surface and waits."""
+"""State-determined next calls for the work result surface."""
 
 from __future__ import annotations
 
@@ -33,9 +33,7 @@ from perdura.kernel.context.work.state import _WORK_TRANSITIONS
 
 # GUIDE-CANDIDATES-001 source: the concrete WorkItemHandle method(s) that
 # invoke each closed FSM trigger name `_WORK_TRANSITIONS` (kernel/job/work/
-# state.py) declares. `wait` maps to three methods because
-# WorkItemHandle exposes three distinct ways to register a wait
-# (kernel_operation="work.register_wait" on each); every other trigger maps
+# state.py) declares. Each trigger maps
 # to exactly one method whose own `kernel_ops` names the matching
 # `work.<trigger>` operation (`plugins/builtin/task/tools/work_handle.py`).
 # This is a derivation aid, not a second transition table: the trigger
@@ -43,8 +41,6 @@ from perdura.kernel.context.work.state import _WORK_TRANSITIONS
 # alone.
 _TRIGGER_HANDLE_METHODS: dict[str, tuple[str, ...]] = {
     "start": ("WorkItemHandle.start",),
-    "wait": ("WorkItemHandle.wait",),
-    "withdraw": ("WorkItemHandle.withdraw",),
     "complete": ("WorkItemHandle.complete",),
     "cancel": ("WorkItemHandle.cancel",),
 }
@@ -58,10 +54,6 @@ def legal_trigger_targets(phase: WorkPhase) -> tuple[str, ...]:
         if transition["source"] is not phase:
             continue
         targets.extend(_TRIGGER_HANDLE_METHODS.get(transition["trigger"], ()))
-    # Waiting is an independent subscription while the Work commitment stays
-    # ACTIVE; it is intentionally not a phase transition in `_WORK_TRANSITIONS`.
-    if phase is WorkPhase.ACTIVE:
-        targets.extend(_TRIGGER_HANDLE_METHODS["wait"])
     return tuple(targets)
 
 
@@ -143,8 +135,8 @@ def work_tool_result_payload_guide(
     if payload.error is not None and payload.error.code == "work_transition_invalid":
         # MBX-009: the candidates are the transition's own `allowed_triggers`
         # -- the FSM refusal's admitted-trigger set (`next_phase`, state.py)
-        # or a Work decision's own richer refusal (decisions.py,
-        # wait_decisions.py) -- never a phase table read independently here.
+        # or a Work decision's own richer refusal (decisions.py) -- never a
+        # phase table read independently here.
         details = payload.error.details
         if isinstance(details, Mapping):
             allowed = details.get("allowed_triggers")
@@ -191,29 +183,6 @@ def work_tool_result_payload_guide(
                     )
                     if guides:
                         return guides
-    if payload.error is not None and payload.error.code == "work_wait_refused":
-        # The transition itself was legal from this phase -- what failed is the
-        # operation's own precondition, so `allowed_triggers` says nothing and
-        # there is no held-wait state to read either (this refusal fires from
-        # the operation's own precondition, not from a Work transition). The
-        # phase is the only signal available: a READY or terminal item has no
-        # wait-related call to offer, so this stays silent for those and only
-        # ever renders for ACTIVE, using `legal_trigger_targets` -- the one
-        # genuine case MBX-009 keeps a phase-table read for.
-        details = payload.error.details
-        phase_name = details.get("phase") if isinstance(details, Mapping) else None
-        if isinstance(phase_name, str):
-            phase = next(
-                (value for value in WorkPhase if value.value == phase_name), None
-            )
-            if phase is WorkPhase.ACTIVE:
-                guides = render_next_calls_guide(
-                    context.tool_docs_snapshot,
-                    "This wait was refused; the WorkItem remains active.",
-                    legal_trigger_targets(phase),
-                )
-                if guides:
-                    return guides
     return ()
 
 
@@ -235,8 +204,8 @@ def requester_instruction_guide(
     a new instruction to reconcile -- an ``InteractionResponseContent`` is an
     answer to something this Task itself asked, never a spontaneous change of
     plan from the Requester. The communication contributor (kernel/
-    communication, out of this file's scope) names the waiting WorkItem's own
-    read call for that case instead.
+    communication, out of this file's scope) names the request's own read
+    call for that case instead.
     """
 
     source = message.meta.source
@@ -264,25 +233,6 @@ def requester_instruction_guide(
     )
 
 
-def work_wait_resolved_guides(context: AgentViewContext) -> tuple[str, ...]:
-    """A resolved wait needs no repeated standard-path instructions."""
-
-    del context
-    return ()
-
-
-def work_wait_deadline_noticed_guides(context: AgentViewContext) -> tuple[str, ...]:
-    """State the exceptional deadline case and every remaining option."""
-
-    del context
-    return (
-        "This wait's deadline passed before it matched. The wait is still "
-        "registered and may match later; the deadline proves only that time "
-        "elapsed. You can keep it, replace it with item.wait(...), withdraw it "
-        "with item.withdraw(), or cancel the WorkItem. Withdraw before complete().",
-    )
-
-
 __all__ = [
     "WORK_TOOL_RESULT",
     "legal_trigger_targets",
@@ -290,6 +240,4 @@ __all__ = [
     "trigger_targets",
     "work_tool_result_guide",
     "work_tool_result_payload_guide",
-    "work_wait_deadline_noticed_guides",
-    "work_wait_resolved_guides",
 ]

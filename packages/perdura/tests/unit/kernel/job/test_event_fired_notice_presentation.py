@@ -1,11 +1,11 @@
-"""A msg-action event.fired notice names its subscription and states its firing.
+"""An event.fired notice without an action names its subscription and its firing.
 
 The Agent holds that subscription as a handle whose ``subscription_id`` field
 is the id it must name in a wait condition
 (WAIT-VIEW-007). The
 projected payload is what the condition reads as ``message.gist``, so it must
-carry that same id next to the text. Beside them it carries the facts of the
-firing, the projection a task action's argument is built from.
+carry that same id. Beside it the notice carries the facts of the firing, the
+projection an action's argument is built from.
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ from perdura.abi.plugin.events import (
     FileChangeKind,
     FileEventValue,
     FireOrdinal,
-    MsgActionSpec,
     SubscriptionId,
     TimerEventValue,
     TimerEverySource,
@@ -98,26 +97,25 @@ def _fired_message(
     )
 
 
-def _subscription(subscription_id: str, text: str) -> EventSubscription:
+def _subscription(subscription_id: str) -> EventSubscription:
     return EventSubscription(
         filesystem_source=None,
         origin=EventSubscriptionOrigin.AGENT,
         subscription_id=SubscriptionId(subscription_id),
         owner_context_id=ContextId("task-owner"),
         source=TimerEverySource(seconds=5.0, max_fires=2),
-        action=MsgActionSpec(text=text),
     )
 
 
-def test_a_msg_fire_projects_its_subscription_id_and_text() -> None:
-    subscription = _subscription("subscription-7", "wake up")
+def test_a_fire_projects_its_subscription_id_and_event() -> None:
+    subscription = _subscription("subscription-7")
 
     projected = EventFiredNoticePresentation()(
         _fired_message(subscription), AgentViewContext()
     )
 
     assert projected.data["subscription_id"] == "subscription-7"
-    assert projected.data["text"] == "wake up"
+    assert "text" not in projected.data
     event = as_dict(projected.data["event"], description="timer event")
     assert event["kind"] == "timer"
     assert event["fire_ordinal"] == 1
@@ -126,15 +124,15 @@ def test_a_msg_fire_projects_its_subscription_id_and_text() -> None:
     assert datetime.fromisoformat(fired_at).timestamp() == 15
 
 
-def test_two_subscriptions_with_the_same_text_project_different_ids() -> None:
+def test_two_subscriptions_with_the_same_source_project_different_ids() -> None:
     first = EventFiredNoticePresentation()(
-        _fired_message(_subscription("subscription-1", "tick")), AgentViewContext()
+        _fired_message(_subscription("subscription-1")), AgentViewContext()
     )
     second = EventFiredNoticePresentation()(
-        _fired_message(_subscription("subscription-2", "tick")), AgentViewContext()
+        _fired_message(_subscription("subscription-2")), AgentViewContext()
     )
 
-    assert first.data["text"] == second.data["text"]
+    assert first.data["event"] == second.data["event"]
     assert first.data["subscription_id"] != second.data["subscription_id"]
 
 
@@ -145,7 +143,7 @@ def test_the_owner_reads_what_a_task_action_reads_less_what_the_sender_wrote(
     firing: EventSourceValue,
 ) -> None:
     projected = EventFiredNoticePresentation()(
-        _fired_message(_subscription("subscription-1", "tick"), firing),
+        _fired_message(_subscription("subscription-1"), firing),
         AgentViewContext(),
     )
 
@@ -186,9 +184,7 @@ def test_a_value_longer_than_the_mailbox_bound_is_projected_whole() -> None:
     long_value = "x" * (MAILBOX_ITEM_TEXT_CHAR_LIMIT + 1)
 
     projected = EventFiredNoticePresentation()(
-        _fired_message(
-            _subscription("subscription-1", "tick"), _webhook_firing(long_value)
-        ),
+        _fired_message(_subscription("subscription-1"), _webhook_firing(long_value)),
         AgentViewContext(),
     )
 

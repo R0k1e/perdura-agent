@@ -57,18 +57,3 @@ it("opens linked evidence at its canonical message and preserves full record dat
     expect(navigate).toHaveBeenLastCalledWith(target, "conversation", { kind: "message", channelId: "channel", messageId: "source" });
   } finally { state.item = original; await act(async () => root.unmount()); }
 });
-
-
-it("keeps the selected item's recorded wait deadline visible in its detail", async () => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const container = document.createElement("div"), root = createRoot(container);
-  const original = state.item;
-  const deadline = 1793176800;
-  state.item = { ...original, wait: { registration_id: "review-wait", run_id: "plan-run", condition_failure_reported: false, wait: { kind: "deadline", due_at: deadline } } };
-  try {
-    await act(async () => root.render(<ContextWorkItemDetail target={{ connectionId: "remote", contextId: "work", runId: null }} workItemId="review" onNavigate={vi.fn()} />));
-    expect(container.textContent).toContain(formatAbsoluteInstant(deadline));
-    const result = [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Evidence report");
-    expect(result).toBeDefined();
-  } finally { state.item = original; await act(async () => root.unmount()); }
-});

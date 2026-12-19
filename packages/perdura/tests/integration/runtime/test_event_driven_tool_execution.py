@@ -147,7 +147,7 @@ _MEMORY_LIFECYCLE_CODE = execute_python_turn(
     """from pathlib import Path
 
 memory_root = Path((me.workspace / 'memory')).resolve()
-lineage = (await me.context.capabilities())["lineage"]
+lineage = (await me.capabilities())["lineage"]
 foreign_context = type(me.context)(context_id=lineage[-2]["context_id"])
 
 def store_file(name):

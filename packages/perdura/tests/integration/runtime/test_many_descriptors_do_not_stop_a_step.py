@@ -50,8 +50,8 @@ _LEASE_POLL_SECONDS = 0.1
 _RUN_SHELL = execute_python_turn(
     "Run one shell command.",
     """session = await shell.new_session()
-spawned = await session.spawn(["python", "-c", "print('shell ran')"])
-completed = await spawned.get()
+spawned = session.spawn(["python", "-c", "print('shell ran')"])
+completed = await spawned
 await session.close()
 report = {"stdout": completed["stdout"].strip()}
 """
@@ -74,8 +74,8 @@ except NameError:
 try:
     spawned
 except NameError:
-    spawned = await session.spawn(["python", "-c", "print('shell ran')"])
-completed = await spawned.get()
+    spawned = session.spawn(["python", "-c", "print('shell ran')"])
+completed = await spawned
 await session.close()
 report = {"stdout": completed["stdout"].strip()}
 """

@@ -55,7 +55,7 @@ _SUCCEEDED = "communication.delivery_succeeded"
 
 _SEND_TURN = execute_python_turn(
     "Send one status message on the attached chat and wait for how it ends.",
-    """outcome = await activation.get()
+    """outcome = await activation
 await item.complete()
 session = next(
     s for s in await profile.sessions() if s.session_id == outcome["attached_session_id"]

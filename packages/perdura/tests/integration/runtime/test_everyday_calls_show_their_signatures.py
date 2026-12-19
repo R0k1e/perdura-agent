@@ -53,7 +53,7 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
             'item = await work.create("Receive the child value.", done_when="The child value was read.")\n'
             "await item.start()\n"
             'child = await agents.create("Return 7.", returns=int)\n'
-            "await item.wait(child)\nawait suspend()",
+            "await suspend()",
         ),
         execute_python_turn("Return the value.", "return 7"),
         execute_python_turn(
@@ -82,7 +82,6 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
                 ("web", "web.download", ("url",)),
                 ("shell", "shell.new_session", ()),
                 ("ShellSessionHandle", "spawn", ("command",)),
-                ("ShellInvocationHandle", "get", ()),
                 ("agents", "agents.create", ("goal",)),
                 ("AgentHandle", "result", ()),
                 ("AgentHandle", "send", ("text",)),
@@ -91,7 +90,9 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
                 index = next(
                     index
                     for index, row in enumerate(rows)
-                    if re.match(rf"\s*(?:await |async def ){re.escape(call)}\(", row)
+                    if re.match(
+                        rf"\s*(?:await |async def |def )?{re.escape(call)}\(", row
+                    )
                 )
                 signature = rows[index]
                 assert re.search(r"\) -> \S", signature), (owner, call)

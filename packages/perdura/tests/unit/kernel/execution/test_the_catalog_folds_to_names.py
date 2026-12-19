@@ -30,12 +30,7 @@ from perdura.plugins.tool.docs import render_info
 from perdura.primitive.identities import ContextId
 
 _ROLE_DEPTHS = (1, 2, 3)
-_CHANNEL_TYPES = (
-    "ChannelHandle",
-    "ChannelReplyHandle",
-    "UserChannelHandle",
-    "UserChannelReplyHandle",
-)
+_CHANNEL_TYPES = ("ChannelHandle",)
 
 
 def _snapshot(depth: int) -> ToolDocsSnapshot:
@@ -128,8 +123,8 @@ def test_handle_summaries_never_exclude_their_own_methods(depth: int) -> None:
 def test_man_of_a_listed_name_returns_its_signature(depth: int) -> None:
     snapshot = _snapshot(depth)
     listed = {
-        "PackagesHandle.install": "async def install(",
-        "UserChannelReplyHandle.reply": "async def reply(",
+        "PackagesHandle.install": "def install(",
+        "ChannelHandle.reply": "async def reply(",
         "workspace.plugins.dev.pack": "await workspace.plugins.dev.pack(",
         "workspace.plugins.list": "await workspace.plugins.list(",
     }
@@ -140,21 +135,21 @@ def test_man_of_a_listed_name_returns_its_signature(depth: int) -> None:
 def test_the_rendering_defects_are_fixed() -> None:
     snapshot = _snapshot(2)
     approval = render_info(
-        "UserChannelHandle.request_approval", tool_docs_snapshot=snapshot
+        "ChannelHandle.request_approval", tool_docs_snapshot=snapshot
     )
     confirmation = render_info(
-        "UserChannelHandle.request_confirmation", tool_docs_snapshot=snapshot
+        "ChannelHandle.request_confirmation", tool_docs_snapshot=snapshot
     )
-    activation = render_info("IMActivationHandle.get", tool_docs_snapshot=snapshot)
+    activation = render_info("IMActivationHandle", tool_docs_snapshot=snapshot)
 
     approval_signature = approval.text.splitlines()[0]
     assert "requirements" in approval_signature and "level" in approval_signature
     assert "requested_source" not in approval_signature
     confirmation_signature = confirmation.text.splitlines()[0]
-    assert confirmation_signature.startswith("async def request_confirmation(")
+    assert confirmation_signature.startswith("def request_confirmation(")
     assert "title: str" in confirmation_signature
     assert "body: str" in confirmation_signature
-    assert '"setup_person_conversation"?: bool' in activation.text.splitlines()[0]
+    assert "attached_by_first_message" in activation.text
 
     catalog = [line.strip() for line in _catalog_lines(snapshot)]
     for method in (
@@ -164,7 +159,7 @@ def test_the_rendering_defects_are_fixed() -> None:
         "request_choice",
         "request_choices",
     ):
-        page = render_info(f"UserChannelHandle.{method}", tool_docs_snapshot=snapshot)
+        page = render_info(f"ChannelHandle.{method}", tool_docs_snapshot=snapshot)
         assert catalog.count(page.text.splitlines()[0]) == 1
 
 

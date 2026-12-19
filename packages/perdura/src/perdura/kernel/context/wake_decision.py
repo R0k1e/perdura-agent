@@ -7,7 +7,6 @@ from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
-    EventActionKind,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
 )
@@ -30,14 +29,6 @@ from perdura.kernel.operation.handle_ready import (
     HANDLE_READY_DECODABLE_VERSIONS,
     decode_handle_ready,
     restates_a_settlement,
-)
-from perdura.kernel.run.suspend_deadline import (
-    SUSPEND_DEADLINE_REACHED,
-    SuspendDeadlineReached,
-)
-from perdura.kernel.run.wait_message_view import (
-    context_wait_message_view,
-    run_wait_message_view,
 )
 from perdura.primitive.identities import MessageId, RunId
 
@@ -78,7 +69,7 @@ def event_firings_held(state: ContextState) -> bool:
     return settled_goal_holds_input(state) and any(
         record.status is EventSubscriptionStatus.ACTIVE
         and record.subscription.origin is EventSubscriptionOrigin.AGENT
-        and record.subscription.action.kind is EventActionKind.MSG
+        and record.subscription.action is None
         for record in state.events.subscriptions
     )
 
@@ -122,17 +113,6 @@ def context_input_wakes(
         return state.communication.posted_message(
             received.source_message_id
         ).sender_endpoint_id != context_endpoint_id(state.record.context_id)
-    if name == SUSPEND_DEADLINE_REACHED:
-        deadline = SuspendDeadlineReached.model_validate(frame.payload)
-        current = state.runs[-1] if state.runs else None
-        if not (
-            current is not None
-            and current.invocation.run_id == deadline.run_id
-            and current.phase is RunPhase.WAITING
-            and current.step_ids
-            and current.step_ids[-1] == deadline.step_id
-        ):
-            return False
     if (
         name == HANDLE_READY
         and state.record.layer is not AgentRole.PERSONAL
@@ -160,8 +140,5 @@ def context_input_wakes(
             context_id=state.record.context_id,
             run_id=addressed_run_id,
             committed_state=state,
-            wait_message_view=context_wait_message_view(state, definitions)
-            if addressed_run_id is None
-            else run_wait_message_view(state, addressed_run_id, definitions),
         ),
     )

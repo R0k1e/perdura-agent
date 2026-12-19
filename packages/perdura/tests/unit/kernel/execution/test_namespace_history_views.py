@@ -23,7 +23,7 @@ from perdura.abi.plugin.media_planner import MediaPresentationPlanner
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.communication_message import CommunicationMessageHandle
 from perdura.abi.tool.handle_status import ReferenceState
-from perdura.abi.tool.visible_handles import UserChannelHandle
+from perdura.abi.tool.visible_handles import ChannelHandle
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
@@ -46,7 +46,7 @@ _RUN_ID = RunId("run-handle-view")
 def _declared_handle_classes() -> None:
     for handle_class in (
         AgentHandle,
-        UserChannelHandle,
+        ChannelHandle,
         IMSessionHandle,
         WorkItemHandle,
         PackagesHandle,
@@ -103,7 +103,6 @@ def _greet_binding() -> StepRuntimeWorkItemBinding:
             "phase": "ready",
             "availability": "ready",
             "ref_records": [],
-            "active_wait": None,
         },
     )
 
@@ -187,8 +186,8 @@ def test_ambient_dashboard_projects_as_context_owned_user_channel_handle(
     )
     view = next(row for row in observation.handles if row.public_path == "me.dashboard")
 
-    assert view.handle_type == "UserChannelHandle"
-    assert type(namespace["me"].dashboard) is UserChannelHandle
+    assert view.handle_type == "ChannelHandle"
+    assert type(namespace["me"].dashboard) is ChannelHandle
     assert view.state.identity["owner_context_id"] == str(_CONTEXT_ID)
 
 

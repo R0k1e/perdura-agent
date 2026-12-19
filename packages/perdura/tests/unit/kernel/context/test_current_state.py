@@ -283,6 +283,35 @@ def test_context_current_state_roundtrips_its_declarations() -> None:
     assert expired.missing == expired.denied == ()
 
 
+def test_an_archived_reclaim_survives_reassembly() -> None:
+    """A Context that returns to current state after its history was loaded
+    must reassemble the same value; the archive mark is current state."""
+
+    archived = state().model_copy(update={"reclaimed_close_archived": True})
+    plan = plan_initial_context_state(archived)
+    assert ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE in plan.required_partitions
+    restored = assemble_context_state(materialize(plan))
+    assert restored.reclaimed_close_archived
+    assert restored.current_view() == archived.current_view()
+
+    unarchived = plan_context_state_commit(
+        archived,
+        archived.model_copy(update={"reclaimed_close_archived": False}),
+        resulting_position=LogPosition(1),
+        owner_id=ActorStateOwnerId("research"),
+    )
+    assert tuple(delta.partition for delta in unarchived.partition_deltas) == (
+        ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE,
+    )
+    assert unarchived.partition_deltas[0].record_count == 0
+
+
+def test_a_store_without_the_archive_partition_reads_no_archive() -> None:
+    plan = plan_initial_context_state(state())
+    assert ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE not in plan.required_partitions
+    assert not assemble_context_state(materialize(plan)).reclaimed_close_archived
+
+
 def test_absent_current_state_cannot_fabricate_a_root_context() -> None:
     with pytest.raises(ValueError):
         assemble_context_state(ActorCurrentStateMaterialization(root=None, records=()))

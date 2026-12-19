@@ -5,7 +5,6 @@ from functools import partial
 from typing import Protocol, assert_never
 
 from perdura.abi.context import ContextControlAction
-from perdura.abi.context_reference import ContextReferenceView
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
     ContextCaller,
@@ -19,7 +18,6 @@ from perdura.abi.execution.context_operations import (
     ContextListRequest,
     ContextPluginConfigureRequest,
     ContextPluginRequest,
-    ContextReferenceRequest,
     ContextRegisterMcpServerRequest,
     ContextRenameRequest,
     ContextRequest,
@@ -28,7 +26,6 @@ from perdura.abi.execution.context_operations import (
     ContextSecretRequest,
     ContextSendRequest,
     ContextStoreSecretRequest,
-    ContextSubscriptionRequest,
     ContextTargetRequest,
     DeliveredFile,
     require_context_operations,
@@ -75,7 +72,6 @@ from perdura.app.context_agent_messages import (
     ReferencedChannelTarget,
 )
 from perdura.app.context_agent_reads import ContextAgentReads
-from perdura.app.context_agent_references import ContextAgentReferences
 from perdura.app.context_agent_run_control import ContextAgentRunControl
 from perdura.app.context_agent_secrets import (
     ContextAgentSecrets,
@@ -212,7 +208,6 @@ class ContextHostOperations:
         secrets: ContextAgentSecrets,
         plugins: AgentPluginCommands,
         capabilities: ContextCapabilitiesQuery,
-        references: ContextAgentReferences,
         run_control: ContextAgentRunControl,
         lifecycle: ContextAgentLifecycle,
         messages: ContextAgentMessages,
@@ -233,7 +228,6 @@ class ContextHostOperations:
         self._secrets = secrets
         self._plugins = plugins
         self._capabilities = capabilities
-        self._references = references
         self._run_control = run_control
         self._lifecycle = lifecycle
         self._messages = messages
@@ -403,24 +397,6 @@ class ContextHostOperations:
                 requirements=(*requirements, secret_write),
                 ownership=(*ownership, secret_write) if current is None else ownership,
             )
-        if isinstance(request, ContextReferenceRequest):
-            source_read = PermissionRequirement(
-                object=ContextPermissionObject(
-                    instance_id=ctx.instance_id, context_id=request.source_context_id
-                ),
-                level=PermissionLevel.READ,
-            )
-            async with self._coordinator.hold():
-                source = await self._access.preparation_target(
-                    caller, request.source_context_id, FileAccess.READ_ONLY
-                )
-                owns_source = (
-                    request.source_context_id == caller.context_id
-                    or source.record.parent_context_id == caller.context_id
-                )
-            requirements += (source_read,)
-            if owns_source:
-                ownership += (source_read,)
         if operation is ContextHostOperation.LIST:
             list_request = require_context_request(request, ContextListRequest)
             context_ids = await self._reads.list_targets(
@@ -761,21 +737,6 @@ class ContextHostOperations:
                 raise RuntimeError(
                     "Secret storage requires its frozen prepared binding"
                 )
-            case ContextHostOperation.REFERENCE:
-                request = require_context_request(request, ContextReferenceRequest)
-                reference = await self._references.attach(
-                    caller, **request.model_dump()
-                )
-                return ContextReferenceView(
-                    reference_id=reference.reference_id,
-                    owner_context_id=reference.owner_context_id,
-                    source_context_id=reference.source_context_id,
-                    export_id=reference.export_id,
-                    mode=reference.mode,
-                    version=reference.version,
-                    label=reference.label,
-                    origin_context_id=reference.origin_context_id,
-                ).model_dump(mode="json")
             case (
                 ContextHostOperation.CANCEL
                 | ContextHostOperation.PAUSE
@@ -818,13 +779,6 @@ class ContextHostOperations:
                     context_id=request.context_id,
                     arguments=arguments,
                     goal=request.goal,
-                )
-            case ContextHostOperation.CANCEL_SUBSCRIPTION:
-                request = require_context_request(request, ContextSubscriptionRequest)
-                return await self._workspaces.cancel_subscription(
-                    caller,
-                    context_id=request.context_id,
-                    subscription_id=request.subscription_id,
                 )
             case ContextHostOperation.DELETE:
                 raise RuntimeError("Workspace deletion requires its prepared card")

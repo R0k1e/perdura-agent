@@ -106,11 +106,11 @@ _SCRIPTED_PATH_AGENT_CODE = execute_python_turn(
 )
 _SCRIPTED_CONFIRMATION_REQUEST_CODE = execute_python_turn(
     "Requesting the booking confirmation.",
-    """handle = await me.dashboard.request_confirmation(
+    """handle = me.dashboard.request_confirmation(
     'Confirm booking',
     'Book the selected room.',
 )
-confirmation_result = await handle.get()
+confirmation_result = await handle
 report = {
     'resumed_after_confirmation': True,
     'confirmed': confirmation_result['confirmed'],
@@ -127,7 +127,6 @@ _SCRIPTED_TIMER_THEN_SUSPEND_CODE = execute_python_turn(
     "Registering one timer and parking until it fires.",
     """await events.subscribe(
     source=events.source.timer.after(2.0),
-    action=events.action.msg(text='the timer fired'),
 )
 await suspend()""",
 )

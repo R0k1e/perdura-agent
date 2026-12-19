@@ -110,8 +110,7 @@ def _start_program(origin: _TricklingOrigin):
     {origin.url!r},
     filename={_FILENAME!r},
     timeout={_DECLARED_SECONDS!r},
-)
-await scenario_work.wait(slow)
+).handle()
 await suspend()""",
     )
 
@@ -134,7 +133,7 @@ _READ_PROGRAM = execute_python_turn(
     """import os
 
 try:
-    await slow.get()
+    await slow
     outcome = {"raised": None, "category": None, "code": None}
 except Exception as exc:
     error = getattr(exc, "error", None)

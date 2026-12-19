@@ -238,7 +238,13 @@ class LocatorMember(BaseModel):
     @property
     def signature_text(self) -> str:
         """The declaration the catalog renders: Playwright's parameters, unchanged."""
-        prefix = "async def" if self.crosses_the_kernel else "def"
+        # A durable wait submits on call and returns its Handle without await.
+        prefix = (
+            "async def"
+            if self.crosses_the_kernel
+            and self.adapter is not ResultAdapter.ASYNC_HANDLE
+            else "def"
+        )
         return f"{prefix} {self.name}({self.parameter_list}) -> {self.returns}"
 
     @property

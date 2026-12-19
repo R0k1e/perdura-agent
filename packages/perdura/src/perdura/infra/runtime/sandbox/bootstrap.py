@@ -93,13 +93,14 @@ from perdura.abi.plugin.sandbox_bindings import (
     parse_tool_class_specs,
 )
 from perdura.abi.temporal import render_iso_timestamp
-from perdura.abi.tool.async_result import HandleNotReady, InteractionDeliveryFailed
+from perdura.abi.tool.async_result import InteractionDeliveryFailed
 from perdura.abi.tool.handle import (
     BaseHandle,
     project_local_handle_state,
     restore_handle_states,
 )
 from perdura.abi.tool.specification import ToolSpec
+from perdura.abi.tool.submitted_handle import submitting_or_awaitable
 from perdura.infra.config.host_environment import (
     COVERAGE_PROCESS_START_ENV,
     PERDURA_BLOB_NAMESPACE_ENV,
@@ -129,6 +130,10 @@ from perdura.infra.runtime.sandbox.bootstrap_commands import (
     dispatch_command,
     plan_builtin_modules,
     resolve_sandbox_reference,
+)
+from perdura.infra.runtime.sandbox.context_handles import (
+    build_dashboard_handle,
+    build_parent_channel_handle,
 )
 from perdura.infra.runtime.sandbox.core_dump import install_core_dump_signal_handlers
 from perdura.infra.runtime.sandbox.exec_flow import ToolMaps, _AssertionMarker
@@ -167,7 +172,10 @@ from perdura.kernel.execution.handle_introspection import (
     handle_lifecycle_kind,
     is_handle_value,
 )
-from perdura.kernel.execution.handle_registry import resolve_declared_handle_class
+from perdura.kernel.execution.handle_registry import (
+    decode_declared_handle,
+    resolve_declared_handle_class,
+)
 from perdura.kernel.execution.namespace_generation import (
     HandleStateAssignment,
     NamespaceHandleBinding,
@@ -178,14 +186,11 @@ from perdura.kernel.execution.namespace_generation import (
 from perdura.kernel.execution.namespace_state import (
     CodeRuntimePreparation,
     MailboxTimeline,
-    RuntimeMailboxHandleType,
     RuntimeMailboxItem,
     RuntimeMailboxReplyHandle,
     RuntimeUserMailboxReplyHandle,
     StepAgentHandle,
-    StepDashboardHandle,
     StepMailboxBodyBinding,
-    StepParentChannelHandle,
     StepRuntimeBinding,
     StepRuntimeMailboxHandleBinding,
     StepRuntimePreparation,
@@ -238,25 +243,6 @@ _MODULE_IMPORT_STARTED_AT = time.monotonic()
 _DEFAULT_SECURITY_CONFIG = SecurityConfig()
 
 
-def _build_dashboard_handle(
-    preparation: StepRuntimePreparation,
-) -> StepDashboardHandle:
-    dashboard = preparation.dashboard
-    handle_class = resolve_declared_handle_class("UserChannelHandle")
-    handle = handle_class.model_validate(
-        {
-            "channel_id": dashboard.channel_id,
-            "owner_context_id": dashboard.owner_context_id,
-        }
-    )
-    if not isinstance(handle, StepDashboardHandle):
-        raise TypeError(
-            "_build_dashboard_handle: resolved handle lacks dashboard "
-            f"identity contract; handle_type={type(handle).__qualname__!r}"
-        )
-    return handle
-
-
 def _build_packages_handle(preparation: StepRuntimePreparation) -> BaseHandle:
     """``me.packages``: the PackagesHandle over this Context's environment."""
 
@@ -283,26 +269,6 @@ def _build_context_handle(preparation: StepRuntimePreparation) -> StepAgentHandl
         materialize_return_contract(preparation.signature_return_contract),
         preparation.context.opened_message_id,
     )
-    return handle
-
-
-def _build_parent_channel_handle(
-    preparation: StepRuntimePreparation,
-) -> StepParentChannelHandle | None:
-    binding = preparation.parent
-    if binding is None:
-        return None
-    handle_class = resolve_declared_handle_class("ChannelHandle")
-    handle = handle_class.model_validate(
-        {
-            "channel_id": str(binding.channel_id),
-            "owner_context_id": binding.owner_context_id,
-        }
-    )
-    if not isinstance(handle, StepParentChannelHandle):
-        raise TypeError(
-            "Declared ChannelHandle lacks its native parent Channel identity"
-        )
     return handle
 
 
@@ -503,20 +469,16 @@ def _bind_runtime_mailbox_messages(
                 "requires one private canonical binding; "
                 f"message_id={message.meta.message_id!r}"
             )
-        resolved_handle_class = resolve_declared_handle_class(
-            "UserChannelReplyHandle"
-            if binding.handle_type is RuntimeMailboxHandleType.USER_CHANNEL_REPLY
-            else "ChannelReplyHandle"
-        )
-        handle = resolved_handle_class.model_validate(
+        handle = resolve_declared_handle_class("ChannelHandle").model_validate(
             {
                 "channel_id": str(binding.channel_id),
                 "owner_context_id": str(binding.owner_context_id),
                 "reply_to_message_id": str(binding.reply_to_message_id),
+                "person_present": binding.person_present,
             }
         )
         full_text = body_by_message_id.get(message.meta.message_id)
-        if binding.handle_type is RuntimeMailboxHandleType.USER_CHANNEL_REPLY:
+        if binding.person_present:
             if not isinstance(handle, RuntimeUserMailboxReplyHandle):
                 raise TypeError(
                     "bootstrap.py:_bind_runtime_mailbox_messages: resolved handle "
@@ -1217,8 +1179,7 @@ class TaskExecutionNamespace(dict):
 
         built: list[tuple[NamespacePath, BaseHandle]] = []
         for binding in bindings:
-            handle_class = resolve_declared_handle_class(binding.handle_type)
-            handle = handle_class.model_validate(dict(binding.data))
+            handle = decode_declared_handle(binding.handle_type, dict(binding.data))
             if not isinstance(handle, BaseHandle):
                 raise TypeError(
                     "TaskExecutionNamespace.build_restored_handles: resolved type "
@@ -1276,7 +1237,9 @@ class TaskExecutionNamespace(dict):
         return_contract = materialize_return_contract(preparation.return_contract)
         self._function_provenance_bound = preparation.function_provenance_bound
         self._clear_context_handles()
-        dashboard = _build_dashboard_handle(preparation)
+        dashboard = build_dashboard_handle(
+            preparation.dashboard.channel_id, preparation.dashboard.owner_context_id
+        )
         binding = StepRuntimeBinding(
             goal=preparation.context.goal,
             endpoint_id=preparation.endpoint_id,
@@ -1291,7 +1254,7 @@ class TaskExecutionNamespace(dict):
             ),
             opened_message_id=preparation.context.opened_message_id,
             context=_build_context_handle(preparation),
-            parent=_build_parent_channel_handle(preparation),
+            parent=build_parent_channel_handle(preparation.parent),
             mailbox=MailboxTimeline(
                 current_step=current_step,
                 snapshots={
@@ -1392,8 +1355,6 @@ class TaskExecutionNamespace(dict):
         """Install only initial args for one isolated Code Resource."""
 
         self._clear_context_handles()
-        if "me" in self._kernel_ns:
-            self.delete_kernel("me")
         self.update_kernel("args", materialize_python_arguments(preparation.args))
         self.update_kernel("_return_contract", None)
         self.update_kernel("_return_contract_excerpt", None)
@@ -1417,7 +1378,7 @@ class TaskExecutionNamespace(dict):
             bound.append(
                 _BoundHandle(
                     public_path="me.dashboard",
-                    handle_type="UserChannelHandle",
+                    handle_type="ChannelHandle",
                     handle=me.dashboard,
                 )
             )
@@ -2117,16 +2078,20 @@ def _make_top_level_async_bound(
 ) -> object:
     contract_payload = tool_contract_payload(spec)
 
-    async def _async(*args: object, **kwargs: object) -> object:
-        return await invoke_visible_tool_async(
-            ctx,
-            tool_name=tool_name,
-            signature=sig_str,
-            description=full_doc,
-            contract_payload=contract_payload,
-            fn=tool_call,
-            call_args=(bus, *args) if pass_ctx_arg else args,
-            call_kwargs=kwargs,
+    def _async(*args: object, **kwargs: object) -> Awaitable[object]:
+        return submitting_or_awaitable(
+            lambda: invoke_visible_tool_async(
+                ctx,
+                tool_name=tool_name,
+                signature=sig_str,
+                description=full_doc,
+                contract_payload=contract_payload,
+                fn=tool_call,
+                call_args=(bus, *args) if pass_ctx_arg else args,
+                call_kwargs=kwargs,
+            ),
+            return_kind=contract_payload["return_kind"],
+            handle_type=contract_payload["handle_type"],
         )
 
     return BoundToolMethod(
@@ -2209,14 +2174,6 @@ def _build_runtime_bridge_builtins(
         fromlist: SandboxNamespaceValue = (),
         level: int = 0,
     ) -> SandboxNamespaceValue:
-        if (
-            level == 0
-            and ctx.patch.get("execution_mode") != "code"
-            and (name == "asyncio" or name.startswith("asyncio.") or name == "_asyncio")
-        ):
-            # Legacy Agent Steps keep their waiting contract. Managed Code
-            # uses the native loop, as imported libraries already do.
-            raise NotAvailableInAStep("asyncio", "import")
         runtime_bindings = (
             system_ns if ctx.namespace_ref is None else ctx.namespace_ref._kernel_ns
         )
@@ -2302,14 +2259,13 @@ def build_system_namespace(
     # A tool failure interrupts the Agent as an exception; deciding what to do
     # next is a type decision, so the exception set has to be nameable in
     # Agent-authored `except` clauses without importing a runtime module path.
-    # HandleNotReady / InteractionDeliveryFailed are raised into the step from
-    # Handle.get(); CheckFailed stays verify.CheckFailed; KernelError is not
+    # InteractionDeliveryFailed is raised by awaiting an interaction Handle;
+    # CheckFailed stays verify.CheckFailed; KernelError is not
     # a catch-all. RunFailed is the one type the Agent raises rather than
     # catches: as a Step's last top-level statement it ends the Task as
     # failed, and raised anywhere else it is a correctable Step failure.
     for failure_type in (
         *AGENT_OPERATION_FAILURES,
-        HandleNotReady,
         InteractionDeliveryFailed,
         RunFailed,
     ):

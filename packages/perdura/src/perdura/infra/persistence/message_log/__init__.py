@@ -7,6 +7,9 @@ from perdura.infra.persistence.message_log.format_identity import (
 from perdura.infra.persistence.message_log.packed_history_upgrade import (
     pack_history_and_current_steps,
 )
+from perdura.infra.persistence.message_log.retired_waits_and_actions_upgrade import (
+    retire_waits_and_event_actions,
+)
 from perdura.infra.persistence.message_log.settled_input_upgrade import (
     release_settled_input_and_prompt_copies,
 )
@@ -24,4 +27,5 @@ __all__ = [
     "SQLiteMessageLog",
     "pack_history_and_current_steps",
     "release_settled_input_and_prompt_copies",
+    "retire_waits_and_event_actions",
 ]

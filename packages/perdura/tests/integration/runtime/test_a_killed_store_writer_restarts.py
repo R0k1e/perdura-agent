@@ -43,7 +43,6 @@ from perdura.infra.runtime.sandbox import process_ipc
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context import reduced_message
 from perdura.kernel.context.metadata_commands import CHANGE_CONTEXT_METADATA
-from perdura.kernel.context.scheduling.messages import SCHEDULE_REGISTERED
 from perdura.kernel.execution.execution_identity import derive_run_idle_message_id
 from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
@@ -96,13 +95,13 @@ marker = Path(me.workspace) / "capture-crash-marker.txt"
 with marker.open("a", encoding="utf-8") as stream:
     stream.write("one effect\n")
 print(marker.name)
-await suspend(timeout=3600)""",
+await events.subscribe(source=events.source.timer.after(3600.0))
+await suspend()""",
 )
 _EXIT_PROJECTION_CUTS = {
     "before-report": (STEP_REPORT, False),
     "before-write-receipt": (STEP_WRITE_RECEIPT, False),
     "after-write-receipt": (STEP_WRITE_RECEIPT, True),
-    "after-deadline": (SCHEDULE_REGISTERED, True),
 }
 
 

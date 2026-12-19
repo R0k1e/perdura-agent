@@ -258,10 +258,12 @@ def capture_turn(key: CaseKey, sample: CaseKey) -> ExecutePythonTurn:
             "probe_value = 1\n"
         )
     elif key.phase == "ordinary":
-        code += (
-            'try:\n    await show("reference-check-missing-file.txt")\n'
-            "except Exception:\n    pass\nawait suspend(timeout=1)\n"
-        )
+        code += 'try:\n    await show("reference-check-missing-file.txt")\n'
+        code += "except Exception:\n    pass\n"
+        if key.role != "Personal":
+            # Personal holds no events module; the check wakes it by speaking.
+            code += "await events.subscribe(source=events.source.timer.after(1.0), )\n"
+        code += "await suspend()\n"
     return ExecutePythonTurn(summary="Check the available references.", code=code)
 
 
@@ -334,6 +336,24 @@ def browser_assets(session: ValidationHostSession) -> None:
     if installed.is_dir() and not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         target.symlink_to(installed, target_is_directory=True)
+
+
+async def speak_to_personal(
+    client: httpx.AsyncClient, personal_id: str, request_id: str
+) -> None:
+    response = await client.post(
+        f"/api/v1/contexts/{personal_id}/channels/{operator_channel_id(ContextId(personal_id))}/messages",
+        json={"message": "Check the available references."},
+        headers={"Idempotency-Key": request_id, "X-Request-ID": request_id},
+    )
+    response.raise_for_status()
+
+
+async def parked(client: httpx.AsyncClient, context_id: str) -> bool:
+    response = await client.get(f"/ui-api/v1/contexts/{context_id}/runs")
+    response.raise_for_status()
+    runs = response.json().get("items", [])
+    return bool(runs) and all(run["phase"] == "waiting" for run in runs)
 
 
 async def validate_lifecycle(
@@ -454,20 +474,27 @@ async def render_sample(
                     headers={"Authorization": f"Bearer {session.host.token}"},
                     timeout=None,  # noqa: S113 - the validation phase owns the budget
                 ) as client:
+                    personal_id: str | None = None
                     if case.key.role == "Personal":
                         response = await client.get("/ui-api/v1/personal-context")
                         response.raise_for_status()
                         personal_id = response.json()["context_id"]
-                        response = await client.post(
-                            f"/api/v1/contexts/{personal_id}/channels/{operator_channel_id(ContextId(personal_id))}/messages",
-                            json={"message": "Check the available references."},
-                            headers={
-                                "Idempotency-Key": f"references-{level}",
-                                "X-Request-ID": f"references-{level}",
-                            },
+                        await speak_to_personal(
+                            client, personal_id, f"references-{level}"
                         )
-                        response.raise_for_status()
+                    awaiting_wake = (
+                        personal_id is not None and case.key.phase == "woken"
+                    )
                     while True:
+                        if (
+                            awaiting_wake
+                            and personal_id is not None
+                            and await parked(client, personal_id)
+                        ):
+                            await speak_to_personal(
+                                client, personal_id, f"references-{level}-wake"
+                            )
+                            awaiting_wake = False
                         files = tuple(
                             session.host.instance_dir.glob(
                                 "contexts/*/shared/reference.json"

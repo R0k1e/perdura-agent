@@ -22,7 +22,6 @@ from helpers.http_app import (
     read_test_context_steps,
 )
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.json_narrowing import as_dict, as_list
 from helpers.queued_inference import (
     ExecutePythonTurn,
     QueuedInferenceServer,
@@ -117,7 +116,7 @@ print(json.dumps({"result": int(call["left"]) * int(call["right"])}))
 _SHELL_INSPECTION_PROGRAM = execute_python_turn(
     "Inspecting the workspace before authoring.",
     """session = await shell.new_session()
-inspection = await session.spawn(
+inspection = session.spawn(
     ["bash", "-lc", "sleep 6; printf workbench"],
     timeout=None)
 await suspend()""",
@@ -130,7 +129,7 @@ def _scaffold_observation_program() -> ExecutePythonTurn:
         "Reviewing the plugin scaffold before authoring it.",
         f"""from pathlib import Path
 
-inspected = await inspection.get()
+inspected = await inspection
 if inspected["exit_code"] != 0:
     raise RuntimeError(f"shell inspection failed: {{inspected!r}}")
 await session.close()
@@ -151,7 +150,7 @@ def _plugin_authoring_program() -> ExecutePythonTurn:
 (draft_root / "plugin.json").write_text({_MANIFEST!r}, encoding="utf-8")
 (command_root / "compute.py").write_text({_COMPUTE_COMMAND!r}, encoding="utf-8")
 
-confirmation_request = await me.dashboard.request_confirmation(
+confirmation_request = me.dashboard.request_confirmation(
     title="Create calculator-workbench@0.1.0?",
     body=(
         "Plugin proposal\\n\\n"
@@ -179,7 +178,7 @@ await suspend()""",
 
 _confirmed_authoring_program = execute_python_turn(
     "Completing the confirmed plugin proposal.",
-    """confirmation = await confirmation_request.get()
+    """confirmation = await confirmation_request
 if confirmation["status"] != "answered" or confirmation["confirmed"] is not True:
     raise RuntimeError(
         f"the confirmed proposal requires an answered confirmation: "
@@ -216,7 +215,7 @@ _SPAWN_PENDING_COMMAND_PROGRAM = execute_python_turn(
 
 release_marker = str(Path(me.agentdir) / {_COMMAND_MAY_FINISH_MARKER!r})
 session = await shell.new_session()
-pending = await session.spawn(
+pending = session.spawn(
     [
         "bash",
         "-c",
@@ -230,7 +229,6 @@ pending_work = await work.create(
     refs=[me.mailbox[0][0]],
     done_when=["the command finished"])
 await pending_work.start()
-await pending_work.wait(pending)
 await suspend()""",
 )
 
@@ -238,7 +236,7 @@ await suspend()""",
 # ended would park again here and leave `observed_stdout` unbound.
 _READ_PENDING_RESULT_PROGRAM = execute_python_turn(
     "Reading the command result the previous Step waited for.",
-    """pending_result = await pending.get()
+    """pending_result = await pending
 observed_stdout = pending_result["stdout"]
 await pending_work.complete()
 await session.close()
@@ -256,7 +254,7 @@ _SPAWN_AND_SUSPEND_PROGRAM = execute_python_turn(
 
 release_marker = str(Path(me.agentdir) / {_BARE_RELEASE_MARKER!r})
 session = await shell.new_session()
-pending = await session.spawn(
+pending = session.spawn(
     [
         "bash",
         "-c",
@@ -270,7 +268,7 @@ await suspend()""",
 
 _READ_SPAWN_RESULT_PROGRAM = execute_python_turn(
     "Reading the program result its exit woke.",
-    """pending_result = await pending.get()
+    """pending_result = await pending
 await session.close()
 report = {"stdout": pending_result["stdout"]}
 """
@@ -608,73 +606,3 @@ async def test_a_spawned_program_that_exits_wakes_a_suspended_task_once(
 
 
 pytestmark = pytest.mark.contract_family("runtime.handles")
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_child_result_wait_reports_its_reason_in_the_woken_mailbox(
-    host: LaneHost, lane_inference: QueuedInferenceServer
-) -> None:
-    lane_inference.load(
-        (
-            execute_python_turn(
-                "Delegate and wait.",
-                'pending_work = await work.create("Receive child result", '
-                'refs=[me.mailbox[0][0]], done_when=["result received"])\n'
-                "await pending_work.start()\n"
-                'child = await agents.create("Return seven", returns=int)\n'
-                "await pending_work.wait(child)\nawait suspend()",
-            ),
-            execute_python_turn("Return seven.", "return 7"),
-            execute_python_turn(
-                "Read result and finish.",
-                "answer = await child.result()\nawait pending_work.complete()\n",
-            ),
-            execute_python_turn("Return result.", "return answer"),
-        )
-    )
-    result = await host.sdk.contexts.create(
-        _creation_request("receive a child result with its wait reason"),
-        idempotency_key=IdempotencyKey("context:child-wait-reason"),
-    )
-    assert isinstance(result, Success), result
-    created = result.unwrap()
-    completed = await wait_for_context_completion(
-        host.sdk, ContextId(created.context_id)
-    )
-    assert isinstance(completed, Success), completed
-    assert completed.unwrap().error is None
-    owner = RuntimeContextId(created.context_id)
-    steps = await host.read(read_test_context_steps, owner)
-    resumed = await host.read(
-        read_test_context_step_context, owner, _step_id_at_index(steps, 1)
-    )
-    assert resumed.mailbox_items is not None
-    reasons = [
-        line["wake_reason"]
-        for item in resumed.mailbox_items
-        if str(item.message.meta.name) == "context.changed"
-        for entry in as_list(item.message.data.get("lines"), description="Work lines")
-        for line in [as_dict(entry, description="Work outcome")]
-        if line.get("transition") == "wait_resolved"
-    ]
-    assert reasons == ["matching_message"]
-    resolution_ids = {
-        item.message.meta.message_id
-        for item in resumed.mailbox_items
-        if str(item.message.meta.name) == "context.changed"
-        and any(
-            as_dict(entry, description="Work outcome").get("transition")
-            == "wait_resolved"
-            for entry in as_list(
-                item.message.data.get("lines"), description="Work lines"
-            )
-        )
-    }
-    assert len(resolution_ids) == 1
-    following = await host.read(
-        read_test_context_step_context, owner, _step_id_at_index(steps, 2)
-    )
-    assert following.mailbox_items is not None
-    assert resolution_ids.isdisjoint(
-        item.message.meta.message_id for item in following.mailbox_items
-    )

@@ -151,6 +151,17 @@ class DownloadDestination:
     async def prepare(
         cls, path: str, ctx: DownloadDestinationAuthority
     ) -> "DownloadDestination":
+        try:
+            return await cls._prepare_once(path, ctx)
+        except FileExistsError:
+            # A concurrent download created the missing directory before this
+            # one admitted its creation; it is now reached as an existing target.
+            return await cls._prepare_once(path, ctx)
+
+    @classmethod
+    async def _prepare_once(
+        cls, path: str, ctx: DownloadDestinationAuthority
+    ) -> "DownloadDestination":
         directory = None
         creation = None
         try:
@@ -197,11 +208,29 @@ class DownloadDestination:
         if entry is None:
             raise ValueError("Download destination has no acquired source")
         try:
-            admission = await ctx.admit_filesystem(
-                entry,
-                required_access=FileAccess.READ_WRITE,
-                extent=FilesystemObjectExtent.DIRECTORY,
-            )
+            try:
+                admission = await ctx.admit_filesystem(
+                    entry,
+                    required_access=FileAccess.READ_WRITE,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                )
+            except FileExistsError:
+                if self.creation is None or entry is not self.creation:
+                    raise
+                # A concurrent download created the directory since this one
+                # was prepared; it is now reached as an existing target.
+                self.creation.close()
+                self.creation = None
+                self.directory = ctx.prepare_filesystem_target(
+                    self.path,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                    follow_final_symlink=False,
+                )
+                admission = await ctx.admit_filesystem(
+                    self.directory,
+                    required_access=FileAccess.READ_WRITE,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                )
         except BaseException:
             self.close()
             raise
@@ -215,22 +244,32 @@ class DownloadDestination:
             creation = self.creation
             if creation is None:
                 raise ValueError("Download destination has no acquired source")
-            async with ctx.admit_filesystem_route(
-                creation,
-                required_access=FileAccess.READ_WRITE,
-                extent=FilesystemObjectExtent.DIRECTORY,
-            ) as route:
-                with creation.borrow_parent(route) as (parent, name):
-                    os.mkdir(name, 0o700, dir_fd=parent)
-                    descriptor = os.open(
-                        name,
-                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                        dir_fd=parent,
-                    )
-                    try:
-                        directory = creation.finish_creation(route, descriptor)
-                    finally:
-                        os.close(descriptor)
+            try:
+                async with ctx.admit_filesystem_route(
+                    creation,
+                    required_access=FileAccess.READ_WRITE,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                ) as route:
+                    with creation.borrow_parent(route) as (parent, name):
+                        os.mkdir(name, 0o700, dir_fd=parent)
+                        descriptor = os.open(
+                            name,
+                            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=parent,
+                        )
+                        try:
+                            directory = creation.finish_creation(route, descriptor)
+                        finally:
+                            os.close(descriptor)
+            except FileExistsError:
+                # A concurrent download created the directory after this one
+                # was prepared; it is reached as an existing directory, never
+                # through a final symlink, and admitted below.
+                directory = ctx.prepare_filesystem_target(
+                    self.path,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                    follow_final_symlink=False,
+                )
             self.directory = directory
         stack = ExitStack()
         try:

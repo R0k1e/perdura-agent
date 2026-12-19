@@ -54,7 +54,6 @@ _SUBSCRIBE_PROGRAM = execute_python_turn(
     try:
         subscription = await events.subscribe(
             source=events.source.webhook(endpoint_id),
-            action=events.action.msg(text="a delivery arrived"),
         )
     except OperationFailure as failure:
         return {{

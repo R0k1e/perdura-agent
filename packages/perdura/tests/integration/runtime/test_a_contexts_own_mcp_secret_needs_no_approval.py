@@ -33,8 +33,8 @@ _CONNECT_AND_CALL = execute_python_turn(
     "Connect to the server and call it.",
     f"""
 server = await mcp.connect({_SERVER_NAME!r})
-handle = await server.call("add_one", value=41)
-blocks = await handle.get()
+handle = server.call("add_one", value=41)
+blocks = await handle
 assert {{"type": "text", "text": "42"}} in blocks["content"], blocks
 """,
 )

@@ -163,11 +163,16 @@ def publish_message_log_upgrade(
 
 
 def apply_generation_plan(target: Path, plan: UpgradePlan) -> None:
-    """Apply and validate every adjacent registered step to one copy."""
+    """Apply every adjacent registered step to one copy, then validate it.
+
+    Only the current revision has a structural contract, so the copy is
+    validated once it has reached the plan's target revision.
+    """
 
     for step in plan.steps:
         _apply_step(target, step)
-        validate_store_at_generation(target, step.to_generation)
+    if plan.steps:
+        validate_store_at_generation(target, plan.to_generation)
 
 
 def _copy_database(source_path: Path, target_path: Path) -> None:

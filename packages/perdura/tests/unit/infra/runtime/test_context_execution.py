@@ -57,7 +57,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
 )
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.code_run_submission import record_model_reply, submit_model_code
+from perdura.app.code_run_submission import record_inference_end, submit_model_code
 from perdura.app.context_actor_access import (
     ContextAccessDenied,
     ContextLogAdvanceSubscription,
@@ -102,6 +102,7 @@ from perdura.infra.telemetry.runtime_diagnostics import (
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
+    parent_context_channel_id,
 )
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -1577,11 +1578,7 @@ async def test_settling_a_step_during_prior_completion_does_not_redispatch_it(
                 state=state, step=step, filesystem=filesystem, settings=settings
             )
             return plane, assembly.model_copy(
-                update={
-                    "work_items": build_dashboard_work_items(
-                        state.work, user_timezone=settings.user_timezone
-                    )
-                }
+                update={"work_items": build_dashboard_work_items(state.work)}
             )
 
     async with _context(tmp_path) as contexts:
@@ -2771,7 +2768,9 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
 
     async with _context(tmp_path) as contexts:
         recovered = (await contexts.snapshot(_OWNER)).code_runs
-        assert recovered.pending == pending
+        assert recovered.pending == tuple(
+            item.model_copy(update={"submitted_at": now}) for item in pending
+        )
         assert recovered.running == (claim,)
         retry = await contexts.submit(
             _OWNER, submissions[0], deadline=create_local_deadline(2)
@@ -2796,7 +2795,7 @@ async def test_code_run_claim_and_queue_survive_context_restart(tmp_path: Path) 
             is OperationOutcome.CANCELLED
         )
         remaining = recovered_state.code_runs
-        assert remaining.pending == pending[1:]
+        assert remaining.pending == recovered.pending[1:]
         assert not remaining.running
         (interruption,) = remaining.settled
         assert interruption.claim == claim
@@ -3152,6 +3151,32 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
     assert settlement.outcome is CodeRunOutcome.CANCELLED
 
 
+async def _reply_on_parent_channel(
+    opened: NativeExternalRuns, workspace: ContextId, request: MessageId, text: str
+) -> None:
+    """Post the Workspace's answer to a handoff, as its code would."""
+
+    message_id = MessageId(f"answer-{request}")
+    await opened.commands.submit(
+        workspace,
+        Command(
+            command_id=CommandId(f"answer-{request}"),
+            name=POST_MESSAGE,
+            data=PostCommunicationMessage(
+                channel_id=parent_context_channel_id(workspace, _OWNER),
+                sender_endpoint_id=context_endpoint_id(workspace),
+                content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
+                attachments=(),
+                message_id=message_id,
+                occurred_at=_now(),
+                reply_to=request,
+                origin=None,
+            ),
+        ),
+        deadline=create_local_deadline(2),
+    )
+
+
 @pytest.mark.parametrize("submit_code", [False, True])
 async def test_workspace_inference_keeps_its_origin_on_restart(
     tmp_path: Path, submit_code: bool
@@ -3215,7 +3240,7 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                     state.inbox.frame(origin.input_message_id).meta.name
                     == CODE_RUN_SETTLED
                 )
-                await record_model_reply(
+                await record_inference_end(
                     opened.commands,
                     context_id=_OWNER,
                     inference_id=origin.operation_id,
@@ -3235,7 +3260,7 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                 inference_id=run.invocation.operation_id,
                 goal_revision=state.code_runs.goal_revision.value,
                 inference_origin=origin,
-                reply_to=origin.input_message_id,
+                conversation_anchor=origin.input_message_id,
                 completion=ModelCompletion(
                     finish_reason="tool_calls",
                     usage=UsageMetrics(),
@@ -3345,20 +3370,23 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                         ),
                         occurred_at=now,
                         admission_deadline=create_local_deadline(2),
-                        reply_to=origin.input_message_id,
+                        conversation_anchor=origin.input_message_id,
                     )
                     return
-                await record_model_reply(
+                # The workspace answers from code; its own text stays private.
+                await _reply_on_parent_channel(
+                    opened, state.record.context_id, origin.input_message_id, text
+                )
+                await record_inference_end(
                     opened.commands,
                     context_id=state.record.context_id,
                     inference_id=run.invocation.operation_id,
                     goal_revision=state.code_runs.goal_revision.value,
                     completion=ModelCompletion(
-                        content=text, finish_reason="stop", usage=UsageMetrics()
+                        content="Answered.", finish_reason="stop", usage=UsageMetrics()
                     ),
                     occurred_at=_now(),
                     admission_deadline=create_local_deadline(2),
-                    reply_to=origin.input_message_id,
                     inference_origin=origin,
                 )
 
@@ -3406,23 +3434,24 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
                 assert outcome.outcome is CodeRunOutcome.SUCCEEDED
                 assert outcome.value_excerpt == "42"
                 assert outcome.conversation_reply_to is not None
-                await record_model_reply(
+                await _reply_on_parent_channel(
+                    reopened,
+                    state.record.context_id,
+                    outcome.conversation_reply_to,
+                    "Receipts are ready"
+                    if state.record.context_id == second
+                    else "Invoices are ready",
+                )
+                await record_inference_end(
                     reopened.commands,
                     context_id=state.record.context_id,
                     inference_id=run.invocation.operation_id,
                     goal_revision=state.code_runs.goal_revision.value,
                     completion=ModelCompletion(
-                        content=(
-                            "Receipts are ready"
-                            if state.record.context_id == second
-                            else "Invoices are ready"
-                        ),
-                        finish_reason="stop",
-                        usage=UsageMetrics(),
+                        content="Answered.", finish_reason="stop", usage=UsageMetrics()
                     ),
                     occurred_at=_now(),
                     admission_deadline=create_local_deadline(2),
-                    reply_to=outcome.conversation_reply_to,
                     inference_origin=origin,
                 )
 

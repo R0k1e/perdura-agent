@@ -235,8 +235,8 @@ except BaseException as exc:
     write_escape = failure(exc)
 
     session = await shell.new_session()
-    allowed_job = await session.spawn(["bash", "-c", "printf allowed"])
-    allowed_result = await allowed_job.get()
+    allowed_job = session.spawn(["bash", "-c", "printf allowed"])
+    allowed_result = await allowed_job
     await session.close()
     _search_result = await me.context.search(query="allowed", plane="code")
 
@@ -279,8 +279,8 @@ def failure(exc):
 
 try:
     session = await shell.new_session()
-    spawned = await session.spawn(["bash", "-c", "printf denied"])
-    result = await spawned.get()
+    spawned = session.spawn(["bash", "-c", "printf denied"])
+    result = await spawned
     await session.close()
     shell_spawn = {"denied": False, "stdout": str(result["stdout"])}
 except BaseException as exc:

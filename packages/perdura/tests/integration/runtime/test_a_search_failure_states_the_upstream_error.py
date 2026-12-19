@@ -61,7 +61,7 @@ _KEYED_KEY = "fixture-tavily-key-0123456789"  # pragma: allowlist secret
 _KEYED_UPSTREAM_MESSAGE = f"key {_KEYED_KEY} may not run this query. " + "x" * 5_000
 
 _READ = """try:
-    envelope = await search_handle.get()
+    envelope = await search_handle
     outcomes.append({"keys": sorted(envelope), "rows": len(envelope["results"])})
 except Exception as exc:
     outcomes.append(
@@ -72,7 +72,7 @@ except Exception as exc:
         }
     )
 """
-_SEARCH = f"""search_handle = await web.search("{_QUERY}", num_results=2, timeout=60)
+_SEARCH = f"""search_handle = web.search("{_QUERY}", num_results=2, timeout=60)
 await suspend()"""
 
 
