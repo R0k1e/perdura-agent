@@ -1,7 +1,7 @@
 """One thing handed off is one workspace, through a real Host and scripted Agents.
 
-Personal subscribes nothing and opens a workspace. No Agent closes itself: an
-Agent ends its goal with return, and Perdura archives a workspace whose goal
+Personal watches no timer, file or webhook and opens a workspace. No Agent
+closes itself: an Agent ends its goal with return, and Perdura archives a workspace whose goal
 returned once nothing in it still runs, holds open work, subscribes, waits on
 the person or serves an app. A message reopens a workspace Perdura reclaimed, from the person
 or from Personal alike, and one that meets the reclaim still closing waits for
@@ -144,7 +144,7 @@ async def test_no_agent_closes_itself_and_personal_reopens_an_archived_workspace
                 execute_python_turn(
                     "Hand the reminder to its own workspace.",
                     """names = {row['module'] + '.' + row['name'] for row in (await me.capabilities())['tools']['tool_specs']}
-assert not {name for name in names if name.startswith('events.')}, names
+assert not {name for name in names if name.startswith(('events.source.timer.', 'events.source.file.', 'events.webhook.'))}, names
 try:
     await me.context.close()
 except OperationFailed:
@@ -158,10 +158,10 @@ return""",
             inference.enqueue_response(
                 execute_python_turn(
                     "Watch the time and the inbox, start a helper and wait.",
-                    """for control in (me.context.close(), me.context.pause()):
+                    """for control in ("close", "pause"):
     try:
-        await control
-    except OperationFailed:
+        await getattr(me.context, control)()
+    except (AttributeError, OperationFailed):
         pass
     else:
         raise RuntimeError("A workspace Agent ended itself by a control")
@@ -176,7 +176,7 @@ await suspend()""",
                     "Park.",
                     """try:
     await me.context.close()
-except OperationFailed:
+except (AttributeError, OperationFailed):
     pass
 else:
     raise RuntimeError("A child closed itself")
