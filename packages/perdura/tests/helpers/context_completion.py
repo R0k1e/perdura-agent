@@ -28,7 +28,7 @@ from perdura.sdk import ContextId as RemoteContextId
 from perdura.sdk.errors import RemoteFailure
 from returns.result import Result, Success
 
-from helpers.http_app import read_test_context_state, test_client_store_root
+from helpers.http_app import read_client_context_state, read_test_context_state
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
 _POLL_SECONDS = 0.02
@@ -164,6 +164,12 @@ def context_family(
     return tuple(family)
 
 
+def _host_context_id(context_id: RemoteContextId | ContextId) -> ContextId:
+    return ContextId(
+        context_id.root if isinstance(context_id, RemoteContextId) else str(context_id)
+    )
+
+
 async def observe_context_completion(
     client: Client, context_id: RemoteContextId | ContextId
 ) -> RunOutcome:
@@ -173,9 +179,8 @@ async def observe_context_completion(
     a group it started is still advancing.
     """
 
-    return await observe_store_outcome(
-        test_client_store_root(client), ContextId(str(context_id))
-    )
+    host_id = _host_context_id(context_id)
+    return await observe_outcome(lambda: read_client_context_state(client, host_id))
 
 
 async def wait_for_context_completion(
@@ -203,4 +208,6 @@ async def wait_for_store_completion(
     For a client the test opened itself, such as a lane Host's SDK client.
     """
 
-    return Success(await wait_for_store_outcome(store_root, ContextId(str(context_id))))
+    return Success(
+        await wait_for_store_outcome(store_root, _host_context_id(context_id))
+    )

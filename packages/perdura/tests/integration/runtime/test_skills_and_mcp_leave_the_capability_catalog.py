@@ -26,6 +26,7 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from mcp.server.fastmcp import FastMCP
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
     ObjectPermissionRuleDraft,
@@ -40,7 +41,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
     PermissionLevel,
 )

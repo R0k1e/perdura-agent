@@ -109,7 +109,6 @@ from perdura.primitive.identities import (
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
     MessageRequest,
@@ -601,7 +600,7 @@ async def test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_gre
 
     assert (
         context_execution_status(outer_run.unwrap().state)
-        is ContextExecutionStatus.IDLE
+        is RuntimeContextExecutionStatus.IDLE
     ), outer_run.unwrap().error
     assert output == {
         "submitted_type": "EmailConnectHandle",
@@ -697,7 +696,7 @@ async def test_two_handles_for_one_name_make_one_connection_attempt(
 
     assert (
         context_execution_status(outer_run.unwrap().state)
-        is ContextExecutionStatus.IDLE
+        is RuntimeContextExecutionStatus.IDLE
     ), outer_run.unwrap().error
     assert output["submitted_types"] == ["EmailConnectHandle"] * 2
     assert output["mailbox_types"] == ["EmailHandle"] * 2
@@ -805,7 +804,7 @@ async def test_cancel_closes_every_connection_the_attempt_opened(
 
     assert (
         context_execution_status(outer_run.unwrap().state)
-        is ContextExecutionStatus.IDLE
+        is RuntimeContextExecutionStatus.IDLE
     ), outer_run.unwrap().error
     first = output["first"]
     second = output["second"]
@@ -952,7 +951,7 @@ async def test_a_real_run_lists_a_mailbox_through_the_tool(
 
     assert (
         context_execution_status(outer_run.unwrap().state)
-        is ContextExecutionStatus.IDLE
+        is RuntimeContextExecutionStatus.IDLE
     ), outer_run.unwrap().error
     newest_first = list(range(_MAILBOX_SIZE, _MAILBOX_SIZE - 20, -1))
     assert output == {
@@ -1111,7 +1110,7 @@ async def test_a_real_run_reads_a_body_and_saves_one_attachment(
 
     assert (
         context_execution_status(outer_run.unwrap().state)
-        is ContextExecutionStatus.IDLE
+        is RuntimeContextExecutionStatus.IDLE
     ), outer_run.unwrap().error
     digest = hashlib.sha256(_QUOTATION).hexdigest()
     assert output["text"] == "Our quotation is attached."

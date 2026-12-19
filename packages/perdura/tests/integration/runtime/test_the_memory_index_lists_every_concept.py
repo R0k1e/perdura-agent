@@ -18,6 +18,7 @@ from helpers.http_app import (
     read_test_run_steps,
 )
 from helpers.queued_inference import execute_python_turn, scripted_inference
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.agent_context import AgentDataPlaneSectionKind
@@ -34,7 +35,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
     MessageRequest,
 )

@@ -29,7 +29,7 @@ from helpers.tool_sandbox_lane_support import (
     owned_context_permissions,
     scripted_agent_host,
 )
-from perdura.abi.context import ContextLifecycle
+from perdura.abi.context import ContextExecutionStatus, ContextLifecycle
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_store_root,
@@ -51,7 +51,6 @@ from perdura.kernel.execution.python_value import (
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, OccurredAt, RunId
-from perdura.sdk import ContextExecutionStatus
 
 pytestmark = pytest.mark.contract_family("runtime.namespace")
 

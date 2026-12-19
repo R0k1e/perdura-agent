@@ -102,7 +102,7 @@ async def test_a_shared_step_counts_in_each_receipt_and_once_in_statistics(
             assert context_summary.json()["input_tokens"] == totals["input_tokens"]
 
             since = totals["created_at"]
-            until = totals["outcome_at"] + 1
+            until = shared["outcome_at"] + 1
             period = await host.http.get(
                 "/ui-api/v1/receipts/period",
                 params=[

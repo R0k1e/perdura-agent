@@ -420,7 +420,8 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
             assert new_summary["active_seconds"] == pytest.approx(
                 finished["active_seconds"], abs=1e-6
             )
-            changing = {"observed_at", "active_seconds"}
+            # The Work has an end of its own; the Context it belongs to has none.
+            changing = {"observed_at", "active_seconds", "outcome_at"}
             assert {
                 key: value for key, value in new_summary.items() if key not in changing
             } == {key: value for key, value in finished.items() if key not in changing}

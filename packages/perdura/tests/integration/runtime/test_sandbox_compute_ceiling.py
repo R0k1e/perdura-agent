@@ -28,6 +28,7 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
+from perdura.abi.context import ContextExecutionStatus
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
     collect_diagnostic_bundle_sandbox,
@@ -39,7 +40,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
 )

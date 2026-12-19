@@ -621,6 +621,7 @@ async def test_provider_decline_preserves_the_answer_without_a_permission_grant(
             access.state.communication,
             context_id=access.state.record.context_id,
             goal_epoch=access.state.record.permission_goal_epoch,
+            ended_at=access.state.record.refusals_ended_at,
             requirement=requirement,
         )
         is not None

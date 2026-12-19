@@ -253,7 +253,7 @@ async def test_cpu_ceiling_death_leaves_the_dying_agents_own_frame(
         task="exceed the sandbox CPU ceiling",
     ) as exhausted:
         assert exhausted.error is not None
-        assert exhausted.error.code is RunFailureClaimOrigin.SYSTEM_LIMIT, (
+        assert exhausted.failure_origin is RunFailureClaimOrigin.SYSTEM_LIMIT, (
             exhausted.output
         )
         execution_id = (

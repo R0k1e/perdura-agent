@@ -26,6 +26,7 @@ from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     owned_context_permissions,
 )
+from perdura.abi.context import ContextExecutionStatus
 from perdura.infra.runtime.execution.python_runtime_source import (
     PythonRuntimeSource,
 )
@@ -35,7 +36,6 @@ from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SDKContextId

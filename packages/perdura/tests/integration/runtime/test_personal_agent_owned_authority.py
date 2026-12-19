@@ -64,13 +64,9 @@ async def test_the_personal_root_uses_the_workspace_creation_default(
     turns = (
         execute_python_turn(
             "Create from Personal without a grant.",
-            'child = await workspace.open("End child work.")\nawait suspend()',
+            'child = await workspace.open("End child work.")\nreturn',
         ),
         execute_python_turn("End child work.", "return"),
-        execute_python_turn(
-            "The child finished; end Personal's work.",
-            "return",
-        ),
     )
     async with scripted_inference(root, monkeypatch, turns):
         async with open_lane_host(root) as host:

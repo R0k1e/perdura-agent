@@ -833,20 +833,12 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 goal_execution_index = tuple(
                     execution.invocation.run_id for execution in authoring_state.runs
                 ).index(authoring_run_id)
-                # The creator returned before its verifier did, so the
-                # verifier's readiness waits in the creator's mailbox until
-                # something actionable admits an execution: here the operator.
-                creator_holding_result = await wait_for_context_state(
-                    state,
-                    context_id=started.context_id,
-                    predicate=lambda snapshot: any(
-                        str(snapshot.inbox.frame(item.message_id).meta.name)
-                        == "handle.ready"
-                        for item in snapshot.inbox.deliveries
-                    ),
-                    what="the verifier's readiness delivered to the creator",
+                # Creating an Agent delegates nothing: its return spends no
+                # turn of its creator, which the operator asks next.
+                creator = state.services.runtime.resident_state(
+                    RuntimeContextId(started.context_id)
                 )
-                assert len(creator_holding_result.runs) == goal_execution_index + 1
+                assert len(creator.runs) == goal_execution_index + 1
                 asked = await client.channels.send_message(
                     ContextId(started.context_id),
                     ChannelId(channel_id),

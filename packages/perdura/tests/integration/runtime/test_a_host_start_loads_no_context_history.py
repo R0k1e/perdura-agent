@@ -1,7 +1,7 @@
 """A Host start reads current state only: no Context loads its history.
 
-Personal opens a workspace and keeps its handle. The workspace returns its
-goal with nothing left to keep it open, so Perdura closes it. After a Host
+Personal opens a workspace and keeps its handle. The workspace returns
+with nothing left to keep it open, so Perdura closes it. After a Host
 restart the startup reconciliation of the closed workspace, of the creator
 that holds its handle and of Personal itself all decide from current state;
 none of them loads a history.
@@ -35,8 +35,7 @@ _OPEN_AND_KEEP_THE_HANDLE = execute_python_turn(
     "Handing it off and keeping its handle.",
     f"reading_list = await workspace.open({_GOAL!r})\nreturn",
 )
-_RETURN = execute_python_turn("Returning the goal.", "return")
-_HEAR_THE_OUTCOME = execute_python_turn("The workspace returned.", "return")
+_RETURN = execute_python_turn("Nothing more to do.", "return")
 
 
 def _children(host: LaneHost, parent_id: str) -> set[str]:
@@ -53,7 +52,7 @@ async def test_a_restarted_host_loads_no_context_history(
 ) -> None:
     root = tmp_path / "instance"
     async with scripted_inference(
-        root, monkeypatch, (_OPEN_AND_KEEP_THE_HANDLE, _RETURN, _HEAR_THE_OUTCOME)
+        root, monkeypatch, (_OPEN_AND_KEEP_THE_HANDLE, _RETURN)
     ) as inference:
         async with open_lane_host(root) as host:
             personal_id = await permitted_personal_context(host)
@@ -70,9 +69,9 @@ async def test_a_restarted_host_loads_no_context_history(
                 host_server_state(host.app),
                 context_id=personal_id,
                 predicate=lambda state: inference.unserved_turns == 0
-                and len(state.runs) >= 2
+                and bool(state.runs)
                 and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
-                what="Personal to hear the workspace's outcome",
+                what="Personal to go idle",
             )
 
     async with scripted_inference(root, monkeypatch, ()):
@@ -96,7 +95,7 @@ async def test_a_loaded_history_is_dropped_once_the_context_is_idle(
 ) -> None:
     root = tmp_path / "instance"
     async with scripted_inference(
-        root, monkeypatch, (_OPEN_AND_KEEP_THE_HANDLE, _RETURN, _HEAR_THE_OUTCOME)
+        root, monkeypatch, (_OPEN_AND_KEEP_THE_HANDLE, _RETURN)
     ) as inference:
         async with open_lane_host(root) as host:
             personal_id = await permitted_personal_context(host)
@@ -105,9 +104,9 @@ async def test_a_loaded_history_is_dropped_once_the_context_is_idle(
                 host_server_state(host.app),
                 context_id=personal_id,
                 predicate=lambda state: inference.unserved_turns == 0
-                and len(state.runs) >= 2
+                and bool(state.runs)
                 and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
-                what="Personal to hear the workspace's outcome",
+                what="Personal to go idle",
             )
 
     monkeypatch.setattr(actor_module, "HISTORY_IDLE_SECONDS", 1.0)

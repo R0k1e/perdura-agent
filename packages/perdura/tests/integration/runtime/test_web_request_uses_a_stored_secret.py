@@ -30,6 +30,7 @@ from helpers.tool_sandbox_lane_support import (
     network_endpoint_rule,
     read_written_json_object,
 )
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
@@ -53,7 +54,6 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextExecutionStatus,
     IdempotencyKey,
     MessageRequest,
 )

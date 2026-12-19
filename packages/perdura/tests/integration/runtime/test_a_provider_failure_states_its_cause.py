@@ -122,12 +122,9 @@ async def test_a_refused_request_states_the_providers_error_and_keeps_the_run_me
         == refused.error.developer.summary
     )
     assert run_error.agent_sentence != run_error.developer.summary
-    assert (
-        run.result.error.provider_code == ProviderErrorCode.INVALID_CONFIGURATION.value
-    )
-    assert (
-        run.result.error.provider_category == ProviderErrorCategory.CONFIGURATION.value
-    )
+    assert run_error.model_failure is not None
+    assert run_error.model_failure.code is ProviderErrorCode.INVALID_CONFIGURATION
+    assert run_error.model_failure.category is ProviderErrorCategory.CONFIGURATION
 
 
 _PRINT = execute_python_turn("Printing one line.", 'print("a line of progress")')

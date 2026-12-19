@@ -31,6 +31,7 @@ from helpers.tool_sandbox_lane_support import (
     observed_once,
     read_written_json_object,
 )
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.contracts.dashboard.steps import (
     DashboardRunStepView,
@@ -43,7 +44,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId

@@ -60,6 +60,7 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from loguru import logger
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.network import (
     NetworkDestinationRequirement,
     TaskSessionControlledEgressRoute,
@@ -101,7 +102,6 @@ from perdura.sdk import (
     ContextCreated,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
     InteractionIntent,

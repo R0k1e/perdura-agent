@@ -128,7 +128,10 @@ async def _answer_for_workspace(
 async def _open_workspace(host: LaneHost, goal: str, key: str) -> str:
     created = await host.http.post(
         "/api/v1/contexts",
-        json={"goal": goal, "spec": {"model_id": "fake-model", "mcp_servers": []}},
+        json={
+            "instructions": goal,
+            "spec": {"model_id": "fake-model", "mcp_servers": []},
+        },
         headers=headers(key, key),
     )
     assert created.status_code == 200, created.text

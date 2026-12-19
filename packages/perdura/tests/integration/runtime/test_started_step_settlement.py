@@ -49,6 +49,7 @@ from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.recorded_run import run_and_record
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.process.process_liveness import process_identity_still_alive
@@ -63,7 +64,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId

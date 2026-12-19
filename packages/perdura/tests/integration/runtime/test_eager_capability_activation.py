@@ -39,7 +39,7 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from mcp.server.fastmcp import FastMCP
-from perdura.abi.context import ContextRevision
+from perdura.abi.context import ContextExecutionStatus, ContextRevision
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.syscall import (
@@ -102,7 +102,6 @@ from perdura.primitive.identities import ContextId, RunId, StepId
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId

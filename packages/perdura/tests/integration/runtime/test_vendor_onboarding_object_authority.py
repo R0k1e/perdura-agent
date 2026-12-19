@@ -268,8 +268,8 @@ await refused_send(subject="Reviewer evidence", to="supplier@example.test", cc="
             "await onboarding.cancel()\nreturn",
         ),
         execute_python_turn(
-            "A new goal cannot reuse the previous recipient task grant.",
-            'await refused_send(subject="New onboarding", to="supplier@example.test", body="New goal")\nreturn',
+            "Later work in this workspace reuses its recipient grant.",
+            'await account.send(subject="New onboarding", to="supplier@example.test", body="Next batch")\nreturn',
         ),
     )
 
@@ -579,12 +579,8 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                     host,
                     owner,
                     3,
-                    "the revocation card on the revised goal",
+                    "the revocation card under the revised instructions",
                     operation="email.send",
-                )
-                assert (
-                    revised_state.record.permission_goal_epoch
-                    > declined.record.permission_goal_epoch
                 )
                 assert smtp.data_exchanges_begun == 0
                 revision_card = _cards(revised_state)[-1]
@@ -719,40 +715,29 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 assert parts[0].get_filename() == "reviewer-evidence.txt"
                 assert parts[0].get_payload(decode=True) == _BLOCKED_FILE
                 await _continue(host, owner, "vendor-finish")
-                finished = await wait_for_context_state(
+                await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=owner,
                     predicate=lambda state: run_outcome(state).status
                     is not RunOutcomeStatus.PENDING,
-                    what="vendor onboarding goal completion",
-                )
-                assert (
-                    finished.record.permission_goal_epoch
-                    > authorized.record.permission_goal_epoch
+                    what="vendor onboarding to return",
                 )
                 await _instruct(
                     host, owner, "Onboard another supplier batch.", "vendor-next-goal"
                 )
                 await _continue(host, owner, "vendor-next-kickoff")
-                expired = await _pending(
-                    host, owner, 5, "the expired recipient grant asks again"
+                # The workspace keeps its grants under revised instructions.
+                await _accepted_mail(
+                    host, owner, smtp, 5, what="the later send under the same grant"
                 )
-                assert len(smtp.accepted_messages) == 4
-                expired_card = _cards(expired)[-1]
-                assert expired_card.content.request.blocks == ()
-                [expired_requirement] = _requirements(expired_card)
-                assert expired_requirement.object == supplier
-                await _answer(host, owner, expired_card, "deny")
-                next_goal = await _until(
+                later = await _until(
                     host,
                     owner,
                     lambda state: run_outcome(state).status
-                    is not RunOutcomeStatus.PENDING
-                    and len(_cards(state)) == 5,
-                    "new goal refuses the expired recipient grant",
+                    is RunOutcomeStatus.RETURNED,
+                    "the later batch to return",
                 )
-                assert _denied_requirement(next_goal) == supplier_requirement
-                assert len(smtp.accepted_messages) == 4
+                assert len(_cards(later)) == 4
                 model_inputs = json.dumps(inference.received_payloads)
                 assert "net thirty" in model_inputs
                 assert _MAIL_SECRET not in model_inputs

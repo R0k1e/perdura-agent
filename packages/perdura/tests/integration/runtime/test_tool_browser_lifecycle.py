@@ -2921,7 +2921,6 @@ report = {"title": page_title, "value": condition_value["value"]}
                     # A later Run keeps this same page without a stored
                     # endpoint rule while the instance allows network access.
                     assert first.unwrap().status is RunOutcomeStatus.RETURNED
-                    assert before.record.permission_goal_epoch == 1
                     assert before.record.declarations.permissions.rules == ()
                     assert state.services.runtime.state.settings.network
                     for key, text in (

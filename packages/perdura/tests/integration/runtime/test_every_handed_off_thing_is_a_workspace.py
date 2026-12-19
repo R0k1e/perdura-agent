@@ -7,7 +7,7 @@ waits on the person or serves an app. A message reopens a workspace Perdura recl
 or from Personal alike, and one that meets the reclaim still closing waits for
 it; one the person archived stays closed until restored. A reclaim closes the
 browser sessions and pages its Agents left open, and a reopen restores none.
-A workspace that finishes or closes wakes the Personal that opened it.
+A workspace that returns or closes spends no turn of the Personal that opened it.
 """
 
 import platform
@@ -242,15 +242,6 @@ await suspend()""",
                 item["waits_only_for_reply"] for item in listed.json()["items"]
             } == {False}
 
-            # The archive ends the workspace while it still waits: Personal is
-            # woken and reads it closed.
-            inference.enqueue_response(
-                execute_python_turn(
-                    "Read the archived reminder.",
-                    """assert (await reminder.state())["lifecycle"] == "closed"
-return""",
-                )
-            )
             personal_runs = len(_current(host, personal_id).runs)
             archived = await host.http.post(
                 f"/api/v1/workspaces/{workspace_id}:archive",
@@ -261,14 +252,7 @@ return""",
             )
             assert archived.status_code == 200, archived.text
             await _state(host, workspace_id, _closed, "the person archived it")
-            woken = await _state(
-                host,
-                personal_id,
-                lambda state: len(state.runs) > personal_runs
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
-                "Personal woken by the closed workspace",
-            )
-            assert woken.runs[-1].error is None, woken.runs[-1]
+            assert len(_current(host, personal_id).runs) == personal_runs
             detail = await host.http.get(f"/ui-api/v1/contexts/{workspace_id}")
             assert detail.json()["reopens_on_message"] is False, detail.text
             refused = await host.http.post(
@@ -292,12 +276,8 @@ assert (await reminder.state())["lifecycle"] == "closed"
 reopened = await reminder.reopen()
 assert reopened["lifecycle"] == "open", reopened
 assert (await reminder.reopen())["lifecycle"] == "open"
-try:
-    await type(reminder)(context_id={operator_id!r}).reopen()
-except OperationFailed:
-    pass
-else:
-    raise RuntimeError("Personal reopened an operator-created workspace")
+own = await type(reminder)(context_id={operator_id!r}).reopen()
+assert own["lifecycle"] == "open", own
 return""",
                 )
             )
@@ -328,7 +308,6 @@ async def test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it(
             "await events.subscribe(source=events.source.timer.after(0.5))\nawait suspend()",
         ),
         execute_python_turn("Remind and finish.", "return"),
-        execute_python_turn("The reminder went out.", "return"),
     )
     async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
@@ -339,15 +318,6 @@ async def test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it(
                 host, workspace_id, _closed, "Perdura reclaimed the fired reminder"
             )
             assert closed.runs[-1].phase is RunPhase.SUCCEEDED, closed.runs[-1]
-            # The workspace's return woke Personal.
-            personal = await _state(
-                host,
-                personal_id,
-                lambda state: len(state.runs) == 2
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
-                "Personal woken by its workspace's result",
-            )
-            assert personal.runs[-1].error is None, personal.runs[-1]
             listed = await host.http.get("/ui-api/v1/workspaces")
             assert listed.status_code == 200, listed.text
             assert workspace_id not in {
@@ -362,9 +332,6 @@ async def test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it(
             inference.enqueue_response(
                 execute_python_turn("Answer the follow-up.", "return")
             )
-            inference.enqueue_response(
-                execute_python_turn("The follow-up went out.", "return")
-            )
             runs = len(closed.runs)
             await post_directed_message(host, workspace_id, "Remind me again.")
             answered = await _state(
@@ -376,20 +343,8 @@ async def test_perdura_reclaims_a_fired_reminder_and_a_message_reopens_it(
             )
             assert answered.runs[-1].error is None, answered.runs[-1]
             await _state(host, workspace_id, _closed, "reclaimed again once done")
-            # The reopened workspace's second outcome wakes Personal too.
-            told = await _state(
-                host,
-                personal_id,
-                lambda state: len(state.runs) == 3
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
-                "Personal woken by the reopened workspace's second outcome",
-            )
-            wake = told.runs[-1].invocation.wake_message_id
-            assert wake is not None
-            assert str(told.inbox.frame(wake).meta.name) == "handle.ready"
-
-
-_TOLD_AGAIN = execute_python_turn("It finished again.", "return")
+            # Neither return spends a turn of Personal.
+            assert len(_current(host, personal_id).runs) == 1
 
 
 @pytest.mark.parametrize("sender", ["personal", "person"])
@@ -427,7 +382,6 @@ async def test_a_message_meeting_a_reclaim_still_closing_waits_and_reopens_it(
             'job = await workspace.open("Answer when asked.")\nreturn',
         ),
         execute_python_turn("Answered.", "return"),
-        execute_python_turn("It finished.", "return"),
     )
     async with scripted_inference(root, monkeypatch, turns) as inference:
         async with open_lane_host(root) as host:
@@ -439,13 +393,6 @@ async def test_a_message_meeting_a_reclaim_still_closing_waits_and_reopens_it(
                 workspace_id,
                 lambda state: state.record.lifecycle is ContextLifecycle.CLOSING,
                 "Perdura began reclaiming the returned workspace",
-            )
-            await _state(
-                host,
-                personal_id,
-                lambda state: len(state.runs) == 2
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
-                "Personal woken by its workspace's result",
             )
             runs = len(closing.runs)
             outcome: dict[str, str] = {}
@@ -460,13 +407,11 @@ async def test_a_message_meeting_a_reclaim_still_closing_waits_and_reopens_it(
                     inference.enqueue_response(
                         execute_python_turn("Answered again.", "return")
                     )
-                    inference.enqueue_response(_TOLD_AGAIN)
                     outcome["run"] = await converse(host, personal_id, "Ask again.")
                 else:
                     inference.enqueue_response(
                         execute_python_turn("Answered again.", "return")
                     )
-                    inference.enqueue_response(_TOLD_AGAIN)
                     await post_directed_message(host, workspace_id, "Once more.")
 
             async with anyio.create_task_group() as group:
@@ -497,17 +442,10 @@ async def test_a_message_meeting_a_reclaim_still_closing_waits_and_reopens_it(
                     outcome["run"]
                 )
             await _state(host, workspace_id, _closed, "reclaimed again once done")
-            # The restored workspace's second outcome wakes Personal too.
-            told = await _state(
-                host,
-                personal_id,
-                lambda state: len(state.runs) == (4 if sender == "personal" else 3)
-                and state.runs[-1].phase is RunPhase.SUCCEEDED,
-                "Personal woken by the restored workspace's second outcome",
+            # Neither return spends a turn of Personal.
+            assert len(_current(host, personal_id).runs) == (
+                2 if sender == "personal" else 1
             )
-            wake = told.runs[-1].invocation.wake_message_id
-            assert wake is not None
-            assert str(told.inbox.frame(wake).meta.name) == "handle.ready"
 
 
 @pytest.mark.anyio

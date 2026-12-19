@@ -320,7 +320,7 @@ def _once_script():
     )
 
 
-async def test_an_all_object_grant_asks_for_the_account_and_allow_once_ends_with_its_goal(
+async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_lasts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with (
@@ -392,19 +392,16 @@ async def test_an_all_object_grant_asks_for_the_account_and_allow_once_ends_with
                     host, owner, "Keep the mailbox, revised.", "object-revised"
                 )
                 await _continue(host, owner, "object-revised-send")
-                again = await _until(
+                await _parked(
                     host,
                     owner,
-                    lambda state: len(_cards(state)) == 3
-                    and _cards(state)[-1].content.request.waits_for_decision,
-                    "the revised goal asks again",
+                    2,
+                    "revised instructions send without a card",
+                    after=second,
                 )
-                assert len(smtp.accepted_messages) == 2
-                asked_objects = {
-                    item.object for item in _requirements(_cards(again)[-1])
-                }
-                assert recipient.object in asked_objects
-                assert second.runs
+                await smtp.until(
+                    lambda: len(smtp.accepted_messages) == 3, what="revised"
+                )
 
 
 @local_launch_effect(

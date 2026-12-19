@@ -28,11 +28,10 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
     scripted_agent_host,
 )
+from perdura.abi.context import ContextExecutionStatus
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextExecutionStatus
 from perdura.sdk import ContextId as SdkContextId
-from returns.result import Success
 
 pytestmark = pytest.mark.contract_family("runtime.sandbox")
 
@@ -253,11 +252,9 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
                 permissions=owned_context_permissions(),
             )
             progress.advance()
-            completed = await observe_context_completion(
+            parked = await observe_context_completion(
                 client, SdkContextId(created.context_id)
             )
-            assert isinstance(completed, Success), completed
-            parked = completed.unwrap()
             assert context_execution_status(parked.state) in _PARKED, parked
             assert parked.error is None, parked
             progress.advance()

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -70,7 +71,9 @@ test_operator_http: contextvars.ContextVar[httpx.AsyncClient | None] = (
 _TEST_SHUTDOWN_DEADLINE_SECONDS = HOST_STOP_DEADLINE_SECONDS
 _TEST_TRANSPORT_AUTHORITY_STATE_KEY = "perdura_test_transport_authority"
 _LIVE_TEST_APPS_LOCK = threading.Lock()
-_LIVE_TEST_APPS: dict[Path, FastAPI] = {}
+# Each live Host with the loop it runs on: a worker lane's Host turns on its own
+# loop thread, and its objects are only awaited there.
+_LIVE_TEST_APPS: dict[Path, tuple[FastAPI, asyncio.AbstractEventLoop]] = {}
 # The store each open test client talks to, so a helper given only the client
 # can read that Host's committed state.
 _TEST_CLIENT_ROOTS: dict[int, Path] = {}
@@ -158,7 +161,7 @@ def create_test_http_app(
     async def lifespan_context(app: FastAPI) -> AsyncIterator[None]:
         async with inner_lifespan(app):
             with _LIVE_TEST_APPS_LOCK:
-                _LIVE_TEST_APPS[resolved_root] = app
+                _LIVE_TEST_APPS[resolved_root] = (app, asyncio.get_running_loop())
             try:
                 yield
             finally:
@@ -265,11 +268,8 @@ async def open_test_http_client(
                     transport=transport,
                     token=token,
                 ) as client:
-                    _TEST_CLIENT_ROOTS[id(client)] = store_root
-                    try:
+                    with known_test_client(client, store_root):
                         yield client
-                    finally:
-                        _TEST_CLIENT_ROOTS.pop(id(client), None)
             finally:
                 test_operator_http.reset(marker)
 
@@ -402,13 +402,35 @@ async def read_test_contextdir_file(
     )
 
 
-def test_client_store_root(client: Client) -> Path:
-    """The store of the live test Host an open test client talks to."""
+@contextmanager
+def known_test_client(client: Client, store_root: Path) -> Iterator[None]:
+    """Record which live test Host an open client talks to, while it is open."""
 
-    root = _TEST_CLIENT_ROOTS.get(id(client))
-    if root is None:
-        raise RuntimeError("The client was not opened by open_test_http_client")
-    return root
+    _TEST_CLIENT_ROOTS[id(client)] = store_root
+    try:
+        yield
+    finally:
+        _TEST_CLIENT_ROOTS.pop(id(client), None)
+
+
+async def read_client_context_state(
+    client: Client, context_id: ContextId
+) -> ContextState:
+    """Read committed Context state of the Host an open test client talks to."""
+
+    store_root = _TEST_CLIENT_ROOTS.get(id(client))
+    if store_root is None:
+        # A client the test connected itself talks to the one Host it started on
+        # its own loop; a lane Host runs on another.
+        loop = asyncio.get_running_loop()
+        with _LIVE_TEST_APPS_LOCK:
+            live_roots = tuple(
+                root for root, (_, owner) in _LIVE_TEST_APPS.items() if owner is loop
+            )
+        if len(live_roots) != 1:
+            raise RuntimeError("The client names none of several live test Hosts")
+        (store_root,) = live_roots
+    return await read_test_context_state(store_root, context_id)
 
 
 async def read_test_context_state(
@@ -420,33 +442,36 @@ async def read_test_context_state(
     The store must belong to a currently live test Host.
     """
 
-    async with _test_read_app(store_root) as app:
-        return await host_server_state(app).services.runtime.snapshot(context_id)
+    app, host_loop = _live_test_app(store_root)
+    read = host_server_state(app).services.runtime.snapshot(context_id)
+    if host_loop is asyncio.get_running_loop():
+        return await read
+    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(read, host_loop))
 
 
-@asynccontextmanager
-async def _test_read_app(store_root: Path) -> AsyncIterator[FastAPI]:
+def _live_test_app(store_root: Path) -> tuple[FastAPI, asyncio.AbstractEventLoop]:
     resolved_root = store_root.expanduser().resolve(strict=False)
     with _LIVE_TEST_APPS_LOCK:
-        live_app = _LIVE_TEST_APPS.get(resolved_root)
-    if live_app is not None:
-        yield live_app
-        return
-    raise RuntimeError(f"A live test Host is required to read store {resolved_root}")
+        live = _LIVE_TEST_APPS.get(resolved_root)
+    if live is None:
+        raise RuntimeError(
+            f"A live test Host is required to read store {resolved_root}"
+        )
+    return live
 
 
 async def _read_test_dashboard_response(store_root: Path, *, path: str) -> bytes:
-    async with _test_read_app(store_root) as app:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            base_url=_test_app_request_base_url(app),
-            transport=transport,
-            headers={"Authorization": f"Bearer {InstanceApiToken(store_root).read()}"},
-        ) as client:
-            response = await client.get(path)
-        try:
-            response.raise_for_status()
-        except httpx.HTTPStatusError as error:
-            error.add_note(f"Boundary response: {response.text}")
-            raise
-        return response.content
+    app, _ = _live_test_app(store_root)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        base_url=_test_app_request_base_url(app),
+        transport=transport,
+        headers={"Authorization": f"Bearer {InstanceApiToken(store_root).read()}"},
+    ) as client:
+        response = await client.get(path)
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        error.add_note(f"Boundary response: {response.text}")
+        raise
+    return response.content
