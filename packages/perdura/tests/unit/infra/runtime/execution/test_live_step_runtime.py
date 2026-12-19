@@ -15,7 +15,7 @@ from helpers.declared_waker_fixtures import (
     project_context_batch,
     state_with_active_step,
 )
-from helpers.python_values import encoded_python_value, python_value_ref
+from helpers.python_values import python_value_ref
 from helpers.recorded_prompt_histories import capture_definition
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextRevision
@@ -64,6 +64,7 @@ from perdura.abi.plugin.provider import (
     ProviderErrorCode,
     UsageMetrics,
 )
+from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_status import (
     HandleStates,
     ResultState,
@@ -76,7 +77,6 @@ from perdura.app.recorded_step_decision import (
     RecordedStepInputResolver,
 )
 from perdura.infra.runtime.execution.live_step_execution import (
-    PYTHON_VALUE_PREPARE_ERROR_LOCATION,
     LiveAgentStepExecution,
 )
 from perdura.infra.runtime.execution.step_decision_provider import (
@@ -257,9 +257,7 @@ def _execution() -> CommittedStepExecution:
         }
     )
     return CommittedStepExecution(
-        goal_signature=state.record.goal_signature.model_copy(
-            update={"arguments": python_value_ref("task-fixture")}
-        ),
+        layer=AgentRole.WORKSPACE,
         run=run,
         attempt=AttemptOrdinal(1),
         step_id=state.steps[0].step_id,
@@ -268,7 +266,9 @@ def _execution() -> CommittedStepExecution:
         agent_context=AgentContext(
             definition=AgentDefinition(base_instructions=("Do the task.",)),
             data_plane=AgentDataPlane(
-                context=AgentDataPlaneContext(context_id=CONTEXT_ID, goal="Run"),
+                context=AgentDataPlaneContext(
+                    context_id=CONTEXT_ID, instructions="Run"
+                ),
                 skills=(),
                 timezone_policy=TimezonePolicy(),
             ),
@@ -338,10 +338,8 @@ class _PreparationResolver:
             workdir=Path("/job/task"),
             shared=Path("/job/shared"),
             started_at=OccurredAt(9.5),
-            arguments=encoded_python_value({}),
-            return_contract=None,
             context=StepContextBinding(
-                goal="Run",
+                instructions="Run",
                 revision=ContextRevision(context_id=CONTEXT_ID, revision=0),
             ),
             mailbox=execution.agent_context.visible_messages,
@@ -1758,107 +1756,6 @@ async def test_prepare_and_execute_sandbox_deaths_share_one_signature() -> None:
         == prepare_report.exit.error.developer.summary
     )
     assert prepare_sandbox.closed >= 1
-
-
-def _python_value_fail_runtime(
-    error: PythonValueUnavailable | PythonValueCorrupt,
-) -> tuple[LiveAgentStepExecution, _PrepareRecordingSandbox]:
-    events: list[str] = []
-    sandbox = _PrepareRecordingSandbox(events)
-    runtime = LiveAgentStepExecution(
-        approval_grants=HostApprovalGrants(),
-        run=_execution().run,
-        handle_classes=_handle_classes(),
-        input_resolver=_InputResolver(_completion(), events),
-        sandbox=sandbox,
-        syscall_handler=_syscall_handler,
-        step_runtime_preparation=_RaisingPreparationResolver(error),
-        context_state=_DecisionContext(),
-        handle_authorities={},
-        resource_authority_index=RuntimeDriverRegistry(None, browser_driver=None),
-        clock=lambda: OccurredAt(1.0),
-        decision_operation_timeout_seconds=60.0,
-        compute_operation_timeout_seconds=60.0,
-    )
-    return runtime, sandbox
-
-
-def _assert_python_value_task_fail(
-    report: StepExecutionReport,
-    *,
-    python_value_id: object,
-    slot: str,
-    kind: str,
-) -> None:
-    assert isinstance(report.exit, StepErroredExit)
-    assert report.exit.kind is StepExitKind.ERROR
-    assert report.exit.error.category is ErrorCategory.EXECUTION_FAILED
-    assert report.exit.error.location == PYTHON_VALUE_PREPARE_ERROR_LOCATION
-    assert str(python_value_id) in report.exit.error.developer.summary
-    assert slot in report.exit.error.developer.summary
-    assert kind in report.exit.error.developer.summary
-    assert isinstance(report.transition, RunFail)
-    assert report.transition.kind is RunTransitionKind.FAIL
-    assert report.transition.origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
-    assert report.transition.error.category is ErrorCategory.EXECUTION_FAILED
-    assert (
-        report.transition.error.developer.summary == report.exit.error.developer.summary
-    )
-
-
-@pytest.mark.anyio
-async def test_a_missing_task_arguments_blob_fails_the_task() -> None:
-    """PVB-001: a missing arguments graph is Host integrity, not CONTINUE."""
-
-    execution = _execution()
-    python_value_id = execution.goal_signature.arguments.python_value_id
-    runtime, sandbox = _python_value_fail_runtime(
-        PythonValueUnavailable(
-            "referenced Python value is unavailable",
-            python_value_id=python_value_id,
-        )
-    )
-
-    report = await _run(runtime, execution)
-
-    _assert_python_value_task_fail(
-        report,
-        python_value_id=python_value_id,
-        slot="arguments",
-        kind="unavailable",
-    )
-    assert sandbox.events == ["start"]
-
-
-@pytest.mark.anyio
-async def test_a_corrupt_return_contract_blob_fails_the_task() -> None:
-    """PVB-001: a corrupt return-contract graph uses the same typed fail."""
-
-    execution = _execution()
-    contract_ref = python_value_ref("task-fixture", "contract")
-    execution = execution.model_copy(
-        update={
-            "goal_signature": execution.goal_signature.model_copy(
-                update={"return_contract": contract_ref}
-            )
-        }
-    )
-    runtime, sandbox = _python_value_fail_runtime(
-        PythonValueCorrupt(
-            "referenced Python value is corrupt",
-            python_value_id=contract_ref.python_value_id,
-        )
-    )
-
-    report = await _run(runtime, execution)
-
-    _assert_python_value_task_fail(
-        report,
-        python_value_id=contract_ref.python_value_id,
-        slot="return-contract",
-        kind="corrupt",
-    )
-    assert sandbox.events == ["start"]
 
 
 @pytest.mark.anyio

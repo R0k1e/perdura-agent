@@ -12,7 +12,6 @@ from perdura.abi.context_observation import (
 from perdura.abi.plugin.events import EventSubscriptionOrigin, EventSubscriptionStatus
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.kernel.context.events.projections import next_fire_at_for_subscription
-from perdura.kernel.context.goal_status import context_goal_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.results import result_from_completion
 from perdura.kernel.messaging.message_log import PositionedMessage
@@ -67,11 +66,10 @@ async def context_read_observation(
     return ContextReadObservation(
         context_id=state.record.context_id,
         parent_context_id=state.record.parent_context_id,
-        goal=state.record.goal,
+        instructions=state.record.instructions,
         lifecycle=state.record.lifecycle,
         revision=state.record.revision,
         position=state.log_position,
-        goal_status=context_goal_status(state),
         control_revision=state.record.control_revision,
         paused=state.record.paused,
         plan=tuple(

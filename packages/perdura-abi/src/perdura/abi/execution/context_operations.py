@@ -6,7 +6,6 @@ from enum import StrEnum, unique
 from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
 from perdura.abi.execution.context import ExecutionContextSettingsPatch
-from perdura.abi.execution.python_value import PythonValueRef, PythonValueTransfer
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.configuration import PluginConfigEntryRemoval
 from perdura.abi.plugin.host_ports import PreparedEffectPort
@@ -88,41 +87,59 @@ class ContextRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+# Keys a creation request carried while a Context had a goal: its arguments,
+# return shape and input files. A request recorded then still decodes.
+_RETIRED_CREATION_KEYS = frozenset(
+    {
+        "goal",
+        "arguments_excerpt",
+        "return_contract_excerpt",
+        "files",
+        "arguments_transfer",
+        "return_contract_transfer",
+        "arguments_ref",
+        "return_contract_ref",
+    }
+)
+
+
+def _instructions_from_retired_goal(data: object, retired: frozenset[str]) -> object:
+    if not isinstance(data, dict) or not retired & data.keys():
+        return data
+    recorded = dict(data)
+    current = {key: value for key, value in recorded.items() if key not in retired}
+    if "goal" in recorded and "instructions" not in recorded:
+        current["instructions"] = recorded["goal"]
+    return current
+
+
 class ContextCreateOptions(ContextRequest):
-    """One declaration of the invocation options shared by both boundaries."""
+    """The one creation request: an Agent's instructions and its options.
+
+    Creation makes an Agent and carries no work. Both Agent entrances and
+    the Host's external creation read this shape. Empty instructions are a
+    workspace a person named before instructing it; an Agent entrance
+    requires them.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    goal: str = Field(min_length=1)
-    arguments_excerpt: str | None = None
-    # The return contract as the child's Agent reads it; see
-    # return_contract_excerpt. Absent exactly when no contract is declared.
-    return_contract_excerpt: str | None = None
-    files: tuple[str, ...] = ()
+    instructions: str = ""
     # workspace.open only: an existing Host folder to be the workspace
     # directory, and a configured model id for the workspace.
     folder: str | None = Field(default=None, min_length=1)
     model_id: str | None = Field(default=None, min_length=1)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read_retired_goal(cls, data: object) -> object:
+        return _instructions_from_retired_goal(data, _RETIRED_CREATION_KEYS)
+
     @model_validator(mode="after")
     def valid_invocation(self) -> Self:
-        if not self.goal.strip():
-            raise ValueError("Context goal requires non-whitespace text")
+        if self.instructions and not self.instructions.strip():
+            raise ValueError("Context instructions require non-whitespace text")
         return self
-
-
-class ContextCreateRequest(ContextCreateOptions):
-    """Sandbox transfers consumed before a canonical syscall is recorded."""
-
-    arguments_transfer: PythonValueTransfer | None = None
-    return_contract_transfer: PythonValueTransfer | None = None
-
-
-class ContextCreateAdmission(ContextCreateOptions):
-    """Durable references accepted by the Host after transfer admission."""
-
-    arguments_ref: PythonValueRef
-    return_contract_ref: PythonValueRef | None
 
 
 class ContextCreateReceipt(BaseModel):
@@ -259,12 +276,18 @@ class ContextRenameRequest(ContextTargetRequest):
 
 
 class ContextReviseRequest(ContextTargetRequest):
-    goal: str = Field(min_length=1)
+    instructions: str = Field(min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_retired_goal(cls, data: object) -> object:
+        # A revision recorded before Contexts lost their goal names `goal`.
+        return _instructions_from_retired_goal(data, frozenset({"goal"}))
 
     @model_validator(mode="after")
     def _stated(self) -> Self:
-        if not self.goal.strip():
-            raise ValueError("A workspace goal must not be blank")
+        if not self.instructions.strip():
+            raise ValueError("A workspace's instructions must not be blank")
         return self
 
 
@@ -294,8 +317,8 @@ class InstanceSettingRequest(ContextRequest):
 
 
 _CONTEXT_REQUEST_TYPES: dict[ContextHostOperation, type[ContextRequest]] = {
-    ContextHostOperation.CREATE: ContextCreateAdmission,
-    ContextHostOperation.OPEN: ContextCreateAdmission,
+    ContextHostOperation.CREATE: ContextCreateOptions,
+    ContextHostOperation.OPEN: ContextCreateOptions,
     ContextHostOperation.SEND: ContextSendRequest,
     ContextHostOperation.DELEGATE: ContextDelegateRequest,
     ContextHostOperation.LIST: ContextListRequest,

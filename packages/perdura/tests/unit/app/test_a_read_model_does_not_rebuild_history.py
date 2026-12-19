@@ -264,7 +264,7 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
             context_id=personal,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Personal",
+            instructions="Personal",
         )
     )
 
@@ -281,7 +281,7 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
                             if owner == personal
                             else AgentRole.WORKSPACE,
                             operation_id=OperationId(str(owner)),
-                            goal="Review the recorded history",
+                            instructions="Review the recorded history",
                             initial_responsible=responsible_descriptor(owner),
                             initial_declarations=ContextDeclarations(),
                             parent_endpoint=None

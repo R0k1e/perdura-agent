@@ -14,7 +14,10 @@ import os
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -27,12 +30,7 @@ from perdura.contracts.dashboard.context_permissions import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
 
@@ -106,8 +104,8 @@ def _parked(snapshot: ContextState) -> bool:
 
 
 async def _settled(host: LaneHost, context_id: str) -> object:
-    completed = await wait_for_context_completion(
-        host.sdk, SDKContextIdentity(context_id)
+    completed = await wait_for_store_completion(
+        host.store_root, SDKContextIdentity(context_id)
     )
     assert isinstance(completed, Success), completed
     return completed.unwrap()
@@ -131,7 +129,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
     ):
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="Analyse the export when it arrives",
+                instructions="Analyse the export when it arrives",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -192,7 +190,7 @@ async def test_a_watched_user_directory_wakes_its_agent_across_a_host_restart(
             f"/ui-api/v1/contexts/{context_id}/permissions"
         )
 
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output == {
         "directory": str(real.resolve()),
         "paths": ["*.csv"],

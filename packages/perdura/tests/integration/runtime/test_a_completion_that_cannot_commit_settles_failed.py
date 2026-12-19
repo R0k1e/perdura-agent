@@ -20,7 +20,10 @@ import anyio
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.held_loop_clock import held_loop_clock
 from helpers.http_app import (
     create_test_http_app,
@@ -63,7 +66,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     OwnerScopeKind,
     PermissionLevel,
@@ -314,7 +316,7 @@ async def test_an_mcp_call_completion_that_raises_settles_its_operation_failed(
         try:
             created = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="park on an MCP call",
+                    instructions="park on an MCP call",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=[declaration],
@@ -340,12 +342,12 @@ async def test_an_mcp_call_completion_that_raises_settles_its_operation_failed(
             inference.release_first_response()
         # An unsettled Operation leaves the Context waiting for its readiness.
         with anyio.fail_after(_UNSETTLED_RUN_SECONDS):
-            result = await wait_for_context_completion(
-                client, SdkContextId(context.context_id)
+            result = await wait_for_store_completion(
+                store_root, SdkContextId(context.context_id)
             )
         assert isinstance(result, Success), result
         run = result.unwrap()
-        assert run.status is ContextGoalStatus.RETURNED, run
+        assert run.status is RunOutcomeStatus.RETURNED, run
         report = await read_written_json_object(
             store_root, run.context_id, context="MCP completion cannot commit"
         )

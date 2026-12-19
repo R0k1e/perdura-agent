@@ -1,4 +1,4 @@
-"""Public Context creation, goal results, metadata and channels agree over HTTP and SDK."""
+"""Public Context creation, scheduling state, metadata and channels agree over HTTP and SDK."""
 
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ import anyio
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -50,13 +52,13 @@ _OPEN_RUN = execute_python_turn(
     'return {"opened": True}',
 )
 
-# Two Context goals prove replay parity; one proves the empty MCP declaration.
+# Two Contexts prove replay parity; one proves the empty MCP declaration.
 _TURNS = (_OPEN_RUN, _OPEN_RUN, _OPEN_RUN)
 
 
 def _context_request(goal: str = "  preserve this goal text  ") -> ContextCreateRequest:
     return ContextCreateRequest(
-        goal=goal,
+        instructions=goal,
         spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
     )
 
@@ -87,7 +89,7 @@ async def _run_parity(
     request = _context_request()
     body = request.model_dump(mode="json")
     # The first Context is paused while its Run holds its first turn, so its
-    # goal is returned in a paused workspace. Perdura reclaims a returned
+    # Run returns in a paused workspace. Perdura reclaims a returned
     # workspace that nothing uses, but never a paused one, so every later facet
     # that reads or controls this Context finds it open.
     inference.hold_first_response()
@@ -129,27 +131,25 @@ async def _run_parity(
     sdk_conflict = await host.sdk.with_call_options(
         ClientCallOptions(request_id=RequestId("run-conflict"))
     ).contexts.create(
-        request.model_copy(update={"goal": "A different goal."}),
+        request.model_copy(update={"instructions": "A different goal."}),
         idempotency_key=IdempotencyKey("run-shared-key"),
     )
-    raw_result = await host.http.get(
-        f"/api/v1/contexts/{raw_first.json()['context_id']}/result",
-        params={"wait_for_result": True},
-        headers=headers("context-result-http"),
+    # The first Context is paused, so its scheduling state holds still.
+    raw_state = await host.http.get(
+        f"/api/v1/contexts/{raw_first.json()['context_id']}/state",
+        headers=headers("context-state-http"),
     )
-    raw_result.raise_for_status()
-    sdk_result = await host.sdk.contexts.result(
-        ContextId(raw_first.json()["context_id"])
-    )
+    raw_state.raise_for_status()
+    sdk_state = await host.sdk.contexts.state(ContextId(raw_first.json()["context_id"]))
     assert isinstance(sdk_distinct, Success), sdk_distinct
-    distinct_result = await wait_for_context_result(
-        host.sdk, ContextId(sdk_distinct.unwrap().context_id)
+    distinct_result = await wait_for_store_completion(
+        host.store_root, ContextId(sdk_distinct.unwrap().context_id)
     )
     assert isinstance(distinct_result, Success), distinct_result
     assert distinct_result.unwrap().output == {"opened": True}
     reads: JsonObject = {
-        "raw_result": _http(raw_result),
-        "sdk_result": _sdk(sdk_result),
+        "raw_state": _http(raw_state),
+        "sdk_state": _sdk(sdk_state),
         "raw_first": _http(raw_first),
         "raw_replay": _http(raw_replay),
         "sdk_replay": _sdk(sdk_replay),
@@ -187,7 +187,7 @@ async def _context_metadata(host: LaneHost, context_id: ContextId) -> JsonObject
         f"/api/v1/contexts/{context_id.root}",
         json={
             "expected_revision": changed.json()["revision"],
-            "goal": "A replacement goal",
+            "instructions": "A replacement goal",
         },
         headers=headers("context-replacement-goal", "context-replacement-goal"),
     )
@@ -199,7 +199,7 @@ async def _context_metadata(host: LaneHost, context_id: ContextId) -> JsonObject
         "context_id": context_id.root,
         "initial_revision": initial.unwrap().revision,
         "initial_lifecycle": initial.unwrap().lifecycle.value,
-        "original_goal": original.json()["goal"],
+        "original_goal": original.json()["instructions"],
         "revised_goal": _http(revised_goal),
         "changed": _http(changed),
         "detail": _http(detail),
@@ -339,12 +339,12 @@ async def _rejected_requests(host: LaneHost) -> JsonObject:
         "/ui-api/v1/workspaces", headers=headers("contexts-after-invalid-run")
     )
     not_found_http = await host.http.get(
-        "/api/v1/contexts/absent-context/result",
-        headers=headers("context-result-not-found"),
+        "/api/v1/contexts/absent-context/state",
+        headers=headers("context-state-not-found"),
     )
     not_found_sdk = await host.sdk.with_call_options(
-        ClientCallOptions(request_id=RequestId("context-result-sdk-not-found"))
-    ).contexts.result(ContextId("absent-context"))
+        ClientCallOptions(request_id=RequestId("context-state-sdk-not-found"))
+    ).contexts.state(ContextId("absent-context"))
     return {
         "before": _http(before),
         "invalid_run": _http(invalid_run),
@@ -361,7 +361,7 @@ async def _empty_mcp_servers(host: LaneHost) -> JsonObject:
         if str(package.manifest.name) == "tool-mcp"
     )
     request = ContextCreateRequest(
-        goal="Work with an empty MCP server declaration.",
+        instructions="Work with an empty MCP server declaration.",
         spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
     )
     personal = await host.http.get("/ui-api/v1/personal-context")
@@ -388,8 +388,8 @@ async def _empty_mcp_servers(host: LaneHost) -> JsonObject:
         request, idempotency_key=IdempotencyKey("run-empty-mcp")
     )
     response.raise_for_status()
-    settled = await wait_for_context_result(
-        host.sdk, ContextId(response.json()["context_id"])
+    settled = await wait_for_store_completion(
+        host.store_root, ContextId(response.json()["context_id"])
     )
     assert isinstance(settled, Success), settled
     assert settled.unwrap().output == {"opened": True}
@@ -397,7 +397,7 @@ async def _empty_mcp_servers(host: LaneHost) -> JsonObject:
 
 
 async def _public_surface(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
-    """One Host serves Context creation, completed goals and channel observations."""
+    """One Host serves Context creation, returned Runs and channel observations."""
     root.mkdir(parents=True, exist_ok=True)
     observation: JsonObject = {}
     async with scripted_inference(root / "instance", monkeypatch, _TURNS) as inference:
@@ -465,7 +465,7 @@ def _body(response: JsonValue, status: int, *, context: str) -> JsonValue:
 
 
 @pytest.mark.anyio
-async def test_context_creation_and_goal_result_replay_across_http_and_sdk(
+async def test_context_creation_and_state_replay_across_http_and_sdk(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -489,8 +489,9 @@ async def test_context_creation_and_goal_result_replay_across_http_and_sdk(
     sdk_distinct = _ok(parity["sdk_distinct"], context="sdk_distinct")
     assert sdk_distinct["context_id"] != first["context_id"]
     assert sdk_distinct["channel_id"] != first["channel_id"]
-    raw_result = _body(parity["raw_result"], 200, context="raw result")
-    assert _ok(parity["sdk_result"], context="sdk result") == raw_result
+    raw_state = _body(parity["raw_state"], 200, context="raw state")
+    assert _ok(parity["sdk_state"], context="sdk state") == raw_state
+    assert _dict(raw_state, context="raw state")["status"] == "paused"
     conflict = _problem(parity["sdk_conflict"], context="sdk_conflict")
     assert conflict["code"] == RemoteProblemKind.IDEMPOTENCY_CONFLICT.value
     assert parity["requests"] == 2
@@ -525,8 +526,12 @@ async def test_context_metadata_patch_is_trimmed_and_visible(
     assert isinstance(initial_revision, int)
     assert view["context_id"] == metadata["context_id"]
     assert view["title"] == "Updated Context"
-    assert view["goal"] == metadata["original_goal"] == "  preserve this goal text  "
-    # The goal is already returned, so Perdura may reclaim the workspace while
+    assert (
+        view["instructions"]
+        == metadata["original_goal"]
+        == "  preserve this goal text  "
+    )
+    # The Run has already returned, so Perdura may reclaim the workspace while
     # the rename is read and sent. A reclaim advances the revision twice (close
     # request, then closed); the rename restores the workspace (one more) and
     # then commits (one more). What the first read saw fixes how many of those
@@ -540,11 +545,11 @@ async def test_context_metadata_patch_is_trimmed_and_visible(
         "closed": {2},
     }[initial_lifecycle]
     assert view["revision"] - initial_revision in expected_advance
-    assert revised["goal"] == "A replacement goal"
+    assert revised["instructions"] == "A replacement goal"
     assert revised["title"] == view["title"]
     assert revised["revision"] == view["revision"] + 1
     assert detail["title"] == revised["title"]
-    assert detail["goal"] == revised["goal"]
+    assert detail["instructions"] == revised["instructions"]
     assert detail["revision"] == revised["revision"]
 
 
@@ -691,8 +696,8 @@ async def test_rejected_context_requests_are_typed_and_leave_no_mutation(
     problem = _dict(envelope["detail"], context="not found problem")
     assert set(problem) == {"code", "message", "detail", "request_id"}
     assert problem["code"] == sdk_problem["code"] == "not_found"
-    assert problem["request_id"] == "context-result-not-found"
-    assert sdk_problem["request_id"] == "context-result-sdk-not-found"
+    assert problem["request_id"] == "context-state-not-found"
+    assert sdk_problem["request_id"] == "context-state-sdk-not-found"
     assert _dict(problem["detail"], context="http detail")["context_id"] == (
         "absent-context"
     )

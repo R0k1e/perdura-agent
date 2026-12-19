@@ -30,11 +30,12 @@ from perdura.infra.runtime.execution.python_runtime_source import (
     PythonRuntimeSource,
 )
 from perdura.infra.runtime.execution.task_environment import SealedRuntime
+from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
     ContextExecutionStatus,
-    ContextGoalErrorCode,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SDKContextId
@@ -166,7 +167,7 @@ async def test_a_runtime_that_cannot_import_its_bootstrap_fails_before_any_step(
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 created_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="never reaches a Step",
+                        instructions="never reaches a Step",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -180,9 +181,9 @@ async def test_a_runtime_that_cannot_import_its_bootstrap_fails_before_any_step(
         assert inference.request_count == 0
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert run.execution_status is ContextExecutionStatus.FAILED
-    assert run.execution_error is not None
-    assert run.execution_error.code is ContextGoalErrorCode.INFRA_FAILURE
+    assert context_execution_status(run.state) is ContextExecutionStatus.FAILED
+    assert run.error is not None
+    assert run.failure_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
 
 
 pytestmark = pytest.mark.contract_family("runtime.namespace")

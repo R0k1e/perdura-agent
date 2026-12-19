@@ -3,12 +3,10 @@
 import os
 
 from perdura.abi.execution.context_operations import (
+    ContextCreateOptions,
     ContextCreateReceipt,
-    ContextCreateRequest,
     ContextHostOperation,
 )
-from perdura.abi.execution.python_value import require_python_return_contract
-from perdura.abi.execution.return_contract_excerpt import return_contract_excerpt
 from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
@@ -37,35 +35,15 @@ class _AgentCreation(Tool):
     async def _create(
         self,
         operation: ContextHostOperation,
-        goal: str,
-        args: dict[str, object] | None,
-        returns: type[object] | TypeAdapter[object] | None,
-        files: list[str] | None,
+        instructions: str,
         *,
         folder: str | None = None,
         model: str | None = None,
     ) -> AgentHandle:
-        contract = (
-            require_python_return_contract(returns) if returns is not None else None
-        )
-        arguments = {} if args is None else args
-        if not isinstance(arguments, dict) or any(
-            not isinstance(key, str) for key in arguments
-        ):
-            raise ValueError("Agent arguments must be a string-keyed mapping")
-        request = ContextCreateRequest(
-            goal=goal,
-            files=tuple(files or ()),
-            folder=folder,
-            model_id=model,
-            arguments_transfer=self._ctx.export_python_value(arguments),
-            arguments_excerpt=self._ctx.value_excerpt(arguments) if arguments else None,
-            return_contract_excerpt=return_contract_excerpt(contract)
-            if contract is not None
-            else None,
-            return_contract_transfer=self._ctx.export_python_value(contract)
-            if contract is not None
-            else None,
+        if not isinstance(instructions, str) or not instructions.strip():
+            raise ValueError("An Agent is created with its instructions")
+        request = ContextCreateOptions(
+            instructions=instructions, folder=folder, model_id=model
         )
         receipt = ContextCreateReceipt.model_validate(
             await self._ctx.sys_call(
@@ -75,7 +53,7 @@ class _AgentCreation(Tool):
         return AgentHandle(
             context_id=receipt.context_id,
             operation_id=receipt.operation_id,
-            goal=goal,
+            instructions=instructions,
             parent_context_id=self._ctx.context_id,
         )
 
@@ -89,8 +67,8 @@ class AgentCreateTool(_AgentCreation):
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({ContextHostOperation.CREATE.value}),
         ),
-        description="Create a child sharing your workspace and memory, with its own conversation and empty Python namespace. args and returns are optional and fixed at creation. Supply relevant inputs explicitly; the child does not inherit your conversation or variables. Read its returned goal value with child.result(); shared file writes and sent messages are separate from that return. files is a list of distinct absolute paths. The child has its own me.agentdir; me.workspace is shared and me.userdir is the readable Personal directory.",
-        signature="await agents.create(goal: str, *, args: dict[str, object] | None = None, returns: type | TypeAdapter | None = None, files: list[str] | None = None) -> AgentHandle",
+        description="Create a child sharing your workspace and memory, with its own conversation and empty Python namespace. instructions state who the child is and what it answers for; creation gives it no work. The child does not inherit your conversation or variables. The child has its own me.agentdir; me.workspace is shared and me.userdir is the readable Personal directory.",
+        signature="await agents.create(instructions: str) -> AgentHandle",
         tier=ToolTier.SIGNED,
         call_kind=ToolCallKind.HANDLE_FACTORY,
         return_kind=ToolReturnKind.HANDLE,
@@ -99,17 +77,8 @@ class AgentCreateTool(_AgentCreation):
         result_authority=MessageAuthority.RUNTIME,
     )
 
-    async def __call__(
-        self,
-        goal: str,
-        *,
-        args: dict[str, object] | None = None,
-        returns: type[object] | TypeAdapter[object] | None = None,
-        files: list[str] | None = None,
-    ) -> AgentHandle:
-        return await self._create(
-            ContextHostOperation.CREATE, goal, args, returns, files
-        )
+    async def __call__(self, instructions: str) -> AgentHandle:
+        return await self._create(ContextHostOperation.CREATE, instructions)
 
 
 @builtin_tool(module="workspace")
@@ -121,8 +90,8 @@ class WorkspaceOpenTool(_AgentCreation):
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({ContextHostOperation.OPEN.value}),
         ),
-        description="Give a continuing or coordinated project goal its own workspace: a reminder, recurring brief, watch, or project whose state and progress must continue beyond the exchange. One thing is one workspace; output format does not decide ownership. Pass the goal as requested and what it is for; the workspace decides how to reach it. The workspace owns its directory, conversation, namespace, WorkItems, subscriptions and results. Keep the returned AgentHandle for state, messages and history. Each goal outcome of the workspace, a later one after it reopens too, and each result it delivers reach your Mailbox, and start a turn when yours has ended. folder is an existing Host folder for the workspace to work in: its directory and cwd, with its memory in the folder's .perdura/memory. The person approves the folder on a card before the workspace opens; a refused or denied folder opens nothing. model is a configured model id for the workspace; an unknown id is refused with the available ones.",
-        signature="await workspace.open(goal: str, *, files: list[str] | None = None, folder: str | os.PathLike[str] | None = None, model: str | None = None) -> AgentHandle",
+        description="Give a continuing or coordinated project its own workspace: a reminder, recurring brief, watch, or project whose state and progress must continue beyond the exchange. One thing is one workspace; output format does not decide ownership. instructions state what the workspace answers for and what it is for; the workspace decides how to reach it. The workspace owns its directory, conversation, namespace, WorkItems, subscriptions and results. Keep the returned AgentHandle for state, messages and history. Each result it delivers reaches your Mailbox, and starts a turn when yours has ended. folder is an existing Host folder for the workspace to work in: its directory and cwd, with its memory in the folder's .perdura/memory. The person approves the folder on a card before the workspace opens; a refused or denied folder opens nothing. model is a configured model id for the workspace; an unknown id is refused with the available ones.",
+        signature="await workspace.open(instructions: str, *, folder: str | os.PathLike[str] | None = None, model: str | None = None) -> AgentHandle",
         tier=ToolTier.NAMED,
         call_kind=ToolCallKind.HANDLE_FACTORY,
         return_kind=ToolReturnKind.HANDLE,
@@ -133,9 +102,8 @@ class WorkspaceOpenTool(_AgentCreation):
 
     async def __call__(
         self,
-        goal: str,
+        instructions: str,
         *,
-        files: list[str] | None = None,
         folder: str | os.PathLike[str] | None = None,
         model: str | None = None,
     ) -> AgentHandle:
@@ -148,10 +116,7 @@ class WorkspaceOpenTool(_AgentCreation):
             raise ValueError("workspace.open: model must be a configured model id")
         return await self._create(
             ContextHostOperation.OPEN,
-            goal,
-            None,
-            None,
-            files,
+            instructions,
             folder=path,
             model=model,
         )
@@ -166,7 +131,7 @@ class WorkspaceListTool(Tool):
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({ContextHostOperation.LIST.value}),
         ),
-        description="List your open workspaces as AgentHandles; include_archived=True also lists closing and closed ones. Read lifecycle through state(). Perdura archives a returned workspace when it has no running work, open WorkItem, subscription, human wait or app; an open browser does not retain it. A message reopens an automatically archived workspace. reopen() reopens any archived workspace and the Agents its archive stopped; no revision is required.",
+        description="List your open workspaces as AgentHandles; include_archived=True also lists closing and closed ones. Read lifecycle through state(). Perdura archives an idle workspace when it has no running work, open WorkItem, subscription, human wait or app; an open browser does not retain it. A message reopens an automatically archived workspace. reopen() reopens any archived workspace and the Agents its archive stopped; no revision is required.",
         signature="await workspace.list(*, include_archived: bool = False) -> list[AgentHandle]",
         tier=ToolTier.NAMED,
         call_kind=ToolCallKind.HANDLE_FACTORY,

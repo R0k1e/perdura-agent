@@ -76,7 +76,7 @@ def test_context_work_completion_does_not_settle_run_or_submit_result() -> None:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Work",
-            goal="Durable goal",
+            instructions="Durable goal",
         ),
     )
     created = _apply(
@@ -155,7 +155,7 @@ async def test_work_update_keeps_unrelated_partitions_and_refuses_foreign_proven
             context_id=context_id,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Investigate",
+            instructions="Investigate",
         )
     )
     bootstrap = MessageDefinitionRegistry()

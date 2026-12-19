@@ -36,13 +36,17 @@ from perdura.kernel.execution.observation_render import failure_boundary_stateme
 from perdura.kernel.execution.step_failure_guide import (
     step_failure_guides,
 )
-from perdura.kernel.run.boundary_admission import RUN_RETURN_REJECTION_LOCATION
 from perdura.kernel.run.boundary_refusal import (
     RunBoundaryRefusal,
 )
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.primitive.identities import WorkItemId
 
+# The location a recorded refusal of a return carries; nothing refuses a
+# return any more, but recorded Steps keep it.
+RUN_RETURN_REJECTION_LOCATION = (
+    "kernel.run.boundary_admission.admit_run_boundary.return"
+)
 _HELD_WORK_ITEM_ID = WorkItemId("authoring-work")
 _PREREQUISITE_WORK_ITEM_ID = WorkItemId("authoring-prerequisite")
 _STORED_TASK_SUCCESS_REJECTION_LOCATION = (

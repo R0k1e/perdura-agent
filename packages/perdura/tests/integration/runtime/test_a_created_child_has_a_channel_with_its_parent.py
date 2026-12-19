@@ -8,10 +8,14 @@ appear in its Context's operator Channel.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
-from helpers.host_state import host_server_state
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     execute_python_turn,
@@ -21,14 +25,12 @@ from helpers.queued_inference import (
 from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
-from perdura.api.http.deps import HostServerState
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SDKContextId
@@ -36,7 +38,7 @@ from returns.result import Success
 
 _PARENT_START = execute_python_turn(
     "Starting a child Run on its Context parent Channel.",
-    """child = await agents.create("Send one message through me.parent and return its canonical identities.", returns=dict)
+    """child = await agents.create("Send one message through me.parent and return its canonical identities.")
 parent_channel_report = {
     "parent_context_id": str(me.context.context_id),
     "child_context_id": str(child.context_id),
@@ -69,14 +71,14 @@ return child_report""",
 
 async def _run_to_completion(
     client: Client,
-    state: HostServerState,
+    store_root: Path,
     *,
     task: str,
     idempotency_key: str,
 ):
     started_result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -86,7 +88,9 @@ async def _run_to_completion(
     )
     assert isinstance(started_result, Success), started_result
     started = started_result.unwrap()
-    result = await wait_for_context_completion(client, SDKContextId(started.context_id))
+    result = await wait_for_store_completion(
+        store_root, SDKContextId(started.context_id)
+    )
     assert isinstance(result, Success), result
     return result.unwrap()
 
@@ -107,7 +111,6 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
     async with scripted_inference(store_root, monkeypatch, responses):
         app = create_test_http_app(store_root)
         async with app.router.lifespan_context(app):
-            state = host_server_state(app)
             transport = httpx.ASGITransport(app=app)
             async with Client.connect(
                 "http://perdura.test",
@@ -116,13 +119,11 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
             ) as client:
                 parent_run = await _run_to_completion(
                     client,
-                    state,
+                    store_root,
                     task="send a child Run message on its canonical parent Channel",
                     idempotency_key="run:child-run-parent-channel",
                 )
-                assert parent_run.execution_status is ContextExecutionStatus.IDLE, (
-                    parent_run.execution_error
-                )
+                assert parent_run.status is RunOutcomeStatus.RETURNED, parent_run.error
                 parent_report = await read_written_json_object(
                     store_root,
                     ContextId(parent_run.context_id),
@@ -130,13 +131,13 @@ async def test_child_run_speaks_on_its_parent_channel_without_operator_leak(
                 )
                 parent_context_id = ContextId(parent_report["parent_context_id"])
                 child_context_id = ContextId(parent_report["child_context_id"])
-                child_result = await wait_for_context_completion(
-                    client, SDKContextId(str(child_context_id))
+                child_result = await wait_for_store_completion(
+                    store_root, SDKContextId(str(child_context_id))
                 )
                 assert isinstance(child_result, Success), child_result
                 child = child_result.unwrap()
 
-    assert child.execution_status is ContextExecutionStatus.IDLE, child.execution_error
+    assert child.status is RunOutcomeStatus.RETURNED, child.error
     assert isinstance(child.output, dict)
     assert child.output["handle_type"] == "ChannelHandle"
     assert child.output["channel_id"] == str(

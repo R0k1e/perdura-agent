@@ -18,7 +18,6 @@ from perdura.kernel.execution.agent_prompt_media import (
     content_segment_media,
 )
 from perdura.kernel.execution.agent_prompt_rendering import render_guide_lines
-from perdura.kernel.execution.return_not_taken import is_return_not_taken
 from perdura.kernel.execution.step_report import (
     UNSHOWN_STRUCTURED_INPUT_LIMIT,
     StepReport,
@@ -346,7 +345,7 @@ def render_call_result(call_result: CallResult) -> ObservationRendering:
     report = call_result.report
     projection = None if report is None else step_report_projection(report)
     error = None if report is None else report.error
-    if error is not None and is_return_not_taken(error):
+    if error is not None and error.return_not_taken:
         lead = ["outcome: partial"]
         if projection is not None and projection.failed_line is not None:
             lead.append(f"at line: {projection.failed_line}")

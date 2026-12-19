@@ -51,7 +51,7 @@ async def create_native_context(opened, *, key="native-active-source"):
         "/api/v1/contexts",
         headers={"Idempotency-Key": key},
         json={
-            "goal": "Exercise native communication",
+            "instructions": "Exercise native communication",
             "spec": {
                 "model_id": "model",
                 "mcp_servers": [],

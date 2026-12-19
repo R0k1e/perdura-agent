@@ -38,7 +38,11 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -220,7 +224,7 @@ async def _run_setup_program(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Connect my WeChat account.",
+                        instructions="Connect my WeChat account.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -260,7 +264,7 @@ async def _run_setup_program(
                 inference.enqueue_response(foreign_program)
                 foreign_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Try to continue another Context's setup session.",
+                        instructions="Try to continue another Context's setup session.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -272,8 +276,8 @@ async def _run_setup_program(
                 assert isinstance(foreign_result, Success), foreign_result
                 foreign = foreign_result.unwrap()
                 async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    foreign_outcome = await wait_for_context_result(
-                        client, SDKContextId(foreign.context_id)
+                    foreign_outcome = await wait_for_store_completion(
+                        store_root, SDKContextId(foreign.context_id)
                     )
                 assert isinstance(foreign_outcome, Success), foreign_outcome
                 foreign_report = await read_written_json_object(
@@ -292,8 +296,8 @@ async def _run_setup_program(
                     observed = await wait_for_context_state(
                         host_server_state(app),
                         context_id=started.context_id,
-                        predicate=lambda current: current.record.goal_outcome
-                        is not None
+                        predicate=lambda current: run_outcome(current).status
+                        is not RunOutcomeStatus.PENDING
                         or any(
                             step.terminal is not None
                             and step.terminal.error is not None
@@ -307,8 +311,8 @@ async def _run_setup_program(
                     if step.terminal is not None and step.terminal.error is not None
                 ]
                 assert failures == [], failures
-                result_page = await wait_for_context_result(
-                    client, SDKContextId(started.context_id)
+                result_page = await wait_for_store_completion(
+                    store_root, SDKContextId(started.context_id)
                 )
                 assert isinstance(result_page, Success), result_page
                 return dict(

@@ -12,12 +12,13 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.context_execution import read_responsible, responsible_descriptor
 from helpers.native_active_run import start_native_run
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
-from perdura.abi.context import ContextExecutionStatus, ContextGoalStatus
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.run_phase import RunPhase
@@ -47,23 +48,16 @@ from perdura.app.application_boundary import (
     BoundarySourcePlane,
     BoundaryTraceContext,
 )
-from perdura.app.context_completion import goal_family
 from perdura.app.context_step_queries import ContextStepQueries
-from perdura.contracts.context_goal import ContextGoalErrorCode
 from perdura.contracts.dashboard.steps import DashboardRunStepView
-from perdura.contracts.public.context_completion import ContextCompletionReport
 from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.diagnostics.observability_measurements import build_step_observations
 from perdura.infra.runtime.context_step_reads import LocalContextStepReads
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
-from perdura.kernel.context.goal import (
-    ContextGoalCreator,
-    ContextGoalReturned,
-    ContextGoalSignature,
-)
 from perdura.kernel.context.models import ContextDeclarations
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     AgentPromptSnapshot,
@@ -87,6 +81,7 @@ from perdura.kernel.execution.step_prompt_record import (
     derive_step_prompt_record,
     recorded_definition_segment,
 )
+from perdura.kernel.execution.usage import job_spend
 from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.run.commands import (
@@ -174,7 +169,7 @@ async def _new_owner(
     response = await opened.client.post(
         "/api/v1/contexts",
         headers={"Idempotency-Key": key},
-        json={"goal": key, "spec": {"model_id": "model", "mcp_servers": []}},
+        json={"instructions": key, "spec": {"model_id": "model", "mcp_servers": []}},
     )
     assert response.status_code == 200, response.text
     started = ContextCreated.model_validate(response.json())
@@ -239,19 +234,8 @@ async def _contained_owner(
             or parent_state.record.layer is AgentRole.CHILD
             else AgentRole.WORKSPACE,
             operation_id=OperationId(f"create-{key}"),
-            goal_signature=ContextGoalSignature(
-                return_contract=python_value_ref(f"contract:{key}"),
-                return_contract_excerpt="str",
-                creator=ContextGoalCreator(
-                    context_id=parent.context_id,
-                    execution_id=parent.run_id,
-                    operation_id=OperationId(f"create-{key}"),
-                )
-                if delegated
-                else None,
-            ),
             title="Contained owner",
-            goal="Independent invocation",
+            instructions="Independent invocation",
             initial_responsible=responsible_descriptor(context_id),
             initial_declarations=ContextDeclarations(),
             parent_endpoint=read_responsible(parent_state),
@@ -462,10 +446,15 @@ def _return(run: _Run) -> RunReturn:
     return RunReturn(value=python_value_ref(f"{run.context_id}:{run.run_id}"))
 
 
-async def _result(opened: NativeExternalRuns, run: _Run) -> ContextCompletionReport:
-    response = await opened.client.get(f"/api/v1/contexts/{run.context_id}/completion")
-    assert response.status_code == 200, response.text
-    return ContextCompletionReport.model_validate(response.json())
+async def _result(opened: NativeExternalRuns, run: _Run) -> RunOutcome:
+    return run_outcome(await opened.contexts.snapshot(run.context_id))
+
+
+async def _usage(opened: NativeExternalRuns, run: _Run) -> UsageMetrics:
+    """What the Context's committed inference spent, as its summary reads it."""
+
+    state = await opened.contexts.snapshot(run.context_id)
+    return job_spend(state, run.context_id).usage
 
 
 async def _no_memory(record: RunRecord) -> str | None:
@@ -555,17 +544,18 @@ async def test_public_task_step_token_totals_never_decrease_across_reads(
         assert tuple(view.output_tokens for view in views[:3]) == (5, 7, 11)
         assert views[3].output_tokens == 0
         result = await _result(opened, run)
-        assert result.status is ContextGoalStatus.RETURNED
-        assert result.usage.input_tokens == 60
-        assert result.usage.output_tokens == 23
-        assert result.usage.total_tokens == 83
-        assert result.usage.cached_input_tokens == 0
-        assert result.usage.cache_write_input_tokens == 0
-        assert result.usage.uncached_input_tokens == 60
-        assert result.usage.cache_hit_rate == 0.0
-        assert result.usage.total_cost == pytest.approx(sum(costs))
-        assert result.usage.cost_basis is CostBasis.PRICE_TABLE
-        assert await _result(opened, run) == result
+        assert result.status is RunOutcomeStatus.RETURNED
+        usage = await _usage(opened, run)
+        assert usage.input_tokens == 60
+        assert usage.output_tokens == 23
+        assert usage.total_tokens == 83
+        assert usage.cached_input_tokens == 0
+        assert usage.cache_write_input_tokens == 0
+        assert usage.uncached_input_tokens == 60
+        assert usage.cache_hit_rate == 0.0
+        assert usage.total_cost == pytest.approx(sum(costs))
+        assert usage.cost_basis is CostBasis.PRICE_TABLE
+        assert await _usage(opened, run) == usage
         state = await opened.contexts.snapshot(run.context_id)
         observations = build_step_observations(
             context_id=run.context_id,
@@ -591,15 +581,15 @@ async def test_public_task_step_token_totals_never_decrease_across_reads(
         zero_step = await start_native_run(opened, zero.context_id, zero.run_id)
         await _inference(opened, zero, zero_step, 0, 0)
         await _exit(opened, zero, zero_step, _return(zero))
-        zero_result = await _result(opened, zero)
-        assert zero_result.usage.input_tokens == 0
-        assert zero_result.usage.output_tokens == 0
-        assert zero_result.usage.total_tokens == 0
-        assert zero_result.usage.total_cost == 0
-        assert zero_result.usage.cost_basis is CostBasis.PRICE_TABLE
+        zero_usage = await _usage(opened, zero)
+        assert zero_usage.input_tokens == 0
+        assert zero_usage.output_tokens == 0
+        assert zero_usage.total_tokens == 0
+        assert zero_usage.total_cost == 0
+        assert zero_usage.cost_basis is CostBasis.PRICE_TABLE
 
 
-async def test_public_own_and_child_token_totals_compose_associatively(
+async def test_each_context_counts_only_its_own_token_totals(
     tmp_path: Path,
 ) -> None:
     async with native_external_runs(tmp_path) as opened:
@@ -610,7 +600,6 @@ async def test_public_own_and_child_token_totals_compose_associatively(
         )
         unrelated = await _new_owner(opened, "unrelated")
         runs = (root, first, second)
-        results: list[ContextCompletionReport] = []
         for run, (inputs, outputs) in zip(
             runs, ((13, 3), (17, 5), (23, 9)), strict=True
         ):
@@ -634,19 +623,16 @@ async def test_public_own_and_child_token_totals_compose_associatively(
         )
         await _inference(opened, contained, contained_step, 107, 23)
         await _exit(opened, contained, contained_step, _return(contained))
-        for run in runs:
-            results.append(await _result(opened, run))
-        known_usage = []
-        for result in results:
-            input_tokens = result.usage.input_tokens
-            output_tokens = result.usage.output_tokens
-            assert input_tokens is not None
-            assert output_tokens is not None
-            known_usage.append((input_tokens, output_tokens))
-        aggregate = tuple(known_usage)
-        assert aggregate == ((156, 38), (143, 35), (126, 30))
-        assert aggregate[0] == (13 + aggregate[1][0], 3 + aggregate[1][1])
-        assert aggregate[1] == (17 + aggregate[2][0], 5 + aggregate[2][1])
+        usages = [await _usage(opened, run) for run in (*runs, contained, unrelated)]
+        # A Context counts its own Runs, the one that reused another Context's
+        # Run id included, and nothing a Context below it or beside it spent.
+        assert tuple((usage.input_tokens, usage.output_tokens) for usage in usages) == (
+            (13, 3),
+            (17, 5),
+            (23 + 103, 9 + 21),
+            (107, 23),
+            (101, 19),
+        )
         view_groups = [await _steps(opened, run) for run in runs]
         views = tuple(view for group in view_groups for view in group)
         identities = tuple(
@@ -656,13 +642,10 @@ async def test_public_own_and_child_token_totals_compose_associatively(
         assert {(view.context_id, view.run_id) for view in views} == {
             (run.context_id, run.run_id) for run in runs
         }
-        assert results[0].own_step_count == 1
-        assert results[0].step_count == 4
-        assert results[1].usage.input_tokens == 143
-        assert results[0].usage.total_cost == pytest.approx(
-            (156 * 2 + 38 * 4) / 1_000_000
-        )
-        assert results[0].usage.cost_basis is CostBasis.PRICE_TABLE
+        assert (await _result(opened, root)).step_count == 1
+        assert (await _result(opened, second)).step_count == 2
+        assert usages[0].total_cost == pytest.approx((13 * 2 + 3 * 4) / 1_000_000)
+        assert usages[0].cost_basis is CostBasis.PRICE_TABLE
         assert (await opened.contexts.snapshot(unrelated.context_id)).run(
             unrelated.run_id
         ).phase is RunPhase.SUCCEEDED
@@ -742,23 +725,23 @@ async def test_a_task_without_children_or_work_reports_valid_zero_totals(
         assert state.next_step_seq() == StepSeq(0)
         assert state.steps_of(run.run_id) == ()
         assert state.active_step(run.run_id) is None
-        assert goal_family((state,), run.context_id) == (state,)
         record = state.run(run.run_id)
         assert record.phase is RunPhase.QUEUED
         assert record.error is None
         result = await _result(opened, run)
-        assert result.status is ContextGoalStatus.PENDING
-        assert result.execution_status is ContextExecutionStatus.WORKING
-        assert result.own_step_count == result.step_count == 0
-        assert result.usage.input_tokens is None
-        assert result.usage.output_tokens is None
-        assert result.usage.total_tokens is None
-        assert result.usage.cached_input_tokens is None
-        assert result.usage.cache_write_input_tokens is None
-        assert result.usage.uncached_input_tokens is None
-        assert result.usage.cache_hit_rate is None
-        assert result.usage.total_cost == 0
-        assert result.usage.cost_basis is CostBasis.NONE
+        assert result.status is RunOutcomeStatus.PENDING
+        assert context_execution_status(state) is ContextExecutionStatus.WORKING
+        assert result.step_count == 0
+        usage = await _usage(opened, run)
+        assert usage.input_tokens is None
+        assert usage.output_tokens is None
+        assert usage.total_tokens is None
+        assert usage.cached_input_tokens is None
+        assert usage.cache_write_input_tokens is None
+        assert usage.uncached_input_tokens is None
+        assert usage.cache_hit_rate is None
+        assert usage.total_cost == 0
+        assert usage.cost_basis is CostBasis.NONE
 
 
 async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
@@ -787,13 +770,8 @@ async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
             step_id
         )
         assert terminal_step.terminal_at == chosen_at
-        assert success.status is ContextGoalStatus.RETURNED
+        assert success.status is RunOutcomeStatus.RETURNED
         assert success.error is None
-        goal = (
-            await opened.contexts.snapshot(succeeded.context_id)
-        ).record.goal_outcome
-        assert isinstance(goal, ContextGoalReturned)
-        assert goal.value == _return(succeeded).value
         assert record.error is None
         # The Host admits under its configured ceiling of no recovery.
         failed = await _new_owner(opened, "failure", system_recovery_ceiling=0)
@@ -815,13 +793,12 @@ async def test_terminal_task_status_agrees_with_the_committed_lifecycle_history(
         )
         assert failure_record.phase is RunPhase.FAILED
         failure = await _result(opened, failed)
-        # A final system failure records the goal failed with its cause.
-        assert failure.status is ContextGoalStatus.FAILED
-        assert failure.execution_status is ContextExecutionStatus.FAILED
-        assert failure.execution_error.code is ContextGoalErrorCode.INFRA_FAILURE
+        # A final system failure fails the Run with its cause.
+        assert failure.status is RunOutcomeStatus.FAILED
+        assert context_execution_status(failure.state) is ContextExecutionStatus.FAILED
         assert failure.output is None
         assert failure.error is not None
-        assert failure.error.code is ContextGoalErrorCode.INFRA_FAILURE
+        assert failure.failure_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
         assert (
             failure_record.failure_claim_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
         )

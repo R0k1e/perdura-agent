@@ -43,9 +43,7 @@ TRANSPORT_SCHEMA_DIGEST_PLACEHOLDER = "__PUBLIC_OPENAPI_SHA256__"
 HTTP_METHODS = frozenset({"delete", "get", "patch", "post", "put"})
 EXTERNAL_JSON_SCHEMA_REFERENCES = frozenset(
     {
-        "#/components/schemas/pydantic__types__JsonValue",
-        "#/components/schemas/JsonValue-Input",
-        "#/components/schemas/perdura__primitive__json__JsonValue-Output",
+        "#/components/schemas/JsonValue",
     }
 )
 EXTERNAL_JSON_SCHEMA_NAMES = tuple(

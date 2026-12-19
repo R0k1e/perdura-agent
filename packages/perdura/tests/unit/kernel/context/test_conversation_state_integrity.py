@@ -277,7 +277,7 @@ def test_context_refuses_unowned_frames_duplicate_inputs_and_foreign_assignment(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Owner",
-        goal="",
+        instructions="",
     )
 
     communication = CommunicationState(

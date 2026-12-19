@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import pytest
 from helpers.context_completion import (
+    RunOutcomeStatus,
     wait_for_context_completion,
-    wait_for_context_result,
 )
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -26,7 +26,6 @@ from perdura.sdk import (
     ChannelId,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
     MessageRequest,
@@ -118,7 +117,7 @@ async def test_a_runtime_record_carries_no_reply_capability_and_is_no_anchor(
     lane_inference.load((_PROBE_THE_OPENING_BRIEF, _RETURN_REPORT))
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="probe the opening brief",
+            instructions="probe the opening brief",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -132,7 +131,7 @@ async def test_a_runtime_record_carries_no_reply_capability_and_is_no_anchor(
     )
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     report = run.output
     assert isinstance(report, dict), report
 
@@ -167,7 +166,7 @@ async def test_a_user_channel_message_answers_and_anchors_a_wait(
     state = host_server_state(host.app)
     started_result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="answer one Channel message",
+            instructions="answer one Channel message",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -186,7 +185,6 @@ async def test_a_user_channel_message_answers_and_anchors_a_wait(
             snapshot.runs[-1].phase is RunPhase.WAITING
             or snapshot.runs[-1].phase
             in {RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.SUCCEEDED}
-            or snapshot.record.goal_outcome is not None
         ),
         what="Context execution to reach WAITING",
     )
@@ -207,14 +205,15 @@ async def test_a_user_channel_message_answers_and_anchors_a_wait(
         and (
             snapshot.runs[-1].phase is RunPhase.SUCCEEDED
             or snapshot.runs[-1].phase in {RunPhase.FAILED, RunPhase.CANCELLED}
-            or snapshot.record.goal_outcome is not None
         ),
         what="Context execution to reach SUCCEEDED",
     )
     assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, execution_state.runs[
         -1
     ]
-    run_result = await wait_for_context_result(host.sdk, ContextId(started.context_id))
+    run_result = await wait_for_context_completion(
+        host.sdk, ContextId(started.context_id)
+    )
     assert isinstance(run_result, Success), run_result
     run = run_result.unwrap()
     messages_result = await host.sdk.channels.list_messages(
@@ -223,7 +222,7 @@ async def test_a_user_channel_message_answers_and_anchors_a_wait(
         limit=200,
     )
 
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert isinstance(run.output, dict), run.output
     assert run.output["inbound_name"] == "communication.message_posted"
     assert run.output["receipt_message_id"]

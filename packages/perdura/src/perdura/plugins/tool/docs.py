@@ -482,7 +482,7 @@ class ToolDocProvider:
             "Use await man() with a module, tool, handle, Python object, or concept name."
         )
         lines.append(
-            "Concepts: mailbox, fact, me, context_args. Handle protocols: AsyncResult, Cancellable, Observable, Historical, MessageEndpoint, InteractionEndpoint, ReplyAnchor, Session."
+            "Concepts: mailbox, fact, me. Handle protocols: AsyncResult, Cancellable, Observable, Historical, MessageEndpoint, InteractionEndpoint, ReplyAnchor, Session."
         )
         lines.append("")
         tools: list[InfoMember] = []
@@ -548,7 +548,6 @@ class ToolDocProvider:
             "mailbox",
             "fact",
             "me",
-            "context_args",
         }:
             return _info_text(
                 kind="concept",
@@ -717,16 +716,11 @@ class ToolDocProvider:
             return (
                 "me\n"
                 "  me is the read-only current-Step binding. [Me] describes the fields available here.\n"
-                "  me.context is your own AgentHandle; its goal is also me.goal, and args and returns are your fixed creation signature.\n"
+                "  me.context is your own AgentHandle; its instructions are also me.instructions.\n"
                 "  me.mailbox: see await man('mailbox'). me.packages: see await man('packages').\n"
                 "  me.detached_handles maps the original path of a Handle whose container was lost to the recovered Handle.\n"
                 "  A ChannelHandle represents one conversation. Use the selected message's Handle to reply to it; use send() on a channel Handle for a new message.\n"
                 "  Human requests need a ChannelHandle with person_present: a person's message, me.dashboard or an available IM session."
-            )
-        if name == "context_args":
-            return (
-                "Context input\n"
-                "  me.context.goal (also me.goal) is your goal text. me.context.args and optional me.context.returns are fixed at creation."
             )
         raise ValueError(f"Unknown concept: {name}")
 

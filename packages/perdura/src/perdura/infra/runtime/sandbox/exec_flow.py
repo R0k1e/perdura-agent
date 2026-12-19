@@ -26,10 +26,7 @@ from typing import (
 from loguru import logger
 from perdura.abi.execution.canonical_code import (
     ParseWarning,
-    ReturnNotTaken,
-    ReturnNotTakenReason,
     parse_agent_code,
-    step_return_refusals,
 )
 from perdura.abi.execution.expected_failure import expected_failure_sentence
 from perdura.abi.execution.python_value import HandleIdentityField, HandleResultRef
@@ -37,9 +34,6 @@ from perdura.abi.execution.run_failure import RunFailed
 from perdura.abi.execution.sandbox import StepDeadlineExceeded, SuspendSignal
 from perdura.abi.execution.sandbox_submission import SandboxSubmissionKind
 from perdura.abi.execution.syscall import OperationFailure
-from perdura.abi.execution.value_preview import (
-    python_value_text,
-)
 from perdura.abi.json import validate_json_value
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
@@ -78,9 +72,6 @@ from perdura.infra.runtime.sandbox.step_verdict import (
     StepVerdictKind,
 )
 from perdura.infra.runtime.sandbox.syscall_bus import (
-    sys_call as _sys_call,
-)
-from perdura.infra.runtime.sandbox.syscall_bus import (
     write_msg as _write_msg,
 )
 from perdura.infra.runtime.sandbox.syscall_refusal import (
@@ -104,12 +95,6 @@ from perdura.kernel.execution.public_value_projection import (
     PythonValueProjectionMode,
     PythonValuePublicProjection,
     project_python_value,
-)
-from perdura.kernel.execution.return_not_taken import (
-    return_not_taken_sentence,
-    return_not_taken_summary,
-    return_shape_refusal,
-    value_row_text,
 )
 from perdura.kernel.execution.variable_memory import VariableMemoryReport
 from perdura.primitive.identities import StepId, StepSeq
@@ -168,15 +153,6 @@ class _StepRuntimeContext:
     stdout_buf: PrintWriter
     stderr_buf: PrintWriter
     submission_kind: SandboxSubmissionKind
-
-
-def _contract_excerpt(ns: Mapping[str, object]) -> str | None:
-    """The declared return contract's excerpt, or None when none is bound."""
-
-    if ns.get("_return_contract") is None:
-        return None
-    excerpt = ns.get("_return_contract_excerpt")
-    return excerpt if isinstance(excerpt, str) else None
 
 
 def _format_annotation(annotation: object) -> str:
@@ -382,22 +358,6 @@ class _FinishSignal(BaseException):
         self.payload = payload
 
 
-class _ReturnNotTakenSignal(BaseException):
-    """A `return` that may not finish the Task, raised where it stands.
-
-    It derives from `BaseException` so `except Exception` cannot swallow it, and
-    the verdict is recorded before it is raised, so `except BaseException`
-    cannot erase it: the Step fails at that line either way.
-    """
-
-    def __init__(
-        self, payload: AgentReturnValue, line: int, not_taken: ReturnNotTaken
-    ) -> None:
-        self.payload = payload
-        self.line = line
-        self.not_taken = not_taken
-
-
 # ── AST helpers ─────────────────────────────────────────────────────────────────
 
 
@@ -541,25 +501,9 @@ class LineTrackingInjector(ast.NodeTransformer):
         return descended
 
 
-def _step_has_unread_output(ctx: SandboxProcessContext) -> bool:
-    """Whether this Step has printed or shown anything up to this moment.
-
-    Both are the sandbox's own record of the Step: the one text accumulator
-    its stdout and stderr share, which is the text the Agent is shown, and the
-    count of show operations it issued to the Host. Text is counted from where
-    the block began, so a warning the runtime wrote about the submitted source
-    does not hold the return of the block it warns about.
-    """
-    output = ctx.current_output_buf
-    wrote_text = isinstance(output, PrintWriter) and output.block_wrote_text
-    return wrote_text or ctx.step_show_operations > 0
-
-
 def _make_finish_factory(
     ctx: SandboxProcessContext,
-    *,
-    waits_for_step_output: bool,
-) -> Callable[[AgentReturnValue], _FinishSignal | _ReturnNotTakenSignal]:
+) -> Callable[[AgentReturnValue], _FinishSignal]:
     """Build the callable a rewritten `return` raises.
 
     A module has no return channel, so the step body's `return` has to become
@@ -567,68 +511,15 @@ def _make_finish_factory(
     is one expression inside the `raise` the Agent wrote: an `except
     BaseException` around it can suppress the unwind, but the verdict is
     already outside the namespace by then.
-
-    For an Agent Step the return is decided here, as it is reached: a Step
-    that has printed or shown something ends its return as not taken, because
-    a Step that finishes its Task delivers that output to no later Step. The
-    line is the one `__track_line__` recorded for the `return` statement.
     """
 
-    def __perdura_finish__(
-        payload: AgentReturnValue,
-    ) -> _FinishSignal | _ReturnNotTakenSignal:
-        if waits_for_step_output and _step_has_unread_output(ctx):
-            line = ctx.current_line
-            unread_output = ReturnNotTaken(reason=ReturnNotTakenReason.UNREAD_OUTPUT)
-            ctx.step_verdict = RecordedStepVerdict(
-                kind=StepVerdictKind.RETURN_NOT_TAKEN,
-                payload=payload,
-                line=line,
-                not_taken=unread_output,
-            )
-            return _ReturnNotTakenSignal(payload, line, unread_output)
+    def __perdura_finish__(payload: AgentReturnValue) -> _FinishSignal:
         ctx.step_verdict = RecordedStepVerdict(
             kind=StepVerdictKind.FINISH, payload=payload
         )
         return _FinishSignal(payload)
 
     return __perdura_finish__
-
-
-def _make_return_not_taken_factory(
-    ctx: SandboxProcessContext,
-) -> Callable[[AgentReturnValue, int, int], _ReturnNotTakenSignal]:
-    """Build the callable a `return` that may not be taken raises.
-
-    The same recording discipline as the finish factory: the verdict is written
-    outside the namespace as the signal is built, inside the `raise` the Agent's
-    own statement became. Why this return is not taken was read from the tree
-    before the block ran; the rewrite names which of the block's returns this
-    one is, and the cause is read back here, not derived again.
-    """
-
-    def __perdura_return_not_taken__(
-        payload: AgentReturnValue, line: int, return_index: int
-    ) -> _ReturnNotTakenSignal:
-        not_taken = ctx.step_return_refusals[return_index]
-        if _step_has_unread_output(ctx):
-            not_taken = not_taken.model_copy(
-                update={
-                    "additional": (
-                        *not_taken.additional,
-                        ReturnNotTaken(reason=ReturnNotTakenReason.UNREAD_OUTPUT),
-                    )
-                }
-            )
-        ctx.step_verdict = RecordedStepVerdict(
-            kind=StepVerdictKind.RETURN_NOT_TAKEN,
-            payload=payload,
-            line=line,
-            not_taken=not_taken,
-        )
-        return _ReturnNotTakenSignal(payload, line, not_taken)
-
-    return __perdura_return_not_taken__
 
 
 class _ReturnToSignalTransformer(ast.NodeTransformer):
@@ -662,65 +553,22 @@ class _ReturnToSignalTransformer(ast.NodeTransformer):
         return node
 
 
-class _ReturnNotTakenTransformer(_ReturnToSignalTransformer):
-    """Rewrite each Step return according to its canonical verdict.
-
-    A refused return still evaluates its value and carries its source line and
-    recorded refusal index. An admissible final return uses the finish rewrite,
-    even when another branch contains a refused return. Nested functions and
-    classes keep their own returns.
-    """
-
-    def __init__(self, return_indices: Mapping[ast.Return, int]) -> None:
-        self._return_indices = return_indices
-
-    def visit_Return(self, node: ast.Return) -> ast.stmt:
-        return_index = self._return_indices.get(node)
-        if return_index is None:
-            return super().visit_Return(node)
-        value = node.value if node.value is not None else ast.Constant(value=None)
-        raised = ast.Raise(
-            exc=ast.Call(
-                func=ast.Name(id=_AGENT_RETURN_NOT_TAKEN_FACTORY, ctx=ast.Load()),
-                args=[
-                    value,
-                    ast.Constant(value=node.lineno),
-                    ast.Constant(value=return_index),
-                ],
-                keywords=[],
-            ),
-            cause=None,
-        )
-        return ast.copy_location(raised, node)
-
-
 _COMPILE_FLAGS = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 
 
 # Pipeline of AST transformers applied in order during _exec_block().
 # LineTrackingInjector MUST come before the return rewrite so that
 # line-tracking call injections happen before return→raise rewrites alter
-# statement structure and potentially shift line numbers. The last stage is
-# where the return's shape is settled: a return whose value may not be taken
-# fails the Step at its line. One whose value may be taken is rewritten to the
-# finish factory, which for an Agent Step still holds it, as it is reached,
-# when the Step has printed or shown something.
-def _ast_transformers(
-    return_refusals: Mapping[ast.Return, ReturnNotTaken],
-) -> tuple[ast.NodeTransformer, ...]:
+# statement structure and potentially shift line numbers.
+def _ast_transformers() -> tuple[ast.NodeTransformer, ...]:
     return (
         LineTrackingInjector(),
         _AssertionTrackingInjector(),
-        _ReturnNotTakenTransformer(
-            {node: index for index, node in enumerate(return_refusals)}
-        )
-        if return_refusals
-        else _ReturnToSignalTransformer(),
+        _ReturnToSignalTransformer(),
     )
 
 
 _AGENT_FINISH_FACTORY = "__perdura_finish__"
-_AGENT_RETURN_NOT_TAKEN_FACTORY = "__perdura_return_not_taken__"
 
 
 def _parse_agent_code(
@@ -762,8 +610,6 @@ async def _exec_block(
     ctx: SandboxProcessContext,
     tree: ast.Module,
     ns: dict[str, Any],
-    *,
-    return_refusals: Mapping[ast.Return, ReturnNotTaken],
 ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
     """Compile and execute one AST block, supporting top-level await.
 
@@ -775,14 +621,11 @@ async def _exec_block(
     durable state is accounted for.
 
     A body that returns raises the finish signal, having recorded its verdict
-    on the way. A body whose return may not be taken raises the
-    not-taken signal at that return instead, after everything before it ran. A
-    body that simply ends leaves the recorded verdict, if any, for the caller to
-    report.
+    on the way. A body that simply ends leaves the recorded verdict, if any,
+    for the caller to report.
     """
-    ctx.step_return_refusals = tuple(return_refusals.values())
     transformed: ast.Module = tree
-    for transformer in _ast_transformers(return_refusals):
+    for transformer in _ast_transformers():
         transformed = transformer.visit(
             transformed
         )  # Type-boundary rationale: NodeTransformer.visit returns AST; concrete subclass always returns Module here
@@ -1212,8 +1055,6 @@ def _emit_failure_result(
     failed_line: int | None,
     tool_calls: list[dict[str, Any]],
     run_failure: bool = False,
-    return_not_taken: ReturnNotTaken | None = None,
-    return_contract_refused: bool = False,
     validation_tool: str | None = None,
     validation_signature: str | None = None,
     failure_sentence: str | None = None,
@@ -1231,9 +1072,6 @@ def _emit_failure_result(
             "exit": "failure",
             "reason": reason,
             "run_failure": run_failure,
-            # A returned value the Task's return contract refused: the host
-            # names it by location so a guide need not parse the reason.
-            "return_contract_refused": return_contract_refused,
             # Set only for an uncaught ToolArgumentBindingError: the callable
             # and its real signature, carried as their own structured fields
             # rather than glued into `reason`, so process_ipc can classify
@@ -1257,15 +1095,6 @@ def _emit_failure_result(
             # name of what it raised, so the host compares two failures by
             # their kind without reading the message in `reason`.
             "exception_type": exception_type,
-            # Set only for a `return` that was not taken: which condition it
-            # failed and the constructs that decided it. The host leaves the
-            # call attribution empty, because the call on the return line
-            # succeeded and the failure is not its.
-            "return_not_taken": (
-                None
-                if return_not_taken is None
-                else return_not_taken.model_dump(mode="json")
-            ),
             # Set only when the block's code was ended by its compute deadline.
             "deadline_stop": deadline_stop,
             "failed_code": failed_code,
@@ -1289,7 +1118,6 @@ async def _emit_validated_finish(
     ns: dict[str, Any],
     max_var_value_len: int,
     failed_code: str,
-    submission_kind: SandboxSubmissionKind,
 ) -> None:
     """Validate what the Agent returned, then report the finish.
 
@@ -1304,33 +1132,7 @@ async def _emit_validated_finish(
         failed_code=failed_code,
     ):
         return
-    goal_return = (
-        submission_kind is SandboxSubmissionKind.AGENT_STEP
-        and ns.get("_goal_return") is True
-    )
-    shape_refusal = (
-        return_shape_refusal(
-            returned_none=payload is None,
-            contract_excerpt=_contract_excerpt(ns),
-        )
-        if goal_return
-        else None
-    )
-    if shape_refusal is not None:
-        _emit_failure_result(
-            ctx,
-            seq=seq,
-            ns=ns,
-            max_var_value_len=max_var_value_len,
-            failed_code=failed_code,
-            reason=shape_refusal.summary,
-            failed_line=None,
-            tool_calls=list(ctx._step_tool_calls),
-            failure_sentence=shape_refusal.sentence,
-            return_contract_refused=True,
-        )
-        return
-    validation_errors, resolved_payload = _validate_inline(payload, ns, ctx)
+    validation_errors, resolved_payload = _validate_inline(payload, ctx)
     if validation_errors:
         _emit_failure_result(
             ctx,
@@ -1338,10 +1140,9 @@ async def _emit_validated_finish(
             ns=ns,
             max_var_value_len=max_var_value_len,
             failed_code=failed_code,
-            reason="Goal validation failed:\n" + "\n".join(validation_errors),
+            reason="Return validation failed:\n" + "\n".join(validation_errors),
             failed_line=None,
             tool_calls=list(ctx._step_tool_calls),
-            return_contract_refused=True,
         )
         return
     _emit_finish(
@@ -1351,95 +1152,6 @@ async def _emit_validated_finish(
         ns,
         max_var_value_len,
         list(ctx._step_tool_calls),
-    )
-
-
-async def _mint_value_row(
-    ctx: SandboxProcessContext,
-    *,
-    line: int,
-    text: str,
-) -> bool:
-    """Mint the would-be return value as its own `observation.show` Mailbox item.
-
-    The runtime is a second caller of the syscall `show(value)` makes: the host
-    stamps the fact with this Operation's id, so the existing audience rule
-    admits the one row to this Task. A refusal or a publish failure costs the
-    row and nothing else -- the failure the Agent needs is reported without it,
-    and its sentence then names no row.
-    """
-    try:
-        await _sys_call(
-            ctx,
-            "observation.show",
-            {"text": value_row_text(line, text)},
-        )
-    except Exception as error:
-        logger.warning(
-            "return-not-taken value row was not minted; reporting the failure "
-            "without it | line={} error_type={} error={}",
-            line,
-            type(error).__name__,
-            error,
-        )
-        return False
-    return True
-
-
-async def _emit_return_not_taken(
-    ctx: SandboxProcessContext,
-    *,
-    seq: int,
-    payload: AgentReturnValue,
-    line: int | None,
-    not_taken: ReturnNotTaken | None,
-    ns: dict[str, Any],
-    max_var_value_len: int,
-    failed_code: str,
-) -> None:
-    """Fail the Step at a `return` that may not be taken, showing its value.
-
-    The block ran, so its effects stand and its writes are flushed like any
-    other failure's. The value is what the return would have carried; the
-    sentence the Agent reads is built once, here, and travels in the same
-    `failure_sentence` field every expected failure uses.
-    """
-    if line is None or not_taken is None:
-        raise ValueError(
-            "exec_flow._emit_return_not_taken: a not-taken verdict carries the "
-            "line of the return that raised it and the reason it was not taken; "
-            f"line={line!r} not_taken={not_taken!r}"
-        )
-    if not await _flush_pending_vfs_writes_or_emit_failure(
-        ctx,
-        seq=seq,
-        ns=ns,
-        max_var_value_len=max_var_value_len,
-        failed_code=failed_code,
-    ):
-        return
-    text = python_value_text(payload)
-    value_row_minted = await _mint_value_row(ctx, line=line, text=text)
-    sentence = return_not_taken_sentence(
-        line=line, not_taken=not_taken, value_row_minted=value_row_minted
-    )
-    shape = return_shape_refusal(
-        returned_none=payload is None, contract_excerpt=_contract_excerpt(ns)
-    )
-    if shape is not None:
-        sentence += " Also, " + shape.sentence
-
-    _emit_failure_result(
-        ctx,
-        seq=seq,
-        ns=ns,
-        max_var_value_len=max_var_value_len,
-        failed_code=failed_code,
-        reason=return_not_taken_summary(line, not_taken.reason),
-        failed_line=line,
-        tool_calls=list(ctx._step_tool_calls),
-        failure_sentence=sentence,
-        return_not_taken=not_taken,
     )
 
 
@@ -1640,12 +1352,7 @@ def _install_step_instrumentation(
     ctx: SandboxProcessContext,
     submission_kind: SandboxSubmissionKind,
 ) -> None:
-    # Only an Agent Step's return waits for the Step's output; a check script
-    # and a Code Resource program finish on their own `return`.
-    finish_factory = _make_finish_factory(
-        ctx,
-        waits_for_step_output=submission_kind is SandboxSubmissionKind.AGENT_STEP,
-    )
+    finish_factory = _make_finish_factory(ctx)
     if isinstance(ns, _SandboxNS):
         if submission_kind is SandboxSubmissionKind.CODE_RESOURCE:
             ns.update_kernel("NeedsDecision", NeedsDecision)
@@ -1656,15 +1363,11 @@ def _install_step_instrumentation(
             )
         ns.update_kernel("_FinishSignal", _FinishSignal)
         ns.update_kernel(_AGENT_FINISH_FACTORY, finish_factory)
-        ns.update_kernel(
-            _AGENT_RETURN_NOT_TAKEN_FACTORY, _make_return_not_taken_factory(ctx)
-        )
         ns.update_kernel("__track_line__", make_track_line(ctx))
         return
 
     ns["_FinishSignal"] = _FinishSignal
     ns[_AGENT_FINISH_FACTORY] = finish_factory
-    ns[_AGENT_RETURN_NOT_TAKEN_FACTORY] = _make_return_not_taken_factory(ctx)
     ns["__perdura_assert__"] = _AssertionMarker(ctx)
     ns["__track_line__"] = make_track_line(ctx)
 
@@ -1677,7 +1380,6 @@ async def _emit_step_end_verdict(
     max_var_value_len: int,
     tool_maps: ToolMaps,
     failed_code: str,
-    submission_kind: SandboxSubmissionKind,
 ) -> bool:
     """Report how a body that raised nothing ended: continue, or end as recorded.
 
@@ -1706,18 +1408,6 @@ async def _emit_step_end_verdict(
             tool_calls=list(ctx._step_tool_calls),
             swallowed=True,
         )
-    if verdict.kind is StepVerdictKind.RETURN_NOT_TAKEN:
-        await _emit_return_not_taken(
-            ctx,
-            seq=seq,
-            payload=verdict.payload,
-            line=verdict.line,
-            not_taken=verdict.not_taken,
-            ns=ns,
-            max_var_value_len=max_var_value_len,
-            failed_code=failed_code,
-        )
-        return True
     await _emit_validated_finish(
         ctx,
         seq=seq,
@@ -1725,7 +1415,6 @@ async def _emit_step_end_verdict(
         ns=ns,
         max_var_value_len=max_var_value_len,
         failed_code=failed_code,
-        submission_kind=submission_kind,
     )
     return True
 
@@ -1998,7 +1687,6 @@ async def _execute_with_compiled_exec(
             ns=ns,
             max_var_value_len=step_ctx.max_var_value_len,
             failed_code=step_ctx.dedented_code,
-            submission_kind=step_ctx.submission_kind,
         )
         return
     except BaseException as exc:
@@ -2017,7 +1705,6 @@ async def _execute_with_compiled_exec(
         max_var_value_len=step_ctx.max_var_value_len,
         tool_maps=tool_maps,
         failed_code=step_ctx.dedented_code,
-        submission_kind=step_ctx.submission_kind,
     )
 
 
@@ -2028,26 +1715,13 @@ async def _execute_with_ast(
     tool_maps: ToolMaps,
     step_ctx: _StepRuntimeContext,
     source_code: str,
-    return_refusals: Mapping[ast.Return, ReturnNotTaken],
 ) -> None:
     if step_ctx.line_offset > 1:
         ast.increment_lineno(tree, step_ctx.line_offset - 1)
     try:
         with redirect_stdout(step_ctx.stdout_buf), redirect_stderr(step_ctx.stderr_buf):
             ctx._current_source_code = source_code
-            await _exec_block(ctx, tree, ns, return_refusals=return_refusals)
-    except _ReturnNotTakenSignal as sig:
-        await _emit_return_not_taken(
-            ctx,
-            seq=step_ctx.seq,
-            payload=sig.payload,
-            line=sig.line,
-            not_taken=sig.not_taken,
-            ns=ns,
-            max_var_value_len=step_ctx.max_var_value_len,
-            failed_code=step_ctx.dedented_code,
-        )
-        return
+            await _exec_block(ctx, tree, ns)
     except _FinishSignal as sig:
         await _emit_validated_finish(
             ctx,
@@ -2056,7 +1730,6 @@ async def _execute_with_ast(
             ns=ns,
             max_var_value_len=step_ctx.max_var_value_len,
             failed_code=step_ctx.dedented_code,
-            submission_kind=step_ctx.submission_kind,
         )
         return
     except BaseException as exc:
@@ -2075,7 +1748,6 @@ async def _execute_with_ast(
         max_var_value_len=step_ctx.max_var_value_len,
         tool_maps=tool_maps,
         failed_code=step_ctx.dedented_code,
-        submission_kind=step_ctx.submission_kind,
     )
 
 
@@ -2129,22 +1801,6 @@ async def _run_step_flow(
             step_ctx.stderr_buf.write(
                 parse_warning.render(line_offset=step_ctx.line_offset - 1) + "\n"
             )
-        # Everything in the Step's text so far is the runtime's own report on
-        # the source it was handed. The block's output starts here.
-        step_ctx.stdout_buf.begin_block()
-        # Only an Agent Step body is judged. A check script and a Code
-        # Resource program reach this same flow through `exec_block`, and
-        # neither is a Step body -- the host stated which one this is rather
-        # than the sandbox inferring it from a synthesized identifier. A block
-        # whose return may
-        # not be taken is not refused: it runs, and the return fails the Step.
-        # This is the half of the decision the tree can answer; whether the
-        # Step produced output is answered by the finish factory at run time.
-        return_refusals: Mapping[ast.Return, ReturnNotTaken] = (
-            step_return_refusals(tree)
-            if step_ctx.submission_kind is SandboxSubmissionKind.AGENT_STEP
-            else {}
-        )
     except SyntaxError:
         await _execute_with_compiled_exec(
             ctx=ctx,
@@ -2170,7 +1826,6 @@ async def _run_step_flow(
         tool_maps=tool_maps,
         step_ctx=step_ctx,
         source_code=canonical_code,
-        return_refusals=return_refusals,
     )
 
 
@@ -2198,12 +1853,10 @@ def emit_escaped_failure(
                 f"{type(error).__name__}"
             ),
             "run_failure": False,
-            "return_contract_refused": False,
             "validation_tool": None,
             "validation_signature": None,
             "failure_sentence": None,
             "failure_stated": False,
-            "return_not_taken": None,
             "deadline_stop": False,
             "failed_code": "",
             "preceding_code": None,

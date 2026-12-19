@@ -12,7 +12,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import IO, Any, overload
 
-from perdura.abi.execution.canonical_code import ReturnNotTaken
 from perdura.abi.execution.file_content_capture import (
     DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES,
     FileContentCapture,
@@ -25,7 +24,6 @@ from perdura.abi.execution.file_write_capture import (
     WriteContentCaptureStatus,
 )
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
-from perdura.abi.execution.show_operations import SHOW_OPERATIONS
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
@@ -119,15 +117,7 @@ class SubmissionScope:
     legally catch, so neither verdict can travel by the raise alone.
     A body that ends normally with this set ends the way it says here.
     """
-    step_return_refusals: tuple[ReturnNotTaken, ...] = ()
-    """Why each `return` of the running block is not taken, in source order.
-
-    Read from the block's tree before it ran. Empty for a block whose
-    returns the tree admits.
-    """
     step_assert_executed: bool = False
-    step_show_operations: int = 0
-    """How many show operations this Step has issued to the Host so far."""
     current_deadline_at: float | None = None
     current_kill_at: float | None = None
     """When the Host stops waiting for this block's result and kills the process."""
@@ -329,9 +319,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
     current_step_index = _Scoped[StepSeq | None]()
     recent_syscalls = _Scoped[deque[RecordedSyscall]]()
     step_verdict = _Scoped[RecordedStepVerdict | None]()
-    step_return_refusals = _Scoped[tuple[ReturnNotTaken, ...]]()
     step_assert_executed = _Scoped[bool]()
-    step_show_operations = _Scoped[int]()
     current_deadline_at = _Scoped[float | None]()
     current_kill_at = _Scoped[float | None]()
     deadline_stop_armed = _Scoped[bool]()
@@ -406,19 +394,11 @@ class SandboxProcessContext(SandboxSubprocessResources):
         self._step_operation_ordinal = first_operation_ordinal - 1
         self._step_invocation_ordinal = 0
         self.step_verdict = None
-        self.step_return_refusals = ()
-        self.step_show_operations = 0
         self.recent_syscalls.clear()
         self._tool_invocation.set(None)
 
     def record_syscall_issued(self, *, name: str, operation_id: OperationId) -> None:
-        """Retain one issued syscall, oldest dropped, for the core dump.
-
-        A show operation is also counted for the Step, uncapped: the retained
-        window forgets, and whether this Step showed anything must not.
-        """
-        if name in SHOW_OPERATIONS:
-            self.step_show_operations += 1
+        """Retain one issued syscall, oldest dropped, for the core dump."""
         self.recent_syscalls.append(
             RecordedSyscall(
                 name=name,

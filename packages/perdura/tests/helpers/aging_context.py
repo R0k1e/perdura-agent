@@ -470,7 +470,7 @@ async def open_aging_context(root: Path) -> AsyncIterator[AgingContext]:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Personal",
-                goal="Personal",
+                instructions="Personal",
                 opened_message_id=MessageId("opened"),
             ),
         )

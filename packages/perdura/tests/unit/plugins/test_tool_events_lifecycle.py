@@ -198,7 +198,7 @@ def _context_state(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Event owner",
-            goal="Own the Event subscription",
+            instructions="Own the Event subscription",
         ),
         events=events,
         schedules=ScheduleState() if schedules is None else schedules,

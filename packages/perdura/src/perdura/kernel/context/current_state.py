@@ -623,11 +623,6 @@ def read_context_metadata(
     metadata = CONTEXT_METADATA.singleton(materialization)
     if metadata.model_fields_set != set(ContextMetadata.model_fields):
         raise ValueError("Persisted Context metadata must have the exact current shape")
-    signature = metadata.goal_signature
-    if signature.model_fields_set != set(type(signature).model_fields):
-        raise ValueError(
-            "Persisted Context goal signature must have the exact current shape"
-        )
     if str(metadata.context_id) != root.owner_id:
         raise ValueError("Context metadata identity differs from its persisted owner")
     return metadata

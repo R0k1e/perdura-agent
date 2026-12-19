@@ -143,7 +143,7 @@ def _retained_consumer_context(directory: RetainedFilesystemDirectory):
             context_id=_CONTEXT,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Use retained home",
+            instructions="Use retained home",
         )
     )
     live = ContextLivePermissions(_CONTEXT, lineage)

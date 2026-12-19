@@ -7,16 +7,14 @@ from typing import Protocol
 
 from perdura.abi.context import (
     ContextControlAction,
-    ContextTitleSource,
 )
+from perdura.abi.execution.context_operations import ContextCreateOptions
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.notice.message import (
     MessageAuthority,
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.plugin.endpoint import EndpointKind
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -31,6 +29,10 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.app.context_creation import (
+    ContextCreationOrigin,
+    context_creation_intent,
+)
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_settings_use_cases import ContextSettingsRuntime
@@ -77,11 +79,7 @@ from perdura.contracts.dashboard.work_items import (
 )
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.control import CONTROL_CONTEXT, ControlContext
-from perdura.kernel.context.goal_status import context_goal_status
-from perdura.kernel.context.models import ContextDeclarations
-from perdura.kernel.context.resource_access import parent_context_control_grant
 from perdura.kernel.context.scheduling.status import context_execution_status
-from perdura.kernel.instance.context_provisioning import ContextProvisioningIntent
 from perdura.kernel.instance.dashboard_seen import (
     RECORD_DASHBOARD_SEEN,
     DashboardSeenRecord,
@@ -102,26 +100,6 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 from returns.result import Failure, Result, Success
-
-WORKSPACE_AGENT_ROLE = "Workspace agent"
-"""The responsible role every workspace records for itself."""
-
-
-def workspace_responsible(
-    personal: ContextEndpointDescriptor,
-    context_id: ContextId,
-    *,
-    model_id: str | None = None,
-) -> ContextEndpointDescriptor:
-    """A workspace's own responsible endpoint: Personal's Agent name, its own role."""
-
-    return ContextEndpointDescriptor(
-        kind=EndpointKind.CONTEXT,
-        context_id=context_id,
-        display_name=personal.display_name,
-        role=WORKSPACE_AGENT_ROLE,
-        driver=LlmDriverSpec(model_id=model_id, description=""),
-    )
 
 
 class ContextResultRuntime(ContextSettingsRuntime, Protocol):
@@ -316,7 +294,6 @@ class ContextUseCases:
                     context_id=context_id,
                     control_revision=state.record.control_revision,
                     status=context_execution_status(state),
-                    goal_status=context_goal_status(state),
                 )
 
         return await boundary_result(read)
@@ -363,7 +340,6 @@ class ContextUseCases:
                     context_id=context_id,
                     control_revision=state.record.control_revision,
                     status=context_execution_status(state),
-                    goal_status=context_goal_status(state),
                 )
 
         return await boundary_result(write)
@@ -436,30 +412,20 @@ class ContextUseCases:
                             "Personal Context responsibility has another endpoint kind"
                         )
                     # An unnamed Context stores no title: it shows its clipped
-                    # goal until its first Run's naming inference records one.
-                    if request.name is None:
-                        initial_title = None
-                        title_source = ContextTitleSource.UNKNOWN
-                    else:
-                        initial_title = request.name
-                        title_source = ContextTitleSource.MANUAL
-                    intent = ContextProvisioningIntent(
+                    # instructions until its first Run's naming inference
+                    # records one.
+                    intent = context_creation_intent(
+                        ContextCreateOptions(
+                            instructions=request.instructions, folder=folder
+                        ),
+                        role=AgentRole.WORKSPACE,
                         context_id=context_id,
-                        parent_context_id=parent_id,
-                        layer=AgentRole.WORKSPACE,
-                        operation_id=OperationId(identity),
-                        source_request_digest=request_digest,
-                        title=initial_title,
-                        title_source=title_source,
-                        goal=request.goal,
-                        initial_responsible=workspace_responsible(
-                            responsible, context_id
+                        parent=responsible,
+                        origin=ContextCreationOrigin(
+                            operation_id=OperationId(identity),
+                            source_request_digest=request_digest,
                         ),
-                        initial_declarations=ContextDeclarations(
-                            resource_grants=(parent_context_control_grant(parent_id),)
-                        ),
-                        parent_endpoint=responsible,
-                        workspace_folder=folder,
+                        title=request.name,
                     )
                 await self._provisioning.create_held(intent)
             return Success(await self._queries.detail(call.call, context_id))
@@ -484,7 +450,7 @@ class ContextUseCases:
             context_id,
             expected_revision=request.expected_revision,
             title=request.title,
-            goal=request.goal,
+            instructions=request.instructions,
         )
 
     async def mark_seen(

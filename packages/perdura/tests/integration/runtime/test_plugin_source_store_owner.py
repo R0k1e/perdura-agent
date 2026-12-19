@@ -79,7 +79,7 @@ async def _mcp_operations(
         await runtime.create(
             MutationCallContext(call=call, idempotency_key=IdempotencyKey("context")),
             ContextCreateRequest(
-                goal="Retain the admitted MCP source lease",
+                instructions="Retain the admitted MCP source lease",
                 spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
             ),
         )

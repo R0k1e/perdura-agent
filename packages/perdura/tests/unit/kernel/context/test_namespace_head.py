@@ -106,7 +106,7 @@ def _context() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Durable goal",
+                instructions="Durable goal",
             ),
         )
     )

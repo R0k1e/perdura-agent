@@ -227,7 +227,7 @@ def _runtime(*memberships: tuple[ContextId, ChannelId]) -> _Runtime:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=f"Context {context_id}",
-                goal="Route incoming gateway messages",
+                instructions="Route incoming gateway messages",
             ),
             communication=CommunicationState(
                 memberships=(
@@ -737,7 +737,7 @@ def _context_asking_a_choice(
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Gateway choice",
-                    goal="Answer a provider interaction request",
+                    instructions="Answer a provider interaction request",
                 ),
                 communication=communication,
                 delivery=DeliveryState(deliveries=deliveries),

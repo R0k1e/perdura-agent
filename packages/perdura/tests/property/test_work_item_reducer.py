@@ -37,7 +37,7 @@ def _initial() -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Results",
-            goal="Deliver",
+            instructions="Deliver",
         )
     )
 

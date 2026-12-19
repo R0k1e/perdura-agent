@@ -248,12 +248,12 @@ def _visible(message_id: str, text: str) -> AgentVisibleMessage:
 
 def _data_plane(
     *,
-    context_goal: str = "Ship the feature",
+    instructions: str = "Ship the feature",
     context_id: ContextId = _OWNER,
     title: str = "Context",
 ) -> AgentDataPlane:
     return AgentDataPlane(
-        context=AgentDataPlaneContext(context_id=context_id, goal=context_goal),
+        context=AgentDataPlaneContext(context_id=context_id, instructions=instructions),
         skills=(),
         timezone_policy=TimezonePolicy(),
     )
@@ -331,7 +331,7 @@ async def _running(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "native-prompt"},
             json={
-                "goal": "Verify native prompt persistence",
+                "instructions": "Verify native prompt persistence",
                 "spec": {
                     "model_id": "model",
                     "mcp_servers": [],
@@ -506,7 +506,7 @@ def _snapshot(
         _data_plane(
             context_id=state.record.context_id,
             title=state.record.title,
-            context_goal=state.record.goal,
+            instructions=state.record.instructions,
         ),
         tuple(
             state.inbox.frame(message_id).framed_message(definitions)
@@ -731,7 +731,7 @@ def test_committed_request_reflects_current_tool_surface_and_metadata() -> None:
         run_started_at=OccurredAt(100.0),
         context=_context(
             messages=(_visible("m1", "two"),),
-            data_plane=_data_plane(context_goal="Revised goal"),
+            data_plane=_data_plane(instructions="Revised instructions"),
             capabilities=(
                 _tool_capability("shell.exec", "shell.exec(command: str)"),
                 _tool_capability("mcp.files.read", "mcp.files.read(path: str)"),
@@ -749,11 +749,11 @@ def test_committed_request_reflects_current_tool_surface_and_metadata() -> None:
         "shell.exec",
         "mcp.files.read",
     }
-    assert "Revised goal" in current.data_plane_content
+    assert "Revised instructions" in current.data_plane_content
 
     fresh_context = _context(
         messages=(_visible("m1", "two"),),
-        data_plane=_data_plane(context_goal="Revised goal"),
+        data_plane=_data_plane(instructions="Revised instructions"),
         capabilities=current.capabilities,
     )
     ordinary = render_agent_prompt(
@@ -773,10 +773,10 @@ def test_committed_request_reflects_current_tool_surface_and_metadata() -> None:
     assert not current.definition_change_pending
 
 
-def test_execution_display_metadata_keeps_the_context_goal_projection() -> None:
+def test_execution_display_metadata_keeps_the_context_instructions_projection() -> None:
     context = _context(
         messages=(_visible("m", "mailbox"),),
-        data_plane=_data_plane(context_goal="Keep the Context signature"),
+        data_plane=_data_plane(instructions="Keep the Context instructions"),
     )
     first = render_agent_prompt(
         run_started_at=OccurredAt(100.0),
@@ -803,7 +803,7 @@ def test_execution_display_metadata_keeps_the_context_goal_projection() -> None:
     assert first.provider_messages == changed.provider_messages
 
 
-def test_first_request_carries_creation_signature_and_bound_handles() -> None:
+def test_first_request_carries_instructions_and_bound_handles() -> None:
     handles = (
         AgentDataPlaneHandleObservation(
             public_path="me.dashboard",
@@ -837,16 +837,7 @@ def test_first_request_carries_creation_signature_and_bound_handles() -> None:
         run_started_at=OccurredAt(100.0),
         context=_context(
             messages=(_visible("bootstrap", "bootstrap mailbox"),),
-            data_plane=_data_plane(context_goal="Onboard the owner").model_copy(
-                update={
-                    "context": AgentDataPlaneContext(
-                        context_id=_OWNER,
-                        goal="Onboard the owner",
-                        arguments_excerpt='{"ticket": 7}',
-                        return_shape_excerpt="str",
-                    )
-                }
-            ),
+            data_plane=_data_plane(instructions="Onboard the owner"),
         ),
         run=_run(),
         step_index=StepSeq(0),
@@ -871,9 +862,9 @@ def test_first_request_carries_creation_signature_and_bound_handles() -> None:
         name, separator, value = line.partition(" = ")
         if separator:
             bindings[name] = value.partition("  # ")[0]
-    assert json.loads(bindings["me.goal"]) == "Onboard the owner"
-    assert json.loads(bindings["me.context.args"]) == {"ticket": 7}
-    assert bindings["me.context.returns"] == "str"
+    assert json.loads(bindings["me.instructions"]) == "Onboard the owner"
+    assert "me.context.args" not in bindings
+    assert "me.context.returns" not in bindings
     (handles_section,) = (
         section
         for section in snapshot.data_plane_sections

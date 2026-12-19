@@ -23,7 +23,6 @@ import anyio
 import anyio.to_thread
 from loguru import logger
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
-from perdura.abi.execution.canonical_code import ReturnNotTaken
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.file_read_capture import CapturedFileRead
@@ -74,9 +73,6 @@ from perdura.infra.runtime.sandbox.blob_store import BlobPurpose, SharedBlobStor
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_RESULT,
     parse_code_run_result,
-)
-from perdura.infra.runtime.sandbox.exec_output import (
-    RETURN_CONTRACT_REJECTION_LOCATION,
 )
 from perdura.infra.telemetry import otel as observability_otel
 from perdura.kernel.context.code_run_state import CodeDecisionRequest
@@ -1442,13 +1438,9 @@ async def deserialize_result(
                 else None
             )
             location = (
-                RETURN_CONTRACT_REJECTION_LOCATION
-                if msg.get("return_contract_refused") is True
-                else (
-                    f"{_AGENT_CODE_LOCATION_PREFIX}{failed_line}"
-                    if failed_line is not None
-                    else "agent_code"
-                )
+                f"{_AGENT_CODE_LOCATION_PREFIX}{failed_line}"
+                if failed_line is not None
+                else "agent_code"
             )
             raw_run_failure = msg.get("run_failure", False)
             if not isinstance(raw_run_failure, bool):
@@ -1501,28 +1493,6 @@ async def deserialize_result(
                 if isinstance(raw_exception_type, str) and raw_exception_type
                 else None
             )
-            raw_return_not_taken = msg.get("return_not_taken")
-            try:
-                return_not_taken = (
-                    None
-                    if raw_return_not_taken is None
-                    else ReturnNotTaken.model_validate(raw_return_not_taken)
-                )
-            except ValidationError:
-                return _failed_sandbox_outcome(
-                    reason=(
-                        "Sandbox exec_result return_not_taken must state a reason "
-                        "and the constructs that belong to it"
-                    ),
-                    location="sandbox_exec_result",
-                    resource_usage=resource_usage,
-                    text_output=text_output,
-                    assert_executed=assert_executed,
-                    tool_calls=tool_call_records,
-                    captured_file_writes=captured_file_writes,
-                    captured_file_reads=captured_file_reads,
-                    workdir_delta=workdir_delta,
-                )
             decision = msg.get("code_decision")
             failure = _failed_sandbox_outcome(
                 reason=reason,
@@ -1536,7 +1506,6 @@ async def deserialize_result(
                 captured_file_writes=captured_file_writes,
                 captured_file_reads=captured_file_reads,
                 workdir_delta=workdir_delta,
-                return_not_taken=return_not_taken,
                 deadline_stop=msg.get("deadline_stop") is True,
                 run_failure=raw_run_failure,
                 validation_tool=validation_tool,
@@ -1620,7 +1589,6 @@ def _failed_sandbox_outcome(
     captured_file_writes: tuple[CapturedFileWrite, ...] = (),
     captured_file_reads: tuple[CapturedFileRead, ...] = (),
     workdir_delta: WorkdirSnapshotDelta = _UNAVAILABLE_WORKDIR_DELTA,
-    return_not_taken: ReturnNotTaken | None = None,
     deadline_stop: bool = False,
     run_failure: bool = False,
     validation_tool: str | None = None,
@@ -1685,22 +1653,10 @@ def _failed_sandbox_outcome(
             category=category,
             developer=DeveloperDiagnostic(summary=summary),
             location=error_location,
-            # A return that was not taken is the block's own failure, not the
-            # failure of a call on its line: the call there succeeded, so no
-            # tool contract is attributed to it.
-            invoked_name=(
-                None
-                if return_not_taken is not None
-                else _invoked_name_at_line(tool_calls, failed_line)
-            ),
-            referenced_call_targets=(
-                ()
-                if return_not_taken is not None
-                else _referenced_call_targets(canonical_code)
-            ),
+            invoked_name=_invoked_name_at_line(tool_calls, failed_line),
+            referenced_call_targets=_referenced_call_targets(canonical_code),
             agent_sentence=agent_sentence,
             expected=expected_sentence is not None,
-            return_not_taken=return_not_taken is not None,
             stated_by_tool_result=(
                 stated_by_tool_result and expected_sentence is not None
             ),

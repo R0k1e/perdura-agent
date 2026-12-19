@@ -71,6 +71,9 @@ _TEST_SHUTDOWN_DEADLINE_SECONDS = HOST_STOP_DEADLINE_SECONDS
 _TEST_TRANSPORT_AUTHORITY_STATE_KEY = "perdura_test_transport_authority"
 _LIVE_TEST_APPS_LOCK = threading.Lock()
 _LIVE_TEST_APPS: dict[Path, FastAPI] = {}
+# The store each open test client talks to, so a helper given only the client
+# can read that Host's committed state.
+_TEST_CLIENT_ROOTS: dict[int, Path] = {}
 
 
 class _TestTransportState:
@@ -262,7 +265,11 @@ async def open_test_http_client(
                     transport=transport,
                     token=token,
                 ) as client:
-                    yield client
+                    _TEST_CLIENT_ROOTS[id(client)] = store_root
+                    try:
+                        yield client
+                    finally:
+                        _TEST_CLIENT_ROOTS.pop(id(client), None)
             finally:
                 test_operator_http.reset(marker)
 
@@ -393,6 +400,15 @@ async def read_test_contextdir_file(
             f"?{urlencode({'root': 'agent', 'path': path})}"
         ),
     )
+
+
+def test_client_store_root(client: Client) -> Path:
+    """The store of the live test Host an open test client talks to."""
+
+    root = _TEST_CLIENT_ROOTS.get(id(client))
+    if root is None:
+        raise RuntimeError("The client was not opened by open_test_http_client")
+    return root
 
 
 async def read_test_context_state(

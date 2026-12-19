@@ -136,7 +136,7 @@ async def test_native_owner_provisioning_and_restart_use_the_same_opened_fact(
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Personal",
-            goal="Work",
+            instructions="Work",
         ),
         MessageId("provisioned"),
     )
@@ -271,7 +271,7 @@ async def test_missing_ready_store_is_unavailable_without_fabricating_a_new_stor
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Missing",
-            goal="",
+            instructions="",
         ),
         provisioning_message_id=MessageId("provisioned"),
     )
@@ -314,7 +314,7 @@ async def test_uncommitted_intent_and_expired_supervisor_cannot_open_or_read(
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Uncommitted",
-            goal="",
+            instructions="",
         ),
         provisioning_message_id=MessageId("invented"),
     )
@@ -353,7 +353,7 @@ async def test_a_committed_command_tells_a_change_reader_which_messages_it_appen
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Personal",
-            goal="Work",
+            instructions="Work",
         ),
         MessageId("provisioned"),
     )

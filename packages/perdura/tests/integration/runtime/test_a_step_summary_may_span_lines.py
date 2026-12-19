@@ -21,7 +21,11 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     ExecutePythonTurn,
@@ -30,13 +34,7 @@ from helpers.queued_inference import (
 )
 from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.json import JsonObject
-from perdura.sdk import (
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
@@ -93,7 +91,7 @@ async def _shapes_observation(
                     before = inference.request_count
                     created_result = await client.contexts.create(
                         ContextCreateRequest(
-                            goal=f"return the answer ({shape})",
+                            instructions=f"return the answer ({shape})",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -102,8 +100,8 @@ async def _shapes_observation(
                         idempotency_key=IdempotencyKey(f"run:completion-{shape}"),
                     )
                     assert isinstance(created_result, Success), created_result
-                    result = await wait_for_context_completion(
-                        client, SDKContextId(created_result.unwrap().context_id)
+                    result = await wait_for_store_completion(
+                        root, SDKContextId(created_result.unwrap().context_id)
                     )
                     assert isinstance(result, Success), result
                     run = result.unwrap()
@@ -111,10 +109,22 @@ async def _shapes_observation(
                         "outcome": run.status.value,
                         "error": None if run.error is None else repr(run.error),
                         "output": run.output,
-                        "summary": run.summary,
+                        "summary": _final_intent_summary(run),
                         "requests": inference.request_count - before,
                     }
     return observation
+
+
+def _final_intent_summary(run: RunOutcome) -> str | None:
+    final = next(
+        (step for step in reversed(run.state.steps) if step.terminal is not None),
+        None,
+    )
+    return (
+        None
+        if final is None or final.execution is None
+        else final.execution.intent_summary
+    )
 
 
 async def _shape(
@@ -127,7 +137,7 @@ async def _shape(
     )
     run = observation[shape]
     assert isinstance(run, dict)
-    assert run["outcome"] == ContextGoalStatus.RETURNED.value, run["error"]
+    assert run["outcome"] == RunOutcomeStatus.RETURNED.value, run["error"]
     # One scripted turn and no retry: the Step ran on its first completion.
     assert run["requests"] == 1
     return run

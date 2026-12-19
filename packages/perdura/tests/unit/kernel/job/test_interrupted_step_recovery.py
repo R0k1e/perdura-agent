@@ -91,7 +91,7 @@ def _context_record() -> ContextRecord:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Recovery",
-        goal="Resume interrupted Steps",
+        instructions="Resume interrupted Steps",
         responsible_endpoint_id=context_endpoint_id(_CONTEXT_ID),
         opened_message_id=MessageId("context-opened"),
     )

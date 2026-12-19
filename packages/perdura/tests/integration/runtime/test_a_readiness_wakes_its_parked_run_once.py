@@ -1,10 +1,9 @@
-"""A goal the Agent settled is not woken by a Handle it left unread.
+"""A Handle's readiness wakes the Run parked on it once.
 
-A Step starts a download and returns before reading it. When the transfer
-finishes, its `handle.ready` is delivered, but it admits no execution and asks
-the model nothing: the goal's work is over. The next actionable input -- here a
-person's message -- admits one execution whose mailbox shows that readiness.
-Before the goal settles, the same readiness still wakes a parked execution.
+A Step starts a download and parks before reading it. When the transfer
+finishes, its `handle.ready` wakes one execution whose mailbox shows that
+readiness, whether it lands while the Run is parked or while the parking Step
+is still running.
 
 Everything is the real public path: the HTTP SDK, a real sandbox, the real Web
 tool and a local origin whose answer the test releases.
@@ -45,17 +44,12 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.sdk import (
-    ChannelId,
     Client,
-    IdempotencyKey,
-    MessageRequest,
 )
 from perdura.sdk import ContextId as SdkContextId
-from returns.result import Success
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -110,20 +104,16 @@ class _HeldOrigin:
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Emit one fixture data download with repr-quoted URL and fixed filename, then either a JSON operation-ID report and return or a suspend; no dependency resolver or installer is generated.",
+    reason="Emit one fixture data download with repr-quoted URL and fixed filename, then a JSON operation-ID report and a suspend; no dependency resolver or installer is generated.",
 )
-def _start_download(url: str, *, then_return: bool) -> ExecutePythonTurn:
+def _start_download(url: str) -> ExecutePythonTurn:
     start = (
         f"transfer = await web.download({url!r}, filename={_FILENAME!r}).handle()\n"
         'report = {"operation_id": str(transfer.operation_id)}\n'
     )
-    if then_return:
-        return execute_python_turn(
-            "Starting a transfer and returning.", start + written_report_return()
-        )
     return execute_python_turn(
         "Starting a transfer and waiting for it.",
-        # The same report, with the park in place of the return.
+        # The written report, with the park in place of the return.
         start
         + written_report_return(return_value=None).removesuffix("return\n")
         + "await suspend()\n",
@@ -140,11 +130,7 @@ def _readiness_ids(state: ContextState) -> tuple[str, ...]:
 
 
 def _settled(state: ContextState, runs: int) -> bool:
-    return (
-        len(state.runs) == runs
-        and state.record.goal_outcome is not None
-        and state.runs[-1].phase is RunPhase.SUCCEEDED
-    )
+    return len(state.runs) == runs and state.runs[-1].phase is RunPhase.SUCCEEDED
 
 
 @asynccontextmanager
@@ -180,71 +166,6 @@ async def _mailbox_readiness(store_root: Path, context_id: str) -> tuple[str, ..
 
 
 @pytest.mark.anyio
-async def test_a_returned_goal_is_not_woken_by_its_unread_download(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store_root = tmp_path / "instance"
-    store_root.mkdir(parents=True, exist_ok=True)
-    with _HeldOrigin() as origin:
-        async with _host(
-            store_root,
-            monkeypatch,
-            (_start_download(origin.url, then_return=True), _RETURN),
-        ) as (client, inference, host):
-            created = await create_agent_context(
-                client,
-                "start a transfer and return before it lands",
-            )
-            context_id = str(created.context_id)
-            await wait_for_context_state(
-                host,
-                context_id=context_id,
-                predicate=lambda state: _settled(state, runs=1),
-                what="the first execution to return",
-            )
-            report = await read_written_json_object(
-                store_root, created.context_id, context="returned transfer report"
-            )
-            operation_id = report["operation_id"]
-
-            origin.release.set()
-            landed = await wait_for_context_state(
-                host,
-                context_id=context_id,
-                predicate=lambda state: bool(_readiness_ids(state)),
-                what="the unread download's readiness to be delivered",
-            )
-            assert inference.request_count == 1
-
-            sent = await client.channels.send_message(
-                SdkContextId(context_id),
-                ChannelId(created.channel_id),
-                MessageRequest(message="Anything else?"),
-                idempotency_key=IdempotencyKey("inbound:after-the-return"),
-            )
-            assert isinstance(sent, Success), sent
-            after = await wait_for_context_state(
-                host,
-                context_id=context_id,
-                predicate=lambda state: len(state.runs) >= 2
-                and state.runs[-1].phase in {RunPhase.SUCCEEDED, RunPhase.FAILED},
-                what="the person's message to be answered",
-            )
-
-            # The readiness was delivered before the message and admitted
-            # nothing: the one later execution is the message's.
-            assert len(after.runs) == 2
-            assert after.runs[1].invocation.communication_origin is not None
-            assert after.runs[1].invocation.wake_message_id not in _readiness_ids(
-                landed
-            )
-            assert inference.request_count == 2
-            assert inference.exhausted_requests == 0
-            assert await _mailbox_readiness(store_root, context_id) == (operation_id,)
-
-
-@pytest.mark.anyio
 async def test_readiness_arriving_while_parked_wakes_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -255,7 +176,7 @@ async def test_readiness_arriving_while_parked_wakes_once(
         async with _host(
             store_root,
             monkeypatch,
-            (_start_download(origin.url, then_return=False), _RETURN),
+            (_start_download(origin.url), _RETURN),
         ) as (client, inference, host):
             created = await create_agent_context(
                 client,
@@ -279,7 +200,7 @@ async def test_readiness_arriving_while_parked_wakes_once(
                 host,
                 context_id=context_id,
                 predicate=lambda state: _settled(state, runs=2),
-                what="the readiness to wake the parked goal",
+                what="the readiness to wake the parked Run",
             )
 
             assert len(woken.runs) == 2
@@ -319,112 +240,6 @@ class _HeldReturnInference(QueuedInferenceServer):
             if not self.release_return.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 raise TimeoutError("The returning response was never released")
         return super()._select_response()
-
-
-@pytest.mark.anyio
-async def test_readiness_during_the_returning_step_does_not_reopen_the_goal(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store_root = tmp_path / "instance"
-    store_root.mkdir(parents=True, exist_ok=True)
-    with _HeldOrigin() as download:
-        start = _start_unread_download(download.url)
-        returning = execute_python_turn("Return the goal value.", "return 'done'\n")
-        with _HeldReturnInference((start, returning, _RETURN, _RETURN)) as inference:
-            await configure_local_provider(store_root, inference.port, monkeypatch)
-            app = create_test_http_app(store_root)
-            try:
-                async with app.router.lifespan_context(app):
-                    async with Client.connect(
-                        "http://perdura.test",
-                        transport=httpx.ASGITransport(app=app),
-                        token=http_app_token(app),
-                    ) as client:
-                        host = host_server_state(app)
-                        created = await create_agent_context(
-                            client,
-                            "return while an earlier download becomes ready",
-                        )
-                        context_id = str(created.context_id)
-                        assert await anyio.to_thread.run_sync(
-                            inference.return_requested.wait,
-                            RUNTIME_OBSERVATION_BUDGET_SECONDS,
-                        )
-                        download.release.set()
-                        landed = await wait_for_context_state(
-                            host,
-                            context_id=context_id,
-                            predicate=lambda state: bool(_readiness_ids(state)),
-                            what="download readiness before the return commits",
-                        )
-                        assert landed.record.goal_outcome is None
-                        assert landed.steps[-1].terminal is None
-                        readiness = _readiness_ids(landed)
-                        assert len(readiness) == 1
-                        ready_payload = landed.inbox.frame(
-                            next(
-                                item.message_id
-                                for item in landed.inbox.deliveries
-                                if str(item.message_id) == readiness[0]
-                            )
-                        ).payload
-                        assert isinstance(ready_payload, dict)
-                        operation_id = ready_payload["operation_id"]
-                        inference.release_return.set()
-                        returned = await wait_for_context_state(
-                            host,
-                            context_id=context_id,
-                            predicate=lambda state: state.record.lifecycle
-                            is ContextLifecycle.CLOSED,
-                            what="the returned workspace to be reclaimed",
-                        )
-                        assert len(returned.runs) == 1
-                        assert returned.runs[0].phase is RunPhase.SUCCEEDED
-                        outcome = returned.record.goal_outcome
-                        assert isinstance(outcome, ContextGoalReturned)
-                        assert outcome.public_projection is not None
-                        assert outcome.public_projection.value == "done"
-                        assert set(readiness) <= {
-                            str(item.message_id)
-                            for item in returned.inbox.pending(
-                                returned.runs[0].invocation.run_id
-                            )
-                        }
-                        result = await client.contexts.result(
-                            SdkContextId(context_id), wait_for_result=False
-                        )
-                        assert isinstance(result, Success), result
-                        assert result.unwrap().output == "done"
-                        sent = await client.channels.send_message(
-                            SdkContextId(context_id),
-                            ChannelId(created.channel_id),
-                            MessageRequest(message="Read the retained readiness."),
-                            idempotency_key=IdempotencyKey(
-                                "inbound:after-racing-return"
-                            ),
-                        )
-                        assert isinstance(sent, Success), sent
-                        after = await wait_for_context_state(
-                            host,
-                            context_id=context_id,
-                            predicate=lambda state: len(state.runs) >= 2
-                            and state.runs[-1].phase is RunPhase.SUCCEEDED,
-                            what="the real message's execution to return",
-                        )
-                        assert len(after.runs) == 2
-                        assert any(
-                            item.source_message_id == sent.unwrap().message_id
-                            and item.assigned_run_id == after.runs[1].invocation.run_id
-                            for item in after.conversation_inputs
-                        )
-                        assert inference.request_count == 3
-                        assert inference.exhausted_requests == 0
-                        assert await _mailbox_readiness(store_root, context_id) == (
-                            operation_id,
-                        )
-            finally:
-                inference.release_return.set()
 
 
 @pytest.mark.anyio

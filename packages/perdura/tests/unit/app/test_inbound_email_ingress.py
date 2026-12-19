@@ -253,7 +253,7 @@ def _runtime(*, known_correspondent: bool = False, agent_sent: str = "") -> _Run
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Inbound email",
-                    goal="Route watched email into its Context channel",
+                    instructions="Route watched email into its Context channel",
                 ),
                 communication=CommunicationState(
                     endpoints=endpoints, memberships=memberships

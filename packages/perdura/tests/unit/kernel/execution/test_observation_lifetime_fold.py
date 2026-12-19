@@ -96,7 +96,7 @@ def _context(message_id: str) -> AgentContext:
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
                 context_id=LONG_CONTEXT_ID,
-                goal="Preserve the recorded observations",
+                instructions="Preserve the recorded observations",
             ),
             skills=(),
             timezone_policy=TimezonePolicy(),

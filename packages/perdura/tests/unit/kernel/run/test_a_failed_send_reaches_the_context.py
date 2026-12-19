@@ -40,7 +40,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.context.execution_input import pending_context_deliveries
-from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.delivery.messages import DELIVERY_ABANDONED, DeliveryAbandoned
@@ -52,6 +51,7 @@ from perdura.kernel.delivery.models import (
     DeliveryState,
 )
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
+from perdura.kernel.run.models import RunPhase
 from perdura.primitive.identities import (
     ChannelId,
     DeliveryId,
@@ -65,7 +65,7 @@ _DELIVERY = DeliveryId("weekly-report-delivery")
 _NOTICE = MessageId("weekly-report-abandoned")
 
 
-def _sent_by_ended_execution(*, settled: bool) -> ContextState:
+def _sent_by_ended_execution() -> ContextState:
     """A workspace whose ended execution sent a Message that then failed."""
 
     state = state_with_prior_run()
@@ -99,19 +99,7 @@ def _sent_by_ended_execution(*, settled: bool) -> ContextState:
             category=DeliveryErrorCategory.PROVIDER_REJECTION, detail="chat closed"
         ),
     )
-    record = state.record.model_copy(
-        update={
-            "layer": AgentRole.WORKSPACE,
-            "goal_outcome": ContextGoalReturned(
-                message_id=MessageId("prior-ended"),
-                occurred_at=OccurredAt(1),
-                execution_id=OTHER_RUN_ID,
-                step_id=OTHER_STEP_ID,
-            )
-            if settled
-            else None,
-        }
-    )
+    record = state.record.model_copy(update={"layer": AgentRole.WORKSPACE})
     return state.model_copy(
         update={
             "record": record,
@@ -200,7 +188,7 @@ async def _alerts(state):
 async def test_a_failed_send_of_an_ended_execution_reaches_and_wakes_the_current_one() -> (
     None
 ):
-    failed = _abandon(_sent_by_ended_execution(settled=False))
+    failed = _abandon(_sent_by_ended_execution())
 
     assert _notice_deliveries(failed) == ((RUN_ID, True),)
     assert _NOTICE in {item.message_id for item in pending_context_deliveries(failed)}
@@ -208,15 +196,17 @@ async def test_a_failed_send_of_an_ended_execution_reaches_and_wakes_the_current
 
 
 @pytest.mark.anyio
-async def test_a_failed_send_after_the_goal_settled_is_shown_to_the_person() -> None:
-    failed = _abandon(_sent_by_ended_execution(settled=True))
+async def test_a_failed_send_no_live_run_will_read_is_shown_to_the_person() -> None:
+    delivered = _abandon(_sent_by_ended_execution())
+    current = delivered.run(RUN_ID)
+    failed = delivered.with_execution(
+        current.model_copy(
+            update={"phase": RunPhase.SUCCEEDED, "settled_at": OccurredAt(8)}
+        )
+    )
 
-    # Delivered to the Context, but it reopens no settled goal by itself.
-    assert _notice_deliveries(failed) == ((RUN_ID, False),)
-    assert failed.record.goal_outcome is not None
     (alert,) = await _alerts(failed)
     assert (alert.message_id, alert.delivery_failed) == (_SENT, True)
 
-    # It stays pending for the Context, so the next execution a person's
-    # message admits is given it.
+    # It stays pending for the Context, so the next execution is given it.
     assert _NOTICE in {item.message_id for item in pending_context_deliveries(failed)}

@@ -33,7 +33,6 @@ from perdura.infra.runtime.python_value_repository import (
 )
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.filesystem import build_context_filesystem_projection
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -85,8 +84,7 @@ def _state(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal="Ship it",
-                goal_signature=ContextGoalSignature(arguments=arguments_ref),
+                instructions="Ship it",
             ),
             communication=operator_channel_state(str(context_id)),
         )
@@ -148,7 +146,7 @@ def _execution(run_id: RunId, arguments_ref: PythonValueRef) -> CommittedStepExe
         arguments_ref=arguments_ref,
     )
     return CommittedStepExecution(
-        goal_signature=state.record.goal_signature,
+        layer=AgentRole.WORKSPACE,
         run=state.run(run_id),
         attempt=AttemptOrdinal(1),
         step_id=StepId("step-1"),
@@ -158,7 +156,7 @@ def _execution(run_id: RunId, arguments_ref: PythonValueRef) -> CommittedStepExe
             definition=AgentDefinition(base_instructions=("Read source.",)),
             data_plane=AgentDataPlane(
                 context=AgentDataPlaneContext(
-                    context_id=state.record.context_id, goal="Read"
+                    context_id=state.record.context_id, instructions="Read"
                 ),
                 skills=(),
                 timezone_policy=TimezonePolicy(),
@@ -239,7 +237,7 @@ def test_resolver_binds_explicit_context_plan(
     )
     preparation = resolver.resolve(execution)
 
-    assert preparation.context.goal == "Ship it"
+    assert preparation.context.instructions == "Ship it"
     assert preparation.arguments == encoded_python_value({})
     assert len(preparation.work_item_bindings) == 1
     binding = preparation.work_item_bindings[0]

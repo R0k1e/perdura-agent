@@ -141,9 +141,7 @@ class LocalOperatorContextReads:
         self.authorize_operator_call(call)
         await self._opening_settled(context_id)
         try:
-            return await self._contexts.read_goal_creator_operation(
-                context_id, operation_id
-            )
+            return await self._contexts.read_current_operation(context_id, operation_id)
         except LookupError:
             return None
 

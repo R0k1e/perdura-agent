@@ -57,7 +57,7 @@ def test_a_first_event_input_is_retained_and_reserved_by_the_fresh_execution() -
                 context_id=owner,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="Observe inputs",
+                instructions="Observe inputs",
             ),
         )
     )

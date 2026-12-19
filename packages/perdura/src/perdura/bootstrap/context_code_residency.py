@@ -141,7 +141,7 @@ from perdura.infra.runtime.execution.process_environment_preparation import (
     capture_startup_task_dotenv,
 )
 from perdura.infra.runtime.execution.python_value_syscall import (
-    PythonValueSandboxSyscallArgumentNormalizer,
+    IdentitySandboxSyscallArgumentNormalizer,
 )
 from perdura.infra.runtime.execution.recorded_runtime_factory import (
     recorded_handle_authorities,
@@ -1449,8 +1449,8 @@ class ContextCodeEffects:
                         fields={
                             "context_id": object_id,
                             **(
-                                {"goal": target.record.goal}
-                                if target.record.goal
+                                {"instructions": target.record.instructions}
+                                if target.record.instructions
                                 else {}
                             ),
                         },
@@ -2237,7 +2237,7 @@ class ContextCodeRuntimeFactory:
                 routes.append(
                     {
                         "context_id": str(metadata.context_id),
-                        "instructions": metadata.goal,
+                        "instructions": metadata.instructions,
                     }
                 )
         return tuple(routes)
@@ -2386,9 +2386,7 @@ class ContextCodeRuntimeFactory:
                     network,
                     self.capabilities,
                 ),
-                argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
-                    repository=values, transfer_reader=process, clock=runtime.clock
-                ),
+                argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
                 visible_tool_owner=lambda tool_name: registry.resolve_visible_tool_result_owner(
                     tool_name
                 ),

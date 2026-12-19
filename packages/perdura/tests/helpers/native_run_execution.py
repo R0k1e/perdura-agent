@@ -159,7 +159,7 @@ class NativeExecutionProjection:
             AgentDataPlane(
                 context=AgentDataPlaneContext(
                     context_id=state.record.context_id,
-                    goal=state.record.goal,
+                    instructions=state.record.instructions,
                 ),
                 skills=(),
                 timezone_policy=TimezonePolicy(),

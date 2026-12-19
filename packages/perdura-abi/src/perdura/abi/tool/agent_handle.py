@@ -4,10 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from perdura.abi.context import (
-    ContextGoalStatus,
-    ContextLifecycle,
-)
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.context_observation import (
     ContextResultObservation,
     ContextSubscriptionObservation,
@@ -15,7 +12,6 @@ from perdura.abi.context_observation import (
 )
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.current_context import get_sandbox_ctx
-from perdura.abi.execution.python_value import PythonReturnContract
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.tool.availability import (
@@ -138,11 +134,10 @@ class AgentHandle(BaseHandle):
     model_config = ConfigDict(arbitrary_types_allowed=True, validate_assignment=True)
 
     context_id: ContextId = Field(frozen=True)
-    goal: str | None = None
+    instructions: str | None = None
     parent_context_id: ContextId | None = Field(default=None, frozen=True)
     operation_id: OperationId | None = Field(default=None, frozen=True)
     lifecycle: ContextLifecycle = ContextLifecycle.OPEN
-    goal_status: ContextGoalStatus = ContextGoalStatus.PENDING
     revision: int = 0
     position: int = 0
     control_revision: int = 0
@@ -150,44 +145,29 @@ class AgentHandle(BaseHandle):
     plan: tuple[ContextWorkObservation, ...] = ()
     active_subscriptions: tuple[ContextSubscriptionObservation, ...] = ()
     latest_result: ContextResultObservation | None = None
-    _arguments: dict[str, object] = PrivateAttr(default_factory=dict)
-    _returns: PythonReturnContract | None = PrivateAttr(default=None)
     _opened_message_id: MessageId | None = PrivateAttr(default=None)
 
     def __repr__(self) -> str:
         return (
-            f"<AgentHandle goal={self.goal!r} status={self.goal_status.value} "
+            f"<AgentHandle instructions={self.instructions!r} "
             f"lifecycle={self.lifecycle.value}>"
         )
 
-    def _bind_goal(
-        self,
-        arguments: dict[str, object],
-        returns: PythonReturnContract | None,
-        opened_message_id: MessageId | None,
-    ) -> None:
-        self._arguments = arguments
-        self._returns = returns
+    def _bind_opening(self, opened_message_id: MessageId | None) -> None:
         self._opened_message_id = opened_message_id
 
     @property
     def opened_message_id(self) -> MessageId:
         if self._opened_message_id is None:
-            raise ValueError("Only the bound current Context carries its goal Message")
+            raise ValueError(
+                "Only the bound current Context carries its opening Message"
+            )
         return self._opened_message_id
-
-    @property
-    def args(self) -> dict[str, object]:
-        return self._arguments
-
-    @property
-    def returns(self) -> PythonReturnContract | None:
-        return self._returns
 
     contract: ClassVar[HandleSpec] = HandleSpec(
         handle_type="AgentHandle",
         catalog_signed_methods=("delegate", "send"),
-        description="An Agent reference. state() reads a flat, Step-frozen dict: goal, status, lifecycle, paused, plan, active_subscriptions and latest_result when available. Each Step refreshes held Handles.",
+        description="An Agent reference. state() reads a flat, Step-frozen dict: instructions, lifecycle, paused, plan, active_subscriptions and latest_result when available. Each Step refreshes held Handles.",
         resource_type="context",
         identity_fields=("context_id",),
         tier=HandleDisclosureTier.CHAIN,
@@ -196,12 +176,8 @@ class AgentHandle(BaseHandle):
             projection=HandleProjectionSpec(
                 fields=(
                     HandleScalarProjection(
-                        select=HandleProjectionSelect.PRESENT, display_key="goal"
-                    ),
-                    HandleScalarProjection(
                         select=HandleProjectionSelect.PRESENT,
-                        display_key="status",
-                        source_key="goal_status",
+                        display_key="instructions",
                     ),
                     HandleScalarProjection(
                         select=HandleProjectionSelect.PRESENT, display_key="lifecycle"
@@ -229,8 +205,7 @@ class AgentHandle(BaseHandle):
                 )
             ),
             field_descriptions=(
-                ("goal", "Current goal."),
-                ("status", "Pending, returned, failed or closed."),
+                ("instructions", "Who this Agent is and what it is responsible for."),
                 ("lifecycle", "Context lifecycle."),
                 ("paused", "Whether input waits for resume."),
                 ("plan", "Recorded Work progress."),
@@ -244,7 +219,7 @@ class AgentHandle(BaseHandle):
                 "cancel",
                 ContextHostOperation.CANCEL,
                 "async def cancel() -> dict[str, object]",
-                "Cancel this Agent's current execution when its Context processes the command; its goal stays pending. To end the Agent, use close().",
+                "Cancel this Agent's current execution when its Context processes the command. To end the Agent, use close().",
             ),
             context_control_method_contract(
                 "pause",
@@ -318,15 +293,15 @@ class AgentHandle(BaseHandle):
             context_control_method_contract(
                 "rename",
                 ContextHostOperation.RENAME,
-                'async def rename(title: str) -> {"context_id": str, "title": str, "goal": str, "lifecycle": str, "revision": int}',
+                'async def rename(title: str) -> {"context_id": str, "title": str, "instructions": str, "lifecycle": str, "revision": int}',
                 "Give this workspace the title the person asked for, as their rename does.",
                 availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
                 "revise",
                 ContextHostOperation.REVISE,
-                'async def revise(goal: str) -> {"context_id": str, "title": str, "goal": str, "lifecycle": str, "revision": int}',
-                "Replace this workspace's goal with the revised one; a returned goal becomes pending again.",
+                'async def revise(instructions: str) -> {"context_id": str, "title": str, "instructions": str, "lifecycle": str, "revision": int}',
+                "Replace this workspace's instructions with the revised ones; the workspace is told of the change.",
                 availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
@@ -486,12 +461,14 @@ class AgentHandle(BaseHandle):
             )
 
     class revise(HandleTool):
-        async def __call__(self, goal: str) -> JsonObject:
-            if not isinstance(goal, str) or not goal.strip():
-                raise ValueError("revise: goal must be non-empty text")
+        async def __call__(self, instructions: str) -> JsonObject:
+            if not isinstance(instructions, str) or not instructions.strip():
+                raise ValueError("revise: instructions must be non-empty text")
             return _JSON_OBJECT.validate_python(
                 await _context_call(
-                    self._handle, ContextHostOperation.REVISE, {"goal": goal}
+                    self._handle,
+                    ContextHostOperation.REVISE,
+                    {"instructions": instructions},
                 )
             )
 

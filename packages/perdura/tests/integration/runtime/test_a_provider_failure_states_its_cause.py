@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ProviderRefusal,
@@ -26,7 +27,6 @@ from perdura.kernel.execution.models import (
     ErrorCategory,
     StepTerminalKind,
 )
-from perdura.sdk import ContextExecutionStatus
 
 pytestmark = [
     pytest.mark.xdist_group("provider-failure-states-its-cause"),
@@ -94,7 +94,7 @@ async def test_a_refused_request_states_the_providers_error_and_keeps_the_run_me
         task="ask a provider that refuses the request",
     )
 
-    assert run.result.execution_status is ContextExecutionStatus.FAILED
+    assert run.result.status is RunOutcomeStatus.FAILED
     refused = _refused_inference(run, ProviderErrorCode.INVALID_CONFIGURATION)
     stated = _stated_upstream(refused)
     expected_message = _REFUSED_MESSAGE.replace(
@@ -115,20 +115,18 @@ async def test_a_refused_request_states_the_providers_error_and_keeps_the_run_me
     assert run_error.agent_sentence == refused.error.agent_sentence
     # The Run's message is the class sentence the Task's summary holds; the
     # provider's words are stated beside it, to the Agent and a parent only.
-    assert run.result.execution_error is not None
+    assert run.result.error is not None
     assert (
-        run.result.execution_error.message
+        run.result.error
         == run_error.developer.summary
         == refused.error.developer.summary
     )
     assert run_error.agent_sentence != run_error.developer.summary
     assert (
-        run.result.execution_error.provider_code
-        == ProviderErrorCode.INVALID_CONFIGURATION.value
+        run.result.error.provider_code == ProviderErrorCode.INVALID_CONFIGURATION.value
     )
     assert (
-        run.result.execution_error.provider_category
-        == ProviderErrorCategory.CONFIGURATION.value
+        run.result.error.provider_category == ProviderErrorCategory.CONFIGURATION.value
     )
 
 
@@ -155,9 +153,7 @@ async def test_an_overflow_states_its_cause_and_lets_the_context_continue(
         capture_report=True,
     )
 
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
-    )
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
 
     assert run.written_report == {"continued": True}
 

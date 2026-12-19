@@ -10,7 +10,11 @@ refusal, and the filtered check tool surface -- is covered end-to-end by
 from __future__ import annotations
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
 from helpers.http_app import (
     read_test_context_steps,
@@ -25,13 +29,7 @@ from helpers.queued_inference import (
 from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
-from perdura.sdk import (
-    ContextCompletionReport,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as RemoteContextId
 from returns.result import Success
 
@@ -90,11 +88,11 @@ async def _run(
     responses: tuple[str, ...],
     *,
     idempotency_key: str,
-) -> ContextCompletionReport:
+) -> RunOutcome:
     lane_inference.load(responses)
     result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="exercise Work and Message convergence",
+            instructions="exercise Work and Message convergence",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -121,7 +119,7 @@ async def test_send_returns_one_message_handle_after_legal_greeting_lifecycle(
         (OBSERVE_INPUT_PROGRAM, _SEND_HANDLE_PROGRAM, _SEND_HANDLE_REPORT_PROGRAM),
         idempotency_key="run:work-message-send-handle",
     )
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert isinstance(run.output, dict)
     assert run.output == {
         "handle_type": "CommunicationMessageHandle",
@@ -163,7 +161,7 @@ async def test_later_step_reads_exact_recorded_historical_mailbox(
         (_FAIL_FIRST_STEP_PROGRAM, _READ_HISTORY_PROGRAM),
         idempotency_key="run:historical-mailbox",
     )
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     steps = await host.read(read_test_context_steps, run.context_id)
     step_zero = await host.read(
         read_test_run_step_context,

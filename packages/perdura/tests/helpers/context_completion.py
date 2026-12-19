@@ -1,51 +1,206 @@
-"""Join Context work across independently bounded public observation requests.
+"""Wait until a Context's work stops, and read how its latest Run ended.
 
-One waiting observation ends at the Host's own result wait window, which a busy
-machine can outlast. A Host timeout leaves the goal pending, so these helpers
-observe again until the goal settles, bounded only by the shared backstop.
+A Context has no goal outcome. Tests that start work and need its end read
+committed state: the work stops when nothing runs or is queued and the latest
+Run settled, or waits non-interactively on an interaction or approval, or the
+Context is paused. The returned value is the public projection a Step recorded
+for its return.
 """
 
-import anyio
-from perdura.sdk import Client, ContextCompletionReport, ContextGoalResult, ContextId
-from perdura.sdk.errors import RemoteFailure, RemoteProblem, RemoteProblemKind
-from returns.result import Failure, Result
+from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from enum import StrEnum, unique
+from pathlib import Path
+
+import anyio
+from perdura.abi.execution.interaction_mode import RunInteractionMode
+from perdura.abi.execution.run_wait_reason import RunWaitReasonKind
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.run.failure import RunFailureClaimOrigin
+from perdura.kernel.run.final_failure import run_finally_failed
+from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunPhase, RunRecord
+from perdura.primitive.identities import ContextId
+from perdura.primitive.json import JsonValue
+from perdura.sdk import Client
+from perdura.sdk import ContextId as RemoteContextId
+from perdura.sdk.errors import RemoteFailure
+from returns.result import Result, Success
+
+from helpers.http_app import read_test_context_state, test_client_store_root
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 
+_POLL_SECONDS = 0.02
 
-def _host_wait_ended(observed: Result[object, RemoteFailure]) -> bool:
-    if not isinstance(observed, Failure):
+
+@unique
+class RunOutcomeStatus(StrEnum):
+    """How the Context's latest Run stands when its work stopped."""
+
+    RETURNED = "returned"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    PENDING = "pending"
+
+
+@dataclass(frozen=True)
+class RunOutcome:
+    context_id: ContextId
+    status: RunOutcomeStatus
+    output: JsonValue | None
+    error: str | None
+    failure_origin: RunFailureClaimOrigin | None
+    state: ContextState
+
+    @property
+    def step_count(self) -> int:
+        return len(self.state.steps)
+
+
+def _work_stopped(state: ContextState) -> bool:
+    if state.record.paused:
+        return True
+    if not state.runs:
         return False
-    error = observed.failure()
-    return isinstance(error, RemoteProblem) and error.code is RemoteProblemKind.TIMEOUT
+    if any(run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED} for run in state.runs):
+        return False
+    latest = state.runs[-1]
+    if latest.phase in {RunPhase.SUCCEEDED, RunPhase.CANCELLED} or run_finally_failed(
+        latest
+    ):
+        return True
+    non_interactive = (
+        latest.configuration.settings.interaction_mode
+        is RunInteractionMode.NON_INTERACTIVE
+    )
+    return (
+        latest.phase is RunPhase.WAITING
+        and non_interactive
+        and latest.wait_reason is not None
+        and latest.wait_reason.kind is RunWaitReasonKind.APPROVAL_PENDING
+    )
+
+
+def _returned_output(state: ContextState, run: RunRecord) -> JsonValue | None:
+    for step in reversed(state.steps):
+        if step.run_id != run.invocation.run_id:
+            continue
+        terminal = step.terminal
+        if terminal is None or terminal.output is None or terminal.output.value is None:
+            continue
+        projection = terminal.output.public_projection
+        return terminal.output.value_excerpt if projection is None else projection.value
+    return None
+
+
+def run_outcome(state: ContextState) -> RunOutcome:
+    """How the latest Run of a Context ended, read from committed state."""
+
+    latest = state.runs[-1] if state.runs else None
+    if latest is None:
+        status = RunOutcomeStatus.PENDING
+    elif latest.phase is RunPhase.SUCCEEDED:
+        status = RunOutcomeStatus.RETURNED
+    elif latest.phase is RunPhase.CANCELLED:
+        status = RunOutcomeStatus.CANCELLED
+    elif run_finally_failed(latest):
+        status = RunOutcomeStatus.FAILED
+    else:
+        status = RunOutcomeStatus.PENDING
+    return RunOutcome(
+        context_id=state.record.context_id,
+        status=status,
+        output=None
+        if latest is None or status is not RunOutcomeStatus.RETURNED
+        else _returned_output(state, latest),
+        error=None
+        if latest is None or latest.error is None
+        else latest.error.developer.summary,
+        failure_origin=None if latest is None else latest.failure_claim_origin,
+        state=state,
+    )
+
+
+async def observe_outcome(read: Callable[[], Awaitable[ContextState]]) -> RunOutcome:
+    """Wait until the read Context's work stops, with no bound of its own."""
+
+    while True:
+        state = await read()
+        if _work_stopped(state):
+            return run_outcome(state)
+        await anyio.sleep(_POLL_SECONDS)
+
+
+async def observe_store_outcome(store_root: Path, context_id: ContextId) -> RunOutcome:
+    return await observe_outcome(
+        lambda: read_test_context_state(store_root, context_id)
+    )
+
+
+async def wait_for_outcome(read: Callable[[], Awaitable[ContextState]]) -> RunOutcome:
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        return await observe_outcome(read)
+
+
+def context_family(
+    states: tuple[ContextState, ...], context_id: ContextId
+) -> tuple[ContextState, ...]:
+    """The Context first, then every Context below it, in creation order."""
+
+    family = [state for state in states if state.record.context_id == context_id]
+    if len(family) != 1:
+        raise KeyError(context_id)
+    members = {context_id}
+    grew = True
+    while grew:
+        grew = False
+        for state in states:
+            record = state.record
+            if record.context_id not in members and record.parent_context_id in members:
+                family.append(state)
+                members.add(record.context_id)
+                grew = True
+    return tuple(family)
 
 
 async def observe_context_completion(
-    client: Client, context_id: ContextId
-) -> Result[ContextCompletionReport, RemoteFailure]:
-    """Observe until the goal settles, with no bound of its own.
+    client: Client, context_id: RemoteContextId | ContextId
+) -> RunOutcome:
+    """Wait until the Context's work stops, with no bound of its own.
 
     For a caller that bounds the wait itself, such as by whether any Context of
     a group it started is still advancing.
     """
-    while True:
-        observed = await client.contexts.completion(context_id, wait_for_result=True)
-        if not _host_wait_ended(observed):
-            return observed
+
+    return await observe_store_outcome(
+        test_client_store_root(client), ContextId(str(context_id))
+    )
 
 
 async def wait_for_context_completion(
-    client: Client, context_id: ContextId
-) -> Result[ContextCompletionReport, RemoteFailure]:
+    client: Client, context_id: RemoteContextId | ContextId
+) -> Result[RunOutcome, RemoteFailure]:
+    """Wait, bounded by the shared backstop, until the Context's work stops.
+
+    Always a ``Success``: committed state, not a remote read, is observed.
+    """
+
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        return await observe_context_completion(client, context_id)
+        return Success(await observe_context_completion(client, context_id))
 
 
-async def wait_for_context_result(
-    client: Client, context_id: ContextId
-) -> Result[ContextGoalResult, RemoteFailure]:
+async def wait_for_store_outcome(store_root: Path, context_id: ContextId) -> RunOutcome:
     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while True:
-            observed = await client.contexts.result(context_id, wait_for_result=True)
-            if not _host_wait_ended(observed):
-                return observed
+        return await observe_store_outcome(store_root, context_id)
+
+
+async def wait_for_store_completion(
+    store_root: Path, context_id: RemoteContextId | ContextId
+) -> Result[RunOutcome, RemoteFailure]:
+    """`wait_for_context_completion` for a live test Host named by its store.
+
+    For a client the test opened itself, such as a lane Host's SDK client.
+    """
+
+    return Success(await wait_for_store_outcome(store_root, ContextId(str(context_id))))

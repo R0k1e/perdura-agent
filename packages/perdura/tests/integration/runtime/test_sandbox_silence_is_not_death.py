@@ -284,7 +284,8 @@ async def _release_the_serialization_after_the_bound(private_root: Path) -> None
 async def _start_run(client: Client, task: str, key: str) -> ContextCreated:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task, spec=ContextCreateSpec(model_id="fake-model", mcp_servers=())
+            instructions=task,
+            spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(key),
     )

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
 from perdura.abi.plugin.channel import ChannelTextMessageData
@@ -52,7 +54,7 @@ async def test_an_alert_is_listed_until_the_reader_has_seen_it(
     lane_inference.load((_SEND_RUN,))
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Watch the training run.",
+            instructions="Watch the training run.",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -61,8 +63,8 @@ async def test_an_alert_is_listed_until_the_reader_has_seen_it(
         idempotency_key=IdempotencyKey("alert-reaches-dashboard-run"),
     )
     assert isinstance(created, Success), created
-    completed = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    completed = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(completed, Success), completed
     context_id = ContextId(completed.unwrap().context_id)

@@ -12,15 +12,12 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import register_standard_plugins
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import context_commands
-from helpers.long_context_history import long_context
 from helpers.native_handle_result import bind_handle_runtime
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.prepared_shell_context import (
     recorded_shell_context,
     shell_context_resources,
 )
-from helpers.python_values import python_value_ref
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.execution.context import FilesystemDirectoryPort, StepKernelCtx
@@ -42,7 +39,6 @@ from perdura.abi.execution.sandbox import (
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
-    StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
@@ -79,7 +75,6 @@ from perdura.abi.plugin.tool_result import (
 )
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.handle_ready import (
-    ContextGoalIdentity,
     HandleCompletionWithError,
     HandleCompletionWithResult,
     HandleReady,
@@ -112,29 +107,17 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.shell_runtime_ports import detect_boundary_violation
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
-from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.goal import (
-    ContextGoalCreator,
-    ContextGoalReturned,
-    ContextGoalSignature,
-)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.operation.context_goal_completion import (
-    plan_context_goal_completion,
-)
 from perdura.kernel.operation.handle_ready import (
     HANDLE_READY,
     HandleReadyPresentation,
 )
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     RecordSyscallRequest,
 )
-from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.mcp.handles import MCPCallHandle
 from perdura.plugins.builtin.shell.driver import (
@@ -1077,85 +1060,6 @@ def test_handle_ready_projection_is_owner_fact_without_result_or_internal_identi
         "step": None,
         "line": None,
     }
-
-
-def _goal_completion():
-    state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    (owner,) = state.runs
-    target_id = ContextId("child-context")
-    operation_id = OperationId("context-goal-operation")
-    operation = NativeOperationRecord(
-        host_handle_source_operation_id=None,
-        context_id=state.record.context_id,
-        run_id=owner.invocation.run_id,
-        operation_id=operation_id,
-        origin=StepOperationOrigin(step_id=state.steps[-1].step_id),
-        request=SyscallRequest(
-            name=SyscallName("agents.create"),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={
-                "identity": ContextGoalIdentity(context_id=target_id).model_dump(
-                    mode="json"
-                )
-            },
-        ),
-        request_message_id=MessageId("context-request"),
-        requested_at=OccurredAt(1),
-        deadline_at=OccurredAt(100),
-        phase=OperationPhase.EXECUTING,
-    )
-    state = state.model_copy(
-        update={"operations": NativeOperationState(operations=(operation,))}
-    )
-    outcome = ContextGoalReturned(
-        message_id=MessageId("goal-returned"),
-        occurred_at=OccurredAt(2),
-        execution_id=RunId("child-execution"),
-        step_id=StepId("child-step"),
-        value=python_value_ref("child-result"),
-    )
-    signature = ContextGoalSignature(
-        creator=ContextGoalCreator(
-            context_id=state.record.context_id,
-            execution_id=owner.invocation.run_id,
-            operation_id=operation_id,
-        )
-    )
-    command = plan_context_goal_completion(target_id, signature, outcome, operation)
-    return state, outcome, operation, command
-
-
-def test_context_goal_outcome_and_result_share_one_durable_operation() -> None:
-    state, target, operation, command = _goal_completion()
-    operation_id = operation.operation_id
-    owner = state.runs[-1]
-    definition = next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=30)
-        )
-        if item.name == command.name
-    )
-    assert definition.authorizer(command.data, state)
-    messages = definition.decision(command.data, state)
-    assert tuple(item.meta.name for item in messages) == (
-        SYSCALL_SUCCEEDED,
-        HANDLE_READY,
-    )
-    definitions = {item.name: item for item in context_message_definitions()}
-    current: BaseModel = state
-    for message in messages:
-        current = definitions[message.meta.name].reducer(current, message)
-    assert isinstance(current, ContextState)
-    ready = HandleReady.model_validate(messages[1].data)
-    assert (ready.context_id, ready.owner_run_id, ready.operation_id) == (
-        state.record.context_id,
-        owner.invocation.run_id,
-        operation_id,
-    )
-    assert current.operations.require(
-        operation_id
-    ).succeeded_result.value == target.value.model_dump(mode="json")
 
 
 @pytest.mark.anyio

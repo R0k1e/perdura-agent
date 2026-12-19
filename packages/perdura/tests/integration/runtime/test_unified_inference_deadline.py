@@ -236,7 +236,7 @@ async def test_pending_decision_records_the_in_force_total_deadline(
             ) as client:
                 started = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="wait for a provider completion",
+                        instructions="wait for a provider completion",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=()
                         ),
@@ -310,7 +310,7 @@ async def test_stalled_provider_reaches_typed_operation_timeout_before_actor_rep
             ) as client:
                 started = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="run one inference against a provider that never terminates",
+                        instructions="run one inference against a provider that never terminates",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=()
                         ),

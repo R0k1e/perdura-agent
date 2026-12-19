@@ -79,6 +79,8 @@ class PythonValueProducerKind(StrEnum):
 
 @unique
 class PythonValueSlot(StrEnum):
+    # CONTEXT_ARGUMENTS, CONTEXT_RETURN_CONTRACT and CONTEXT_RETURN_VALUE name
+    # values stores wrote while a Context had a goal; nothing writes them now.
     CONTEXT_ARGUMENTS = "context_arguments"
     CONTEXT_CREATION_INPUT = "context_creation_input"
     CONTEXT_RETURN_CONTRACT = "context_return_contract"

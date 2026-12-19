@@ -509,7 +509,7 @@ def _ready_for_operation(
 async def _create_context(client: Client, *, task: str, key: str) -> ContextCreated:
     created = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),

@@ -45,14 +45,15 @@ async def opening_receipt_item(
     *,
     opening_words: tuple[DashboardOriginatingRequestView, ...],
     opened_at: OccurredAt | None,
-    goal_revised: bool,
+    instructions_revised: bool,
+    agent_opened: bool,
     read_step: Callable[[StepId], Awaitable[StepProjectionFacts]] | None = None,
 ) -> WorkItemId | None:
     """A single opening item can carry the workspace's complete record."""
     person_opened = state.record.layer is AgentRole.WORKSPACE and (
-        state.record.goal_signature.creator is None or bool(opening_words)
+        not agent_opened or bool(opening_words)
     )
-    if len(state.work.items) != 1 or not person_opened or goal_revised:
+    if len(state.work.items) != 1 or not person_opened or instructions_revised:
         return None
     (item,) = state.work.items
     if not await _is_opening_work(state, item, opened_at, read_step):
@@ -97,12 +98,6 @@ async def _is_opening_work(
         None,
         state.record.opened_message_id,
         state.record.creation_message_id,
-    ):
-        return False
-    if state.record.goal_outcome is not None and any(
-        candidate.admitted_at is not None
-        and candidate.admitted_at > state.record.goal_outcome.occurred_at
-        for candidate in state.runs
     ):
         return False
     later = state.runs[1:]

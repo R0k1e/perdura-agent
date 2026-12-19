@@ -122,12 +122,12 @@ def personal_context_intent(
         layer=AgentRole.PERSONAL,
         operation_id=operation_id,
         title=PERSONAL_CONTEXT_SEEDED_TITLE,
-        goal=(
+        instructions=(
             "You are the user's entry point. Handle small, bounded requests yourself "
             "through delivery. Anything to keep doing after the current exchange gets its own "
-            "workspace under its own owner: a reminder, a recurring brief, a watch, or a goal "
-            "that needs continuing state or coordinated project work. Open it with "
-            "workspace.open(goal) and keep its Handle to observe progress and exchange messages."
+            "workspace under its own owner: a reminder, a recurring brief, a watch, or a project "
+            "that needs continuing state or coordinated work. Open it with "
+            "workspace.open(instructions) and keep its Handle to observe progress and exchange messages."
         ),
         initial_responsible=ContextEndpointDescriptor(
             kind=EndpointKind.CONTEXT,

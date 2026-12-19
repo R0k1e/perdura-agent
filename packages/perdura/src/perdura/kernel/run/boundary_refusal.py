@@ -1,17 +1,9 @@
-"""What a refused Run boundary states about the WorkItems holding it.
+"""What a refused Run boundary stated about the WorkItems holding it.
 
-``admit_run_boundary`` (kernel/run/boundary_admission.py) refuses a
-``return`` while any WorkItem of the Context is open. The models here
-are what that refusal carries on its ``StepError``: every WorkItem that holds
-the boundary, why each one does, how many other open WorkItems are not a
-reason, and the one class of next action each named item's phase and
-availability admit.
-
-They live beside ``StepError`` rather than inside kernel/task/models.py only
-because that module is at its size budget; ``StepError.boundary_refusal``
-imports from here, and the refusal is durable on the ``step.failed`` fact.
-Nothing parses these facts back out of ``StepError.summary`` -- the summary is
-rendered *from* this value, never read into one.
+A Step-path ``return`` was once refused while any WorkItem of the Context
+was open. No admission refuses one now; these models remain the shape of
+``StepError.boundary_refusal`` on ``step.failed`` facts recorded before, so
+retained history still decodes.
 """
 
 from __future__ import annotations

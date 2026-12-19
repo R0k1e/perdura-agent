@@ -17,11 +17,12 @@ Agent reads changes when one lands.
 
 Labels are written in the language of the person's request. A Run the
 person's message triggered uses that message. A first Run the person did not
-trigger uses the request that opened its workspace or goal: for a Context
+trigger uses the request that opened its workspace: for a Context
 another Run opened, the person's last messages that Run had received when it
-opened it; otherwise the person's last messages in the Context, else its goal.
+opened it; otherwise the person's last messages in the Context, else its
+instructions.
 The person's words only show the language; what is labeled is the Run's own
-request and the workspace goal.
+request and the workspace instructions.
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ from perdura.kernel.context.metadata_commands import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
+from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.run.display_name import run_trigger_excerpt
@@ -77,7 +79,7 @@ from perdura.primitive.identities import (
 from perdura.primitive.text import clip_cell
 from returns.result import Failure, Result
 
-# The naming prompt states the trigger and the goal, each bounded, so a long
+# The naming prompt states the trigger and the instructions, each bounded, so a long
 # message costs no more than a short one beyond this.
 _PROMPT_INPUT_CHARS = 2_000
 
@@ -88,7 +90,7 @@ _INSTRUCTIONS = (
 )
 _TITLE_INSTRUCTION = (
     'Also give "title": a short label of at most six words for the Context '
-    "whose goal is stated below."
+    "whose instructions are stated below."
 )
 _REQUEST_LANGUAGE = "Write each label in the language of the request."
 _SAMPLE_LANGUAGE = (
@@ -128,6 +130,7 @@ class RunNaming:
         self,
         *,
         contexts: ContextCommandActorPort,
+        directory: Callable[[], ContextDirectory],
         commands: ContextCommandAdmission,
         coordinator: ContextAdmissionCoordinator,
         inference: RunNamingInferencePort,
@@ -136,6 +139,7 @@ class RunNaming:
         started_at: OccurredAt,
     ) -> None:
         self._contexts = contexts
+        self._directory = directory
         self._commands = commands
         self._coordinator = coordinator
         self._inference = inference
@@ -202,7 +206,7 @@ class RunNaming:
             run,
             _naming_messages(
                 trigger_text=run_trigger_excerpt(state, run) or "Resume pending work",
-                goal=state.record.goal if wants_title else None,
+                context_instructions=state.record.instructions if wants_title else None,
                 language_sample=await self._language_sample(state, run),
             ),
             deadline=self._deadline(),
@@ -257,10 +261,15 @@ class RunNaming:
             received = _last_from_the_person(state, before=before)
             if received:
                 return received
-        creator = state.record.goal_signature.creator
-        if creator is not None and depth < _OPENER_DEPTH:
-            opener = await self._contexts.snapshot(creator.context_id)
-            operation = opener.operations.get(creator.operation_id)
+        entry = self._directory().entry(state.record.context_id)
+        opener_id, _, operation_id = (
+            (None, None, None)
+            if entry is None
+            else entry.intent.source_operation_identity
+        )
+        if opener_id is not None and operation_id is not None and depth < _OPENER_DEPTH:
+            opener = await self._contexts.snapshot(opener_id)
+            operation = opener.operations.get(operation_id)
             if operation is not None:
                 return await self._persons_words(
                     opener, before=operation.requested_at, depth=depth + 1
@@ -272,8 +281,8 @@ class RunNaming:
 
         None when the person's own message triggered the Run: its request is
         in their words. Otherwise the person's messages behind the work, or,
-        when the person wrote nothing, the goal: a workspace a person opened
-        states its goal in their words.
+        when the person wrote nothing, the instructions: a workspace a person
+        opened states its instructions in their words.
         """
 
         trigger = _trigger_message(state, run)
@@ -424,15 +433,28 @@ def _last_from_the_person(
 
 
 def _naming_messages(
-    *, trigger_text: str, goal: str | None, language_sample: str | None
+    *,
+    trigger_text: str,
+    context_instructions: str | None,
+    language_sample: str | None,
 ) -> list[LLMMessage]:
-    labels = _INSTRUCTIONS if goal is None else f"{_INSTRUCTIONS} {_TITLE_INSTRUCTION}"
+    labels = (
+        _INSTRUCTIONS
+        if context_instructions is None
+        else f"{_INSTRUCTIONS} {_TITLE_INSTRUCTION}"
+    )
     language = _REQUEST_LANGUAGE if language_sample is None else _SAMPLE_LANGUAGE
     instructions = f"{labels} {language}"
     request = f"Request:\n{clip_cell(trigger_text, _PROMPT_INPUT_CHARS)}"
-    if goal is not None and goal != trigger_text:
-        request += f"\n\nContext goal:\n{clip_cell(goal, _PROMPT_INPUT_CHARS)}"
-    if language_sample is not None and language_sample not in {trigger_text, goal}:
+    if context_instructions is not None and context_instructions != trigger_text:
+        request += (
+            "\n\nContext instructions:\n"
+            f"{clip_cell(context_instructions, _PROMPT_INPUT_CHARS)}"
+        )
+    if language_sample is not None and language_sample not in {
+        trigger_text,
+        context_instructions,
+    }:
         request += f"\n\nLanguage sample:\n{language_sample}"
     return [
         LLMMessage(role="system", content=instructions),

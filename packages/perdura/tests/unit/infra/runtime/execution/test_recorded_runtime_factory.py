@@ -253,7 +253,7 @@ def _state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("opened"),
             ),
         )
@@ -286,7 +286,6 @@ async def test_factory_composes_one_native_recorded_runtime(tmp_path: Path) -> N
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,)),
         ),
-        goal_signature=state.record.goal_signature,
         run=state.runs[0],
         attempt=AttemptOrdinal(1),
         settings=state.runs[0].configuration.settings,

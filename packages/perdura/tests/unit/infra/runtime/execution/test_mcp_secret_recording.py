@@ -140,7 +140,7 @@ def _initial_state() -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="MCP recording",
-            goal="Keep runtime credentials out of the durable log",
+            instructions="Keep runtime credentials out of the durable log",
             opened_message_id=MessageId("context-opened"),
         ),
     )

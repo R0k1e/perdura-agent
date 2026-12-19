@@ -26,6 +26,7 @@ from helpers.anthropic_messages_endpoint import (
     messages_reply,
     route_messages_to,
 )
+from helpers.context_completion import RunOutcomeStatus
 from helpers.http_app import open_test_http_client, read_test_context_steps
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
@@ -35,7 +36,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import execute_agent_program
 from loguru import logger
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextExecutionStatus
 from PIL import Image
 
 pytestmark = pytest.mark.contract_family("runtime.provider")
@@ -132,7 +132,7 @@ async def test_a_step_on_an_anthropic_route_runs_its_code(
     async with open_test_http_client(store_root) as client:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             run = await execute_agent_program(client, "print the marker")
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output == "done"
     assert endpoint.refused == 0
     assert endpoint.step_requests == 1
@@ -160,7 +160,7 @@ await show(path=str(chart_path))
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             run = await execute_agent_program(client, "Show a chart and return done")
 
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output == "done"
     assert endpoint.step_requests == 2
     messages = endpoint.step_payloads[-1]["messages"]
@@ -196,7 +196,7 @@ async def test_a_text_only_reply_is_told_to_the_agent_and_the_run_goes_on(
     async with open_test_http_client(store_root) as client:
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             run = await execute_agent_program(client, "print the marker")
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output == "done"
     assert endpoint.refused == 0
     assert endpoint.step_requests == 2
@@ -221,7 +221,7 @@ async def test_a_text_reply_then_empty_code_is_refused_and_the_run_goes_on(
         with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
             run = await execute_agent_program(client, "return done")
         steps = await read_test_context_steps(store_root, ContextId(run.context_id))
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output == "done"
     errors = [step.error for step in steps if step.error is not None]
     assert len(steps) == 2

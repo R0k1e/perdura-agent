@@ -6,7 +6,7 @@ the short name recorded when it was registered. That name is not a Context
 title or a Run name, and it does not change when the subscription fires.
 """
 
-from perdura.abi.context import ContextGoalStatus, ContextLifecycle, ResultRef
+from perdura.abi.context import ContextLifecycle, ResultRef
 from perdura.abi.deferred_model import DeferredBoundaryModel
 from perdura.abi.execution.code_run_notify import CodeRunNotify
 from perdura.abi.plugin.events import (
@@ -69,11 +69,10 @@ class ContextReadObservation(DeferredBoundaryModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     context_id: ContextId
     parent_context_id: ContextId | None
-    goal: str
+    instructions: str
     lifecycle: ContextLifecycle
     revision: int = Field(ge=0)
     position: LogPosition
-    goal_status: ContextGoalStatus
     control_revision: int = Field(ge=0)
     paused: bool
     plan: tuple[ContextWorkObservation, ...]

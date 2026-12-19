@@ -12,7 +12,9 @@ import time
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -57,12 +59,14 @@ async def _workspace(
     inference.load((_sends(*texts),))
     created = await host.http.post(
         "/ui-api/v1/contexts",
-        json={"name": key, "goal": f"Handle {key}"},
+        json={"name": key, "instructions": f"Handle {key}"},
         headers={"Idempotency-Key": key},
     )
     assert created.status_code == 200, created.text
     context_id = str(created.json()["context_id"])
-    completed = await wait_for_context_completion(host.sdk, SdkContextId(context_id))
+    completed = await wait_for_store_completion(
+        host.store_root, SdkContextId(context_id)
+    )
     assert isinstance(completed, Success), completed
     return ContextId(context_id)
 

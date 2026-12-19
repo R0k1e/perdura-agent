@@ -46,7 +46,7 @@ _REPORTS_FAILURE = execute_python_turn(
 async def _create(host: LaneHost, key: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Summarise the exports",
+            instructions="Summarise the exports",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(key),

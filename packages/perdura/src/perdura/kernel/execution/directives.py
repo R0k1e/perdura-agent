@@ -11,8 +11,8 @@ from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.notice.agent_context import AgentContext, AgentPromptWindowPolicy
+from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.execution.agent_observation_rendering import CallResult
 from perdura.kernel.execution.agent_prompt import AgentGenerationTurn
 from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
@@ -51,7 +51,8 @@ class ExecuteCommittedStep(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     run: RunRecord
-    goal_signature: ContextGoalSignature
+    # The Context's layer: a child Agent activates no eager capabilities.
+    layer: AgentRole
     attempt: AttemptOrdinal
     step_id: StepId
     step_index: StepSeq
@@ -116,7 +117,6 @@ class RunRebindAuthority(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     run: RunRecord
-    goal_signature: ContextGoalSignature
     attempt: AttemptOrdinal
     settings: ExecutionSettings
     sandbox: SandboxMode = SandboxMode.WORKSPACE_WRITE

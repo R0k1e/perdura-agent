@@ -715,7 +715,7 @@ async def test_a_refused_answer_is_dropped_and_the_connection_stays_up(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "sibling-after-refusal"},
             json={
-                "goal": "Sibling owner remains writable",
+                "instructions": "Sibling owner remains writable",
                 "spec": {"model_id": "model", "mcp_servers": []},
             },
         )

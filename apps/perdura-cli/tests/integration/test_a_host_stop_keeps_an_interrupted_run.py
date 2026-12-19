@@ -1,7 +1,7 @@
-"""A real `perdura start` SIGTERM keeps an interrupted goal unfinished.
+"""A real `perdura start` SIGTERM keeps an interrupted Run unfinished.
 
 Held inference and a sandbox that is still in synchronous CPU code are stopped
-through the CLI process, not through an in-process signal mock. The goal is
+through the CLI process, not through an in-process signal mock. The Runs are
 read back from a later Host on the same temporary Instance. The Host's merged
 output is kept through EOF, including the interpreter tracker tail.
 """
@@ -30,8 +30,8 @@ from helpers.queued_inference import (
     write_scripted_models,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.served_run_phases import served_run_phases
 from helpers.subprocess_environment import host_subprocess_environment
-from perdura.abi.context import ContextGoalStatus
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.stop_budget import HOST_STOP_DEADLINE_SECONDS
@@ -53,7 +53,7 @@ _BUSY_TURN = execute_python_turn(
     "while True:\n"
     "    spins += 1\n",
 )
-_COMPLETED = {ContextGoalStatus.RETURNED.value, ContextGoalStatus.RETURNED.value}
+_SETTLED_PHASES = {"succeeded", "failed", "cancelled"}
 
 
 def _environment(instance_dir: Path, home: Path, temporary: Path) -> dict[str, str]:
@@ -136,7 +136,7 @@ async def _open_run(
     home: Path,
     temporary: Path,
     port: int,
-    goal: str,
+    instructions: str,
 ) -> anyio.abc.Process:
     return await anyio.open_process(
         [
@@ -144,7 +144,7 @@ async def _open_run(
             "-m",
             "perdura",
             "run",
-            goal,
+            instructions,
             "--model",
             SCRIPTED_MODEL_ID,
             "--mcp-servers",
@@ -204,15 +204,17 @@ async def _workspace_id(port: int, instance_dir: Path) -> str:
     response = await _authorized_get(port, instance_dir, "/api/v1/workspaces")
     assert response.status_code == 200, response.status_code
     items = response.json()["items"]
-    assert len(items) == 1, [item.get("goal") for item in items]
+    assert len(items) == 1, [item.get("instructions") for item in items]
     workspace_id = items[0]["workspace_id"]
     assert isinstance(workspace_id, str) and workspace_id
     return workspace_id
 
 
-async def _goal_status(
+async def _run_phases(
     instance_dir: Path, home: Path, temporary: Path, context_id: str
-) -> str:
+) -> list[str]:
+    """The Context's Run phases, newest first, as a later Host reads them."""
+
     port = reserve_local_port()
     host = await _open_host(instance_dir, home, temporary, port)
     received = bytearray()
@@ -222,26 +224,21 @@ async def _goal_status(
         async with anyio.create_task_group() as pumps:
             pumps.start_soon(_pump, host.stdout, received, ready)
             await _wait_until_ready(received, ready)
-            response = await _authorized_get(
-                port,
-                instance_dir,
-                f"/api/v1/contexts/{context_id}/result",
-                wait_for_result=False,
+            phases = await served_run_phases(
+                f"http://127.0.0.1:{port}", instance_dir, context_id
             )
-            assert response.status_code == 200, response.status_code
-            status = response.json()["status"]
-            assert isinstance(status, str)
             pumps.cancel_scope.cancel()
-        return status
+        return phases
     finally:
         if host.returncode is None:
             await _stop_owned(host, limit=_HOST_STOP_LIMIT_SECONDS)
         await host.aclose()
 
 
-def _assert_uncompleted(status: str) -> None:
-    assert status not in _COMPLETED, (
-        f"Host stop recorded a completed goal; status={status!r}"
+def _assert_uncompleted(phases: list[str]) -> None:
+    assert phases, "the interrupted Run is not recorded"
+    assert "succeeded" not in phases, (
+        f"Host stop recorded a completed Run; phases={phases!r}"
     )
 
 
@@ -252,7 +249,7 @@ async def _wait_for_marker(instance_dir: Path) -> None:
 
 
 @pytest.mark.anyio
-async def test_host_sigterm_during_held_inference_leaves_the_goal_uncompleted(
+async def test_host_sigterm_during_held_inference_leaves_the_run_uncompleted(
     tmp_path: Path,
 ) -> None:
     home = tmp_path / "home"
@@ -305,18 +302,18 @@ async def test_host_sigterm_during_held_inference_leaves_the_goal_uncompleted(
                     with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                         await run.wait()
                 await _await_captured(run_out_done, run_err_done)
-            status = await _goal_status(instance_dir, home, temporary, context_id)
-            _assert_uncompleted(status)
-            # The stop ended the model request; it is not the goal's failure.
+            phases = await _run_phases(instance_dir, home, temporary, context_id)
+            _assert_uncompleted(phases)
+            # The stop ended the model request; it is not the Run's failure.
             # The next start recovers the interrupted Step and keeps working.
-            assert status == ContextGoalStatus.PENDING.value
+            assert phases[0] not in _SETTLED_PHASES, phases
         finally:
             await _release(run)
             await _release(host)
 
 
 @pytest.mark.anyio
-async def test_host_sigterm_during_busy_cpu_leaves_the_goal_uncompleted(
+async def test_host_sigterm_during_busy_cpu_leaves_the_run_uncompleted(
     tmp_path: Path,
 ) -> None:
     home = tmp_path / "home"
@@ -391,5 +388,5 @@ async def test_host_sigterm_during_busy_cpu_leaves_the_goal_uncompleted(
         finally:
             await _release(run)
             await _release(host)
-    status = await _goal_status(instance_dir, home, temporary, context_id)
-    _assert_uncompleted(status)
+    phases = await _run_phases(instance_dir, home, temporary, context_id)
+    _assert_uncompleted(phases)

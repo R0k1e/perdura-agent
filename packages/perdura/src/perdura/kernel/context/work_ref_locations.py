@@ -56,7 +56,7 @@ def work_ref_locations(
         located[opened_message_id] = WorkRefLocation(
             coordinate="me.context",
             name="context.opened",
-            excerpt=_excerpt(state.record.goal),
+            excerpt=_excerpt(state.record.instructions),
         )
         wanted.discard(opened_message_id)
     for step_id in (step.step_id for step in state.steps):

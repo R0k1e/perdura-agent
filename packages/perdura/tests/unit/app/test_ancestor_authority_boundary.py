@@ -72,7 +72,6 @@ from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
@@ -310,7 +309,7 @@ def _ancestor(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title=str(writer.context_id),
-            goal="Hold the blocking rule",
+            instructions="Hold the blocking rule",
             revision=writer.live_revision,
             opened_message_id=MessageId(f"{writer.context_id}-opened"),
             declarations=ContextDeclarations(
@@ -684,28 +683,15 @@ async def test_a_run_from_another_goal_epoch_writes_no_ancestor() -> None:
     _unchanged(world)
 
 
-async def test_a_finished_goal_writes_no_ancestor() -> None:
+async def test_a_returned_run_writes_no_ancestor() -> None:
     world = _world(_one())
     state = world.store.states[_REQUESTING]
     run = state.run(world.run_id)
     _replace_requesting(
         world,
-        state.model_copy(
-            update={
-                "record": state.record.model_copy(
-                    update={
-                        "goal_outcome": ContextGoalReturned(
-                            message_id=MessageId("goal-done"),
-                            occurred_at=_CLOCK,
-                            execution_id=run.invocation.run_id,
-                            step_id=run.step_ids[-1],
-                        )
-                    }
-                )
-            }
-        ),
+        state.with_execution(run.model_copy(update={"phase": RunPhase.SUCCEEDED})),
     )
-    result = await _respond(world, "finished-goal")
+    result = await _respond(world, "returned-run")
     assert isinstance(result, Failure)
     assert result.failure().kind.value == "conflict"
     assert "no longer current" in result.failure().problem.message

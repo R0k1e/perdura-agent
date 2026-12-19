@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus
 from helpers.http_app import create_test_http_app
 from helpers.queued_inference import (
     execute_python_turn,
@@ -27,7 +28,6 @@ from perdura.infra.persistence.instance.store_layout import (
 from perdura.infra.runtime.python_value_repository import context_python_values_root
 from perdura.kernel.execution.python_value import PythonValueSlot
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextExecutionStatus
 
 pytestmark = pytest.mark.contract_family("runtime.mailbox")
 
@@ -99,7 +99,7 @@ async def test_a_long_text_value_is_stored_once_and_survives_context_open(
             permissions=owned_context_permissions(),
         )
         assert inference.request_count == 1
-        assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+        assert run.status is RunOutcomeStatus.RETURNED, run.error
         context_id = ContextId(run.context_id)
         report = await read_written_json_object(
             store_root,

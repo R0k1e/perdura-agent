@@ -6,7 +6,9 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import (
     wait_for_context_state,
@@ -95,7 +97,7 @@ async def test_configured_model_search_uses_no_object_approval_card(
             ) as client:
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Observe the model permission boundary",
+                        instructions="Observe the model permission boundary",
                         spec=ContextCreateSpec(
                             model_id=selected.model_id,
                             mcp_servers=[],
@@ -260,7 +262,7 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
             ) as client:
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Observe an approved model search failure",
+                        instructions="Observe an approved model search failure",
                         spec=ContextCreateSpec(
                             model_id=selected.model_id,
                             mcp_servers=[],
@@ -279,8 +281,8 @@ async def test_configured_model_search_keeps_private_configuration_out_of_agent_
                     history_path = (
                         f"/ui-api/v1/contexts/{owner}/channels/{channel}/messages"
                     )
-                    completion = await wait_for_context_completion(
-                        client, SdkContextId(created.unwrap().context_id)
+                    completion = await wait_for_store_completion(
+                        store, SdkContextId(created.unwrap().context_id)
                     )
                     assert isinstance(completion, Success), completion
                     history = await http.get(history_path)

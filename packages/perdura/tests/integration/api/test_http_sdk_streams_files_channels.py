@@ -8,7 +8,9 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -46,7 +48,7 @@ async def test_context_channel_messages_replay_from_a_cursor_and_keep_receipts(
     lane_inference.load((_OPEN_RUN,))
     run_result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="open the native Context channel",
+            instructions="open the native Context channel",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("run:context-channel"),
@@ -54,7 +56,7 @@ async def test_context_channel_messages_replay_from_a_cursor_and_keep_receipts(
     assert isinstance(run_result, Success), run_result
     created = run_result.unwrap()
     context_id = ContextId(created.context_id)
-    settled = await wait_for_context_result(host.sdk, context_id)
+    settled = await wait_for_store_completion(host.store_root, context_id)
     assert isinstance(settled, Success), settled
     channel_id = ChannelId(str(operator_channel_id(RuntimeContextId(context_id.root))))
 
@@ -131,7 +133,7 @@ async def test_public_files_read_from_the_context_roots(
     lane_inference.load((_OPEN_RUN,))
     run_result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="open the native Run filesystem",
+            instructions="open the native Run filesystem",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("run:context-files"),
@@ -139,7 +141,7 @@ async def test_public_files_read_from_the_context_roots(
     assert isinstance(run_result, Success), run_result
     created = run_result.unwrap()
     context_id = ContextId(created.context_id)
-    settled = await wait_for_context_result(host.sdk, context_id)
+    settled = await wait_for_store_completion(host.store_root, context_id)
     assert isinstance(settled, Success), settled
 
     workspace = context_workspace_root(store_root, RuntimeContextId(context_id.root))

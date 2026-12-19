@@ -129,7 +129,7 @@ class Ports:
                 parent_context_id=parent,
                 layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                 title=raw,
-                goal="",
+                instructions="",
                 opened_message_id=MessageId(f"open-{raw}"),
             )
             self.states[owner] = ContextState(
@@ -145,7 +145,7 @@ class Ports:
                         else AgentRole.WORKSPACE,
                         operation_id=OperationId(f"provision-{raw}"),
                         title=raw,
-                        goal="",
+                        instructions="",
                         initial_responsible=responsible_descriptor(owner),
                         parent_endpoint=None
                         if parent is None

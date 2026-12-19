@@ -37,7 +37,6 @@ from perdura.kernel.execution.step_write_receipt_assembly import (
 from perdura.kernel.execution.step_write_receipt_budget import (
     CheckableWorkItemCandidate,
 )
-from perdura.kernel.run.boundary_admission import admit_run_boundary
 from perdura.kernel.run.commands import (
     RecordStepExit,
     RunContinue,
@@ -133,7 +132,6 @@ def decide_record_step_exit(
     execution_config = services.execution_config
     data = _continue_special_step(data, context)
     data = admit_compression_result(data, context)
-    data = admit_run_boundary(data, context)
     data, no_progress_since = admit_progress(
         data,
         context,

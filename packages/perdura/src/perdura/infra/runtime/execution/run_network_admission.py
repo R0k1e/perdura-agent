@@ -163,7 +163,6 @@ class RunNetworkAdmission:
             current.record.context_id != invocation.context_id
             or current.record.lifecycle is not ContextLifecycle.OPEN
             or current.record.opened_message_id is None
-            or current.record.goal_outcome is not None
             or current.record.permission_goal_epoch != run.permission_goal_epoch
             or current.record.paused
             or run.pause_requested

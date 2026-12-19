@@ -1,7 +1,7 @@
 """Generated Public HTTP transport. Do not edit by hand."""
 
 # Generated from schemas/openapi/public-v1.json.
-# Public OpenAPI SHA256: 34e944980e6bc4c923164299e1a8f1830dc1842e4f9823eafbbe1d61b84f22c4
+# Public OpenAPI SHA256: 43b638d8832192f7c2485da218c0ab397e30d068a6038c06a5be21eefde3d1fb
 from __future__ import annotations
 
 import re
@@ -31,11 +31,9 @@ from perdura.sdk._generated.models import (
     ChannelMessageView,
     ChannelReplyThreadPage,
     ChannelSeen,
-    ContextCompletionReport,
     ContextCreated,
     ContextCreateRequest,
     ContextEventListResponse,
-    ContextGoalResult,
     ContextId,
     ContextMetadataPatchRequest,
     ContextMetadataView,
@@ -355,36 +353,6 @@ class GeneratedPublicTransport:
             operations.CONTEXTS_LIST,
             path_parameters={},
             decode=TypeAdapter(PublicContextListView).validate_json,
-            call_options=call_options,
-        )
-
-    async def get_context_completion(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-        call_options: ClientCallOptions,
-    ) -> Result[ContextCompletionReport, RemoteFailure]:
-        return await self._request(
-            operations.CONTEXTS_COMPLETION,
-            path_parameters=_context_path(context_id),
-            params={"wait_for_result": str(wait_for_result).lower()},
-            decode=TypeAdapter(ContextCompletionReport).validate_json,
-            call_options=call_options,
-        )
-
-    async def get_context_result(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-        call_options: ClientCallOptions,
-    ) -> Result[ContextGoalResult, RemoteFailure]:
-        return await self._request(
-            operations.CONTEXTS_RESULT,
-            path_parameters=_context_path(context_id),
-            params={"wait_for_result": str(wait_for_result).lower()},
-            decode=TypeAdapter(ContextGoalResult).validate_json,
             call_options=call_options,
         )
 

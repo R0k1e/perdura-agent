@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import (
     read_test_context_step_context,
     read_test_context_steps,
@@ -25,12 +25,7 @@ from perdura.contracts.dashboard.steps import (
     DashboardRunStepView,
 )
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
 
@@ -80,7 +75,7 @@ async def test_in_place_changes_are_listed_and_counted_and_equal_values_are_not(
     ) as (client, _inference):
         created = await client.contexts.create(
             ContextCreateRequest(
-                goal="change a large value in place",
+                instructions="change a large value in place",
                 spec=ContextCreateSpec(
                     model_id=SCRIPTED_MODEL_ID,
                     mcp_servers=[],
@@ -94,7 +89,7 @@ async def test_in_place_changes_are_listed_and_counted_and_equal_values_are_not(
         )
         assert isinstance(completion, Success), completion
         run = completion.unwrap()
-        assert run.status is ContextGoalStatus.RETURNED, run
+        assert run.status is RunOutcomeStatus.RETURNED, run
 
         context_id = ContextId(run.context_id)
         steps: tuple[DashboardRunStepView, ...] = tuple(

@@ -197,7 +197,7 @@ def render_inference_prompt(
         definition_change_pending=False,
         current_mailbox_content=json.dumps(
             {
-                "goal": state.record.goal,
+                "instructions": state.record.instructions,
                 "conversation": list(conversation),
                 "work_items": [
                     {
@@ -364,15 +364,15 @@ def _current_input(
             }
         return {"message": _inbox_input(state, origin.input_message_id)}
     if state.is_opening_input(origin.input_message_id):
-        # The Context was just opened: its goal, already above, is the input.
+        # The Context was just opened: its instructions, already above, are the input.
         return {"opening": {"message_id": str(origin.input_message_id)}}
     frame = state.inbox.frame(origin.input_message_id)
     if frame.meta.name == CONTEXT_METADATA_CHANGED:
         revised = ContextMetadataChanged.model_validate(frame.payload)
         return {
-            "goal_revision": {
-                "previous_goal": revised.previous_goal,
-                "goal": revised.goal,
+            "instructions_revision": {
+                "previous_instructions": revised.previous_instructions,
+                "instructions": revised.instructions,
             }
         }
     if frame.meta.name != CODE_RUN_SETTLED:

@@ -8,7 +8,6 @@ from helpers.context_execution import bind_responsible, responsible_descriptor
 from helpers.file_watch_authority import prepared_host_watch_source
 from helpers.long_context_history import long_context, personal_run_naming_history
 from helpers.namespace_snapshots import namespace_observation, namespace_snapshot
-from helpers.python_values import python_value_ref
 from helpers.step_prompts import recorded_step_prompt
 from helpers.work_result_facts import recorded_result
 from helpers.workspace_folders import workspace_folder_policy
@@ -80,7 +79,6 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.events.models import EventState, EventSubscriptionRecord
-from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.messages import ContextOpened
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -181,7 +179,7 @@ class ReadPort:
                         layer=AgentRole.PERSONAL,
                         operation_id=OperationId("create"),
                         title="Original",
-                        goal="Original goal",
+                        instructions="Original goal",
                         initial_responsible=responsible_descriptor(self.owner),
                         initial_declarations=ContextDeclarations(
                             settings=ExecutionSettings(user_timezone="UTC")
@@ -209,7 +207,7 @@ class ReadPort:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=self.title,
-                goal="Current goal",
+                instructions="Current goal",
             ),
         )
 
@@ -1023,7 +1021,6 @@ def _recorded_run(state: ContextState, run_id: str, *, phase: RunPhase) -> RunRe
 async def test_attention_keeps_only_the_latest_outstanding_failed_run():
     class FailedRunsPort(ReadPort):
         latest_phase = RunPhase.FAILED
-        settled_goal = False
 
         async def current(self, call, context_id):
             return (await self.snapshot(call, context_id)).current_view()
@@ -1034,20 +1031,7 @@ async def test_attention_keeps_only_the_latest_outstanding_failed_run():
                 _recorded_run(state, "earlier", phase=RunPhase.FAILED),
                 _recorded_run(state, "latest", phase=self.latest_phase),
             )
-            record = state.record
-            if self.settled_goal:
-                record = record.model_copy(
-                    update={
-                        "goal_outcome": ContextGoalReturned(
-                            message_id=MessageId("returned"),
-                            occurred_at=OccurredAt(3),
-                            execution_id=RunId("latest"),
-                            step_id=StepId("returned-step"),
-                            value=python_value_ref("done"),
-                        )
-                    }
-                )
-            return state.model_copy(update={"record": record, "runs": runs})
+            return state.model_copy(update={"runs": runs})
 
     port = FailedRunsPort()
     queries = ContextDashboardQueries(
@@ -1063,12 +1047,6 @@ async def test_attention_keeps_only_the_latest_outstanding_failed_run():
     recovered = await queries.attention(call())
     assert recovered.failed_runs == ()
     assert recovered.sources[0].failed_run_count == 0
-    port.latest_phase = RunPhase.FAILED
-    port.settled_goal = True
-    port.position = LogPosition(3)
-    settled = await queries.attention(call())
-    assert settled.failed_runs == ()
-    assert settled.sources[0].failed_run_count == 0
 
 
 @pytest.mark.anyio
@@ -1510,7 +1488,7 @@ async def test_unopened_context_directory_entry_never_fabricates_current_metadat
     assert row.context_id == port.owner
     assert row.availability.value == "unavailable"
     assert row.title is None
-    assert row.goal is None
+    assert row.instructions is None
     assert row.revision is None
 
 

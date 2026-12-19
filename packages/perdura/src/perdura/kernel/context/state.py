@@ -46,10 +46,6 @@ from perdura.kernel.context.events.models import (
     EventSubscriptionRecord,
 )
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
-from perdura.kernel.context.goal import (
-    ContextGoalFailed,
-    ContextGoalReturned,
-)
 from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.scheduling.models import ScheduleState
@@ -159,8 +155,8 @@ class ContextState(BaseModel):
     def is_opening_input(self, message_id: MessageId) -> bool:
         """Whether this message opened the Context: its first Run's input.
 
-        The opening has no Inbox frame; the Context's goal is what the first
-        inference answers.
+        The opening has no Inbox frame; the Context's instructions are what
+        the first inference answers.
         """
 
         return not self.inbox.has_frame(message_id) and message_id in {
@@ -474,7 +470,6 @@ class ContextState(BaseModel):
             getattr(admitted.record, name) is not getattr(previous.record, name)
             for name in ContextRecord.model_fields.keys()
             - {
-                "goal_outcome",
                 "paused",
                 "permission_goal_epoch",
                 "revision",
@@ -641,8 +636,6 @@ class ContextState(BaseModel):
             registrar = record.subscription.registered_by_run_id
             if registrar is not None and registrar not in index.runs:
                 raise ValueError("Event registrar must name an actual Context Run")
-        if admitted.record.goal_outcome is not previous.record.goal_outcome:
-            admitted._require_goal_outcome(admitted.find_step)
         if (
             admitted.namespace_head is not previous.namespace_head
             and admitted.namespace_head is not None
@@ -851,7 +844,6 @@ class ContextState(BaseModel):
         indexed_steps = {step.step_id: step for step in self.steps}
         if len(indexed_steps) != len(self.steps):
             raise ValueError("Context Step identities must be unique")
-        self._require_goal_outcome(indexed_steps.get)
         referenced = tuple(step_id for run in self.runs for step_id in run.step_ids)
         if len(set(referenced)) != len(referenced) or set(referenced) != set(
             indexed_steps
@@ -984,49 +976,6 @@ class ContextState(BaseModel):
             )
         if item.assigned_run_id is not None and item.assigned_run_id not in known_runs:
             raise ValueError("Conversation input names an absent Run")
-
-    def _require_goal_outcome(
-        self, find_step: Callable[[StepId], StepProjection | None]
-    ) -> None:
-        outcome = self.record.goal_outcome
-        if isinstance(outcome, ContextGoalFailed) and outcome.step_id is None:
-            position = self.run_position(outcome.execution_id)
-            failed_run = None if position is None else self.runs[position]
-            if (
-                failed_run is None
-                or failed_run.phase is not RunPhase.FAILED
-                or failed_run.transition_message_id != outcome.message_id
-            ):
-                raise ValueError(
-                    "A failed goal outside a Step requires its failed execution"
-                )
-        elif outcome is not None:
-            step_id = outcome.step_id
-            goal_step = None if step_id is None else find_step(step_id)
-            if (
-                goal_step is None
-                or goal_step.run_id != outcome.execution_id
-                or goal_step.terminal is None
-                or goal_step.terminal_message_id != outcome.message_id
-                or goal_step.terminal_at != outcome.occurred_at
-            ):
-                raise ValueError(
-                    "Context goal outcome requires its exact committed Step"
-                )
-            if isinstance(outcome, ContextGoalReturned):
-                typed = self.record.goal_signature.return_contract is not None
-                if goal_step.terminal.kind is not StepTerminalKind.COMPLETED:
-                    raise ValueError("Context goal return requires a completed Step")
-                if typed and (
-                    outcome.value is None
-                    or goal_step.terminal.output is None
-                    or goal_step.terminal.output.value != outcome.value
-                ):
-                    raise ValueError(
-                        "Context goal return requires its typed Step value"
-                    )
-                if not typed and outcome.value is not None:
-                    raise ValueError("An untyped Context return carries no value")
 
     def _require_definition_pins(self) -> None:
         pins = set(self.definition_pins)

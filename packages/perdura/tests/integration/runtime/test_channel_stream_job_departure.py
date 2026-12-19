@@ -121,7 +121,7 @@ async def test_context_channel_stream_survives_run_completion(
             ) as client:
                 started = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="wait for cancellation while the Context channel stays open",
+                        instructions="wait for cancellation while the Context channel stays open",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),

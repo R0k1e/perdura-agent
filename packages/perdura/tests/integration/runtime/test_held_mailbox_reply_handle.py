@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_contextdir_file
@@ -32,7 +32,6 @@ from perdura.sdk import (
     ChannelId,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
     MessageRequest,
@@ -106,7 +105,7 @@ async def test_a_held_mailbox_reply_handle_still_replies_one_step_later(
     state = host_server_state(host.app)
     started_result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="hold one mailbox reply Handle across a Step boundary",
+            instructions="hold one mailbox reply Handle across a Step boundary",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -135,7 +134,9 @@ async def test_a_held_mailbox_reply_handle_still_replies_one_step_later(
     assert isinstance(sent_result, Success), sent_result
     inbound_message_id = str(sent_result.unwrap().message_id)
 
-    run_result = await wait_for_context_result(host.sdk, ContextId(started.context_id))
+    run_result = await wait_for_context_completion(
+        host.sdk, ContextId(started.context_id)
+    )
     assert isinstance(run_result, Success), run_result
     run = run_result.unwrap()
     messages_result = await host.sdk.channels.list_messages(
@@ -154,7 +155,7 @@ async def test_a_held_mailbox_reply_handle_still_replies_one_step_later(
 
     assert reply_texts == [_LATER_REPLY, _FIRST_REPLY]
 
-    assert run.status is ContextGoalStatus.RETURNED, (
+    assert run.status is RunOutcomeStatus.RETURNED, (
         f"location=test_held_mailbox_reply_handle cause=the run did not succeed, so the held Handle never sent context=outcome={run.status!r} error={run.error!r} output={run.output!r}"
     )
 
@@ -195,7 +196,7 @@ async def test_a_communication_mailbox_item_reply_posts(
     state = host_server_state(host.app)
     started_result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="reply on the mailbox item itself",
+            instructions="reply on the mailbox item itself",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -223,7 +224,9 @@ async def test_a_communication_mailbox_item_reply_posts(
     )
     assert isinstance(sent_result, Success), sent_result
 
-    run_result = await wait_for_context_result(host.sdk, ContextId(started.context_id))
+    run_result = await wait_for_context_completion(
+        host.sdk, ContextId(started.context_id)
+    )
     assert isinstance(run_result, Success), run_result
     run = run_result.unwrap()
     messages_result = await host.sdk.channels.list_messages(
@@ -232,7 +235,7 @@ async def test_a_communication_mailbox_item_reply_posts(
         limit=200,
     )
 
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert isinstance(messages_result, Success), messages_result
     posted_texts = [
         message.data.text

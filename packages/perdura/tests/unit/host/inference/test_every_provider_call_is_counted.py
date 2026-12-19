@@ -11,7 +11,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import pytest
-from helpers.python_values import python_value_ref
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.driver_spec import LlmDriverSpec
@@ -47,7 +46,6 @@ from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
 )
 from perdura.infra.runtime.inference.retry import RetryWrappedLLMService
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.agent_prompt import (
@@ -229,7 +227,7 @@ def test_a_failure_without_a_provider_call_cannot_carry_usage() -> None:
 
 def _execution(mode: StepMode = StepMode.NORMAL) -> CommittedStepExecution:
     return CommittedStepExecution(
-        goal_signature=ContextGoalSignature(arguments=python_value_ref("run-fixture")),
+        layer=AgentRole.WORKSPACE,
         run=RunRecord(
             permission_goal_epoch=0,
             invocation=RunInvocation(
@@ -247,7 +245,7 @@ def _execution(mode: StepMode = StepMode.NORMAL) -> CommittedStepExecution:
                             parent_context_id=None,
                             layer=AgentRole.PERSONAL,
                             title="Context",
-                            goal="Run",
+                            instructions="Run",
                         ),
                     )
                 )
@@ -264,7 +262,9 @@ def _execution(mode: StepMode = StepMode.NORMAL) -> CommittedStepExecution:
         agent_context=AgentContext(
             definition=AgentDefinition(base_instructions=("Do it.",)),
             data_plane=AgentDataPlane(
-                context=AgentDataPlaneContext(context_id="context-1", goal="Run"),
+                context=AgentDataPlaneContext(
+                    context_id="context-1", instructions="Run"
+                ),
                 skills=(),
                 timezone_policy=TimezonePolicy(),
             ),

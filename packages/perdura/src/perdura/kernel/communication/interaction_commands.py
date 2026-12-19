@@ -655,7 +655,7 @@ def _approval_source_refusal(
         ):
             return "Approval belongs to a subscription that is no longer active"
         return None
-    if record.lifecycle is not ContextLifecycle.OPEN or record.goal_outcome is not None:
+    if record.lifecycle is not ContextLifecycle.OPEN:
         return "Approval belongs to a task that is no longer current"
     if not lasting_only and record.paused:
         return "Approval belongs to a task that is no longer current"

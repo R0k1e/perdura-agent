@@ -90,7 +90,6 @@ from perdura.kernel.context.execution_input import (
     pending_context_event_origins,
     pending_context_wake_deliveries,
     prove_read_readiness,
-    settled_goal_holds_all_pending_input,
 )
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
@@ -254,12 +253,9 @@ class ContextConversationDispatcher:
                 run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
                 for run in state.runs
             ):
-                settled_holds_input = settled_goal_holds_all_pending_input(state)
                 readiness: WakeReadinessEvidence | None = None
-                if (
-                    not settled_holds_input
-                    and isinstance(state, CurrentContextState)
-                    and holds_input_to_judge(state)
+                if isinstance(state, CurrentContextState) and holds_input_to_judge(
+                    state
                 ):
                     readiness = await prove_read_readiness(
                         state,
@@ -276,20 +272,16 @@ class ContextConversationDispatcher:
                     if item.channel_id is not None
                 }
                 triggered = {run.invocation.wake_message_id for run in state.runs}
-                eligible = (
-                    {}
-                    if settled_holds_input
-                    else {
-                        item.message_id: item
-                        for item in pending_context_wake_deliveries(
-                            state,
-                            self._definitions(context_id),
-                            readiness=readiness,
-                        )
-                        if not state.inbox.has_consumed(item.message_id)
-                        and item.message_id not in conversations | triggered
-                    }
-                )
+                eligible = {
+                    item.message_id: item
+                    for item in pending_context_wake_deliveries(
+                        state,
+                        self._definitions(context_id),
+                        readiness=readiness,
+                    )
+                    if not state.inbox.has_consumed(item.message_id)
+                    and item.message_id not in conversations | triggered
+                }
                 wake = min(
                     eligible.values(), key=lambda item: int(item.position), default=None
                 )
@@ -297,11 +289,10 @@ class ContextConversationDispatcher:
                     (state.record.creation_message_id or state.record.opened_message_id)
                     if not state.runs
                     and (
-                        state.record.goal_signature.creator is not None
-                        or state.record.creation_message_id is not None
+                        state.record.creation_message_id is not None
                         or (
                             state.record.layer is not AgentRole.PERSONAL
-                            and bool(state.record.goal.strip())
+                            and bool(state.record.instructions.strip())
                         )
                     )
                     else None
@@ -1108,7 +1099,6 @@ class ContextConversationDispatcher:
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN
                 or state.record.paused
-                or state.record.goal_outcome is not None
                 or not state.runs
                 or state.code_runs.pending
                 or any(

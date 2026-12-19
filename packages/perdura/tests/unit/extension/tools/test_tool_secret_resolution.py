@@ -24,7 +24,6 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.directives import RunActivation
@@ -73,7 +72,7 @@ def _configuration(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="Test secret ancestry",
+        instructions="Test secret ancestry",
         declarations=ContextDeclarations(secret_bindings=root_bindings),
     )
     leaf = ContextRecord(
@@ -81,7 +80,7 @@ def _configuration(
         parent_context_id=root_id,
         layer=AgentRole.PERSONAL if root_id is None else AgentRole.WORKSPACE,
         title="Leaf",
-        goal="Test secret ancestry",
+        instructions="Test secret ancestry",
         declarations=ContextDeclarations(
             secret_bindings=leaf_bindings,
             disabled_secrets=tuple(SecretName(name) for name in leaf_disabled),
@@ -114,7 +113,6 @@ def _activation(configuration, lineage: ContextLineage) -> RunActivation:
             goal_epoch=lineage.nodes[-1].permission_goal_epoch,
             lineage=lineage,
         ),
-        goal_signature=ContextGoalSignature(),
         run=run,
         attempt=AttemptOrdinal(1),
         settings=ExecutionSettings(),

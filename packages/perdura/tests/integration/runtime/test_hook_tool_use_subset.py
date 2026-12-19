@@ -201,7 +201,7 @@ def _initial_state() -> ContextState:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Hook integration Context",
-        goal="Exercise recorded tool hooks",
+        instructions="Exercise recorded tool hooks",
         lifecycle=ContextLifecycle.OPEN,
         opened_message_id=MessageId("context-opened"),
     )

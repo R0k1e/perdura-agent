@@ -8,7 +8,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LANE_RESPONSES_MODEL_ID, LaneHost
@@ -22,13 +26,7 @@ from helpers.queued_inference import (
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
@@ -326,7 +324,8 @@ async def _settled_context(host: LaneHost, context_id: str) -> ContextState:
     return await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda state: state.record.goal_outcome is not None,
+        predicate=lambda state: run_outcome(state).status
+        is not RunOutcomeStatus.PENDING,
         what="the settled Context",
     )
 
@@ -347,7 +346,7 @@ async def _run(
 ):
     created = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id=model_id,
                 mcp_servers=(),
@@ -405,7 +404,7 @@ async def test_public_web_lifecycle_and_input_guards(
             "surface a public web search no backend answers as a recoverable failure",
         )
 
-        assert success.status is ContextGoalStatus.RETURNED, success.error
+        assert success.status is RunOutcomeStatus.RETURNED, success.error
         success_output = await host.read(
             read_written_json_object,
             ContextId(success.context_id),
@@ -465,7 +464,7 @@ async def test_public_web_lifecycle_and_input_guards(
             "a gzip-encoded response; "
             f"compressed={http_fixture.compressed_response_count}"
         )
-        assert unaddressable_url.status is ContextGoalStatus.RETURNED
+        assert unaddressable_url.status is RunOutcomeStatus.RETURNED
         # `guard_held` is what pins the refusal itself: the probe Step binds
         # `accepted` only when the link-local address was reached, and the
         # correcting Step reports whether that name exists.
@@ -488,7 +487,7 @@ async def test_public_web_lifecycle_and_input_guards(
             if str(operation.request.name) == "web.request_start"
         ] == ["failed"]
         assert _approval_cards(unaddressable_state) == []
-        assert data_wins.status is ContextGoalStatus.RETURNED
+        assert data_wins.status is RunOutcomeStatus.RETURNED
         assert await host.read(
             read_written_json_object,
             ContextId(data_wins.context_id),
@@ -498,7 +497,7 @@ async def test_public_web_lifecycle_and_input_guards(
             "echo": {"echo": {"raw": "body"}},
             "ok": True,
         }
-        assert unconfigured_search.status is ContextGoalStatus.RETURNED
+        assert unconfigured_search.status is RunOutcomeStatus.RETURNED
         search_output = await host.read(
             read_written_json_object,
             ContextId(unconfigured_search.context_id),
@@ -534,7 +533,7 @@ async def test_network_off_never_refuses_before_the_endpoint_is_reached(
             base_url = f"http://{_LocalHttpFixture.ORIGIN_HOST}:{http_fixture.port}"
             lane_inference.load((_network_deny_probe_code(base_url),))
             result = await _run(host.sdk, "refuse the network leaving")
-            assert result.status is ContextGoalStatus.RETURNED, result.error
+            assert result.status is RunOutcomeStatus.RETURNED, result.error
             assert await host.read(
                 read_written_json_object,
                 ContextId(result.context_id),
@@ -563,7 +562,7 @@ async def test_enabled_network_admits_an_arbitrary_web_request_without_endpoint_
         base_url = f"http://{_LocalHttpFixture.ORIGIN_HOST}:{http_fixture.port}"
         lane_inference.load((_network_deny_probe_code(base_url),))
         result = await _run(host.sdk, "reach the enabled network")
-        assert result.status is ContextGoalStatus.RETURNED, result.error
+        assert result.status is RunOutcomeStatus.RETURNED, result.error
         assert await host.read(
             read_written_json_object,
             ContextId(result.context_id),
@@ -584,7 +583,7 @@ async def test_public_web_search_uses_api_key_responses_capability(
         model_id=LANE_RESPONSES_MODEL_ID,
     )
 
-    assert result.status is ContextGoalStatus.RETURNED, result.error
+    assert result.status is RunOutcomeStatus.RETURNED, result.error
     assert await host.read(
         read_written_json_object, ContextId(result.context_id), context="api-key search"
     ) == {

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -46,7 +46,6 @@ from perdura.sdk import (
     ConfirmationResponse,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
     InteractionIntent,
@@ -157,7 +156,7 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
             ) as client:
                 result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Retain the admitted Skill across Host recovery",
+                        instructions="Retain the admitted Skill across Host recovery",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             plugins=[source],
@@ -273,9 +272,7 @@ async def test_recovered_run_keeps_its_skill_package_and_pending_confirmation(
                     client, ContextId(started.context_id)
                 )
                 assert isinstance(completed, Success), completed
-                assert completed.unwrap().status is ContextGoalStatus.RETURNED, (
-                    completed
-                )
+                assert completed.unwrap().status is RunOutcomeStatus.RETURNED, completed
                 steps = await read_test_context_steps(
                     store_root, ContextId(started.context_id)
                 )
@@ -374,7 +371,8 @@ async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
             )
             started_result_created = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="onboard a vendor using the provisioned Skill", spec=spec
+                    instructions="onboard a vendor using the provisioned Skill",
+                    spec=spec,
                 ),
                 idempotency_key=IdempotencyKey("run:provisioned-skill-closure"),
             )
@@ -386,7 +384,7 @@ async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
             assert isinstance(started_result, Success), started_result
             run = started_result.unwrap()
 
-            assert run.status is ContextGoalStatus.RETURNED, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
             context_id = ContextId(run.context_id)
             report = await read_written_json_object(
                 store_root, context_id, context="provisioned skill closure output"
@@ -451,7 +449,7 @@ async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
 
             second_result_created = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="onboard a vendor again with the admitted Skill",
+                    instructions="onboard a vendor again with the admitted Skill",
                     spec=spec.model_copy(update={"plugins": []}),
                 ),
                 idempotency_key=IdempotencyKey("run:provisioned-skill-reuse"),
@@ -462,10 +460,9 @@ async def test_run_declared_plugin_reaches_active_skill_with_one_naive_call(
             )
             assert isinstance(second_result, Success), second_result
             second = second_result.unwrap()
-            assert second.status is ContextGoalStatus.RETURNED, ("reuse", second.error)
+            assert second.status is RunOutcomeStatus.RETURNED, ("reuse", second.error)
 
     assert second.context_id != run.context_id
-    assert second.own_step_count == run.own_step_count, "reuse takes the same Steps"
     assert second.step_count == run.step_count, "reuse takes the same Steps"
 
 

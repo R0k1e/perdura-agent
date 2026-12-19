@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import post_directed_message
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
@@ -146,7 +147,8 @@ async def test_an_approved_network_grant_holds_its_destination_while_its_goal_li
                 ended = await wait_for_context_state(
                     state,
                     context_id=created.context_id,
-                    predicate=lambda current: current.record.goal_outcome is not None,
+                    predicate=lambda current: run_outcome(current).status
+                    is not RunOutcomeStatus.PENDING,
                     what="the approved goal to finish",
                 )
                 assert ended.record.declarations.permissions.rules == ()
@@ -171,7 +173,8 @@ async def test_an_approved_network_grant_holds_its_destination_while_its_goal_li
                 finished = await wait_for_context_state(
                     state,
                     context_id=created.context_id,
-                    predicate=lambda current: current.record.goal_outcome is not None,
+                    predicate=lambda current: run_outcome(current).status
+                    is not RunOutcomeStatus.PENDING,
                     what="the successor goal to report its refusal",
                 )
                 assert all(run.error is None for run in finished.runs)

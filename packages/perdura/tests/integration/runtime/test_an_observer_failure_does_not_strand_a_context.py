@@ -13,7 +13,10 @@ from typing import Any
 import anyio
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -37,12 +40,7 @@ from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosti
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
 
@@ -140,7 +138,7 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
     ):
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="Watch an inbox through an observer failure",
+                instructions="Watch an inbox through an observer failure",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -179,12 +177,12 @@ async def test_a_waiting_context_still_wakes_after_its_observers_fail(
             and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
             what="the wake's Steps to finish",
         )
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(str(context_id))
+        completed = await wait_for_store_completion(
+            host.store_root, SDKContextIdentity(str(context_id))
         )
         assert isinstance(completed, Success), completed
         run = completed.unwrap()
-        assert run.status is ContextGoalStatus.RETURNED, run.error
+        assert run.status is RunOutcomeStatus.RETURNED, run.error
         assert run.output == {_WAITED: 1}
 
 

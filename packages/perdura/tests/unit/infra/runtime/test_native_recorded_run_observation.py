@@ -5,6 +5,7 @@ Python runtime or product Host, and does not replace Host death/recovery tests.
 """
 
 from helpers.actor_deadline import actor_test_deadline
+from helpers.context_completion import context_family, run_outcome
 from helpers.native_external_runs import native_external_runs
 from helpers.queued_inference import QueuedInferenceServer
 from helpers.recorded_run import RecordedRun
@@ -14,7 +15,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.app.context_completion import goal_family
 from perdura.contracts.public.context_creation import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -54,14 +54,13 @@ from perdura.primitive.identities import (
     StepId,
     StepSeq,
 )
-from perdura.sdk import ContextCompletionReport
 
 
 async def test_native_recorded_run_retains_exact_step_and_attempt_after_sqlite_recovery(
     tmp_path,
 ):
     request = ContextCreateRequest(
-        goal="Record one Step",
+        instructions="Record one Step",
         spec=ContextCreateSpec(model_id=ModelId("model"), mcp_servers=()),
     )
     source = RuntimeMessageSource(
@@ -176,11 +175,7 @@ async def test_native_recorded_run_retains_exact_step_and_attempt_after_sqlite_r
             == receipt
         )
         committed = await opened.contexts.snapshot(context_id)
-        result_response = await opened.client.get(
-            f"/api/v1/contexts/{context_id}/completion"
-        )
-        assert result_response.status_code == 200, result_response.text
-        result = ContextCompletionReport.model_validate(result_response.json())
+        result = run_outcome(committed)
     async with native_external_runs(tmp_path, recover=True) as reopened:
         recovered = await reopened.contexts.snapshot(context_id)
         assert recovered == committed
@@ -189,7 +184,7 @@ async def test_native_recorded_run_retains_exact_step_and_attempt_after_sqlite_r
                 store_root=tmp_path,
                 result=result,
                 state=recovered,
-                execution=goal_family((recovered,), context_id),
+                execution=context_family((recovered,), context_id),
                 inference=inference,
                 step_contexts=(),
             )

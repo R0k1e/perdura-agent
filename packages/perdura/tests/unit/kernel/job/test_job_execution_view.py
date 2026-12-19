@@ -101,7 +101,7 @@ def _dashboard(runs: tuple[RunRecord, ...] = ()):
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Durable goal",
+            instructions="Durable goal",
         ),
     )
     state = bind_responsible(initial)
@@ -132,7 +132,7 @@ async def test_run_list_keeps_each_execution_outcome_and_its_own_timeline():
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Durable goal",
+            instructions="Durable goal",
         ),
     )
     state = bind_responsible(base)
@@ -192,7 +192,7 @@ async def test_unknown_run_is_not_selected_from_another_run_in_the_same_context(
                             parent_context_id=None,
                             layer=AgentRole.PERSONAL,
                             title="Research",
-                            goal="Durable goal",
+                            instructions="Durable goal",
                         ),
                     )
                 ),

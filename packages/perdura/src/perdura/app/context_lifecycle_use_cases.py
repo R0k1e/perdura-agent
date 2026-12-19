@@ -121,7 +121,7 @@ class WorkspaceListItem(BaseModel):
 
     workspace_id: ContextId
     title: str | None
-    goal: str
+    instructions: str
     revision: int = Field(ge=0)
     lifecycle: ContextLifecycle
     cursor: MessageLogCursor
@@ -140,7 +140,7 @@ class ContextListItem(BaseModel):
     parent_context_id: ContextId | None
     layer: AgentRole
     title: str | None
-    goal: str
+    instructions: str
     lifecycle: ContextLifecycle
 
 
@@ -267,7 +267,7 @@ class ContextLifecycleUseCases:
                     WorkspaceListItem(
                         workspace_id=reading.context_id,
                         title=state.record.title,
-                        goal=state.record.goal,
+                        instructions=state.record.instructions,
                         revision=reading.revision,
                         lifecycle=reading.lifecycle,
                         cursor=reading.cursor,
@@ -293,7 +293,7 @@ class ContextLifecycleUseCases:
                         parent_context_id=entry.intent.parent_context_id,
                         layer=context_layer(directory, entry.intent.context_id),
                         title=state.record.title,
-                        goal=state.record.goal,
+                        instructions=state.record.instructions,
                         lifecycle=state.record.lifecycle,
                     )
                 )

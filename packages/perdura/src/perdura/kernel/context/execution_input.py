@@ -8,8 +8,6 @@ from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import (
     context_input_wakes,
-    message_reopens_settled_goal,
-    settled_goal_holds_input,
 )
 from perdura.kernel.execution.step_report_body import STEP_REPORT
 from perdura.kernel.messaging.definition_installation import (
@@ -34,26 +32,6 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
 )
-
-
-def settled_goal_holds_all_pending_input(state: ContextState) -> bool:
-    """Whether no pending inbox item or unassigned origin can reopen this goal."""
-    return settled_goal_holds_input(state) and not (
-        any(
-            item.assigned_run_id is None
-            and (
-                item.channel_id is not None
-                or message_reopens_settled_goal(
-                    state.inbox.frame(item.message_id).meta.name
-                )
-            )
-            for item in state.conversation_inputs
-        )
-        or any(
-            message_reopens_settled_goal(state.inbox.frame(item.message_id).meta.name)
-            for _, item in state.inbox.unread_first_deliveries()
-        )
-    )
 
 
 def holds_input_to_judge(state: ContextState) -> bool:

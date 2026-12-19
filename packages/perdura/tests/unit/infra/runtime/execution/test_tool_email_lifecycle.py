@@ -403,7 +403,7 @@ class _EmailStepCtx:
                 context_id=self.context_id,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="Email unit boundary",
+                instructions="Email unit boundary",
             )
         )
         source.grant(

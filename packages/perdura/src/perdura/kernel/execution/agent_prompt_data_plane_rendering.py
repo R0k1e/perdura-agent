@@ -50,7 +50,6 @@ from perdura.kernel.execution.invocation_boundary import InvocationBoundary
 from perdura.kernel.execution.transcript_presentation import present_sections
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import OccurredAt
-from pydantic import JsonValue, TypeAdapter, ValidationError
 
 
 def render_data_plane_sections(
@@ -166,12 +165,6 @@ def build_data_plane_sections(
             ),
             SectionPlacement.STATE,
         )
-    append(
-        "goal_state",
-        "Goal",
-        f"# status: {plane.context.goal_status.value}",
-        SectionPlacement.STATE,
-    )
     if (
         invocation is not None
         and invocation.model is not None
@@ -358,24 +351,15 @@ def _interrupted_call_lines(
     return lines
 
 
-def _arguments_literal(excerpt: str) -> str:
-    try:
-        value = TypeAdapter(JsonValue).validate_json(excerpt)
-    except ValidationError:
-        return excerpt
-    return python_literal(value)
-
-
 def _render_me_section(plane: AgentDataPlane) -> str:
     """Render each available Me binding with its registered meaning.
 
-    Directory values use the Agent's symbolic roots. Creation arguments and
-    return shape remain here; changes to these frozen lines travel as state
-    deltas until the definition is rebuilt.
+    Directory values use the Agent's symbolic roots. Changes to these frozen
+    lines travel as state deltas until the definition is rebuilt.
     """
 
     lines = [
-        me_binding("me.goal", python_literal(plane.context.goal)),
+        me_binding("me.instructions", python_literal(plane.context.instructions)),
     ]
     filesystem = plane.filesystem
     if filesystem.workdir:
@@ -386,16 +370,6 @@ def _render_me_section(plane: AgentDataPlane) -> str:
         lines.append(me_binding("me.userdir", "<Personal user directory>"))
     elif filesystem.user_root:
         lines.append("# me.userdir is me.workspace.")
-    if plane.context.arguments_excerpt is not None:
-        lines.append(
-            me_binding(
-                "me.context.args", _arguments_literal(plane.context.arguments_excerpt)
-            )
-        )
-    if plane.context.return_shape_excerpt is not None:
-        lines.append(
-            me_binding("me.context.returns", plane.context.return_shape_excerpt)
-        )
     for reference in plane.context.reference_inputs:
         if isinstance(reference, StepReferenceAvailable):
             lines.append(

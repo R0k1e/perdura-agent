@@ -14,7 +14,7 @@ async def test_published_location_opens_the_same_source_that_supplied_the_bytes(
         source = projection.workdir / "reports" / "result.csv"
         source.parent.mkdir()
         source.write_bytes(b"symbol,usd\nBTC,59900\n")
-        requested = scenario.requested(files=(str(source),))
+        requested = scenario.requested()
         caller = await scenario.record(
             ContextHostOperation.CREATE.value, requested.model_dump(mode="json")
         )
@@ -32,15 +32,6 @@ async def test_published_location_opens_the_same_source_that_supplied_the_bytes(
         ).read_bytes() == prepared.content
         assert submitted.location == prepared.location
         assert submitted.content == prepared.content == source.read_bytes()
-        receipt = await scenario.admission(
-            caller, requested, ContextHostOperation.CREATE
-        )
-        target = await scenario.opened.contexts.snapshot(receipt.context_id)
-        (resource_id,) = target.record.goal_signature.inputs
-        assert (
-            scenario.resources(receipt.context_id).read(resource_id) == prepared.content
-        )
-        assert target.resources.require(resource_id).media_type == prepared.media_type
 
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]

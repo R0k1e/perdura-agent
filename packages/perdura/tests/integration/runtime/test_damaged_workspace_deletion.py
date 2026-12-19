@@ -17,7 +17,6 @@ from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.sqlite_transaction import sqlite_transaction
 from perdura.abi.context import ContextExecutionStatus
-from perdura.app.context_goal_completion import ContextGoalCompletion
 from perdura.infra.persistence.context.layout import (
     context_shared_root,
     context_store_path,
@@ -29,7 +28,6 @@ from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
-from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -365,7 +363,7 @@ async def test_a_primary_writer_fault_with_released_execution_can_be_deleted(
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Wait for another request",
+                    instructions="Wait for another request",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("writer-fault-after-execution"),
@@ -476,7 +474,7 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Create the child and wait",
+                    instructions="Create the child and wait",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -536,80 +534,3 @@ async def test_damaged_workspace_deletion_requires_actual_execution_release(
                         predicate=lambda snapshot: not snapshot.has_active_step(),
                         what="the released child Step to settle before Host teardown",
                     )
-
-
-@pytest.mark.anyio
-async def test_damaged_deletion_abandons_a_run_completion_that_needs_admission(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A healthy child's settled Run completes under the admission hold deletion holds.
-
-    The child's completion is held until deletion has started quiescing, which
-    is the order a loaded Host produces when the child settles just before the
-    operator deletes its damaged workspace.
-    """
-    deletion_quiescing = anyio.Event()
-    original_quiesce = LocalContextDeletion.quiesce
-    original_completion = ContextGoalCompletion.__call__
-
-    async def quiesce(self: LocalContextDeletion, context_id: ContextId) -> None:
-        deletion_quiescing.set()
-        await original_quiesce(self, context_id)
-
-    async def completion(self: ContextGoalCompletion, run: RunRecord) -> None:
-        await deletion_quiescing.wait()
-        await original_completion(self, run)
-
-    monkeypatch.setattr(LocalContextDeletion, "quiesce", quiesce)
-    monkeypatch.setattr(ContextGoalCompletion, "__call__", completion)
-    parent_turn = execute_python_turn(
-        "Create a child",
-        'await agents.create("Finish at once")\nawait suspend()',
-    )
-    child_turn = execute_python_turn("Finish", "return")
-    async with scripted_inference(tmp_path, monkeypatch, (parent_turn, child_turn)):
-        async with open_lane_host(tmp_path) as host:
-            created = await host.sdk.contexts.create(
-                ContextCreateRequest(
-                    goal="Create the child and wait",
-                    spec=ContextCreateSpec(
-                        model_id="fake-model",
-                        mcp_servers=(),
-                    ),
-                ),
-                idempotency_key=IdempotencyKey("settled-damaged-subtree"),
-            )
-            assert isinstance(created, Success), created
-            owner = ContextId(created.unwrap().context_id)
-            state = host_server_state(host.app)
-            await wait_for_context_state(
-                state,
-                context_id=owner,
-                predicate=lambda snapshot: context_execution_status(snapshot)
-                is ContextExecutionStatus.WAITING,
-                what="the parent to suspend after child creation",
-            )
-            (child,) = state.services.runtime.state.contexts.descendant_context_ids(
-                owner
-            )
-            await wait_for_context_state(
-                state,
-                context_id=child,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
-                what="the child Run to settle",
-            )
-            await _fault(host, tmp_path, owner, "settled-subtree-parent")
-            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                removed = await host.http.post(
-                    f"/api/v1/workspaces/{owner}:delete-damaged",
-                    json={
-                        "confirmed_workspace_id": owner,
-                        "acknowledge_retained_private_backup": True,
-                    },
-                    headers={"Idempotency-Key": "remove-settled-damaged-subtree"},
-                )
-            assert removed.status_code == 200, removed.text
-            assert not context_store_root(tmp_path, owner).exists()
-            assert not context_store_root(tmp_path, child).exists()

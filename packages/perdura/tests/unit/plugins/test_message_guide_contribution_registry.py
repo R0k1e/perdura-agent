@@ -95,7 +95,7 @@ def test_context_scoped_guide_is_effective_only_for_its_exact_binding(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Owner",
-        goal="Work",
+        instructions="Work",
         declarations=ContextDeclarations(plugin_bindings=(_binding(),)),
     )
     selected = resolve_context(ContextLineage(nodes=(owner,)))
@@ -104,7 +104,7 @@ def test_context_scoped_guide_is_effective_only_for_its_exact_binding(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Other",
-        goal="Work",
+        instructions="Work",
     )
     assert registry.excluded_message_guide_owners(configuration=selected) == frozenset()
     assert registry.excluded_message_guide_owners(

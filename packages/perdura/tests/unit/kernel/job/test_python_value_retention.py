@@ -19,7 +19,6 @@ from perdura.abi.json import project_boundary_model
 from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.abi.tool.results import ToolCallRecord
 from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.goal import ContextGoalReturned, ContextGoalSignature
 from perdura.kernel.context.python_value_retention import retained_python_value_refs
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import (
@@ -75,8 +74,6 @@ def _completed(
 
 
 def test_retained_python_values_follow_typed_run_and_code_result_references() -> None:
-    arguments_ref = python_value_ref("run", "arguments")
-    contract_ref = python_value_ref("run", "contract")
     run_result_ref = python_value_ref("run", "result")
     code_result_ref = python_value_ref("code", "result")
     step_result_ref = python_value_ref("step-output")
@@ -95,22 +92,6 @@ def test_retained_python_values_follow_typed_run_and_code_result_references() ->
             )
         }
     )
-    record = state.record.model_copy(
-        update={
-            "goal_signature": ContextGoalSignature(
-                arguments=arguments_ref,
-                return_contract=contract_ref,
-                return_contract_excerpt="str",
-            ),
-            "goal_outcome": ContextGoalReturned(
-                message_id=prior.terminal_message_id,
-                occurred_at=prior.terminal_at,
-                execution_id=prior.run_id,
-                step_id=prior.step_id,
-                value=run_result_ref,
-            ),
-        }
-    )
     code = tool_operation(
         operation_id="code",
         tool_name="code",
@@ -124,13 +105,12 @@ def test_retained_python_values_follow_typed_run_and_code_result_references() ->
     updated = ContextState.model_validate(
         {
             **state.model_dump(mode="python"),
-            "record": record,
             "steps": (prior, *state.steps[1:]),
             "operations": OperationState(operations=(code,)),
         }
     )
     assert retained_python_value_refs(updated) == frozenset(
-        {arguments_ref, contract_ref, run_result_ref, code_result_ref, step_result_ref}
+        {run_result_ref, code_result_ref, step_result_ref}
     )
 
 

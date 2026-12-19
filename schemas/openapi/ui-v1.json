@@ -3405,76 +3405,6 @@
         "title": "ContextExecutionStatus",
         "type": "string"
       },
-      "ContextGoalError": {
-        "additionalProperties": false,
-        "properties": {
-          "cause_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cause Type"
-          },
-          "code": {
-            "$ref": "#/components/schemas/ContextGoalErrorCode"
-          },
-          "message": {
-            "title": "Message",
-            "type": "string"
-          },
-          "provider_category": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Provider Category"
-          },
-          "provider_code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Provider Code"
-          }
-        },
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ContextGoalError",
-        "type": "object"
-      },
-      "ContextGoalErrorCode": {
-        "enum": [
-          "run_failure",
-          "infra_failure",
-          "limit_killed"
-        ],
-        "title": "ContextGoalErrorCode",
-        "type": "string"
-      },
-      "ContextGoalStatus": {
-        "enum": [
-          "pending",
-          "returned",
-          "failed",
-          "closed"
-        ],
-        "title": "ContextGoalStatus",
-        "type": "string"
-      },
       "ContextGrantExtent": {
         "enum": [
           "node",
@@ -4720,7 +4650,7 @@
       },
       "DashboardContextAlertView": {
         "additionalProperties": false,
-        "description": "One alert its Dashboard reader has not yet seen.\n\nEither an alert Message an Agent sent, or, with `delivery_failed`, a\nMessage whose send failed after its Context's goal settled and that no\nexecution has read yet.",
+        "description": "One alert its Dashboard reader has not yet seen.\n\nEither an alert Message an Agent sent, or, with `delivery_failed`, a\nMessage of Personal whose send failed and that no execution has read\nyet.",
         "properties": {
           "channel_id": {
             "minLength": 1,
@@ -4989,9 +4919,9 @@
             ],
             "title": "Folder"
           },
-          "goal": {
+          "instructions": {
             "default": "",
-            "title": "Goal",
+            "title": "Instructions",
             "type": "string"
           },
           "name": {
@@ -5049,8 +4979,8 @@
             "title": "Cursor",
             "type": "string"
           },
-          "goal": {
-            "title": "Goal",
+          "instructions": {
+            "title": "Instructions",
             "type": "string"
           },
           "layer": {
@@ -5120,7 +5050,7 @@
           "parent_context_id",
           "layer",
           "title",
-          "goal",
+          "instructions",
           "lifecycle",
           "revision",
           "cursor",
@@ -5238,16 +5168,6 @@
             ],
             "title": "Failed Run Count"
           },
-          "firings_held_until": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DashboardFiringsHeldUntil"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "first_unread": {
             "anyOf": [
               {
@@ -5258,7 +5178,7 @@
               }
             ]
           },
-          "goal": {
+          "instructions": {
             "anyOf": [
               {
                 "type": "string"
@@ -5267,7 +5187,7 @@
                 "type": "null"
               }
             ],
-            "title": "Goal"
+            "title": "Instructions"
           },
           "latest_run": {
             "anyOf": [
@@ -5508,7 +5428,7 @@
           "parent_context_id",
           "layer",
           "title",
-          "goal",
+          "instructions",
           "lifecycle",
           "revision",
           "availability"
@@ -5722,42 +5642,6 @@
         "title": "DashboardContextExportsView",
         "type": "object"
       },
-      "DashboardContextGoalResult": {
-        "additionalProperties": false,
-        "properties": {
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContextGoalError"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "output": {
-            "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output"
-          },
-          "status": {
-            "$ref": "#/components/schemas/ContextGoalStatus"
-          },
-          "usage": {
-            "$ref": "#/components/schemas/UsageMetrics"
-          }
-        },
-        "required": [
-          "context_id",
-          "status",
-          "usage"
-        ],
-        "title": "DashboardContextGoalResult",
-        "type": "object"
-      },
       "DashboardContextMemoryConceptView": {
         "additionalProperties": false,
         "description": "One Context concept, as its document states it, and who last wrote it.",
@@ -5887,7 +5771,7 @@
             "title": "Expected Revision",
             "type": "integer"
           },
-          "goal": {
+          "instructions": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -5897,7 +5781,7 @@
                 "type": "null"
               }
             ],
-            "title": "Goal"
+            "title": "Instructions"
           },
           "title": {
             "anyOf": [
@@ -5926,8 +5810,8 @@
             "title": "Context Id",
             "type": "string"
           },
-          "goal": {
-            "title": "Goal",
+          "instructions": {
+            "title": "Instructions",
             "type": "string"
           },
           "revision": {
@@ -5948,7 +5832,7 @@
         "required": [
           "context_id",
           "title",
-          "goal",
+          "instructions",
           "revision"
         ],
         "title": "DashboardContextMetadataView",
@@ -6268,16 +6152,6 @@
           "cursor": {
             "title": "Cursor",
             "type": "string"
-          },
-          "firings_held_until": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DashboardFiringsHeldUntil"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "observed_at": {
             "minimum": 0.0,
@@ -6701,9 +6575,6 @@
             "title": "Control Revision",
             "type": "integer"
           },
-          "goal_status": {
-            "$ref": "#/components/schemas/ContextGoalStatus"
-          },
           "status": {
             "$ref": "#/components/schemas/ContextExecutionStatus"
           }
@@ -6711,8 +6582,7 @@
         "required": [
           "context_id",
           "control_revision",
-          "status",
-          "goal_status"
+          "status"
         ],
         "title": "DashboardContextSchedulingView",
         "type": "object"
@@ -6816,9 +6686,6 @@
             ],
             "title": "Elapsed Seconds"
           },
-          "goal_status": {
-            "$ref": "#/components/schemas/ContextGoalStatus"
-          },
           "input_tokens": {
             "minimum": 0.0,
             "title": "Input Tokens",
@@ -6879,7 +6746,6 @@
           "context_id",
           "cursor",
           "observed_at",
-          "goal_status",
           "created_at",
           "outcome_at",
           "waiting_on_person_seconds",
@@ -7963,15 +7829,6 @@
         "title": "DashboardFilesystemTreeView",
         "type": "object"
       },
-      "DashboardFiringsHeldUntil": {
-        "description": "What admits the work a settled goal's held firings wait for.",
-        "enum": [
-          "retry",
-          "message"
-        ],
-        "title": "DashboardFiringsHeldUntil",
-        "type": "string"
-      },
       "DashboardFullStateReason": {
         "description": "The wire mirror of `perdura.kernel.execution.agent_prompt_segments\n.FullStateReason`, in the same spelling (PROMPT-TAIL-011).\n\nThe wire names the same reason the kernel selects.",
         "enum": [
@@ -8158,10 +8015,10 @@
                   "creation": "#/components/schemas/DashboardWorkActivityCreation",
                   "event_fired": "#/components/schemas/DashboardWorkActivityEventFired",
                   "event_source_rejected": "#/components/schemas/DashboardWorkActivityEventSourceRejected",
-                  "goal_returned": "#/components/schemas/DashboardWorkActivityGoalReturned",
                   "interaction_request": "#/components/schemas/DashboardWorkActivityInteractionRequest",
                   "interaction_response": "#/components/schemas/DashboardWorkActivityInteractionResponse",
                   "result_submission": "#/components/schemas/DashboardWorkActivityResultSubmission",
+                  "run_returned": "#/components/schemas/DashboardWorkActivityRunReturned",
                   "step": "#/components/schemas/DashboardWorkActivityStep",
                   "step_outcome": "#/components/schemas/DashboardWorkActivityStepOutcome",
                   "work_change": "#/components/schemas/DashboardWorkActivityWorkChange"
@@ -8179,7 +8036,7 @@
                   "$ref": "#/components/schemas/DashboardWorkActivityStepOutcome"
                 },
                 {
-                  "$ref": "#/components/schemas/DashboardWorkActivityGoalReturned"
+                  "$ref": "#/components/schemas/DashboardWorkActivityRunReturned"
                 },
                 {
                   "$ref": "#/components/schemas/DashboardWorkActivityStep"
@@ -8526,10 +8383,10 @@
                   "creation": "#/components/schemas/DashboardWorkActivityCreation",
                   "event_fired": "#/components/schemas/DashboardWorkActivityEventFired",
                   "event_source_rejected": "#/components/schemas/DashboardWorkActivityEventSourceRejected",
-                  "goal_returned": "#/components/schemas/DashboardWorkActivityGoalReturned",
                   "interaction_request": "#/components/schemas/DashboardWorkActivityInteractionRequest",
                   "interaction_response": "#/components/schemas/DashboardWorkActivityInteractionResponse",
                   "result_submission": "#/components/schemas/DashboardWorkActivityResultSubmission",
+                  "run_returned": "#/components/schemas/DashboardWorkActivityRunReturned",
                   "step": "#/components/schemas/DashboardWorkActivityStep",
                   "step_outcome": "#/components/schemas/DashboardWorkActivityStepOutcome",
                   "work_change": "#/components/schemas/DashboardWorkActivityWorkChange"
@@ -8547,7 +8404,7 @@
                   "$ref": "#/components/schemas/DashboardWorkActivityStepOutcome"
                 },
                 {
-                  "$ref": "#/components/schemas/DashboardWorkActivityGoalReturned"
+                  "$ref": "#/components/schemas/DashboardWorkActivityRunReturned"
                 },
                 {
                   "$ref": "#/components/schemas/DashboardWorkActivityStep"
@@ -9451,10 +9308,10 @@
                   "creation": "#/components/schemas/DashboardWorkActivityCreation",
                   "event_fired": "#/components/schemas/DashboardWorkActivityEventFired",
                   "event_source_rejected": "#/components/schemas/DashboardWorkActivityEventSourceRejected",
-                  "goal_returned": "#/components/schemas/DashboardWorkActivityGoalReturned",
                   "interaction_request": "#/components/schemas/DashboardWorkActivityInteractionRequest",
                   "interaction_response": "#/components/schemas/DashboardWorkActivityInteractionResponse",
                   "result_submission": "#/components/schemas/DashboardWorkActivityResultSubmission",
+                  "run_returned": "#/components/schemas/DashboardWorkActivityRunReturned",
                   "step": "#/components/schemas/DashboardWorkActivityStep",
                   "step_outcome": "#/components/schemas/DashboardWorkActivityStepOutcome",
                   "work_change": "#/components/schemas/DashboardWorkActivityWorkChange"
@@ -9472,7 +9329,7 @@
                   "$ref": "#/components/schemas/DashboardWorkActivityStepOutcome"
                 },
                 {
-                  "$ref": "#/components/schemas/DashboardWorkActivityGoalReturned"
+                  "$ref": "#/components/schemas/DashboardWorkActivityRunReturned"
                 },
                 {
                   "$ref": "#/components/schemas/DashboardWorkActivityStep"
@@ -15555,110 +15412,6 @@
         "title": "DashboardWorkActivityFilter",
         "type": "string"
       },
-      "DashboardWorkActivityGoalReturned": {
-        "additionalProperties": false,
-        "description": "The Context's goal returned, with or without a value: its job finished.\n\nProjected from the Step exit that returned, which is what settled the goal.",
-        "properties": {
-          "associations": {
-            "$ref": "#/components/schemas/DashboardWorkActivityAssociations"
-          },
-          "category": {
-            "const": "progress",
-            "default": "progress",
-            "title": "Category",
-            "type": "string"
-          },
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "detail": {
-            "$ref": "#/components/schemas/DashboardWorkActivityStepDetail"
-          },
-          "kind": {
-            "const": "goal_returned",
-            "default": "goal_returned",
-            "title": "Kind",
-            "type": "string"
-          },
-          "message_id": {
-            "minLength": 1,
-            "title": "Message Id",
-            "type": "string"
-          },
-          "produced": {
-            "title": "Produced",
-            "type": "boolean"
-          },
-          "recorded_at": {
-            "minimum": 0.0,
-            "title": "Recorded At",
-            "type": "number"
-          },
-          "result_count": {
-            "minimum": 0.0,
-            "title": "Result Count",
-            "type": "integer"
-          },
-          "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
-          },
-          "run_title": {
-            "title": "Run Title",
-            "type": "string"
-          },
-          "source_seq": {
-            "minimum": 1.0,
-            "title": "Source Seq",
-            "type": "integer"
-          },
-          "source_subposition": {
-            "anyOf": [
-              {
-                "exclusiveMaximum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Subposition"
-          },
-          "step_id": {
-            "minLength": 1,
-            "title": "Step Id",
-            "type": "string"
-          },
-          "step_seq": {
-            "minimum": 0.0,
-            "title": "Step Seq",
-            "type": "integer"
-          },
-          "trigger": {
-            "$ref": "#/components/schemas/DashboardWorkActivityTrigger"
-          }
-        },
-        "required": [
-          "associations",
-          "context_id",
-          "message_id",
-          "source_seq",
-          "recorded_at",
-          "run_title",
-          "trigger",
-          "produced",
-          "result_count",
-          "run_id",
-          "step_id",
-          "step_seq",
-          "detail"
-        ],
-        "title": "DashboardWorkActivityGoalReturned",
-        "type": "object"
-      },
       "DashboardWorkActivityInputSummary": {
         "additionalProperties": false,
         "properties": {
@@ -15999,10 +15752,10 @@
                   "creation": "#/components/schemas/DashboardWorkActivityCreation",
                   "event_fired": "#/components/schemas/DashboardWorkActivityEventFired",
                   "event_source_rejected": "#/components/schemas/DashboardWorkActivityEventSourceRejected",
-                  "goal_returned": "#/components/schemas/DashboardWorkActivityGoalReturned",
                   "interaction_request": "#/components/schemas/DashboardWorkActivityInteractionRequest",
                   "interaction_response": "#/components/schemas/DashboardWorkActivityInteractionResponse",
                   "result_submission": "#/components/schemas/DashboardWorkActivityResultSubmission",
+                  "run_returned": "#/components/schemas/DashboardWorkActivityRunReturned",
                   "step": "#/components/schemas/DashboardWorkActivityStep",
                   "step_outcome": "#/components/schemas/DashboardWorkActivityStepOutcome",
                   "work_change": "#/components/schemas/DashboardWorkActivityWorkChange"
@@ -16020,7 +15773,7 @@
                   "$ref": "#/components/schemas/DashboardWorkActivityStepOutcome"
                 },
                 {
-                  "$ref": "#/components/schemas/DashboardWorkActivityGoalReturned"
+                  "$ref": "#/components/schemas/DashboardWorkActivityRunReturned"
                 },
                 {
                   "$ref": "#/components/schemas/DashboardWorkActivityStep"
@@ -16403,6 +16156,110 @@
           "detail"
         ],
         "title": "DashboardWorkActivityResultSubmission",
+        "type": "object"
+      },
+      "DashboardWorkActivityRunReturned": {
+        "additionalProperties": false,
+        "description": "A Run returned: that execution of the Agent finished.\n\nProjected from the Step exit that returned.",
+        "properties": {
+          "associations": {
+            "$ref": "#/components/schemas/DashboardWorkActivityAssociations"
+          },
+          "category": {
+            "const": "progress",
+            "default": "progress",
+            "title": "Category",
+            "type": "string"
+          },
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "detail": {
+            "$ref": "#/components/schemas/DashboardWorkActivityStepDetail"
+          },
+          "kind": {
+            "const": "run_returned",
+            "default": "run_returned",
+            "title": "Kind",
+            "type": "string"
+          },
+          "message_id": {
+            "minLength": 1,
+            "title": "Message Id",
+            "type": "string"
+          },
+          "produced": {
+            "title": "Produced",
+            "type": "boolean"
+          },
+          "recorded_at": {
+            "minimum": 0.0,
+            "title": "Recorded At",
+            "type": "number"
+          },
+          "result_count": {
+            "minimum": 0.0,
+            "title": "Result Count",
+            "type": "integer"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "run_title": {
+            "title": "Run Title",
+            "type": "string"
+          },
+          "source_seq": {
+            "minimum": 1.0,
+            "title": "Source Seq",
+            "type": "integer"
+          },
+          "source_subposition": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Subposition"
+          },
+          "step_id": {
+            "minLength": 1,
+            "title": "Step Id",
+            "type": "string"
+          },
+          "step_seq": {
+            "minimum": 0.0,
+            "title": "Step Seq",
+            "type": "integer"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/DashboardWorkActivityTrigger"
+          }
+        },
+        "required": [
+          "associations",
+          "context_id",
+          "message_id",
+          "source_seq",
+          "recorded_at",
+          "run_title",
+          "trigger",
+          "produced",
+          "result_count",
+          "run_id",
+          "step_id",
+          "step_seq",
+          "detail"
+        ],
+        "title": "DashboardWorkActivityRunReturned",
         "type": "object"
       },
       "DashboardWorkActivitySecretSummary": {
@@ -17469,7 +17326,7 @@
             "title": "Context Id",
             "type": "string"
           },
-          "goal": {
+          "instructions": {
             "anyOf": [
               {
                 "type": "string"
@@ -17478,7 +17335,7 @@
                 "type": "null"
               }
             ],
-            "title": "Goal"
+            "title": "Instructions"
           },
           "title": {
             "title": "Title",
@@ -17494,7 +17351,7 @@
           "context_id",
           "at",
           "title",
-          "goal",
+          "instructions",
           "work_item_count"
         ],
         "title": "DashboardWorkspaceSearchHit",
@@ -26790,96 +26647,6 @@
           "bucket_start"
         ],
         "title": "UsageHistoryBucketView",
-        "type": "object"
-      },
-      "UsageMetrics": {
-        "additionalProperties": false,
-        "description": "Token usage and cost returned by one provider call or aggregate.\n\ninput_tokens counts every input token including the cached ones, so a\ncache-hit rate is comparable across providers. Adapters convert to this\nconvention at their boundary.\n\nEvery token field is ``None`` when a provider did not report it, or when\nthis adapter does not collect it -- distinct from an explicit provider-\nreported ``0``. No adapter may substitute an estimate for a missing count.",
-        "properties": {
-          "cache_write_input_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cache Write Input Tokens"
-          },
-          "cached_input_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cached Input Tokens"
-          },
-          "cost_basis": {
-            "$ref": "#/components/schemas/CostBasis",
-            "default": "none"
-          },
-          "input_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Input Tokens"
-          },
-          "output_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Output Tokens"
-          },
-          "reasoning_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reasoning Tokens"
-          },
-          "total_cost": {
-            "default": 0.0,
-            "minimum": 0.0,
-            "title": "Total Cost",
-            "type": "number"
-          },
-          "total_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Total Tokens"
-          }
-        },
-        "title": "UsageMetrics",
         "type": "object"
       },
       "UsageModelRowView": {
@@ -37052,138 +36819,6 @@
           }
         },
         "summary": "Context Resource"
-      }
-    },
-    "/ui-api/v1/contexts/{context_id}/result": {
-      "get": {
-        "operationId": "dashboard.context.result",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "context_id",
-            "required": true,
-            "schema": {
-              "title": "Context Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DashboardContextGoalResult"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Canonical client problem; request validation uses HTTP 400."
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "504": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          }
-        },
-        "summary": "Goal Result",
-        "tags": [
-          "contexts"
-        ]
       }
     },
     "/ui-api/v1/contexts/{context_id}/results": {

@@ -31,7 +31,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.reducer import CommunicationState, EndpointProjection
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.resource.models import (
@@ -114,7 +113,7 @@ def _state(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Attachments",
-            goal="",
+            instructions="",
         ),
         communication=merged.model_copy(update={"messages": messages}),
         resources=ResourceState(scope=ResourceScope.CONTEXT, records=records),
@@ -292,40 +291,3 @@ def test_materialize_confined_file_skips_equal_and_rejects_escape(
             target=tmp_path / "outside.bin",
             content=b"x",
         )
-
-
-@pytest.mark.parametrize("replacement", [None, b"changed projection"])
-def test_declared_inputs_restore_from_resources_without_communication_channels(
-    tmp_path: Path, replacement: bytes | None
-) -> None:
-    record = _register(tmp_path, "input-1", b"declared bytes")
-    state = _state(channels=(), messages=(), records=(record,))
-    state = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={
-                    "goal_signature": ContextGoalSignature(inputs=(record.resource_id,))
-                }
-            )
-        }
-    )
-    private = tmp_path / "private"
-    materialize_context_attachments(
-        state=state,
-        instance_root=tmp_path,
-        context_id=ContextId("task-1"),
-        private_root=private,
-    )
-    target = private / "attachments" / str(record.resource_id) / "content"
-    assert target.read_bytes() == b"declared bytes"
-    if replacement is None:
-        target.unlink()
-    else:
-        target.write_bytes(replacement)
-    materialize_context_attachments(
-        state=state,
-        instance_root=tmp_path,
-        context_id=ContextId("task-1"),
-        private_root=private,
-    )
-    assert target.read_bytes() == _store(tmp_path).read(record)

@@ -34,7 +34,7 @@ async def test_run_operation_and_prompt_keep_the_admitted_timezone(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "timezone-authority"},
             json={
-                "goal": "Read one frozen execution timezone",
+                "instructions": "Read one frozen execution timezone",
                 "spec": {"model_id": "explicit-model", "mcp_servers": []},
             },
         )
@@ -46,7 +46,6 @@ async def test_run_operation_and_prompt_keep_the_admitted_timezone(
         settings = run.configuration.settings
         activation = RunActivation(
             run=run,
-            goal_signature=state.record.goal_signature,
             attempt=1,
             settings=settings,
             file_policy=await opened.configurations.runtime_file_policy(state),

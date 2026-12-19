@@ -11,7 +11,10 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -30,7 +33,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -84,7 +86,7 @@ async def _two_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
             ) as client:
                 result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="observe an expected and an unexpected failure",
+                        instructions="observe an expected and an unexpected failure",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -93,14 +95,12 @@ async def _two_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
                     idempotency_key=IdempotencyKey("run:expected-failures"),
                 )
                 assert isinstance(result, Success), result
-                result = await wait_for_context_completion(
-                    client, SdkContextId(result.unwrap().context_id)
+                result = await wait_for_store_completion(
+                    store_root, SdkContextId(result.unwrap().context_id)
                 )
             assert isinstance(result, Success), result
             run = result.unwrap()
-            assert run.execution_status is ContextExecutionStatus.IDLE, (
-                run.execution_error
-            )
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
             context_id = ContextId(run.context_id)
             steps = await read_test_context_steps(store_root, context_id)
             assert len(steps) == len(turns), steps

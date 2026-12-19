@@ -1,9 +1,5 @@
 from __future__ import annotations
 
-from perdura.abi.execution.canonical_code import (
-    ReturnNotTaken,
-    ReturnNotTakenReason,
-)
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message import (
@@ -17,10 +13,6 @@ from perdura.abi.notice.message_transform import AgentViewContext
 from perdura.kernel.execution.models import (
     ErrorCategory,
     StepError,
-)
-from perdura.kernel.execution.return_not_taken import (
-    return_not_taken_sentence,
-    return_not_taken_summary,
 )
 from perdura.kernel.execution.step_report import (
     STEP_REPORT,
@@ -172,17 +164,13 @@ def test_the_agent_visible_gist_does_not_list_handles_now_reachable() -> None:
     assert report.handles_now_reachable == ("WidgetHandle",)
 
 
-def test_a_return_that_was_not_taken_is_stated_once_with_its_line() -> None:
-    """The failure reaches the Agent through the existing channel: outcome, line, sentence."""
-    sentence = return_not_taken_sentence(
-        line=4,
-        not_taken=ReturnNotTaken(reason=ReturnNotTakenReason.UNREAD_OUTPUT),
-        value_row_minted=True,
-    )
+def test_a_recorded_return_that_was_not_taken_is_stated_once_with_its_line() -> None:
+    """A recorded failure reaches the Agent through one channel: outcome, line, sentence."""
+    sentence = "Return not taken at line 4: read the output first, then return."
     error = StepError(
         category=ErrorCategory.EXECUTION_FAILED,
         developer=DeveloperDiagnostic(
-            summary=return_not_taken_summary(4, ReturnNotTakenReason.UNREAD_OUTPUT)
+            summary="line 4: return not taken: unread output"
         ),
         agent_sentence=sentence,
         location="agent_code:4",

@@ -17,7 +17,7 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.http_app import open_test_http_client, read_test_contextdir_file
@@ -29,7 +29,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -90,7 +89,7 @@ return True""",
 async def _run(client: Client) -> object:
     created = await client.contexts.create(
         ContextCreateRequest(
-            goal="edit the instructions this Run was given",
+            instructions="edit the instructions this Run was given",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -124,7 +123,7 @@ async def test_a_run_is_given_watches_over_its_declared_resident_content(
     ):
         async with open_test_http_client(store_root) as client:
             run = await _run(client)
-            assert run.status is ContextGoalStatus.RETURNED, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
             report_bytes = await read_test_contextdir_file(
                 store_root, ContextId(run.context_id), "instruction-watch.json"
             )

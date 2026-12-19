@@ -32,7 +32,6 @@ from helpers.mcp_sessions import invoke_prepared_mcp
 from helpers.plugin_acquisition_context import (
     context as acquisition_context,
 )
-from helpers.python_values import encoded_python_value
 from helpers.queued_inference import SCRIPTED_MODEL_ID, execute_python_turn
 from helpers.queued_inference import reserve_local_port as _reserve_local_port
 from helpers.runtime_context import runtime_context
@@ -82,6 +81,7 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
 from perdura.infra.runtime.sandbox.bootstrap import TaskExecutionNamespace
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_agent_data_plane_namespace_sections,
 )
@@ -93,6 +93,7 @@ from perdura.kernel.execution.namespace_state import (
 )
 from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.operation.deadline import create_local_deadline
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.mcp.driver import MCPDriver, render_json_schema
 from perdura.plugins.builtin.mcp.handles import MCPHandle
@@ -102,7 +103,6 @@ from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
     ContextExecutionStatus,
-    ContextGoalErrorCode,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId
@@ -458,8 +458,6 @@ async def test_eager_handle_binds_into_namespace_without_tool_name_projection(
         user_root=tmp_path,
         workdir=tmp_path,
         shared=tmp_path.parent / "shared",
-        arguments=encoded_python_value({}),
-        return_contract=None,
     ).model_copy(update={"mcp_eager_handle_bindings": bindings})
 
     namespace.prepare_step_runtime(preparation)
@@ -518,7 +516,7 @@ async def test_eager_mcp_config_shape_failure_fails_the_run_end_to_end(
         ) as (client, _inference):
             result = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="use the eager server",
+                    instructions="use the eager server",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=[
@@ -546,8 +544,8 @@ async def test_eager_mcp_config_shape_failure_fails_the_run_end_to_end(
 
     assert isinstance(result, Success)
     run = result.unwrap()
-    assert run.execution_error is not None
-    assert run.execution_error.code is ContextGoalErrorCode.INFRA_FAILURE
+    assert run.error is not None
+    assert run.failure_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
 
 
 # --- SKILL-EAGER-001 and OPENING-MCP-001: one first Step shows an eagerly
@@ -585,7 +583,7 @@ async def _first_step_context(
     ) as (client, inference):
         result = await client.contexts.create(
             ContextCreateRequest(
-                goal="read the release status",
+                instructions="read the release status",
                 spec=ContextCreateSpec(
                     model_id=SCRIPTED_MODEL_ID,
                     mcp_servers=[
@@ -614,7 +612,7 @@ async def _first_step_context(
         )
         assert isinstance(result, Success)
         run = result.unwrap()
-        assert run.execution_status is ContextExecutionStatus.IDLE
+        assert context_execution_status(run.state) is ContextExecutionStatus.IDLE
         steps = await read_test_context_steps(store_root, run.context_id)
         assert steps
         context = await read_test_run_step_context(

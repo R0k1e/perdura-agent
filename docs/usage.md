@@ -88,7 +88,7 @@ retained state, so export anything you need first.
 
 ## How work continues
 
-Give Perdura a goal, say what you want back and how often you want updates. Continuing work gets its own
+Tell Perdura what you want, what you want back and how often you want updates. Continuing work gets its own
 workspace. **Home** shows the current state of each workspace and takes you
 through pending decisions one at a time. Use the side conversation to send
 new requests. Opening a workspace with unread messages starts its conversation

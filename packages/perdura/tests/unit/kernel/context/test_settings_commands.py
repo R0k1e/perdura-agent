@@ -72,7 +72,7 @@ def state():
             parent_context_id=ContextId("root"),
             layer=AgentRole.WORKSPACE,
             title="Child",
-            goal="Work",
+            instructions="Work",
             opened_message_id=MessageId("opened"),
             declarations=ContextDeclarations(
                 settings=ExecutionSettings(user_timezone="Europe/Paris")
@@ -121,7 +121,7 @@ def test_reset_removes_local_declaration_and_resolves_current_parent():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             settings=ExecutionSettings(user_timezone="Asia/Tokyo")
         ),
@@ -169,7 +169,7 @@ def _record(owner, settings, *, parent=None):
         parent_context_id=parent,
         layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
         title=owner,
-        goal="Work",
+        instructions="Work",
         opened_message_id=MessageId(f"opened-{owner}"),
         declarations=ContextDeclarations(settings=settings),
     )

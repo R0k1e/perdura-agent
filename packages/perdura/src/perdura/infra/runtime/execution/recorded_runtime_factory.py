@@ -26,7 +26,7 @@ from perdura.infra.runtime.execution.live_step_execution import (
     StepRuntimePreparationResolver,
 )
 from perdura.infra.runtime.execution.python_value_syscall import (
-    PythonValueSandboxSyscallArgumentNormalizer,
+    IdentitySandboxSyscallArgumentNormalizer,
 )
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     MailboxHandleBindingReceiver,
@@ -227,11 +227,7 @@ class RecordedLiveStepExecutionFactory:
             run_id=run_id,
             access=self._access,
             executor=syscall_executor,
-            argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
-                repository=value_repository,
-                transfer_reader=process,
-                clock=self._clock,
-            ),
+            argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
             visible_tool_owner=lambda tool_name: selected.registry.resolve_visible_tool_result_owner(
                 tool_name
             ),

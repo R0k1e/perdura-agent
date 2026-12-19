@@ -16,7 +16,11 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -58,7 +62,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
     MessageRequest,
@@ -183,7 +186,7 @@ async def test_a_web_request_result_is_an_external_record_that_cannot_be_answere
         )
         result = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="read one page",
+                instructions="read one page",
                 spec=ContextCreateSpec(
                     model_id=SCRIPTED_MODEL_ID,
                     mcp_servers=(),
@@ -193,12 +196,12 @@ async def test_a_web_request_result_is_an_external_record_that_cannot_be_answere
             idempotency_key=IdempotencyKey("run:web-result-is-a-record"),
         )
     assert isinstance(result, Success), result
-    result = await wait_for_context_completion(
-        host.sdk, ContextId(result.unwrap().context_id)
+    result = await wait_for_store_completion(
+        host.store_root, ContextId(result.unwrap().context_id)
     )
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
 
     # The only Operation this Run starts is the web request, so every
     # readiness row and every tool-result row it reads is about that page.
@@ -235,7 +238,7 @@ async def test_shell_output_is_a_runtime_record(
     )
     result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="run one command",
+            instructions="run one command",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -244,12 +247,12 @@ async def test_shell_output_is_a_runtime_record(
         idempotency_key=IdempotencyKey("run:shell-output-is-a-record"),
     )
     assert isinstance(result, Success), result
-    result = await wait_for_context_completion(
-        host.sdk, ContextId(result.unwrap().context_id)
+    result = await wait_for_store_completion(
+        host.store_root, ContextId(result.unwrap().context_id)
     )
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
 
     shell_rows = [
         *_probes_named(run.output, _READY),
@@ -303,7 +306,7 @@ async def test_an_email_is_an_external_message_that_can_be_answered(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="answer one email",
+                        instructions="answer one email",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             mcp_servers=(),
@@ -344,12 +347,12 @@ async def test_an_email_is_an_external_message_that_can_be_answered(
                     context_id=KernelContextId(str(started.context_id)),
                     channel_id=KernelChannelId(str(started.channel_id)),
                 )
-                run_result = await wait_for_context_completion(
-                    client, ContextId(started.context_id)
+                run_result = await wait_for_store_completion(
+                    store_root, ContextId(started.context_id)
                 )
     assert isinstance(run_result, Success), run_result
     run = run_result.unwrap()
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert isinstance(run.output, dict), run.output
     assert run.output["authority"] == "external"
     assert run.output["receipt_message_id"]
@@ -386,7 +389,7 @@ async def test_the_same_mail_stays_one_message_after_its_run_lease_rotates(
             ) as client:
                 result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="watch the mailbox",
+                        instructions="watch the mailbox",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             mcp_servers=(),
@@ -459,7 +462,8 @@ async def test_the_same_mail_stays_one_message_after_its_run_lease_rotates(
                 completed = await wait_for_context_state(
                     state,
                     context_id=started.context_id,
-                    predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+                    predicate=lambda snapshot: run_outcome(snapshot).status
+                    is not RunOutcomeStatus.PENDING,
                     what="the mailbox Context goal to return",
                 )
                 completed_run_ids = frozenset(
@@ -510,7 +514,7 @@ async def test_the_same_mail_stays_one_message_after_its_run_lease_rotates(
                 )
                 other_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="independently watch the same account",
+                        instructions="independently watch the same account",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             mcp_servers=(),
@@ -536,7 +540,8 @@ async def test_the_same_mail_stays_one_message_after_its_run_lease_rotates(
                 await wait_for_context_state(
                     state,
                     context_id=other.context_id,
-                    predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+                    predicate=lambda snapshot: run_outcome(snapshot).status
+                    is not RunOutcomeStatus.PENDING,
                     what="the independent mailbox Context goal to return",
                 )
                 other_snapshot = await runtime.snapshot(other_context)

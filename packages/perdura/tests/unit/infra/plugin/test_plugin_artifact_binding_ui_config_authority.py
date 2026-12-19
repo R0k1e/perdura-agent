@@ -115,7 +115,7 @@ def _fixture() -> Fixture:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Personal",
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(plugin_bindings=(inherited,)),
         ),
         ContextRecord(
@@ -123,7 +123,7 @@ def _fixture() -> Fixture:
             parent_context_id=ROOT,
             layer=AgentRole.WORKSPACE,
             title="Research",
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(plugin_bindings=(local,)),
         ),
         inherited,

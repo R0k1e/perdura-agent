@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -47,7 +49,7 @@ _FINISH_TURN = execute_python_turn(
 async def _create(host: LaneHost, name: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Summarise the job",
+            instructions="Summarise the job",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(name),
@@ -233,7 +235,6 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
             )
             running = await _summary(host, context_id)
 
-            assert running["goal_status"] == "pending"
             assert running["originating_requests"] == []
             assert running["outcome_at"] is None
             assert running["request_count"] == 1
@@ -291,14 +292,12 @@ async def test_a_running_job_reports_totals_so_far_and_a_finished_one_its_outcom
                 },
             )
             assert answered.status_code == 200, answered.text
-            completion = await wait_for_context_completion(
-                host.sdk, SdkContextId(context_id)
+            completion = await wait_for_store_completion(
+                host.store_root, SdkContextId(context_id)
             )
             assert isinstance(completion, Success), completion
 
             finished = await _summary(host, context_id)
-            assert finished["goal_status"] == "returned"
-            assert finished["outcome_at"] is not None
             assert finished["request_count"] == 1
             assert finished["open_request_count"] == 0
             assert finished["step_count"] > running["step_count"]
@@ -509,8 +508,8 @@ async def test_work_items_each_have_a_receipt_and_reconcile_workspace_totals(
                 revision="initial-receipt-prices",
             )
             context_id = await _create(host, "receipt-two-requests")
-            opening = await wait_for_context_completion(
-                host.sdk, SdkContextId(context_id)
+            opening = await wait_for_store_completion(
+                host.store_root, SdkContextId(context_id)
             )
             assert isinstance(opening, Success), opening
             for request in requests:

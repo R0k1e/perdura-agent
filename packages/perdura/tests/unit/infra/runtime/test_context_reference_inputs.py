@@ -289,7 +289,7 @@ async def test_live_and_pinned_inputs_keep_delivered_bytes_and_recheck_future_ac
                     else AgentRole.WORKSPACE,
                     operation_id=OperationId(str(owner)),
                     title=str(owner),
-                    goal="",
+                    instructions="",
                     initial_responsible=responsible_descriptor(owner),
                     parent_endpoint=None
                     if owner == _SENDER

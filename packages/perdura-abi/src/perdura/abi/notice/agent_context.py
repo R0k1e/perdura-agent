@@ -5,7 +5,6 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import Annotated, Literal, Self
 
-from perdura.abi.context import ContextGoalStatus
 from perdura.abi.context_observation import ContextSubscriptionObservation
 from perdura.abi.deferred_model import DeferredBoundaryModel
 from perdura.abi.execution.reference_input import StepReferenceInput
@@ -231,11 +230,7 @@ class AgentDataPlaneContext(DeferredBoundaryModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    goal: str
-    arguments_excerpt: str | None = None
-    # The declared return contract as text, or None when none is declared.
-    return_shape_excerpt: str | None = None
-    goal_status: ContextGoalStatus = ContextGoalStatus.PENDING
+    instructions: str
     reference_inputs: tuple[StepReferenceInput, ...] = ()
 
 

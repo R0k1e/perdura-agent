@@ -44,12 +44,12 @@ def invocation_boundary(
         trigger=invocation_trigger(state, run),
         model=model if changed else None,
         previous_model=previous_model if changed else None,
-        revised_goal=_revised_goal(state, run),
+        revised_instructions=_revised_instructions(state, run),
     )
 
 
-def _revised_goal(state: ContextState, run: RunRecord) -> str | None:
-    """The revised goal when an operator's goal revision woke `run`."""
+def _revised_instructions(state: ContextState, run: RunRecord) -> str | None:
+    """The revised instructions when their revision woke `run`."""
 
     wake = run.invocation.wake_message_id
     if wake is None:
@@ -60,9 +60,9 @@ def _revised_goal(state: ContextState, run: RunRecord) -> str | None:
     if frame is None or frame.meta.name != CONTEXT_METADATA_CHANGED:
         return None
     revision = ContextMetadataChanged.model_validate(frame.payload)
-    if revision.previous_goal is None:
+    if revision.previous_instructions is None:
         return None
-    return state.record.goal
+    return state.record.instructions
 
 
 def invocation_trigger(state: ContextState, run: RunRecord) -> InvocationTrigger:
@@ -91,18 +91,20 @@ def invocation_trigger(state: ContextState, run: RunRecord) -> InvocationTrigger
                 subscription_id=fired.subscription_id,
                 event_source=fired.source.kind,
             )
-        creator = state.record.goal_signature.creator
         if invocation.wake_message_id in {
             state.record.opened_message_id,
             state.record.creation_message_id,
         }:
+            # An Agent's opening without an external creation message is its
+            # parent's call.
+            parent = state.record.parent_context_id
             return (
                 InvocationTrigger(
                     kind=InvocationTriggerKind.CALL,
-                    source_context_id=creator.context_id,
+                    source_context_id=parent,
                     message_id=invocation.wake_message_id,
                 )
-                if creator is not None
+                if parent is not None and state.record.creation_message_id is None
                 else InvocationTrigger(
                     kind=InvocationTriggerKind.CALLER,
                     message_id=invocation.wake_message_id,

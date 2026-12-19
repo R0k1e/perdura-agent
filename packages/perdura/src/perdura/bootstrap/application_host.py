@@ -69,7 +69,6 @@ from perdura.app.context_actor_access import ContextActorAccess
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_builtin_upgrade import ContextBuiltinRepin
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
-from perdura.app.context_completion import ContextCompletionUseCases
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
 from perdura.app.context_exports import ContextExports
 from perdura.app.context_lifecycle_use_cases import (
@@ -1831,6 +1830,7 @@ async def _open_instance_runtime_capabilities(
                     execution_clock=execution_clock,
                     bootstrap=bootstrap,
                     runtime_diagnostic_sink=runtime_diagnostic_sink,
+                    directory=lambda: runtime.state.contexts,
                     code_runtime_factory=(
                         ContextCodeRuntimeFactory(
                             python_runtime,
@@ -2134,10 +2134,6 @@ async def _build_application_services(
             )
         ),
         context_creation=context_creation,
-        context_completion=ContextCompletionUseCases(
-            runtime=capabilities.execution_authorities.operator,
-            diagnostics=runtime_diagnostic_store,
-        ),
         work_items=WorkItemUseCases(
             runtime=capabilities.execution_authorities.operator
         ),

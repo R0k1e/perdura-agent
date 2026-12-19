@@ -1,4 +1,4 @@
-"""Serialized Context scheduling controls, independent of goal outcomes."""
+"""Serialized Context scheduling controls."""
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
@@ -107,8 +107,8 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
 def _retried_execution(context: ContextState, current: RunRecord | None) -> RunId:
     """The failed execution Try again replaces: the Context's latest one.
 
-    An execution the Agent failed itself settled the goal, so a message, not a
-    retry, reopens it.
+    An execution the Agent failed itself is answered by a message, not a
+    retry.
     """
 
     if context.record.paused:

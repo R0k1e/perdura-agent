@@ -17,7 +17,7 @@ from perdura.abi.execution.tool_invocation import get_tool_invoker
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.tool.control_status import ControlState, control_status
 from perdura.abi.tool.definition import Tool, returned_value
-from perdura.abi.tool.gist import digest_outcome, gist_of
+from perdura.abi.tool.gist import gist_of
 from perdura.abi.tool.handle_status import (
     HandleCapability,
     HandleStates,
@@ -566,14 +566,6 @@ class ResultCapability:
         if not cls.declares_result_digest():
             return value
         return gist_of(value, cls.result_digest)
-
-    @classmethod
-    def result_outcome(cls, value: object) -> object:
-        """What ``await`` hands back: the value, with its gist when digested."""
-
-        if not cls.declares_result_digest():
-            return value
-        return digest_outcome(value, cls.result_digest)
 
 
 def mark_result(handle: BaseHandle, state: ResultState) -> None:

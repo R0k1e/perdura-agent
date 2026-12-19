@@ -32,7 +32,7 @@ def _snapshot(depth: int):
                 context_id=ContextId(f"agent-{index}"),
                 parent_context_id=None if not nodes else nodes[-1].context_id,
                 layer=_LAYERS[min(index, 2)],
-                goal="Work",
+                instructions="Work",
             )
         )
     return builtin_registry().build_context_tool_docs_snapshot(

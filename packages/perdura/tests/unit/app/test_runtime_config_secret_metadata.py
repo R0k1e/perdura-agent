@@ -99,7 +99,7 @@ def test_context_payload_and_mcp_catalog_read_only_actual_binding_metadata(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             plugin_bindings=(
                 PluginBinding(
@@ -151,7 +151,7 @@ def test_context_payload_and_mcp_catalog_read_only_actual_binding_metadata(
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
     )
     service = project_context_runtime_config(
         name,
@@ -452,7 +452,7 @@ def test_argument_only_binding_metadata_preserves_context_scope_and_rebind_lifet
         context_id=ContextId("parent"),
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             plugin_bindings=(
                 PluginBinding(
@@ -469,7 +469,7 @@ def test_argument_only_binding_metadata_preserves_context_scope_and_rebind_lifet
         context_id=ContextId("child"),
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             secret_bindings=(old,), disabled_secrets=(SecretName("disabled"),)
         ),

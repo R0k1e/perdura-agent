@@ -5,7 +5,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.conversation_runs import (
     converse,
     permitted_workspace_context,
@@ -53,14 +55,16 @@ async def _open_workspace(host: LaneHost, key: str) -> ContextId:
 async def _open_exact_context(host: LaneHost, key: str) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Open a Context with a complete server set.",
+            instructions="Open a Context with a complete server set.",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(key),
     )
     assert isinstance(created, Success), created
     context_id = str(created.unwrap().context_id)
-    completed = await wait_for_context_completion(host.sdk, SDKContextId(context_id))
+    completed = await wait_for_store_completion(
+        host.store_root, SDKContextId(context_id)
+    )
     assert isinstance(completed, Success), completed
     return ContextId(context_id)
 

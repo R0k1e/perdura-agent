@@ -170,7 +170,7 @@ class _ContextAccess:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Typed syscall failures",
-                goal="Expose the actual recorded outcome to Agent code",
+                instructions="Expose the actual recorded outcome to Agent code",
             ),
         ).model_copy(
             update={

@@ -144,7 +144,7 @@ class EventFiredView(BaseModel, frozen=True):
     """One fire and, for an action, the outcome of the CodeRun it ran.
 
     A firing with no action has no outcome: it is input to its owner's model,
-    a fact separate from the Context's goal result.
+    a fact separate from any WorkItem result.
     """
 
     model_config = ConfigDict(extra="forbid")

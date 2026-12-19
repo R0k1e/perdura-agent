@@ -56,7 +56,7 @@ class Snapshots:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Personal",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("open-root"),
         )
         state = bind_responsible(
@@ -66,7 +66,7 @@ class Snapshots:
                     parent_context_id=ROOT,
                     layer=AgentRole.WORKSPACE,
                     title="Research",
-                    goal="",
+                    instructions="",
                     opened_message_id=MessageId("open-child"),
                 )
             )

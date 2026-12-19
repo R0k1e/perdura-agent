@@ -94,7 +94,7 @@ class ReceiptWorkHistory(BaseModel):
     items: tuple[ReceiptWorkItemHistory, ...] = ()
     opening: ReceiptContextOpening | None = None
     metadata_position: LogPosition = LogPosition(0)
-    goal_revised: bool = False
+    instructions_revised: bool = False
 
     def with_facts(
         self, facts: Iterable[tuple[LogPosition, Message]]
@@ -102,7 +102,7 @@ class ReceiptWorkHistory(BaseModel):
         items = {item.item_id: item for item in self.items}
         opening = self.opening
         metadata_position = self.metadata_position
-        goal_revised = self.goal_revised
+        instructions_revised = self.instructions_revised
         for position, message in facts:
             payload = message.data
             if isinstance(payload, ContextOpened):
@@ -114,7 +114,7 @@ class ReceiptWorkHistory(BaseModel):
                 continue
             if isinstance(payload, ContextMetadataChanged):
                 metadata_position = position
-                goal_revised |= payload.previous_goal is not None
+                instructions_revised |= payload.previous_instructions is not None
                 continue
             if isinstance(payload, WorkCreated):
                 item_id = payload.work_item.work_item_id
@@ -171,14 +171,14 @@ class ReceiptWorkHistory(BaseModel):
             tuple(items.values()) == self.items
             and opening == self.opening
             and metadata_position == self.metadata_position
-            and goal_revised == self.goal_revised
+            and instructions_revised == self.instructions_revised
         ):
             return self
         return ReceiptWorkHistory.model_construct(
             items=tuple(items.values()),
             opening=opening,
             metadata_position=metadata_position,
-            goal_revised=goal_revised,
+            instructions_revised=instructions_revised,
         )
 
 

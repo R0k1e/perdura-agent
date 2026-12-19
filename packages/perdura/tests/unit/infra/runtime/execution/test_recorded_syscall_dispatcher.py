@@ -167,7 +167,7 @@ class _Access:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Owner",
-                goal="",
+                instructions="",
             ),
         )
     )

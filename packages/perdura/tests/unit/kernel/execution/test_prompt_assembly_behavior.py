@@ -103,7 +103,6 @@ from perdura.kernel.context.change_transform import (
     ContextChangedProjection,
 )
 from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.goal import ContextGoalReturned, ContextGoalSignature
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.messages import WORK_COMPLETED, WORK_STARTED
@@ -361,7 +360,7 @@ def _context(
         ),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=_run().invocation.context_id, goal="Goal"
+                context_id=_run().invocation.context_id, instructions="Goal"
             ),
             skills=(),
             contributions=_memory_contribution(memory),
@@ -728,7 +727,7 @@ def test_prompt_boundary_projects_each_data_plane_fact_once() -> None:
         for line in content.split("[Me]\n")[1].split("\n\n")[0].splitlines()
         if " = " in line
     )
-    assert me_paths == ("me.goal",)
+    assert me_paths == ("me.instructions",)
 
 
 def test_skills_and_instruction_contributions_share_one_attributed_section() -> None:
@@ -1582,12 +1581,7 @@ def _active_run_state() -> ContextState:
     ).state
     record = fixture.record.model_copy(
         update={
-            # A workspace goal settles on return; Personal's never does.
             "layer": AgentRole.WORKSPACE,
-            "goal_signature": ContextGoalSignature(
-                return_contract=python_value_ref("prompt-return-contract"),
-                return_contract_excerpt="str",
-            ),
         }
     )
     state = ContextState(
@@ -1679,15 +1673,15 @@ def _record_step_exit(*, succeed: bool) -> tuple[ContextState, tuple[Message, ..
 def test_executed_code_alone_is_not_completion_but_a_python_return_is() -> None:
     continued, continued_messages = _record_step_exit(succeed=False)
     assert continued.runs[0].phase is RunPhase.RUNNING
-    assert continued.record.goal_outcome is None
     assert any(
         message.meta.name == STEP_EXIT_RECORDED for message in continued_messages
     )
     assert continued.step(StepId("step-0")).execution is not None
     finished, finished_messages = _record_step_exit(succeed=True)
     assert finished.runs[0].phase is RunPhase.SUCCEEDED
-    assert isinstance(finished.record.goal_outcome, ContextGoalReturned)
-    assert finished.record.goal_outcome.value == python_value_ref("succeeded-output")
+    terminal = finished.step(StepId("step-0")).terminal
+    assert terminal is not None and terminal.output is not None
+    assert terminal.output.value == python_value_ref("succeeded-output")
     assert any(message.meta.name == STEP_EXIT_RECORDED for message in finished_messages)
 
 

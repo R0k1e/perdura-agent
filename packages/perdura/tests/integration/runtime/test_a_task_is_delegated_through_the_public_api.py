@@ -51,7 +51,7 @@ async def test_a_delegated_task_returns_its_result_to_the_operator(
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Count invoices on request",
+                    instructions="Count invoices on request",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey("invoice-counter"),
@@ -118,7 +118,7 @@ async def test_a_delegation_with_an_invalid_result_schema_is_refused(
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Count invoices on request",
+                    instructions="Count invoices on request",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey("invoice-counter"),
@@ -143,7 +143,7 @@ async def test_an_idle_agent_that_owns_open_work_is_reminded_once(
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Count invoices on request",
+                    instructions="Count invoices on request",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey("invoice-counter"),

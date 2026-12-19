@@ -1,10 +1,7 @@
-"""A trailing return of a constant after a closeout completes the Context goal.
+"""A trailing return of a constant after a closeout ends the Run.
 
-A last-statement `return` of a constant is taken when a complete or a send
-precedes it. A taken return settles the goal once no WorkItem is open: the
-closed WorkItems keep their phases and a sent Message stays sent. Which return blocks are taken is
-decided on the Step body's tree and is held at that layer by the
-canonical-code unit tests; this file keeps the one public Run that takes one.
+A last-statement `return` after a complete, a cancel and a send ends the Run:
+the closed WorkItems keep their phases and a sent Message stays sent.
 
 The test drives the real public Context API against a real instance, a real
 scripted inference peer, and a real sandbox subprocess.
@@ -16,6 +13,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus
 from helpers.http_app import read_test_context_state, read_test_context_steps
 from helpers.queued_inference import execute_python_turn
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -75,9 +73,10 @@ async def test_a_closeout_then_a_return_ends_the_task_and_keeps_context_effects(
                 "complete one of two, send, then return",
                 permissions=_OWNED_CONTEXT_PERMISSIONS,
             )
-        assert inference.request_count == 1, "the return was taken in its own Step"
+        assert inference.request_count == 1, "the return ended the Run in its Step"
 
-        assert run.output == "done", "the taken return carries its constant"
+        assert run.status is RunOutcomeStatus.RETURNED, run.error
+        assert run.output == "done", "the return carries its constant"
         steps = await read_test_context_steps(store_root, ContextId(run.context_id))
         assert [step.status for step in steps] == ["completed"], (
             "the one Step that returned completed"

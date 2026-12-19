@@ -107,7 +107,7 @@ def _record(
         parent_context_id=parent,
         layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
         title=str(context_id),
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             settings=ExecutionSettings() if settings is None else settings
         ),

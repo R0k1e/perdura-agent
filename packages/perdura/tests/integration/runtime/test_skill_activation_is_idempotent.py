@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -24,7 +24,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
     MessageRequest,
@@ -87,7 +86,9 @@ async def test_repeating_a_skill_transition_keeps_the_context_owner(
                 token=http_app_token(app),
             ) as client:
                 created = await client.contexts.create(
-                    ContextCreateRequest(goal="Keep a ledger", spec=_spec(source)),
+                    ContextCreateRequest(
+                        instructions="Keep a ledger", spec=_spec(source)
+                    ),
                     idempotency_key=IdempotencyKey("skill-repeat:start"),
                 )
                 assert isinstance(created, Success), created
@@ -96,7 +97,7 @@ async def test_repeating_a_skill_transition_keeps_the_context_owner(
                     client, ContextId(context_id)
                 )
                 assert isinstance(completed, Success), completed
-                assert completed.unwrap().status is ContextGoalStatus.RETURNED
+                assert completed.unwrap().status is RunOutcomeStatus.RETURNED
                 report = await read_written_json_object(
                     store_root, ContextId(context_id), context="repeat report"
                 )
@@ -151,7 +152,9 @@ async def test_a_persisted_active_skill_reactivated_after_reopen_succeeds(
                 token=http_app_token(app),
             ) as client:
                 created = await client.contexts.create(
-                    ContextCreateRequest(goal="Keep a ledger", spec=_spec(source)),
+                    ContextCreateRequest(
+                        instructions="Keep a ledger", spec=_spec(source)
+                    ),
                     idempotency_key=IdempotencyKey("skill-reopen:start"),
                 )
                 assert isinstance(created, Success), created
@@ -182,7 +185,7 @@ async def test_a_persisted_active_skill_reactivated_after_reopen_succeeds(
                     client, ContextId(started.context_id)
                 )
                 assert isinstance(completed, Success), completed
-                assert completed.unwrap().status is ContextGoalStatus.RETURNED
+                assert completed.unwrap().status is RunOutcomeStatus.RETURNED
                 report = await read_written_json_object(
                     store_root, ContextId(started.context_id), context="reopen report"
                 )
@@ -224,7 +227,9 @@ async def test_activating_a_skill_then_suspending_wakes_the_task_at_once(
                 token=http_app_token(app),
             ) as client:
                 created = await client.contexts.create(
-                    ContextCreateRequest(goal="Keep a ledger", spec=_spec(source)),
+                    ContextCreateRequest(
+                        instructions="Keep a ledger", spec=_spec(source)
+                    ),
                     idempotency_key=IdempotencyKey("skill-wake:start"),
                 )
                 assert isinstance(created, Success), created
@@ -233,7 +238,7 @@ async def test_activating_a_skill_then_suspending_wakes_the_task_at_once(
                     client, ContextId(context_id)
                 )
                 assert isinstance(completed, Success), completed
-                assert completed.unwrap().status is ContextGoalStatus.RETURNED
+                assert completed.unwrap().status is RunOutcomeStatus.RETURNED
                 report = await read_written_json_object(
                     store_root, ContextId(context_id), context="wake report"
                 )

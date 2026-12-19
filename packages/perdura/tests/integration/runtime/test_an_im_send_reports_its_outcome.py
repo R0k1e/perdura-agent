@@ -16,7 +16,9 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -99,7 +101,7 @@ async def test_an_accepted_im_send_reaches_its_sender(
             try:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="tell the chat the status",
+                        instructions="tell the chat the status",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -172,8 +174,8 @@ async def test_an_accepted_im_send_reaches_its_sender(
                     what="the activation to settle on its delivered greeting",
                 )
                 inference.report_released.set()
-                completed = await wait_for_context_result(
-                    host.sdk, SdkContextId(str(context_id))
+                completed = await wait_for_store_completion(
+                    host.store_root, SdkContextId(str(context_id))
                 )
                 assert isinstance(completed, Success), completed
                 report = await read_written_json_object(

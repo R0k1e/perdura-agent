@@ -23,7 +23,10 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.queued_inference import (
@@ -58,7 +61,6 @@ from perdura.kernel.execution.models import (
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
     ChannelId,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
     MessageRequest,
@@ -180,12 +182,12 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
                 imap_port=imap.port, smtp_port=smtp.port, recipients=_RECIPIENTS
             ),
         ) as (state, started, observe, _client):
-            observed = await wait_for_context_completion(
-                _client, ContextId(started.context_id)
+            observed = await wait_for_store_completion(
+                tmp_path / "instance", ContextId(started.context_id)
             )
             assert isinstance(observed, Success), observed
-            assert observed.unwrap().execution_status is ContextExecutionStatus.IDLE, (
-                observed.unwrap().execution_error
+            assert observed.unwrap().status is RunOutcomeStatus.RETURNED, (
+                observed.unwrap().error
             )
             directed = await _client.channels.send_message(
                 ContextId(started.context_id),
@@ -300,8 +302,8 @@ async def test_a_send_returns_while_the_smtp_server_is_stalled(
                 what="Context close released its incoming mailbox sockets",
             )
 
-    assert observed.unwrap().execution_status is ContextExecutionStatus.IDLE, (
-        observed.unwrap().execution_error
+    assert observed.unwrap().status is RunOutcomeStatus.RETURNED, (
+        observed.unwrap().error
     )
     assert receipt["status"] == "queued"
     assert receipt["delivery_id"] == str(delivery.delivery_id)

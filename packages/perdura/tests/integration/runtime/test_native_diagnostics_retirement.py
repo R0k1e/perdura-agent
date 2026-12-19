@@ -7,6 +7,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import run_outcome
 from helpers.host_context_observation import wait_for_personal_context
 from helpers.http_sdk_lane_app import application_services, headers, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
@@ -19,6 +20,7 @@ from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
     open_builtin_plugin_package_snapshot,
 )
+from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.host")]
 
@@ -221,11 +223,12 @@ async def test_release_retired_builtin_before_reopen_preserves_personal_history(
             settings.retention_max_diagnostics,
             settings.evaluation_preset,
         ) == (False, 800, False)
-        old_result = await reopened.http.get(
-            f"/api/v1/contexts/{settled.context_id}/result"
+        old_result = run_outcome(
+            await application_services(reopened).runtime.snapshot(
+                ContextId(str(settled.context_id))
+            )
         )
-        assert old_result.status_code == 200, old_result.text
-        assert old_result.json()["output"] == {"retired": True}
+        assert old_result.output == {"retired": True}
         retained_run = await reopened.http.get(
             f"/ui-api/v1/contexts/{settled.context_id}/runs/{execution_id}/observability"
         )

@@ -56,7 +56,7 @@ async def test_executor_refuses_foreign_context_and_attempt_before_running():
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Owner",
-                goal="Goal",
+                instructions="Goal",
             ),
         )
     )
@@ -75,7 +75,7 @@ async def test_executor_refuses_foreign_context_and_attempt_before_running():
     )
     run = admitted.run(run_id)
     directive = ExecuteCommittedStep(
-        goal_signature=state.record.goal_signature,
+        layer=AgentRole.WORKSPACE,
         run=run,
         attempt=AttemptOrdinal(2),
         step_id=StepId("step"),

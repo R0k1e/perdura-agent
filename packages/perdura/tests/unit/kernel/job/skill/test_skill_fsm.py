@@ -62,7 +62,7 @@ def _state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Investigate",
+                instructions="Investigate",
                 opened_message_id=MessageId("opened"),
                 declarations=ContextDeclarations(plugin_bindings=(binding,)),
             ),

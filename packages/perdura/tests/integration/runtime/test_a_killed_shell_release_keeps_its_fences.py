@@ -109,7 +109,7 @@ def _shell_at_cut(root: Path, connection: Connection, cut: str) -> None:
                     )
                     accepted = await host.sdk.contexts.create(
                         ContextCreateRequest(
-                            goal="Write the shell marker file in the workspace",
+                            instructions="Write the shell marker file in the workspace",
                             spec=ContextCreateSpec(
                                 model_id="fake-model", mcp_servers=()
                             ),

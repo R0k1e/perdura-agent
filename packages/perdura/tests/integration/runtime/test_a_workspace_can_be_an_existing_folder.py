@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import permitted_personal_context
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -32,7 +33,7 @@ def _snapshot(folder: Path) -> dict[str, bytes]:
 async def _create(host: LaneHost, key: str, folder: Path) -> str:
     created = await host.http.post(
         "/ui-api/v1/contexts",
-        json={"name": key, "goal": f"Work on {key}.", "folder": str(folder)},
+        json={"name": key, "instructions": f"Work on {key}.", "folder": str(folder)},
         headers=headers(key, key),
     )
     assert created.status_code == 200, created.text
@@ -43,7 +44,8 @@ async def _settled(host: LaneHost, context_id: str, what: str) -> dict[str, obje
     await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+        predicate=lambda snapshot: run_outcome(snapshot).status
+        is not RunOutcomeStatus.PENDING,
         what=what,
     )
     return json.loads(
@@ -78,19 +80,15 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             'before = (me.workspace / "notes.txt").read_text()\n'
             '(me.workspace / "notes.txt").write_text(before + "second line\\n")\n'
             'await wiki.write("shared.md", "insight", "Folder note", "folder-marker", description="Folder memory")\n'
-            'child = await agents.create("Look at the folder", returns=dict)\n'
-            "await suspend()",
+            'child = await agents.create("Look at the folder")\n'
+            'report = {"workspace": str(me.workspace), "cwd": cwd, "listing": listing, "child_id": str(child.context_id)}\n'
+            + report
+            + "return",
         ),
         execute_python_turn(
             "Observe the child's directories.",
             "import os\n"
-            'seen = {"workspace": str(me.workspace), "cwd": os.getcwd(), "agentdir": str(me.agentdir)}',
-        ),
-        execute_python_turn("Return the observation.", "return seen"),
-        execute_python_turn(
-            "Record what the workspace saw.",
-            "seen = await child.result()\n"
-            'report = {"workspace": str(me.workspace), "cwd": cwd, "listing": listing, "child": seen}\n'
+            'report = {"workspace": str(me.workspace), "cwd": os.getcwd(), "agentdir": str(me.agentdir)}\n'
             + report,
         ),
         execute_python_turn("Finish.", "return"),
@@ -110,8 +108,9 @@ async def test_workspaces_share_a_folder_and_its_memory_and_deletion_keeps_it(
             assert first["workspace"] == resolved
             assert first["cwd"] == resolved
             assert first["listing"] == ["notes.txt", "src/app.py"]
-            child = first["child"]
-            assert isinstance(child, dict)
+            child_id = first["child_id"]
+            assert isinstance(child_id, str)
+            child = await _settled(host, child_id, "the child in the folder workspace")
             assert child["workspace"] == resolved
             assert child["cwd"] == resolved
             assert not str(child["agentdir"]).startswith(resolved)
@@ -186,7 +185,7 @@ def _public_creation(key: str, folder: Path | None) -> dict[str, object]:
     spec: dict[str, object] = {"model_id": "fake-model", "mcp_servers": []}
     if folder is not None:
         spec["folder"] = str(folder)
-    return {"goal": f"Work on {key}.", "spec": spec}
+    return {"instructions": f"Work on {key}.", "spec": spec}
 
 
 @pytest.mark.anyio

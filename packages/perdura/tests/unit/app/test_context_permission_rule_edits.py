@@ -141,7 +141,7 @@ async def _revise_goal(runtime) -> None:
                 data=ChangeContextMetadata(
                     context_id=LEAF,
                     expected_revision=runtime.states[LEAF].record.revision,
-                    goal="A different task",
+                    instructions="A different task",
                     message_id=derive_message_id(command_id, 0),
                     occurred_at=runtime.command_time(),
                     source=_source(),

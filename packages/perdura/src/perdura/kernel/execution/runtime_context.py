@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Annotated, Self
 
 from perdura.abi.context import ContextRevision
-from perdura.abi.execution.python_value import PythonValueRef
 from perdura.abi.execution.reference_input import StepReferenceInput
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import ExternalProtocolData
@@ -37,10 +36,7 @@ class StepContextBinding(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     revision: ContextRevision
-    goal: str
-    arguments_ref: PythonValueRef | None = None
-    return_contract_ref: PythonValueRef | None = None
-    return_contract_excerpt: str | None = None
+    instructions: str
     opened_message_id: MessageId | None = None
     reference_inputs: tuple[StepReferenceInput, ...] = ()
 

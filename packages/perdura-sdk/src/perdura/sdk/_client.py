@@ -26,11 +26,9 @@ from perdura.sdk._generated.models import (
     ChannelMessagePage,
     ChannelReplyThreadPage,
     ChannelSeen,
-    ContextCompletionReport,
     ContextCreated,
     ContextCreateRequest,
     ContextEventListResponse,
-    ContextGoalResult,
     ContextId,
     ContextMetadataPatchRequest,
     ContextMetadataView,
@@ -117,24 +115,6 @@ class _ContextCapability:
     ) -> Result[ContextCreated, RemoteFailure]:
         return await self._backend.create_context(
             request, call_options=_mutation_options(self._options, idempotency_key)
-        )
-
-    async def completion(
-        self, context_id: ContextId, *, wait_for_result: bool = False
-    ) -> Result[ContextCompletionReport, RemoteFailure]:
-        return await self._backend.get_context_completion(
-            context_id,
-            wait_for_result=wait_for_result,
-            call_options=_call_options(self._options),
-        )
-
-    async def result(
-        self, context_id: ContextId, *, wait_for_result: bool = False
-    ) -> Result[ContextGoalResult, RemoteFailure]:
-        return await self._backend.get_context_result(
-            context_id,
-            wait_for_result=wait_for_result,
-            call_options=_call_options(self._options),
         )
 
     async def state(

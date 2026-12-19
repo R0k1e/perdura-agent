@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
@@ -181,9 +182,9 @@ def _waiting_on_cards(count: int) -> Callable[[ContextState], bool]:
 
 def _settled_or_asking(cards: int) -> Callable[[ContextState], bool]:
     def settled(state: ContextState) -> bool:
-        # Personal's goal never settles: its turn ends when its run returns.
+        # A turn ends when its Run returns.
         return (
-            state.record.goal_outcome is not None
+            run_outcome(state).status is not RunOutcomeStatus.PENDING
             or len(_cards(state)) > cards
             or (
                 bool(state.runs)
@@ -256,8 +257,6 @@ async def test_a_host_personal_allowed_for_good_is_not_asked_again_in_its_worksp
                     + f"watch = await workspace.open({_WATCH_GOAL!r})",
                 ),
                 _RETURN,
-                # The workspace's result wakes Personal, whose goal never settles.
-                _RETURN,
             ),
             _WATCH_GOAL: (
                 _turn(
@@ -305,7 +304,7 @@ async def test_a_host_personal_allowed_for_good_is_not_asked_again_in_its_worksp
                     what="the workspace reading the page",
                 )
                 assert _cards(workspace) == []
-                assert workspace.record.goal_outcome is not None, [
+                assert run_outcome(workspace).status is not RunOutcomeStatus.PENDING, [
                     run.error for run in workspace.runs
                 ]
                 assert origin.paths == ["/personal", "/personal-again", "/workspace"]
@@ -346,7 +345,7 @@ async def test_a_watch_allowed_for_its_task_reaches_its_host_on_every_tick(
                 created = await host.http.post(
                     "/api/v1/contexts",
                     json={
-                        "goal": _WATCH_GOAL,
+                        "instructions": _WATCH_GOAL,
                         "spec": {"model_id": "fake-model", "mcp_servers": []},
                     },
                     headers=headers("watch-workspace", "watch-workspace"),
@@ -372,7 +371,7 @@ async def test_a_watch_allowed_for_its_task_reaches_its_host_on_every_tick(
                 assert len(_cards(finished)) == 1, origin.paths
                 assert finished.steps[0].step_id == first_step_id
                 assert finished.steps[0].terminal is not None
-                assert finished.record.goal_outcome is not None, (
+                assert run_outcome(finished).status is not RunOutcomeStatus.PENDING, (
                     origin.paths,
                     [run.error for run in finished.runs],
                 )
@@ -475,7 +474,10 @@ async def _workspace(host: LaneHost, goal: str) -> str:
     await personal_context_id(host)
     created = await host.http.post(
         "/api/v1/contexts",
-        json={"goal": goal, "spec": {"model_id": "fake-model", "mcp_servers": []}},
+        json={
+            "instructions": goal,
+            "spec": {"model_id": "fake-model", "mcp_servers": []},
+        },
         headers=headers(f"create-{goal}", f"create-{goal}"),
     )
     assert created.status_code == 200, created.text
@@ -549,7 +551,7 @@ async def test_a_watch_allowed_once_fires_without_asking_until_its_goal_ends(
                 what="the watch firing twice without another approval",
             )
             assert len(_cards(finished)) == 1
-            assert finished.record.goal_outcome is not None, [
+            assert run_outcome(finished).status is not RunOutcomeStatus.PENDING, [
                 run.error for run in finished.runs
             ]
             [(_, status, fire_count)] = _watches(finished)
@@ -746,7 +748,7 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                 created = await host.http.post(
                     "/api/v1/contexts",
                     json={
-                        "goal": goal,
+                        "instructions": goal,
                         "spec": {"model_id": "fake-model", "mcp_servers": []},
                     },
                     headers=headers("native-shell:create", "native-shell:create"),
@@ -782,7 +784,7 @@ async def test_a_native_shell_network_approval_continues_the_original_invocation
                     what="the same approved native invocation to finish without retry",
                 )
                 assert len(_cards(finished)) == 1
-                assert finished.record.goal_outcome is not None
+                assert run_outcome(finished).status is not RunOutcomeStatus.PENDING
                 assert all(run.error is None for run in finished.runs)
                 (completed,) = tuple(
                     operation

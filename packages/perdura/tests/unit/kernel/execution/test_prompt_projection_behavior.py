@@ -120,7 +120,7 @@ def _context(
         ),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=_run().invocation.context_id, goal=goal
+                context_id=_run().invocation.context_id, instructions=goal
             ),
             skills=(),
             code_history=None,
@@ -163,7 +163,7 @@ def _context_with_attachment(message_id: str) -> AgentContext:
         ),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=_run().invocation.context_id, goal="Run"
+                context_id=_run().invocation.context_id, instructions="Run"
             ),
             skills=(),
             filesystem=AgentDataPlaneFilesystem(shared="/context-private"),
@@ -464,7 +464,7 @@ def test_dashboard_assembly_agrees_with_the_flattened_data_plane_text() -> None:
         definition=AgentDefinition(base_instructions=("Follow the task contract.",)),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=_run().invocation.context_id, goal="Run"
+                context_id=_run().invocation.context_id, instructions="Run"
             ),
             skills=(skill,),
             code_history=None,
@@ -569,7 +569,7 @@ def _resident_snapshot(*, memory_index_body: str) -> AgentPromptSnapshot:
         definition=AgentDefinition(base_instructions=("Follow the task contract.",)),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=_run().invocation.context_id, goal="Run"
+                context_id=_run().invocation.context_id, instructions="Run"
             ),
             contributions=(instructions, memory_index),
             skills=(skill,),

@@ -14,7 +14,10 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -37,7 +40,6 @@ from perdura.sdk import (
     ContextCreated,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId
@@ -93,7 +95,7 @@ async def _run_with_an_edit_during_the_first_step(
         ):
             created = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="read capabilities after a settings edit",
+                    instructions="read capabilities after a settings edit",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=[],
@@ -113,12 +115,12 @@ async def _run_with_an_edit_during_the_first_step(
                 )
 
             await edit_during_step(started, edit)
-            completion = await wait_for_context_completion(
-                client, SdkContextId(started.context_id)
+            completion = await wait_for_store_completion(
+                store_root, SdkContextId(started.context_id)
             )
             assert isinstance(completion, Success), completion
             report = completion.unwrap()
-            assert report.status is ContextGoalStatus.RETURNED, report
+            assert report.status is RunOutcomeStatus.RETURNED, report
             assert report.output, report
 
 

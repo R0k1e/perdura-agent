@@ -1,11 +1,10 @@
 """A returned workspace is read by its opener and answers the person after a restart.
 
 Personal opens a workspace and keeps its handle. The workspace keeps an hourly
-timer, so Perdura keeps it open, and returns its goal; Personal hears the
-outcome. After a Host restart the workspace reopens with its current state
-only. Personal's next Step reads the kept handle, which states the
-workspace's returned goal, and a message the person sends the workspace
-starts its next Step.
+timer, so Perdura keeps it open, and its Run returns. After a Host restart the
+workspace reopens with its current state only. Personal's next Step reads the
+kept handle, which states the workspace is still open, and a message the
+person sends the workspace starts its next Step.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
@@ -29,11 +29,11 @@ from perdura.primitive.identities import ContextId
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
 
-_GOAL = "Keep the reading list checked every hour"
+_INSTRUCTIONS = "Keep the reading list checked every hour"
 
 _OPEN_AND_KEEP_THE_HANDLE = execute_python_turn(
     "Handing it off and keeping its handle.",
-    f"reading_list = await workspace.open({_GOAL!r})\nreturn",
+    f"reading_list = await workspace.open({_INSTRUCTIONS!r})\nreturn",
 )
 
 _KEEP_A_TIMER_AND_RETURN = execute_python_turn(
@@ -44,11 +44,9 @@ _KEEP_A_TIMER_AND_RETURN = execute_python_turn(
 return""",
 )
 
-_HEAR_THE_OUTCOME = execute_python_turn("The workspace returned.", "return")
-
 _READ_THE_HANDLE = execute_python_turn(
     "Reading the kept workspace.",
-    """assert reading_list.goal_status.value == "returned", reading_list.goal_status
+    """assert reading_list.lifecycle.value == "open", reading_list.lifecycle
 return""",
 )
 
@@ -77,26 +75,19 @@ async def test_a_returned_workspace_is_read_and_answers_after_a_restart(
     async with scripted_inference(
         root,
         monkeypatch,
-        (_OPEN_AND_KEEP_THE_HANDLE, _KEEP_A_TIMER_AND_RETURN, _HEAR_THE_OUTCOME),
+        (_OPEN_AND_KEEP_THE_HANDLE, _KEEP_A_TIMER_AND_RETURN),
     ) as inference:
         async with open_lane_host(root) as host:
             personal_id = await permitted_personal_context(host)
-            await converse(host, personal_id, _GOAL)
+            await converse(host, personal_id, _INSTRUCTIONS)
             (workspace_id,) = _children(host, personal_id)
             await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=workspace_id,
-                predicate=lambda state: state.record.goal_outcome is not None
-                and _settled(state),
-                what="the workspace to return its goal",
-            )
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=personal_id,
                 predicate=lambda state: inference.unserved_turns == 0
-                and len(state.runs) >= 2
+                and run_outcome(state).status is RunOutcomeStatus.RETURNED
                 and _settled(state),
-                what="Personal to hear the workspace's outcome",
+                what="the workspace's Run to return",
             )
 
     async with scripted_inference(

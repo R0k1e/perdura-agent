@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import pytest
-from helpers.python_values import encoded_python_value, python_value_ref
+from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.long_text import LongTextMarker, LongTextMarkerBody
 from perdura.abi.notice.message import (
@@ -190,8 +190,6 @@ def _step_binding(
             workdir=workdir,
             shared=workdir.parent / "shared",
             started_at=native.started_at,
-            arguments=encoded_python_value({}),
-            return_contract=None,
             context=native.context,
             mailbox=mailbox,
             mailbox_handle_bindings=(
@@ -284,15 +282,13 @@ def test_mailbox_snapshot_is_immutable(tmp_path: Path) -> None:
     assert binding.mailbox[binding.step][0].guide == first.guide
 
 
-def test_current_context_signature_has_its_native_identity(
+def test_the_current_context_has_its_native_identity(
     tmp_path: Path,
 ) -> None:
     binding = _step_binding(tmp_path, step=0, mailbox=())
 
     assert binding.context.context_id == _CONTEXT_ID
     assert binding.started_at == "1970-01-01T00:00:01+00:00"
-    assert binding.context.args == {}
-    assert binding.context.returns is None
     assert isinstance(binding.context, AgentHandle)
     assert binding.context.context_id == _CONTEXT_ID
     with pytest.raises(AttributeError):

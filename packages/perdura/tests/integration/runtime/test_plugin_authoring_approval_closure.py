@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 import anyio
 import httpx
 import pytest
+from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -67,11 +68,9 @@ from perdura.sdk import (
     ChannelId,
     Client,
     ConfirmationResponse,
-    ContextCompletionReport,
     ContextCreated,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
     InteractionIntent,
@@ -302,9 +301,7 @@ installed = await workspace.plugins.install(path=plugin_path)
 binding = await workspace.plugins.enable(
     name=installed["name"], version=installed["version"]
 )
-verification = await agents.create(
-    {_VERIFICATION_GOAL!r},
-    returns=bool)
+verification = await agents.create({_VERIFICATION_GOAL!r})
 authoring_report = {{
     "status": installed["status"],
     "binding_context_id": binding["context_id"],
@@ -402,13 +399,10 @@ async def _confirmed_inference(
             inference.verification_authorized.set()
 
 
-# Read the creator's own retained Handle after the child reports its typed goal.
+# The creator acknowledges its verifier once the verifier has returned.
 _ACKNOWLEDGE_VERIFICATION_PROGRAM = execute_python_turn(
-    "Read the typed verification result in the creator Context.",
-    """verified = await verification.result()
-if verified is not True:
-    raise RuntimeError(f"Plugin verification failed: {verified!r}")
-return True""",
+    "Acknowledge the finished verification in the creator Context.",
+    "return True",
 )
 
 
@@ -485,7 +479,7 @@ def _run_request(
     # A permission-rule draft is not a creation field. A stored rule does not grant or deny.
     del permissions
     return ContextCreateRequest(
-        goal=task,
+        instructions=task,
         spec=ContextCreateSpec(
             model_id="fake-model",
             mcp_servers=[],
@@ -635,18 +629,15 @@ async def _respond_to_confirmation(
     assert isinstance(response, Success), response
 
 
-async def _wait_for_goal(
-    state: HostServerState, context_id: str, client: Client
-) -> ContextCompletionReport:
-    await wait_for_context_state(
+async def _wait_for_settled_run(state: HostServerState, context_id: str) -> RunOutcome:
+    settled = await wait_for_context_state(
         state,
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
-        what="Context goal outcome",
+        predicate=lambda snapshot: run_outcome(snapshot).status
+        is not RunOutcomeStatus.PENDING,
+        what="the Context's latest Run settled",
     )
-    result = await client.contexts.completion(ContextId(context_id))
-    assert isinstance(result, Success), result
-    return result.unwrap()
+    return run_outcome(settled)
 
 
 async def _context_applications(
@@ -745,17 +736,14 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 # The operator supplied explicit Catalog and exact Context
                 # binding rules. Confirmation states product intent; the real
                 # authoring effects still use those current canonical rules.
-                run = await _wait_for_goal(state, started.context_id, client)
+                run = await _wait_for_settled_run(state, started.context_id)
 
-                assert run.status is ContextGoalStatus.RETURNED, run.error
+                assert run.status is RunOutcomeStatus.RETURNED, run.error
                 authoring_state = state.services.runtime.resident_state(
                     RuntimeContextId(started.context_id)
                 )
-                authoring_goal = authoring_state.record.goal_outcome
-                assert authoring_goal is not None
-                authoring_step = authoring_state.steps_of(authoring_goal.execution_id)[
-                    -1
-                ]
+                authoring_run_id = authoring_state.runs[-1].invocation.run_id
+                authoring_step = authoring_state.steps_of(authoring_run_id)[-1]
                 report = await read_written_json_object(
                     store_root,
                     RuntimeContextId(started.context_id),
@@ -796,17 +784,14 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                         PluginOperation.INSTALL,
                     }
                 )
-                verification_run = await _wait_for_goal(
-                    state, verification_context_id, client
+                verification_run = await _wait_for_settled_run(
+                    state, verification_context_id
                 )
                 verification_state = state.services.runtime.resident_state(
                     RuntimeContextId(verification_context_id)
                 )
                 assert verification_state.record.parent_context_id == started.context_id
-                assert verification_state.record.goal_outcome is not None
-                verification_run_id = (
-                    verification_state.record.goal_outcome.execution_id
-                )
+                verification_run_id = verification_state.runs[-1].invocation.run_id
                 child_run_state = verification_state.run(
                     RuntimeRunId(verification_run_id)
                 )
@@ -837,10 +822,9 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                         RuntimeRunId(verification_run_id)
                     )
                 )
-                assert verification_run.status is ContextGoalStatus.RETURNED, (
+                assert verification_run.status is RunOutcomeStatus.RETURNED, (
                     f"run_phase={child_run_state.phase.value} "
                     f"run_error={child_run_state.error!r} "
-                    f"goal_outcome={verification_state.record.goal_outcome!r} "
                     f"steps={child_step_trace!r}; "
                     f"{verification_run.error}; "
                     f"{describe_context_progress(verification_state)}"
@@ -848,8 +832,8 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 assert verification_run.output is True
                 goal_execution_index = tuple(
                     execution.invocation.run_id for execution in authoring_state.runs
-                ).index(authoring_goal.execution_id)
-                # The creator's goal returned before its verifier did, so the
+                ).index(authoring_run_id)
+                # The creator returned before its verifier did, so the
                 # verifier's readiness waits in the creator's mailbox until
                 # something actionable admits an execution: here the operator.
                 creator_holding_result = await wait_for_context_state(
@@ -866,7 +850,7 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                 asked = await client.channels.send_message(
                     ContextId(started.context_id),
                     ChannelId(channel_id),
-                    MessageRequest(message="Read the verification result."),
+                    MessageRequest(message="Acknowledge the verification."),
                     idempotency_key=IdempotencyKey("read-the-verification-result"),
                 )
                 assert isinstance(asked, Success), asked
@@ -877,7 +861,7 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                         execution.phase in SETTLED_RUN_PHASES
                         for execution in snapshot.runs[goal_execution_index + 1 :]
                     ),
-                    what="creator to consume the typed verification result",
+                    what="creator to acknowledge the finished verification",
                 )
                 verification_read = creator_after_verification.runs[
                     goal_execution_index + 1
@@ -886,8 +870,10 @@ async def test_confirmed_authoring_verifies_real_dashboard_frame_and_plugin_port
                     verification_read.error,
                     describe_context_progress(creator_after_verification),
                 )
-                assert creator_after_verification.record.goal_outcome is not None
-                assert creator_after_verification.record.goal_outcome != authoring_goal
+                assert (
+                    run_outcome(creator_after_verification).status
+                    is RunOutcomeStatus.RETURNED
+                )
                 assert creator_after_verification.runs[0] == authoring_state.runs[0]
                 inherited_plugin = next(
                     item
@@ -1047,7 +1033,7 @@ async def _refused_and_cancelled(
                     request_message_id=request_message_id,
                     confirmed=False,
                 )
-                refused_run = await _wait_for_goal(state, refused.context_id, client)
+                refused_run = await _wait_for_settled_run(state, refused.context_id)
                 observation: JsonObject = {
                     "refused": {
                         **await _no_plugin_operation(state, raw, refused),
@@ -1060,7 +1046,7 @@ async def _refused_and_cancelled(
                             RuntimeContextId(refused.context_id),
                             context="refused plugin authoring report",
                         )
-                        if refused_run.status is ContextGoalStatus.RETURNED
+                        if refused_run.status is RunOutcomeStatus.RETURNED
                         else None,
                     }
                 }
@@ -1089,17 +1075,12 @@ async def _refused_and_cancelled(
                 )
                 assert snapshot.runs == parked.runs
                 assert snapshot.steps == parked.steps
-                assert snapshot.record.goal_outcome is None
                 assert snapshot.record.control_action is not None
                 assert snapshot.record.control_action.value == "cancel"
                 assert snapshot.record.control_revision == controlled.control_revision
-                cancelled_goal = await client.contexts.completion(
-                    ContextId(cancelled.context_id)
-                )
-                assert isinstance(cancelled_goal, Success), cancelled_goal
                 observation["cancelled"] = {
                     **await _no_plugin_operation(state, raw, cancelled),
-                    "outcome": cancelled_goal.unwrap().status.value,
+                    "outcome": run_outcome(snapshot).status.value,
                     "control_action": snapshot.record.control_action.value,
                     "phase": snapshot.runs[-1].phase.value,
                 }
@@ -1146,7 +1127,7 @@ async def test_refused_confirmation_leaves_no_plugin_operation(
 
     assert run["plugin_operations"] == []
     assert run["plugin_applications"] == []
-    assert run["outcome"] == ContextGoalStatus.RETURNED.value, run["error"]
+    assert run["outcome"] == RunOutcomeStatus.RETURNED.value, run["error"]
     assert run["report"] == {"status": "not_confirmed"}
 
 
@@ -1159,7 +1140,7 @@ async def test_cancelled_confirmation_leaves_no_plugin_operation(
 
     assert run["plugin_operations"] == []
     assert run["plugin_applications"] == []
-    assert run["outcome"] == ContextGoalStatus.PENDING.value
+    assert run["outcome"] == RunOutcomeStatus.PENDING.value
     assert run["control_action"] == "cancel"
     assert run["phase"] == RunPhase.WAITING.value
 

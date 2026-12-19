@@ -44,7 +44,6 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityEventDetail,
     DashboardWorkActivityEventFired,
     DashboardWorkActivityEventSourceRejected,
-    DashboardWorkActivityGoalReturned,
     DashboardWorkActivityInputSummary,
     DashboardWorkActivityInteractionRequest,
     DashboardWorkActivityInteractionResponse,
@@ -58,6 +57,7 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityResultDetail,
     DashboardWorkActivityResultReference,
     DashboardWorkActivityResultSubmission,
+    DashboardWorkActivityRunReturned,
     DashboardWorkActivitySecretSummary,
     DashboardWorkActivityStep,
     DashboardWorkActivityStepDetail,
@@ -277,7 +277,7 @@ async def _project_step_outcome(
         title, trigger, produced, result_count = await facts.returned_run(
             payload.run_id, position
         )
-        return DashboardWorkActivityGoalReturned(
+        return DashboardWorkActivityRunReturned(
             context_id=context_id,
             message_id=message.meta.id,
             source_seq=position,

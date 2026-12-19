@@ -6,8 +6,6 @@ Prompt, Message-projection and compaction boundaries.
 
 from __future__ import annotations
 
-import ast
-
 from helpers.long_context_history import long_context
 from helpers.recorded_prompt_histories import capture_definition
 from hypothesis import given, settings
@@ -171,15 +169,11 @@ def _data_plane(
     memory_index: str | None = "durable index",
     variable_excerpt: str = "{}",
     code_history: str | None = None,
-    arguments_excerpt: str | None = None,
-    return_shape_excerpt: str | None = None,
 ) -> AgentDataPlane:
     return AgentDataPlane(
         context=AgentDataPlaneContext(
             context_id=_run().invocation.context_id,
-            goal=goal,
-            arguments_excerpt=arguments_excerpt,
-            return_shape_excerpt=return_shape_excerpt,
+            instructions=goal,
         ),
         skills=(AgentDataPlaneSkill(name="review", content="review skill"),),
         contributions=(
@@ -834,37 +828,6 @@ def test_unspecified_language_and_timezone_add_no_run_lines() -> None:
     )
     assert rendered_settings_paths == ()
     assert snapshot.timezone_policy.user_timezone is None
-
-
-def test_boundary_states_the_contexts_recorded_arguments_excerpt() -> None:
-    snapshot = render_agent_prompt(
-        run_started_at=OccurredAt(100.0),
-        context=_context(
-            _data_plane(
-                arguments_excerpt="{'since': '2026-08-13'}",
-                return_shape_excerpt="list[str]",
-            ),
-            (_visible("m", "tail"),),
-        ),
-        run=_run(),
-        step_index=StepSeq(0),
-        prior_turns=(),
-        window_policy=_window(),
-        namespace=_namespace(),
-        invocation=_CALLER_BOUNDARY,
-    )
-    me = next(
-        section
-        for section in snapshot.data_plane_sections
-        if section.kind is AgentDataPlaneSectionKind.CONTEXT
-    )
-    assignments = {
-        ast.unparse(node.targets[0]): node.value
-        for node in ast.parse(me.body).body
-        if isinstance(node, ast.Assign)
-    }
-    assert ast.literal_eval(assignments["me.context.args"]) == {"since": "2026-08-13"}
-    assert ast.unparse(assignments["me.context.returns"]) == "list[str]"
 
 
 def test_contributed_section_title_carries_no_owner() -> None:

@@ -272,7 +272,7 @@ def _ingress_context_state(context_id: ContextId) -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Ingress owner",
-            goal="",
+            instructions="",
             opened_message_id=MessageId(f"{context_id}-opened"),
         ),
         communication=CommunicationState(
@@ -569,7 +569,7 @@ class _DeliveryRuntime:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Delivery owner",
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("delivery-context-opened"),
             ),
             communication=CommunicationState(messages=(posted,)),

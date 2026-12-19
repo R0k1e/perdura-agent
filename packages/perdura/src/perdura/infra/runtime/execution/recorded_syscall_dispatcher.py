@@ -940,15 +940,14 @@ class EffectBarrierRefused(Exception):
 
 @dataclass(frozen=True, eq=False)
 class _EffectStartClaim:
-    """One task's single pass into a provider, or the receipt that pass returned.
+    """One task's single pass into a provider.
 
     The owner is the task that claimed the transition. A child task does not
-    inherit this object, and a receipt is not permission to enter again.
+    inherit this object.
     """
 
     owner: anyio.TaskInfo
     goal_epoch: int
-    receipt: RecordedSyscallSuccess | None = None
 
 
 def _authorization_policy_error(
@@ -1870,24 +1869,20 @@ class RecordedSandboxSyscallDispatcher:
                     f"actual_origin={origin!r}"
                 )
             if existing.phase is OperationPhase.EXECUTING:
-                # The receipt belongs to the task that entered. Returning it
-                # does not cross the barrier again. Another task or dispatcher
-                # has nothing to reuse and must not call the provider.
-                if request.name in CONTEXT_CREATION_OPERATIONS:
-                    receipt = self._owned_creation_receipt(request.operation_id)
-                    if receipt is not None:
-                        return self._sandbox_reply(request, receipt)
+                # Another task or dispatcher entered this effect; it must not
+                # call the provider again.
                 return self._unknown_effect_reply(request, existing.phase)
             if existing.phase is OperationPhase.REQUEST_COMMITTED:
                 if request.name in CONTEXT_CREATION_OPERATIONS:
                     # A creation that has not started may be waiting for its
                     # permissions. A second delivery prepares it again and
                     # the provider barrier lets only one of them enter.
-                    return await self._start_context_creation_effect(
+                    return await self._run_recorded_effect(
                         request,
                         canonical_request,
                         origin=origin,
                         selected_hooks=None,
+                        step_id=request.step_id,
                     )
                 # A request that already exists was not started by this call.
                 # Duplicate delivery must not run it. Pre-effect continuation
@@ -1902,13 +1897,6 @@ class RecordedSandboxSyscallDispatcher:
             to_record,
             origin=origin,
         )
-        if request.name in CONTEXT_CREATION_OPERATIONS:
-            return await self._start_context_creation_effect(
-                request,
-                canonical_request,
-                origin=origin,
-                selected_hooks=selected_hooks,
-            )
         return await self._run_recorded_effect(
             request,
             canonical_request,
@@ -1916,36 +1904,6 @@ class RecordedSandboxSyscallDispatcher:
             selected_hooks=selected_hooks,
             step_id=request.step_id,
         )
-
-    async def _start_context_creation_effect(
-        self,
-        request: SandboxSyscallRequest,
-        canonical_request: SyscallRequest,
-        *,
-        origin: OperationOrigin,
-        selected_hooks: _SelectedHooks | None,
-    ) -> SandboxSyscallReply:
-        """Run a creation and keep its receipt for this task.
-
-        The creation becomes EXECUTING only at the provider barrier, after its
-        prepared permissions pass, so a wait for an approval stays a pre-effect
-        wait. The barrier admits one EXECUTING transition, so a duplicate
-        delivery cannot enter the provider a second time. The receipt is stored
-        only for the task that entered.
-        """
-
-        reply: SandboxSyscallReply | None = None
-        try:
-            reply = await self._run_recorded_effect(
-                request,
-                canonical_request,
-                origin=origin,
-                selected_hooks=selected_hooks,
-                step_id=request.step_id,
-            )
-            return reply
-        finally:
-            self._remember_creation_receipt(request, reply)
 
     async def _run_recorded_effect(
         self,
@@ -2026,18 +1984,6 @@ class RecordedSandboxSyscallDispatcher:
         except Exception as error:
             await self._record_escaped_effect(request, error)
         else:
-            if request.name in CONTEXT_CREATION_OPERATIONS and isinstance(
-                outcome, RecordedSyscallSuccess
-            ):
-                # The operation stays pending for goal completion. The caller
-                # keeps this task's receipt after the claim is released.
-                # Rebuilding it must not call the provider.
-                reply = self._sandbox_reply(request, outcome)
-                if selected_hooks is not None:
-                    await self._run_post_use_hooks(
-                        request, selected_hooks, outcome, reply
-                    )
-                return reply
             await self._record_executed_outcome(request, outcome)
         recorded = self._recorded_outcome(request)
         reply = self._sandbox_reply(request, recorded)
@@ -2056,19 +2002,11 @@ class RecordedSandboxSyscallDispatcher:
             return None
         return claim
 
-    def _owned_creation_receipt(
-        self, operation_id: OperationId
-    ) -> RecordedSyscallSuccess | None:
+    def _drop_owned_preclaim(self, operation_id: OperationId) -> None:
+        """Drop this task's unused pass."""
+
         claim = self._owned_claim(operation_id)
         if claim is None:
-            return None
-        return claim.receipt
-
-    def _drop_owned_preclaim(self, operation_id: OperationId) -> None:
-        """Drop this task's unused pass. A stored receipt stays put."""
-
-        claim = self._owned_claim(operation_id)
-        if claim is None or claim.receipt is not None:
             return
         del self._effect_claims[self._effect_claim_key(operation_id)]
 
@@ -2076,36 +2014,10 @@ class RecordedSandboxSyscallDispatcher:
         self, operation_id: OperationId
     ) -> _EffectStartClaim | None:
         claim = self._owned_claim(operation_id)
-        if claim is None or claim.receipt is not None:
+        if claim is None:
             return None
         del self._effect_claims[self._effect_claim_key(operation_id)]
         return claim
-
-    def _remember_creation_receipt(
-        self,
-        request: SandboxSyscallRequest,
-        reply: SandboxSyscallReply | None,
-    ) -> None:
-        if (
-            reply is None
-            or request.name not in CONTEXT_CREATION_OPERATIONS
-            or not isinstance(reply.outcome, RecordedSyscallSuccess)
-        ):
-            return
-        operation = self._access.resident_state(self._context_id).operations.get(
-            request.operation_id
-        )
-        if operation is None or operation.phase is not OperationPhase.EXECUTING:
-            return
-        self._effect_claims[self._effect_claim_key(request.operation_id)] = (
-            _EffectStartClaim(
-                owner=anyio.get_current_task(),
-                goal_epoch=self._access.resident_state(
-                    self._context_id
-                ).record.permission_goal_epoch,
-                receipt=reply.outcome,
-            )
-        )
 
     def _require_effect_source(
         self,
@@ -2114,7 +2026,7 @@ class RecordedSandboxSyscallDispatcher:
         expected_phase: OperationPhase,
         claimed_epoch: int | None,
     ) -> None:
-        """Refuse a provider entry whose operation, goal, or run is not current."""
+        """Refuse a provider entry whose operation or run is not current."""
 
         state = self._access.resident_state(self._context_id)
         record = state.record
@@ -2131,7 +2043,6 @@ class RecordedSandboxSyscallDispatcher:
             or operation.origin != origin
             or record.lifecycle is not ContextLifecycle.OPEN
             or record.paused
-            or (self._run_id is not None and record.goal_outcome is not None)
             or epoch_changed
         ):
             raise EffectBarrierRefused(

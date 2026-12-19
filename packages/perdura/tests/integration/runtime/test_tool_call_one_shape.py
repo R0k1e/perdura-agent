@@ -326,7 +326,7 @@ def _initial_state() -> ContextState:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Tool shape integration Context",
-        goal="Keep a visible tool call consistent across all Agent-visible planes",
+        instructions="Keep a visible tool call consistent across all Agent-visible planes",
         lifecycle=ContextLifecycle.OPEN,
         opened_message_id=MessageId("context-opened"),
     )

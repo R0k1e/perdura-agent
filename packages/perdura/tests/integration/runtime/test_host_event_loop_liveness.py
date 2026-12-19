@@ -364,7 +364,7 @@ async def _create_context(client: httpx.AsyncClient) -> ContextId:
     created = await client.post(
         "/api/v1/contexts",
         json={
-            "goal": "Populate one Context for Actor validation liveness",
+            "instructions": "Populate one Context for Actor validation liveness",
             "spec": {"model_id": "fake-model", "mcp_servers": []},
         },
         headers={
@@ -832,7 +832,7 @@ async def test_step_commits_before_run_environment_provisioning_can_block(
         ) as client:
             started_result = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="format bibliography",
+                    instructions="format bibliography",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("run:step-before-runtime-provisioning"),

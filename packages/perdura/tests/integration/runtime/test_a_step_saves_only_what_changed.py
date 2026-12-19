@@ -137,7 +137,7 @@ async def test_a_step_saves_only_what_changed_and_a_restart_reads_it(
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Keep, change and lose namespace values across a restart",
+                    instructions="Keep, change and lose namespace values across a restart",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),

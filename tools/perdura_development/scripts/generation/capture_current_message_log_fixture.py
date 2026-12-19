@@ -216,7 +216,7 @@ def _constructed_state(workspace: Path) -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Current object permission fixture",
-                goal="Retain canonical File and Timer sources",
+                instructions="Retain canonical File and Timer sources",
                 declarations=ContextDeclarations(
                     permissions=PermissionConfiguration(rules=(permission,))
                 ),

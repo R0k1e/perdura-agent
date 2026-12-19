@@ -8,7 +8,9 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_contextdir_file
@@ -133,7 +135,7 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
             try:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="连接飞书并说明还需要我做什么。",
+                        instructions="连接飞书并说明还需要我做什么。",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -233,8 +235,8 @@ async def test_an_unsupported_bot_first_send_explains_its_pending_user_action(
                     inference.report_requested.wait, RUNTIME_OBSERVATION_BUDGET_SECONDS
                 )
                 inference.report_released.set()
-                result = await wait_for_context_result(
-                    host.sdk, SdkContextId(str(context_id))
+                result = await wait_for_store_completion(
+                    host.store_root, SdkContextId(str(context_id))
                 )
                 assert isinstance(result, Success), result
                 report = await read_written_json_object(

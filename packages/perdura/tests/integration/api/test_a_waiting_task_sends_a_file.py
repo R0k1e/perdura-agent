@@ -9,7 +9,7 @@ finishes and the person can open the file.
 from __future__ import annotations
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_store_completion
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
@@ -18,7 +18,7 @@ from perdura.contracts.dashboard.channels import DashboardChannelMessagePage
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextCreateRequest, ContextCreateSpec, ContextExecutionStatus
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
@@ -52,7 +52,7 @@ async def test_a_task_waiting_on_a_message_sends_the_person_a_file(
     lane_inference.load(grounded_programs(_WAIT_THEN_SEND, _FINISH_AFTER_THE_REMINDER))
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Send the study plan.",
+            instructions="Send the study plan.",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -61,12 +61,12 @@ async def test_a_task_waiting_on_a_message_sends_the_person_a_file(
         idempotency_key=IdempotencyKey("waiting-task-sends-a-file"),
     )
     assert isinstance(created, Success), created
-    completed = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    completed = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(completed, Success), completed
     run = completed.unwrap()
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.execution_error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output is True
 
     context_id = ContextId(run.context_id)

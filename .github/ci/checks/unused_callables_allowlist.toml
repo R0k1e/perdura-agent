@@ -77,11 +77,6 @@ names = [
 [[group]]
 reason = "Standard-library and third-party overrides called by their base class"
 names = [
-  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:visit_AnnAssign",
-  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:visit_NamedExpr",
-  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:visit_MatchAs",
-  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:visit_MatchMapping",
-  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:visit_MatchStar",
   "packages/perdura-abi/src/perdura/abi/tool/handle.py:__get__",
   "packages/perdura/src/perdura/api/http/app.py:openapi",
   "packages/perdura/src/perdura/bootstrap/http_server.py:capture_signals",
@@ -94,8 +89,8 @@ names = [
 [[group]]
 reason = "Called from a module excluded from vulture in [tool.vulture] exclude (the sandbox exec flow, its patches and the gateway server)"
 names = [
-  "packages/perdura-abi/src/perdura/abi/execution/canonical_code.py:step_return_refusals",
   "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py:write_raw_shm",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/blob_store.py:write_python_value_shm",
   "packages/perdura/src/perdura/infra/runtime/sandbox/code_task_scope.py:managed_code_tasks",
   "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:binds_kernel_name",
   "packages/perdura/src/perdura/infra/runtime/sandbox/bootstrap.py:flush_memory_accounting",

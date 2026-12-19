@@ -221,7 +221,6 @@ def _pending_activation(
                         goal_epoch=boundary.state.record.permission_goal_epoch,
                         lineage=ContextLineage(nodes=(boundary.state.record,)),
                     ),
-                    goal_signature=boundary.state.record.goal_signature,
                     run=run,
                     attempt=run.attempt,
                     settings=run.configuration.settings,

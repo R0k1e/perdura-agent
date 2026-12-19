@@ -212,9 +212,6 @@ def compose_context_execution_authorities(
             coordinator=coordinator,
             provisioning=provisioning,
             directory=lambda: instance().contexts,
-            resources=resources,
-            files=files,
-            instance_root=instance_root,
             folders=folders,
             models=lambda: tuple(
                 str(model.model_id) for model in instance().settings.models

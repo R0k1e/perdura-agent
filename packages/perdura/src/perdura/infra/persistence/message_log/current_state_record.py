@@ -311,7 +311,7 @@ def _context_goal_revision(
     return revision + sum(
         ContextMetadataChanged.model_validate_json(
             decode_payload_bytes(frame)
-        ).previous_goal
+        ).previous_instructions
         is not None
         for (frame,) in edits
     )

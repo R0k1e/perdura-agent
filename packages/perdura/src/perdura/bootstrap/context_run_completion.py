@@ -1,4 +1,4 @@
-"""Release an ended Run's native leases before delivering its committed outcome."""
+"""Release an ended Run's native leases before telling what it delivered."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass

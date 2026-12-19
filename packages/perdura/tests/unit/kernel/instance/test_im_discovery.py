@@ -134,7 +134,7 @@ def _state(*headers: IMDiscoveryHeader) -> InstanceState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             operation_id=OperationId(f"create:{owner}"),
-            goal="Own the configured IM profile",
+            instructions="Own the configured IM profile",
             initial_responsible=responsible_descriptor(context_id),
             initial_declarations=ContextDeclarations(),
             parent_endpoint=None,

@@ -56,7 +56,7 @@ async def test_runtime_admission_wait_does_not_spend_the_provider_ceiling(
             context_id=owner,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="test",
+            instructions="test",
         ),
     )
     receipt = AppendReceipt(

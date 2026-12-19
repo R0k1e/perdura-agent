@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import wait_for_store_completion
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -183,7 +183,7 @@ async def test_inline_request_from_settings_responds_to_exact_context_message(
                     assert setup_completion.json()["completed"] is True
                     started_result = await sdk.contexts.create(
                         ContextCreateRequest(
-                            goal=_CONTEXT_GOAL,
+                            instructions=_CONTEXT_GOAL,
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -308,8 +308,8 @@ async def test_inline_request_from_settings_responds_to_exact_context_message(
                     async with Client.connect(
                         base_url, token=http_app_token(app)
                     ) as sdk:
-                        completion = await wait_for_context_completion(
-                            sdk, ContextId(started.context_id)
+                        completion = await wait_for_store_completion(
+                            store_root, ContextId(started.context_id)
                         )
                         assert isinstance(completion, Success), completion
                         assert completion.unwrap().status.value == "returned"
@@ -385,7 +385,7 @@ await suspend()""",
                 "/ui-api/v1/contexts",
                 json={
                     "name": "Connection maintenance",
-                    "goal": "Request access for the optional connection.",
+                    "instructions": "Request access for the optional connection.",
                 },
                 headers={"Idempotency-Key": "home-approval-workspace"},
             )

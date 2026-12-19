@@ -101,7 +101,7 @@ def _builtin_upgrade_case():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Existing context",
-        goal="Preserve this goal",
+        instructions="Preserve this goal",
         opened_message_id=MessageId("opened"),
         declarations=ContextDeclarations(
             plugin_bindings=(old,), plugin_configurations=(config,)
@@ -158,7 +158,7 @@ def test_builtin_upgrade_rebinds_configuration_and_preserves_history_atomically(
     assert updated.record.declarations.plugin_configurations == (
         request.upgrades[0].configuration,
     )
-    assert updated.record.goal == state.record.goal
+    assert updated.record.instructions == state.record.instructions
     assert (
         updated.record.declarations.permissions == state.record.declarations.permissions
     )
@@ -399,7 +399,7 @@ def test_release_inherits_parent_while_disable_explicitly_masks(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(plugin_bindings=(binding,)),
     )
     child = ContextRecord(
@@ -407,7 +407,7 @@ def test_release_inherits_parent_while_disable_explicitly_masks(
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
         opened_message_id=MessageId("opened"),
         declarations=ContextDeclarations(plugin_bindings=(binding,)),
     )
@@ -455,7 +455,7 @@ def test_configure_and_release_preserve_canonical_message_identity():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Config",
-        goal="",
+        instructions="",
         opened_message_id=MessageId("opened"),
     )
     state = ContextState(
@@ -527,7 +527,7 @@ def _secret_configuration(*, changes: tuple[ContextSecretChanged, ...] = ()):
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Secrets",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("opened"),
             declarations=declarations,
         ),

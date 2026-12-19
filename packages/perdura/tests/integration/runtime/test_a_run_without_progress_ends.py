@@ -17,7 +17,11 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
@@ -36,14 +40,12 @@ from perdura.kernel.execution.execution_identity import (
     derive_step_report_message_id,
 )
 from perdura.kernel.execution.step_report import StepReport
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
-    ContextGoalErrorCode,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SDKContextIdentity
@@ -111,7 +113,7 @@ async def _run(
     monkeypatch: pytest.MonkeyPatch,
     responses: tuple[ScriptedTurn, ...],
     task: str,
-) -> tuple[ContextCompletionReport, tuple[str, ...], ContextState]:
+) -> tuple[RunOutcome, tuple[str, ...], ContextState]:
     """One public Run, each Step's status, and the Context's state after it."""
 
     store_root = tmp_path / "instance"
@@ -128,7 +130,7 @@ async def _run(
                 transport=transport,
                 token=http_app_token(app),
             ) as client:
-                result = await _execute(client, task)
+                result = await _execute(client, store_root, task)
             steps = await read_test_context_steps(store_root, result.context_id)
             snapshot = state.services.runtime.resident_state(
                 ContextId(result.context_id)
@@ -137,7 +139,7 @@ async def _run(
 
 
 def _streak_starts(
-    snapshot: ContextState, result: ContextCompletionReport
+    snapshot: ContextState, result: RunOutcome
 ) -> tuple[int | None, ...]:
     """Each Step report's `no_progress_since`, or None where it states none."""
 
@@ -159,10 +161,10 @@ def _streak_starts(
     return tuple(starts)
 
 
-async def _execute(client: Client, task: str) -> ContextCompletionReport:
+async def _execute(client: Client, store_root: Path, task: str) -> RunOutcome:
     result_created = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -171,18 +173,18 @@ async def _execute(client: Client, task: str) -> ContextCompletionReport:
         idempotency_key=IdempotencyKey(f"run:{task}"),
     )
     assert isinstance(result_created, Success), result_created
-    result = await wait_for_context_completion(
-        client, SDKContextIdentity(result_created.unwrap().context_id)
+    result = await wait_for_store_completion(
+        store_root, SDKContextIdentity(result_created.unwrap().context_id)
     )
     assert isinstance(result, Success), result
     return result.unwrap()
 
 
-def _assert_limit_killed(result: ContextCompletionReport) -> None:
-    assert result.execution_status is ContextExecutionStatus.FAILED, result
-    assert result.execution_error is not None
-    assert result.execution_error.code is ContextGoalErrorCode.LIMIT_KILLED
-    assert result.execution_error.message
+def _assert_limit_killed(result: RunOutcome) -> None:
+    assert result.status is RunOutcomeStatus.FAILED, result
+    assert result.error is not None
+    assert result.failure_origin is RunFailureClaimOrigin.SYSTEM_LIMIT
+    assert result.error
 
 
 @pytest.mark.anyio

@@ -10,7 +10,7 @@ from typing import Protocol
 
 from anyio import Lock, to_thread
 from anyio.lowlevel import checkpoint
-from perdura.abi.context import ContextGoalStatus, ContextLifecycle
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
@@ -94,7 +94,6 @@ from perdura.contracts.dashboard.contexts import (
     DashboardContextSummaryView,
     DashboardContextWorkItemView,
     DashboardContextWorkPhase,
-    DashboardFiringsHeldUntil,
     DashboardJobCostBasis,
     DashboardOriginatingRequestView,
     DashboardPersonalContextView,
@@ -161,13 +160,9 @@ from perdura.kernel.context.events.projections import (
     next_agent_timer_fire_at,
     next_fire_at_for_subscription,
 )
-from perdura.kernel.context.goal_status import (
-    context_goal_status,
-    run_needing_attention,
-)
 from perdura.kernel.context.messages import CONTEXT_OPENED, ContextOpened
+from perdura.kernel.context.run_attention import run_needing_attention
 from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.context.wake_decision import event_firings_held
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.delivery.attention import unread_failed_sends
@@ -511,13 +506,11 @@ def _bucket_summary(
     asked: int = 0,
     pending: int = 0,
     waiting: float = 0,
-    goal_status: ContextGoalStatus = ContextGoalStatus.PENDING,
 ) -> DashboardContextSummaryView:
     return DashboardContextSummaryView(
         context_id=base.context_id,
         cursor=base.cursor,
         observed_at=base.observed_at,
-        goal_status=goal_status,
         created_at=created,
         originating_requests=requests,
         outcome_at=outcome_at,
@@ -864,7 +857,8 @@ class ContextDashboardQueries:
                 source,
                 opening_words=await self._originating_requests(call, source),
                 opened_at=await self._created_at(call, source, kept=history),
-                goal_revised=history.goal_revised,
+                instructions_revised=history.instructions_revised,
+                agent_opened=await self._agent_opened(call, source),
                 read_step=read_step,
             )
         questions = (await self._receipt_questions(source, opening, read_step)).get(
@@ -995,7 +989,7 @@ class ContextDashboardQueries:
                             # Its owner cannot serve; its stored current
                             # record may still name it.
                             title=await self._port.stored_title(call, owner),
-                            goal=None,
+                            instructions=None,
                             lifecycle=None,
                             revision=None,
                             availability=DashboardContextAvailability.UNAVAILABLE,
@@ -1135,7 +1129,7 @@ class ContextDashboardQueries:
                 layer=state.record.layer,
                 title=context_display_title(state.record),
                 title_is_fallback=state.record.title is None,
-                goal=state.record.goal,
+                instructions=state.record.instructions,
                 lifecycle=state.record.lifecycle,
                 revision=state.record.revision,
                 availability=DashboardContextAvailability.AVAILABLE,
@@ -1173,7 +1167,6 @@ class ContextDashboardQueries:
                 else OccurredAt(instant),
                 waits_only_for_reply=_waits_only_for_reply(state),
                 code_execution=_code_execution(state),
-                firings_held_until=_firings_held_until(state),
                 paused=state.record.paused,
             ),
             state=state,
@@ -1429,7 +1422,6 @@ class ContextDashboardQueries:
             waits_only_for_reply=_waits_only_for_reply(state),
             code_execution=_code_execution(state),
             continuation_conditions=self._continuation_conditions(state),
-            firings_held_until=_firings_held_until(state),
             paused=state.record.paused,
             provider_retry=provider_retry,
         )
@@ -1461,8 +1453,7 @@ class ContextDashboardQueries:
     ) -> WorkItemAccounting:
         state = await self._snapshot(call, context_id)
         now = self._clock()
-        outcome = state.record.goal_outcome
-        end = now if outcome is None else min(now, outcome.occurred_at)
+        end = now
         created_at = await self._created_at(call, state)
         start = min(end, end if created_at is None else created_at)
         prices = await to_thread.run_sync(self._read_model_prices)
@@ -1518,9 +1509,8 @@ class ContextDashboardQueries:
         period: ReceiptPeriodFacts | None,
     ) -> DashboardContextSummaryView:
         context_id = state.record.context_id
-        outcome = state.record.goal_outcome
-        outcome_at = None if outcome is None else outcome.occurred_at
-        ended_at = now if outcome_at is None else min(now, outcome_at)
+        # A Context records no outcome of its own: its receipt runs to now.
+        ended_at = now
         asked = tuple(
             message
             for message in state.communication.messages
@@ -1553,10 +1543,9 @@ class ContextDashboardQueries:
             context_id=context_id,
             cursor=encode_message_log_cursor(state.log_position),
             observed_at=now,
-            goal_status=context_goal_status(state),
             created_at=created_at,
             originating_requests=originating_requests,
-            outcome_at=outcome_at,
+            outcome_at=None,
             elapsed_seconds=elapsed,
             waiting_on_person_seconds=_union_length(spans),
             active_seconds=(
@@ -1944,7 +1933,8 @@ class ContextDashboardQueries:
             state,
             opening_words=base.originating_requests,
             opened_at=base.created_at,
-            goal_revised=work.goal_revised,
+            instructions_revised=work.instructions_revised,
+            agent_opened=await self._agent_opened(call, state),
         )
         end = min(base.observed_at, base.outcome_at or base.observed_at)
         start = min(end, base.created_at or end)
@@ -2124,9 +2114,6 @@ class ContextDashboardQueries:
                 waiting=_receipt_question_seconds(
                     state, questions, pending, started or start, settled or end
                 ),
-                goal_status=ContextGoalStatus.RETURNED
-                if item.phase is WorkPhase.COMPLETED
-                else ContextGoalStatus.PENDING,
             )
             results = tuple(
                 sorted(
@@ -2292,44 +2279,50 @@ class ContextDashboardQueries:
             ),
         )
 
+    async def _agent_opened(
+        self, call: BoundaryCallContext, state: ContextState
+    ) -> bool:
+        """Whether an Agent's call, not a person, created this Context."""
+
+        entry = (await self._port.directory(call)).entry(state.record.context_id)
+        return entry is not None and entry.intent.source_run_id is not None
+
     async def _originating_requests(
         self, call: BoundaryCallContext, state: ContextState
     ) -> tuple[DashboardOriginatingRequestView, ...]:
-        creator = state.record.goal_signature.creator
-        if state.record.layer is not AgentRole.WORKSPACE or creator is None:
+        if state.record.layer is not AgentRole.WORKSPACE:
+            return ()
+        # Personal's workspace.open records its own call as the workspace's
+        # provisioning source.
+        entry = (await self._port.directory(call)).entry(state.record.context_id)
+        if entry is None or entry.phase is not ContextProvisioningPhase.READY:
+            return ()
+        source_context_id, source_run_id, operation_id = (
+            entry.intent.source_operation_identity
+        )
+        if source_context_id is None or source_run_id is None:
             return ()
         try:
-            personal = await self._port.current(call, creator.context_id)
+            personal = await self._port.current(call, source_context_id)
             if personal.record.layer is not AgentRole.PERSONAL:
                 return ()
             if self._read_operation is None:
-                personal = await self._snapshot(call, creator.context_id)
-                operation = personal.operations.get(creator.operation_id)
+                personal = await self._snapshot(call, source_context_id)
+                operation = personal.operations.get(operation_id)
             else:
                 operation = await self._read_operation(
-                    call, creator.context_id, creator.operation_id
+                    call, source_context_id, operation_id
                 )
         except ContextRuntimeUnavailableError:
             return ()
         if (
             operation is None
             or operation.request.name != ContextHostOperation.OPEN.value
-            or operation.run_id != creator.execution_id
+            or operation.run_id != source_run_id
         ):
             return ()
-        if operation.result is None:
-            # The creation is committed before the operation returns the
-            # Workspace's eventual goal outcome.
-            entry = (await self._port.directory(call)).entry(state.record.context_id)
-            if (
-                entry is None
-                or entry.phase is not ContextProvisioningPhase.READY
-                or entry.intent.source_operation_identity
-                != (creator.context_id, creator.execution_id, creator.operation_id)
-            ):
-                return ()
 
-        run = personal.run(creator.execution_id)
+        run = personal.run(source_run_id)
         origin = run.invocation.communication_origin
         if origin is None or run.admitted_at is None:
             return ()
@@ -2339,7 +2332,7 @@ class ContextDashboardQueries:
             first_step = (
                 personal.step(step_id)
                 if self._read_step is None
-                else await self._read_step(call, creator.context_id, step_id)
+                else await self._read_step(call, source_context_id, step_id)
             )
             first_step_inputs = first_step.inbox_message_ids
         users = {
@@ -2551,7 +2544,7 @@ class ContextDashboardQueries:
             layer=state.record.layer,
             title=context_display_title(state.record),
             title_source=state.record.title_source,
-            goal=state.record.goal,
+            instructions=state.record.instructions,
             lifecycle=state.record.lifecycle,
             revision=state.record.revision,
             cursor=encode_message_log_cursor(state.log_position),
@@ -2951,24 +2944,6 @@ class ContextDashboardQueries:
         line = " ".join(self._redact_failure(text).split())
         limit = 320
         return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
-
-
-def _firings_held_until(state: ContextState) -> DashboardFiringsHeldUntil | None:
-    """What admits the work held firings wait for, when the settled goal holds them.
-
-    Try again answers a failure the runtime recorded; any other settled goal
-    reopens with a message.
-    """
-
-    if not event_firings_held(state):
-        return None
-    failed = run_needing_attention(state)
-    if (
-        failed is not None
-        and failed.failure_claim_origin is not RunFailureClaimOrigin.AGENT_CLAIMED
-    ):
-        return DashboardFiringsHeldUntil.RETRY
-    return DashboardFiringsHeldUntil.MESSAGE
 
 
 def run_failure_cause(run: RunRecord) -> DashboardRunFailureCause | None:

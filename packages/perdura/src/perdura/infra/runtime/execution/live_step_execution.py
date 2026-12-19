@@ -13,7 +13,6 @@ from perdura.abi.execution.agent_failure import FailureClause, stated_text_sente
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.expected_failure import expected_failure_sentence
-from perdura.abi.execution.python_value import PythonValueId
 from perdura.abi.execution.sandbox import OnSyscallCallback
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import SyscallError
@@ -32,6 +31,7 @@ from perdura.abi.plugin.provider import (
 )
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.plugin.resource_driver import HeldResource
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.recorded_step_decision import RecordedStepInputFailed
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     EagerMcpConfigShapeError,
@@ -529,7 +529,7 @@ class LiveAgentStepExecution:
         if (
             self._eager_mcp_kernel is not None
             and execution.step_index == StepSeq(0)
-            and execution.goal_signature.creator is None
+            and execution.layer is not AgentRole.CHILD
         ):
             try:
                 mcp_eager = await activate_eager_mcp_servers(
@@ -1484,32 +1484,14 @@ def _parse_step_input(
     )
 
 
-def _python_value_graph_slot(
-    execution: CommittedStepExecution,
-    python_value_id: PythonValueId | None,
-) -> str:
-    if python_value_id is None:
-        return "python value"
-    if (
-        execution.goal_signature.arguments is not None
-        and execution.goal_signature.arguments.python_value_id == python_value_id
-    ):
-        return "arguments"
-    contract_ref = execution.goal_signature.return_contract
-    if contract_ref is not None and contract_ref.python_value_id == python_value_id:
-        return "return-contract"
-    return "python value"
-
-
 def _python_value_preparation_failure(
     execution: CommittedStepExecution,
     error: PythonValueUnavailable | PythonValueCorrupt,
 ) -> StepExecutionReport:
     python_value_id = error.python_value_id
     kind = "unavailable" if isinstance(error, PythonValueUnavailable) else "corrupt"
-    slot = _python_value_graph_slot(execution, python_value_id)
     summary = (
-        f"Run {slot} value graph is {kind}; python_value_id={str(python_value_id)!r}"
+        f"Run python value graph is {kind}; python_value_id={str(python_value_id)!r}"
     )
     logger.warning(
         "LiveAgentStepExecution stage=prepare_step_runtime "

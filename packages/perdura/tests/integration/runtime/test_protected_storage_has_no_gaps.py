@@ -21,7 +21,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
@@ -48,13 +48,7 @@ from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.json import JsonObject
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    Client,
-    ContextCompletionReport,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import (
     ContextId as SDKContextId,
 )
@@ -250,11 +244,12 @@ def _request(task: str) -> ContextCreateRequest:
     # A permission-rule draft is not a creation field, and a stored rule does
     # not grant a host mount. The probe proves protected paths stay denied.
     return ContextCreateRequest(
-        goal=task, spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=())
+        instructions=task,
+        spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
     )
 
 
-async def _execute(client: Client, task: str, *, key: str) -> ContextCompletionReport:
+async def _execute(client: Client, task: str, *, key: str) -> RunOutcome:
     executed = await client.contexts.create(
         _request(task), idempotency_key=IdempotencyKey(key)
     )
@@ -266,8 +261,8 @@ async def _execute(client: Client, task: str, *, key: str) -> ContextCompletionR
     return completed.unwrap()
 
 
-async def _report(instance: Path, run: ContextCompletionReport) -> dict[str, str]:
-    assert run.execution_error is None, run.error
+async def _report(instance: Path, run: RunOutcome) -> dict[str, str]:
+    assert run.error is None, run.error
     evidence = []
     for step in await read_test_context_steps(instance, ContextId(run.context_id)):
         detail = await read_test_context_step_detail(
@@ -458,5 +453,5 @@ async def test_a_file_allow_rule_cannot_write_inside_protected_storage(
                         "Confirm Host availability",
                         key="protected-file-followup",
                     )
-                    assert following.execution_error is None, following.error
+                    assert following.error is None, following.error
         assert not target.exists()

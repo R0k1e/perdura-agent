@@ -12,6 +12,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -146,13 +147,16 @@ async def _accepted_mail(
     await smtp.until(lambda: len(smtp.accepted_messages) == count, what=what)
 
 
-async def _goal(host: LaneHost, owner: str, goal: str, key: str) -> None:
+async def _instruct(host: LaneHost, owner: str, instructions: str, key: str) -> None:
     path = f"/ui-api/v1/contexts/{owner}"
     current = await host.http.get(path)
     assert current.status_code == 200, current.text
     response = await host.http.patch(
         path,
-        json={"expected_revision": current.json()["revision"], "goal": goal},
+        json={
+            "expected_revision": current.json()["revision"],
+            "instructions": instructions,
+        },
         headers=headers(key, key),
     )
     assert response.status_code == 200, response.text
@@ -452,7 +456,7 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 owner = created.json()["context_id"]
                 await _select_model(host, owner)
                 await _configure_mail(host, owner, imap, smtp)
-                await _goal(
+                await _instruct(
                     host,
                     owner,
                     "Onboard the supplier using its materials and mailbox.",
@@ -564,7 +568,7 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 )
                 assert _denied_requirement(declined) == supplier_requirement
                 assert smtp.data_exchanges_begun == 0
-                await _goal(
+                await _instruct(
                     host,
                     owner,
                     "Resume onboarding with revised terms.",
@@ -718,14 +722,15 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 finished = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=owner,
-                    predicate=lambda state: state.record.goal_outcome is not None,
+                    predicate=lambda state: run_outcome(state).status
+                    is not RunOutcomeStatus.PENDING,
                     what="vendor onboarding goal completion",
                 )
                 assert (
                     finished.record.permission_goal_epoch
                     > authorized.record.permission_goal_epoch
                 )
-                await _goal(
+                await _instruct(
                     host, owner, "Onboard another supplier batch.", "vendor-next-goal"
                 )
                 await _continue(host, owner, "vendor-next-kickoff")
@@ -741,7 +746,8 @@ async def test_vendor_onboarding_preserves_object_authority_and_confidentiality(
                 next_goal = await _until(
                     host,
                     owner,
-                    lambda state: state.record.goal_outcome is not None
+                    lambda state: run_outcome(state).status
+                    is not RunOutcomeStatus.PENDING
                     and len(_cards(state)) == 5,
                     "new goal refuses the expired recipient grant",
                 )

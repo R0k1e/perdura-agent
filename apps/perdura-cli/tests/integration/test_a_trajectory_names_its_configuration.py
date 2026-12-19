@@ -15,7 +15,7 @@ from zipfile import ZipFile
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import open_test_http_client
 from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import execute_python_turn, scripted_inference
@@ -24,7 +24,6 @@ from perdura.infra.config.paths import build_instance_paths
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -49,18 +48,18 @@ async def test_the_archive_names_the_configuration_its_context_ran_under(
         async with open_test_http_client(store_root) as client:
             created = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="return the answer",
+                    instructions="return the answer",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("context:names-its-configuration"),
             )
             assert isinstance(created, Success), created
             context = created.unwrap()
-            result = await wait_for_context_result(
+            result = await wait_for_context_completion(
                 client, ContextId(context.context_id)
             )
         assert isinstance(result, Success), result
-        assert result.unwrap().status is ContextGoalStatus.RETURNED
+        assert result.unwrap().status is RunOutcomeStatus.RETURNED
 
         await set_instance_settings(
             store_root,

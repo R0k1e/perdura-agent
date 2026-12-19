@@ -762,13 +762,6 @@ class ISandboxCtx(Protocol):
         """The one kernel-crossing verb — a named one-shot kernel op."""
         ...
 
-    def export_python_value(
-        self,
-        value: object,
-    ) -> PythonValueTransfer:
-        """Export one runtime value graph for Host admission before a syscall."""
-        ...
-
     def value_excerpt(self, value: object) -> str:
         """Bound one live runtime value into display text the Host can record.
 

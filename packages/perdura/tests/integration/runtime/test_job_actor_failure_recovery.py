@@ -70,8 +70,7 @@ async def _admit(opened: NativeExternalRuns) -> tuple[ContextId, RunId]:
         "/api/v1/contexts",
         headers={"Idempotency-Key": "owner-recovery"},
         json={
-            "goal": "Recover execution",
-            "args": {},
+            "instructions": "Recover execution",
             "spec": {
                 "model_id": "model",
                 "mcp_servers": [],
@@ -85,7 +84,7 @@ async def _admit(opened: NativeExternalRuns) -> tuple[ContextId, RunId]:
     state = await opened.contexts.snapshot(owner)
     (execution,) = state.runs
     assert execution.phase is RunPhase.QUEUED
-    assert state.record.goal == "Recover execution"
+    assert state.record.instructions == "Recover execution"
     return owner, execution.invocation.run_id
 
 
@@ -263,7 +262,6 @@ async def test_job_fault_closes_children_then_recovery_waits_for_a_committed_ste
         assert recovered_execution.phase is RunPhase.RUNNING
         assert recovered_execution.failure_claim_origin is None
         assert recovered_execution.error is None
-        assert settled.record.goal_outcome == before.record.goal_outcome
         assert (
             await reopened.commands.submit(
                 owner, recovery_command, deadline=actor_test_deadline()

@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import (
     describe_context_progress,
     wait_for_context_state,
@@ -349,7 +350,7 @@ async def _create_native_setup_context(
 ) -> ContextCreated:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -616,7 +617,7 @@ async def test_native_context_setup_commits_after_its_source_step_ends_without_s
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Set up my Weixin account.",
+                        instructions="Set up my Weixin account.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -1416,8 +1417,8 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                     await wait_for_context_state(
                         state,
                         context_id=started.context_id,
-                        predicate=lambda observed: observed.record.goal_outcome
-                        is not None,
+                        predicate=lambda observed: run_outcome(observed).status
+                        is not RunOutcomeStatus.PENDING,
                         what="the refreshed settlement Handle to be read",
                     )
                     refresh_report = await read_written_json_object(
@@ -1541,7 +1542,7 @@ async def test_refresh_admits_new_lifecycle_preserves_peers_and_replays_receipt(
                     foreign_context.context_id
                 )
                 assert foreign_state.record.lifecycle is ContextLifecycle.OPEN
-                assert foreign_state.record.goal_outcome is None
+                assert run_outcome(foreign_state).status is RunOutcomeStatus.PENDING
                 foreign_context_args = (
                     ContextId(foreign_context.context_id),
                     *replay_args[1:],
@@ -1578,7 +1579,7 @@ async def test_closed_native_context_setup_cannot_commit_after_provider_returns(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Set up my Weixin account, then cancel this Run.",
+                        instructions="Set up my Weixin account, then cancel this Run.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -1833,7 +1834,7 @@ async def test_native_context_setup_refuses_instance_scope_before_provider_start
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Try to set up an Instance-owned Weixin profile.",
+                        instructions="Try to set up an Instance-owned Weixin profile.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),

@@ -59,7 +59,7 @@ async def test_a_park_awaiting_nothing_reads_idle(
         async with open_lane_host(root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Answer and wait",
+                    instructions="Answer and wait",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey("a-park-awaiting-nothing"),

@@ -69,7 +69,7 @@ def _activation(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal="",
+                instructions="",
             ),
         )
     )
@@ -93,7 +93,6 @@ def _activation(
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,)),
         ),
-        goal_signature=state.record.goal_signature,
         run=state.run(_RUN_ID),
         attempt=AttemptOrdinal(1),
         settings=state.run(_RUN_ID).configuration.settings,

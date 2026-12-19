@@ -140,7 +140,7 @@ def dated_workspace(
         context_id=PERSONAL,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Personal",
+        instructions="Personal",
     )
     configuration = resolve_context(ContextLineage(nodes=(parent, record)))
     channel = operator_channel_state(owner, at=FIRST)
@@ -358,7 +358,7 @@ class InstanceReads(LongContextStepReads):
                     context_id=PERSONAL,
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
-                    goal="Personal",
+                    instructions="Personal",
                 )
             )
         }
@@ -374,7 +374,7 @@ class InstanceReads(LongContextStepReads):
                         parent_context_id=state.record.parent_context_id,
                         layer=state.record.layer,
                         operation_id=OperationId(owner),
-                        goal=state.record.goal,
+                        instructions=state.record.instructions,
                         initial_responsible=responsible_descriptor(owner),
                         initial_declarations=ContextDeclarations(),
                         parent_endpoint=None

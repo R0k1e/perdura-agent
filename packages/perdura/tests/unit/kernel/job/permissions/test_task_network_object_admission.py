@@ -226,7 +226,6 @@ def _fixture(root: Path, *, durable=False, non_interactive=False):
                 goal_epoch=context.state.record.permission_goal_epoch,
                 lineage=ContextLineage(nodes=(context.state.record,)),
             ),
-            goal_signature=context.state.record.goal_signature,
             run=run,
             attempt=run.attempt,
             settings=run.configuration.settings,

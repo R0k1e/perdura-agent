@@ -140,7 +140,7 @@ def _fat_context(count: int) -> tuple[tuple[StepProjection, ...], ContextState]:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="CADOC",
-                goal="Measured crossing",
+                instructions="Measured crossing",
             ),
         )
     )

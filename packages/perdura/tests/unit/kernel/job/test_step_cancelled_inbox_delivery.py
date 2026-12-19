@@ -105,7 +105,7 @@ def _state(definitions) -> ContextState:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Context",
-        goal="Exercise native Run input settlement",
+        instructions="Exercise native Run input settlement",
     )
     lineage = ContextLineage(nodes=(record,))
     input_frame = RunInboxFrame(

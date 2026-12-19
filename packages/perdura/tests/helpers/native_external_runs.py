@@ -17,7 +17,6 @@ from perdura.api.http.public.context_lifecycle import router
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
-from perdura.app.context_completion import ContextCompletionUseCases
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_plugin_use_cases import ContextPluginUseCases
@@ -182,7 +181,6 @@ class _OperatorMiddleware(BaseHTTPMiddleware):
 @dataclass(frozen=True)
 class ExternalRunServices:
     context_creation: LocalExternalContextCreation
-    context_completion: ContextCompletionUseCases
     contexts: ContextUseCases
 
 
@@ -448,7 +446,7 @@ async def native_external_runs(
                                 layer=AgentRole.PERSONAL,
                                 operation_id=OperationId("create-personal"),
                                 title="Personal",
-                                goal="Coordinate",
+                                instructions="Coordinate",
                                 parent_endpoint=None,
                                 initial_responsible=responsible_descriptor(
                                     ContextId("personal")
@@ -473,9 +471,6 @@ async def native_external_runs(
                     )
                     services = ExternalRunServices(
                         context_creation=creation,
-                        context_completion=ContextCompletionUseCases(
-                            runtime=file_runtime, diagnostics=diagnostics
-                        ),
                         contexts=ContextUseCases(
                             ContextDashboardQueries(
                                 reads,

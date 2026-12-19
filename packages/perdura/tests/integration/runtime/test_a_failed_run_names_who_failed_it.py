@@ -1,10 +1,10 @@
 """A failed public Run names who failed its root Task.
 
 Each Run goes through the public HTTP plane with the real Job and the real
-sandbox. The Agent's own taken `raise RunFailed` reports `run_failure` with
-the Agent's reason; a provider fault the runtime ends the Task for reports
-`infra_failure`; the consecutive-failure ceiling the configuration declares
-reports `limit_killed`.
+sandbox. The Agent's own taken `raise RunFailed` is an Agent-claimed failure
+with the Agent's reason; a provider fault the runtime ends the Task for is a
+system-terminal failure; the consecutive-failure ceiling the configuration
+declares is a system-limit failure.
 
 The Agent's claim and the limit-killed Run share one Host and run one
 after another. The provider fault keeps a Host of its own, so its refused
@@ -13,10 +13,15 @@ request reaches no other Run.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.http_app import open_test_http_client, read_test_context_steps
 from helpers.queued_inference import (
     ScriptedTurn,
@@ -26,14 +31,11 @@ from helpers.queued_inference import (
 from helpers.sandbox_killing_inference import write_runtime_overlay
 from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.json import JsonObject
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
-    ContextGoalErrorCode,
-    ContextGoalStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SDKContextIdentity
@@ -67,10 +69,11 @@ _SHARED_RUNS: dict[str, tuple[ScriptedTurn, ...]] = {
 }
 
 
-async def _execute(client: Client, task: str) -> ContextCompletionReport:
+async def _execute(client: Client, task: str) -> RunOutcome:
     result_created = await client.contexts.create(
         ContextCreateRequest(
-            goal=task, spec=ContextCreateSpec(model_id="fake-model", mcp_servers=())
+            instructions=task,
+            spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(f"run:{task}"),
     )
@@ -82,9 +85,20 @@ async def _execute(client: Client, task: str) -> ContextCompletionReport:
     return result.unwrap()
 
 
+@dataclass(frozen=True)
+class _Failure:
+    status: RunOutcomeStatus
+    error: str | None
+    failure_origin: RunFailureClaimOrigin | None
+
+
+def _failure(result: RunOutcome) -> _Failure:
+    return _Failure(result.status, result.error, result.failure_origin)
+
+
 async def _settled(
     client: Client, store_root: Path, task: str
-) -> tuple[ContextCompletionReport, tuple[str, ...]]:
+) -> tuple[RunOutcome, tuple[str, ...]]:
     """One public Run and the status of each Step its root Task took."""
     result = await _execute(client, task)
     steps = await read_test_context_steps(store_root, result.context_id)
@@ -104,7 +118,11 @@ async def _shared_runs(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
             for task in _SHARED_RUNS:
                 result, statuses = await _settled(client, store_root, task)
                 observation[task] = {
-                    "result": result.model_dump(mode="json"),
+                    "status": result.status.value,
+                    "error": result.error,
+                    "failure_origin": None
+                    if result.failure_origin is None
+                    else result.failure_origin.value,
                     "statuses": list(statuses),
                 }
     return observation
@@ -112,7 +130,7 @@ async def _shared_runs(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
 
 async def _shared_run(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch, task: str
-) -> tuple[ContextCompletionReport, tuple[str, ...]]:
+) -> tuple[_Failure, tuple[str, ...]]:
     observation = await observed_once(
         module_temp_root,
         _OBSERVATION_KEY,
@@ -122,9 +140,16 @@ async def _shared_run(
     assert isinstance(run, dict), task
     statuses = run["statuses"]
     assert isinstance(statuses, list), task
-    return ContextCompletionReport.model_validate(run["result"]), tuple(
-        map(str, statuses)
+    error = run["error"]
+    origin = run["failure_origin"]
+    assert error is None or isinstance(error, str), task
+    assert origin is None or isinstance(origin, str), task
+    failure = _Failure(
+        RunOutcomeStatus(str(run["status"])),
+        error,
+        None if origin is None else RunFailureClaimOrigin(origin),
     )
+    return failure, tuple(map(str, statuses))
 
 
 @pytest.mark.anyio
@@ -139,10 +164,10 @@ async def test_an_agent_claimed_failure_reports_task_failure_with_its_reason(
         module_temp_root, monkeypatch, "comment on the open issue"
     )
 
-    assert result.status is ContextGoalStatus.FAILED, result
+    assert result.status is RunOutcomeStatus.FAILED, result
     assert result.error is not None
-    assert result.error.code is ContextGoalErrorCode.RUN_FAILURE
-    assert result.error.message == _REASON
+    assert result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED
+    assert result.error == _REASON
     assert statuses == ("error",)
 
 
@@ -159,18 +184,14 @@ async def test_a_runtime_fault_reports_infra_failure(
         store_root, monkeypatch, (_PROVIDER_REJECTS_THE_REQUEST,)
     ):
         async with open_test_http_client(store_root) as client:
-            result, statuses = await _settled(
+            outcome, statuses = await _settled(
                 client, store_root, "work through a provider that rejects the request"
             )
+            result = _failure(outcome)
 
-    assert result.execution_status is ContextExecutionStatus.FAILED, result
-    assert result.execution_error is not None
-    assert result.execution_error.code is ContextGoalErrorCode.INFRA_FAILURE
-    assert result.execution_error.message
-    # A final system failure records the goal failed with that same cause.
-    assert result.status is ContextGoalStatus.FAILED, result
-    assert result.error is not None
-    assert result.error.code is ContextGoalErrorCode.INFRA_FAILURE
+    assert result.status is RunOutcomeStatus.FAILED, result
+    assert result.error
+    assert result.failure_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
     assert statuses == ("error",)
 
 
@@ -187,11 +208,7 @@ async def test_the_consecutive_failure_ceiling_reports_limit_killed(
         module_temp_root, monkeypatch, "repeat one failing lookup"
     )
 
-    assert result.execution_status is ContextExecutionStatus.FAILED, result
-    assert result.execution_error is not None
-    assert result.execution_error.code is ContextGoalErrorCode.LIMIT_KILLED
-    assert result.execution_error.message
-    assert result.status is ContextGoalStatus.FAILED, result
-    assert result.error is not None
-    assert result.error.code is ContextGoalErrorCode.LIMIT_KILLED
+    assert result.status is RunOutcomeStatus.FAILED, result
+    assert result.error
+    assert result.failure_origin is RunFailureClaimOrigin.SYSTEM_LIMIT
     assert statuses == ("failed",) * 4

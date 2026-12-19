@@ -31,11 +31,9 @@ from perdura.sdk._generated.models import (
     ChannelMessageView,
     ChannelReplyThreadPage,
     ChannelSeen,
-    ContextCompletionReport,
     ContextCreated,
     ContextCreateRequest,
     ContextEventListResponse,
-    ContextGoalResult,
     ContextId,
     ContextMetadataPatchRequest,
     ContextMetadataView,
@@ -355,36 +353,6 @@ class GeneratedPublicTransport:
             operations.CONTEXTS_LIST,
             path_parameters={},
             decode=TypeAdapter(PublicContextListView).validate_json,
-            call_options=call_options,
-        )
-
-    async def get_context_completion(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-        call_options: ClientCallOptions,
-    ) -> Result[ContextCompletionReport, RemoteFailure]:
-        return await self._request(
-            operations.CONTEXTS_COMPLETION,
-            path_parameters=_context_path(context_id),
-            params={"wait_for_result": str(wait_for_result).lower()},
-            decode=TypeAdapter(ContextCompletionReport).validate_json,
-            call_options=call_options,
-        )
-
-    async def get_context_result(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-        call_options: ClientCallOptions,
-    ) -> Result[ContextGoalResult, RemoteFailure]:
-        return await self._request(
-            operations.CONTEXTS_RESULT,
-            path_parameters=_context_path(context_id),
-            params={"wait_for_result": str(wait_for_result).lower()},
-            decode=TypeAdapter(ContextGoalResult).validate_json,
             call_options=call_options,
         )
 

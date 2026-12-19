@@ -1,6 +1,6 @@
-"""Perdura reclaims a workspace whose goal is settled and that nothing still uses.
+"""Perdura reclaims a workspace whose Agent finished and that nothing still uses.
 
-An Agent ends its goal with return or RunFailed; it never closes itself.
+An Agent ends its execution with return or RunFailed; it never closes itself.
 Archiving a finished workspace is Perdura's: the residency reconcile loop asks
 this rule about every open workspace at each log advance and at Host start, and
 a workspace that qualifies closes through the one archive cascade. Nothing is
@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Protocol
 
 from loguru import logger
-from perdura.abi.context import ContextGoalStatus, ContextLifecycle
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
@@ -47,11 +47,11 @@ from perdura.kernel.context.execution_input import (
     pending_context_wake_deliveries,
     prove_read_readiness,
 )
-from perdura.kernel.context.goal_status import run_needing_attention
 from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
+from perdura.kernel.context.run_attention import run_needing_attention
 from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
@@ -80,9 +80,6 @@ from perdura.primitive.identities import (
     PluginName,
 )
 
-# A failed goal is kept for the person to see and retry; only an Agent's own
-# return or completion settles a workspace Perdura may reclaim.
-_RECLAIMABLE_GOALS = frozenset({ContextGoalStatus.RETURNED})
 _SETTLED_EXECUTIONS = frozenset(
     {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.WAITING}
 )
@@ -117,8 +114,10 @@ _SETTLED_DELIVERIES = frozenset({DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONE
 
 
 def _reclaimable(state: ContextState) -> bool:
-    outcome = state.record.goal_outcome
-    return outcome is not None and outcome.kind in _RECLAIMABLE_GOALS
+    # A failed execution is kept for the person to see and retry; only an
+    # Agent's own return settles a workspace Perdura may reclaim.
+    latest = state.runs[-1] if state.runs else None
+    return latest is not None and latest.phase is RunPhase.SUCCEEDED
 
 
 def _quiet(
@@ -160,7 +159,7 @@ def _quiet(
         for delivery in state.delivery.deliveries
     ):
         return False
-    # Open work, waiting or not, is unfinished: a return is refused for it too.
+    # Open work, waiting or not, is unfinished.
     if state.work.open_items(state.record.context_id):
         return False
     # Input that will admit an execution, such as an answer committed while the
@@ -278,9 +277,9 @@ class WorkspaceReclaim:
             record = workspace.record
             if record.lifecycle is not ContextLifecycle.OPEN:
                 return False
-            # An empty-goal container holds a worker run from outside; it is
+            # An empty-instructions container holds a worker run from outside; it is
             # settled once every Agent in it is.
-            container = not record.goal and not workspace.runs
+            container = not record.instructions and not workspace.runs
             if not container and not _reclaimable(workspace):
                 return False
             directory = self._directory()

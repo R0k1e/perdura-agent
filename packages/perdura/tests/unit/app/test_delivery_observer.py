@@ -431,7 +431,7 @@ def _state(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Delivery context",
-            goal="Deliver committed messages",
+            instructions="Deliver committed messages",
         ),
         communication=CommunicationState(messages=(posted,)),
         delivery=DeliveryState(deliveries=(record,)),
@@ -988,7 +988,7 @@ def _settled_history(size: int) -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Delivery context",
-            goal="Deliver committed messages",
+            instructions="Deliver committed messages",
         ),
         delivery=DeliveryState(deliveries=records),
     )

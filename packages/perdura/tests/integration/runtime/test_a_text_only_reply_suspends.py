@@ -5,7 +5,10 @@ from __future__ import annotations
 from hashlib import sha256
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    wait_for_store_completion,
+)
 from helpers.http_app import (
     read_test_context_step_detail,
     read_test_context_steps,
@@ -26,8 +29,6 @@ from perdura.kernel.execution.execution_identity import derive_step_report_messa
 from perdura.kernel.execution.step_report import StepReport
 from perdura.kernel.execution.usage import run_inference_totals
 from perdura.sdk import (
-    Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
     ContextId,
@@ -62,11 +63,11 @@ return {"woken": True}""",
 
 
 async def _run(
-    client: Client, task: str, *, model_id: str = "fake-model"
-) -> ContextCompletionReport:
-    result = await client.contexts.create(
+    host: LaneHost, task: str, *, model_id: str = "fake-model"
+) -> RunOutcome:
+    result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id=model_id,
                 mcp_servers=(),
@@ -75,8 +76,8 @@ async def _run(
         idempotency_key=IdempotencyKey(sha256(task.encode()).hexdigest()),
     )
     assert isinstance(result, Success), result
-    completed = await wait_for_context_completion(
-        client, ContextId(result.unwrap().context_id)
+    completed = await wait_for_store_completion(
+        host.store_root, ContextId(result.unwrap().context_id)
     )
     assert isinstance(completed, Success), completed
     return completed.unwrap()
@@ -92,8 +93,8 @@ async def test_a_reply_is_corrected_without_an_extra_step(
     inference = lane_inference.load(
         (reply, execute_python_turn("Executing the correction.", "return 55"))
     )
-    run = await _run(host.sdk, "correct a reply " + repr(reply))
-    assert run.execution_error is None
+    run = await _run(host, "correct a reply " + repr(reply))
+    assert run.error is None
     assert inference.request_count == 2
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
     assert len(steps) == 1
@@ -117,7 +118,7 @@ async def test_repeated_text_fails_one_step_and_continues(
         + (execute_python_turn("Executing the correction.", "return 55"),),
         task="bounded text correction",
     )
-    assert recorded.result.execution_error is None
+    assert recorded.result.error is None
     assert recorded.inference.request_count == 4
     steps = recorded.steps()
     assert len(steps) == 2
@@ -138,8 +139,8 @@ async def test_text_while_a_waker_exists_does_not_park(
     host: LaneHost, lane_inference: QueuedInferenceServer
 ) -> None:
     inference = lane_inference.load((_REGISTER_TIMER_PROGRAM, _REPLY, _RETURN_PROGRAM))
-    run = await _run(host.sdk, "correct text with a declared waker")
-    assert run.execution_error is None
+    run = await _run(host, "correct text with a declared waker")
+    assert run.error is None
     assert inference.request_count == 3
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
     assert len(steps) == 2
@@ -156,8 +157,8 @@ async def test_text_then_whitespace_code_keeps_the_run_alive(
             execute_python_turn("Executing the correction.", "return 55"),
         )
     )
-    run = await _run(host.sdk, "original text whitespace crash")
-    assert run.execution_error is None
+    run = await _run(host, "original text whitespace crash")
+    assert run.error is None
     assert inference.request_count == 3
     context_id = ContextId(run.context_id)
     steps = await host.read(read_test_context_steps, context_id)
@@ -199,8 +200,8 @@ async def test_investigation_sequences_recover_with_explicit_call(
             execute_python_turn("Return the kept result.", "return result"),
         )
     )
-    run = await _run(host.sdk, "replay " + sequence[0])
-    assert run.execution_error is None
+    run = await _run(host, "replay " + sequence[0])
+    assert run.error is None
     assert run.output == 55
     assert inference.request_count == len(sequence) + 2
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
@@ -217,8 +218,8 @@ async def test_a_malformed_call_is_corrected_in_the_same_step(
             execute_python_turn("Executing the correction.", "return 55"),
         )
     )
-    run = await _run(host.sdk, "correct unreadable call arguments")
-    assert run.execution_error is None
+    run = await _run(host, "correct unreadable call arguments")
+    assert run.error is None
     assert inference.request_count == 2
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
     assert len(steps) == 1
@@ -239,7 +240,7 @@ async def test_only_the_first_call_runs_and_the_result_reports_the_rest(
         ),
         task="first call with omitted later calls",
     )
-    assert recorded.result.execution_error is None
+    assert recorded.result.error is None
     assert recorded.result.output == 55
     assert recorded.inference.request_count == 2
     steps = recorded.steps()
@@ -262,11 +263,11 @@ async def test_a_correction_strips_optional_provider_reasoning(
         (ItemCeilingTurn(), execute_python_turn("Returning.", "return 55"))
     )
     run = await _run(
-        host.sdk,
+        host,
         "correct an item ceiling with reasoning",
         model_id=LANE_RESPONSES_MODEL_ID,
     )
-    assert run.execution_error is None
+    assert run.error is None
     assert inference.request_count == 2
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))
     assert len(steps) == 1
@@ -289,8 +290,8 @@ async def test_no_call_and_malformed_share_one_correction_bound(
             execute_python_turn("Returning.", "return 55"),
         )
     )
-    run = await _run(host.sdk, "shared correction bound")
-    assert run.execution_error is None
+    run = await _run(host, "shared correction bound")
+    assert run.error is None
     assert run.output == 55
     assert inference.request_count == 4
     steps = await host.read(read_test_context_steps, ContextId(run.context_id))

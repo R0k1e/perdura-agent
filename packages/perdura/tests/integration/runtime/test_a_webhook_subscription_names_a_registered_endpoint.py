@@ -12,7 +12,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.http_app import open_test_http_client
 from helpers.instance_administration import open_instance_administration
 from helpers.queued_inference import (
@@ -31,10 +35,8 @@ from perdura.abi.plugin.webhook import WebhookEndpointId
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
     IMProfileOwner,
     OwnerScopeKind,
@@ -113,10 +115,10 @@ async def _admitted_endpoint_owner(
 
 async def _run(
     client: Client, task: str, *, endpoint_owner: IMProfileOwner
-) -> ContextCompletionReport:
+) -> RunOutcome:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -157,9 +159,7 @@ async def test_only_a_registered_endpoint_this_context_may_use_is_subscribed(
                 endpoint_owner=endpoint_owner,
             )
 
-            assert run.execution_status is ContextExecutionStatus.IDLE, (
-                run.execution_error
-            )
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
 
             report = await read_written_json_object(
                 store_root,

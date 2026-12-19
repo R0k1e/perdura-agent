@@ -12,7 +12,7 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
     AgentPromptWindowPolicy,
 )
-from perdura.kernel.context.goal import ContextGoalSignature
+from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.execution.agent_observation_rendering import CallResult
 from perdura.kernel.execution.agent_prompt import AgentGenerationTurn
 from perdura.kernel.execution.agent_prompt_dashboard_assembly import (
@@ -52,7 +52,7 @@ class CommittedStepExecution(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     run: RunRecord
-    goal_signature: ContextGoalSignature
+    layer: AgentRole
     attempt: AttemptOrdinal
     step_id: StepId
     step_index: StepSeq
@@ -178,7 +178,7 @@ class CommittedStepExecutor:
             await self._generations.restore(self._runtime, step_id=directive.step_id)
             self._restore_attempted = True
         execution = CommittedStepExecution(
-            goal_signature=directive.goal_signature,
+            layer=directive.layer,
             run=directive.run,
             attempt=directive.attempt,
             step_id=directive.step_id,

@@ -128,7 +128,7 @@ def test_current_file_revision_rebinds_while_admitted_settings_stay_frozen() -> 
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Permission scope",
-                goal="Keep a Run policy snapshot",
+                instructions="Keep a Run policy snapshot",
                 declarations=ContextDeclarations(
                     settings=initial_settings,
                     permissions=PermissionConfiguration(rules=(broad,)),

@@ -53,8 +53,8 @@ async def test_raw_context_creation_refuses_unavailable_role_without_provisionin
     # Prefer the actual Agent namespace wrapper. If role filtering omitted
     # that callable, still exercise Host admission through the real raw channel.
     setup = (
-        "from perdura.abi.execution.context_operations import ContextCreateRequest\n"
-        "request = ContextCreateRequest(goal='Must not provision', arguments_transfer=native.export_python_value({}))\n"
+        "from perdura.abi.execution.context_operations import ContextCreateOptions\n"
+        "request = ContextCreateOptions(instructions='Must not provision')\n"
     )
     raw_call = f"await native.sys_call({operation!r}, request.model_dump(mode='json'))"
     if entrypoint == "raw":

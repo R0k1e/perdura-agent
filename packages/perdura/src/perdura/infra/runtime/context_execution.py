@@ -98,7 +98,6 @@ from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.events.registration import action_program
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.maintenance_history import prepare_maintenance_history
 from perdura.kernel.context.python_value_retention import (
     code_run_result_refs,
@@ -333,7 +332,6 @@ class RunOpeningFactsResolver(Protocol):
         self,
         *,
         run: RunRecord,
-        goal_signature: ContextGoalSignature,
         filesystem: ContextFilesystemProjection,
     ) -> RunOpeningFacts: ...
 
@@ -820,18 +818,14 @@ class ContextRunLoop:
                 self._admission_scope = None
         return not self._stopping
 
-    async def _start(
-        self, run: RunRecord, goal_signature: ContextGoalSignature
-    ) -> None:
+    async def _start(self, run: RunRecord) -> None:
         if not await self._require_admission():
             return
         filesystem = await self._filesystem(run)
         make_directories(filesystem.workdir)
         first_admission = run.attempt is None
         facts = (
-            await self._opening_facts(
-                run=run, goal_signature=goal_signature, filesystem=filesystem
-            )
+            await self._opening_facts(run=run, filesystem=filesystem)
             if first_admission
             else None
         )
@@ -1434,7 +1428,7 @@ class ContextRunLoop:
                     )
                     return None
                 try:
-                    await self._start(selected, state.record.goal_signature)
+                    await self._start(selected)
                 except Exception as error:
                     await self._fail(selected, error)
             return None

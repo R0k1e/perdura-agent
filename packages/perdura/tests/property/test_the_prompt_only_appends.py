@@ -104,7 +104,7 @@ def _run() -> RunRecord:
     return run.model_copy(
         update={
             "invocation": run.invocation.model_copy(
-                update={"name": "Append run", "goal": "Retain exact requests"}
+                update={"name": "Append run", "instructions": "Retain exact requests"}
             ),
             "driver": LlmDriverSpec(model_id="provider/model", description=""),
         }
@@ -132,7 +132,7 @@ def _context(message_id: str, observation_chars: int = 30) -> AgentContext:
         ),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=_run().invocation.context_id, goal="Run"
+                context_id=_run().invocation.context_id, instructions="Run"
             ),
             skills=(),
             timezone_policy=TimezonePolicy(),

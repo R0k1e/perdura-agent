@@ -7,7 +7,7 @@ from unittest.mock import Mock
 from perdura.abi.context import ContextControlAction
 from perdura.abi.execution.context_operations import (
     ContextCaller,
-    ContextCreateAdmission,
+    ContextCreateOptions,
     ContextHostOperation,
 )
 from perdura.abi.execution.filesystem_plan import ExecutionFilesystemPlan
@@ -53,12 +53,6 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemV
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.workspace import workspace_of
 from perdura.kernel.execution.directives import RunActivation
-from perdura.kernel.execution.python_value import (
-    PythonValueProducer,
-    PythonValueProducerId,
-    PythonValueProducerKind,
-    PythonValueSlot,
-)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.run.runtime_projection import run_rebind_authority
 from perdura.kernel.syscall.commands import (
@@ -128,9 +122,6 @@ class NativeCreationScenario:
             coordinator=self.coordinator,
             provisioning=opened.provisioning,
             directory=lambda: opened.instance.state.contexts,
-            resources=self.resources,
-            files=self.files,
-            instance_root=root,
             folders=workspace_folder_policy(root),
             models=lambda: tuple(
                 str(model.model_id) for model in opened.instance.state.settings.models
@@ -187,22 +178,7 @@ class NativeCreationScenario:
         )
 
     def requested(self, **overrides):
-        self.counter += 1
-        arguments = self.values.write(
-            {"question": "retained"},
-            producer=PythonValueProducer(
-                kind=PythonValueProducerKind.OPERATION,
-                producer_id=PythonValueProducerId(f"arguments:{self.counter}"),
-            ),
-            slot=PythonValueSlot.CONTEXT_ARGUMENTS,
-            created_at=OccurredAt(7),
-        )
-        return ContextCreateAdmission(
-            goal="Do the work",
-            arguments_ref=arguments,
-            return_contract_ref=None,
-            **overrides,
-        )
+        return ContextCreateOptions(instructions="Do the work", **overrides)
 
     async def invoke(self, requested):
         await self.projection()
@@ -211,7 +187,7 @@ class NativeCreationScenario:
         )
         receipt = await self.admission(caller, requested, ContextHostOperation.CREATE)
         target = await self.opened.contexts.snapshot(receipt.context_id)
-        return caller, receipt, target.record.goal_signature
+        return caller, receipt, target.record
 
     async def projection(self):
         state = await self.opened.contexts.snapshot(self.context_id)

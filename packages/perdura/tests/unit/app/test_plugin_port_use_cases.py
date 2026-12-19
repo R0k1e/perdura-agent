@@ -129,7 +129,7 @@ def _fixture(
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Research",
-                    goal="Read",
+                    instructions="Read",
                     declarations=ContextDeclarations(
                         plugin_bindings=(plugin_binding,),
                     ),

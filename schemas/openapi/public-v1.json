@@ -863,63 +863,6 @@
         "title": "BrowserWorkspacePermissionObject",
         "type": "object"
       },
-      "CapturedFileChange": {
-        "additionalProperties": false,
-        "description": "One path's classified change fact; a `WholeFileDiff` only sometimes.\n\n`operation_ids` is the recorded Operation(s) this change fact is a\nprojection of. `no_diff_reason` is set only for `CHANGE_NO_DIFF`: the\n`WriteContentCaptureStatus` responsible, or `None` for a record its\nproducer does not recognize. Always `None` for `DIFF`.",
-        "properties": {
-          "diff": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/WholeFileDiff"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "kind": {
-            "$ref": "#/components/schemas/CapturedFileChangeKind"
-          },
-          "no_diff_reason": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/WriteContentCaptureStatus"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "operation_ids": {
-            "default": [],
-            "items": {
-              "minLength": 1,
-              "type": "string"
-            },
-            "title": "Operation Ids",
-            "type": "array"
-          },
-          "path": {
-            "title": "Path",
-            "type": "string"
-          }
-        },
-        "required": [
-          "path",
-          "kind"
-        ],
-        "title": "CapturedFileChange",
-        "type": "object"
-      },
-      "CapturedFileChangeKind": {
-        "description": "Which of two captured-write projection classes one recorded change is.\n\nLives here so a Kernel projection can build the same shape without\nimporting `perdura.app` -- an import the architecture DAG forbids\n(`[tool.importlinter.contracts]` \"Exact DAG: kernel imports only approved\nowners\" in `pyproject.toml`). `perdura.app.file_diffs` re-exports these\nthree names.",
-        "enum": [
-          "diff",
-          "change_no_diff"
-        ],
-        "title": "CapturedFileChangeKind",
-        "type": "string"
-      },
       "CelCondition": {
         "additionalProperties": false,
         "description": "One immutable, bounded CEL expression persisted by its owning contract.",
@@ -2180,188 +2123,13 @@
         "title": "ConfirmationResponse",
         "type": "object"
       },
-      "ContextChangedFile": {
-        "additionalProperties": false,
-        "properties": {
-          "after_hash": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "After Hash"
-          },
-          "before_hash": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Before Hash"
-          },
-          "path": {
-            "minLength": 1,
-            "title": "Path",
-            "type": "string"
-          },
-          "unified_diff": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Unified Diff"
-          },
-          "writes": {
-            "items": {
-              "$ref": "#/components/schemas/ContextFileWrite"
-            },
-            "minItems": 1,
-            "title": "Writes",
-            "type": "array"
-          }
-        },
-        "required": [
-          "path",
-          "writes"
-        ],
-        "title": "ContextChangedFile",
-        "type": "object"
-      },
-      "ContextCompletionReport": {
-        "additionalProperties": false,
-        "properties": {
-          "active_duration_ms": {
-            "minimum": 0.0,
-            "title": "Active Duration Ms",
-            "type": "number"
-          },
-          "changed_files": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/ContextChangedFile"
-            },
-            "title": "Changed Files",
-            "type": "array"
-          },
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "duration_ms": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Duration Ms"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContextGoalError"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "execution_error": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContextGoalError"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "execution_status": {
-            "$ref": "#/components/schemas/ContextExecutionStatus"
-          },
-          "interaction": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContextPendingInteraction"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "output": {
-            "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output"
-          },
-          "own_step_count": {
-            "minimum": 0.0,
-            "title": "Own Step Count",
-            "type": "integer"
-          },
-          "retry_count": {
-            "minimum": 0.0,
-            "title": "Retry Count",
-            "type": "integer"
-          },
-          "status": {
-            "$ref": "#/components/schemas/ContextGoalStatus"
-          },
-          "step_count": {
-            "minimum": 0.0,
-            "title": "Step Count",
-            "type": "integer"
-          },
-          "summary": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Summary"
-          },
-          "usage": {
-            "$ref": "#/components/schemas/UsageMetrics"
-          }
-        },
-        "required": [
-          "context_id",
-          "status",
-          "usage",
-          "execution_status",
-          "own_step_count",
-          "step_count",
-          "active_duration_ms",
-          "retry_count"
-        ],
-        "title": "ContextCompletionReport",
-        "type": "object"
-      },
       "ContextCreateRequest": {
         "additionalProperties": false,
+        "description": "Create one workspace beneath Personal: its instructions and options.\n\nCreation carries no work; work reaches the workspace as delegated\nWorkItems.",
         "properties": {
-          "args": {
-            "$ref": "#/components/schemas/JsonObject",
-            "default": {}
-          },
-          "goal": {
+          "instructions": {
             "minLength": 1,
-            "title": "Goal",
+            "title": "Instructions",
             "type": "string"
           },
           "spec": {
@@ -2369,7 +2137,7 @@
           }
         },
         "required": [
-          "goal",
+          "instructions",
           "spec"
         ],
         "title": "ContextCreateRequest",
@@ -2419,10 +2187,6 @@
           "interaction_mode": {
             "$ref": "#/components/schemas/RunInteractionMode",
             "default": "interactive"
-          },
-          "layer": {
-            "$ref": "#/components/schemas/AgentRole",
-            "default": "workspace"
           },
           "mcp_eager_activation": {
             "default": false,
@@ -2681,143 +2445,6 @@
         "title": "ContextExecutionStatus",
         "type": "string"
       },
-      "ContextFileWrite": {
-        "additionalProperties": false,
-        "properties": {
-          "change": {
-            "$ref": "#/components/schemas/CapturedFileChange"
-          },
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "step_seq": {
-            "minimum": 0.0,
-            "title": "Step Seq",
-            "type": "integer"
-          },
-          "terminal_at": {
-            "minimum": 0.0,
-            "title": "Terminal At",
-            "type": "number"
-          }
-        },
-        "required": [
-          "context_id",
-          "step_seq",
-          "terminal_at",
-          "change"
-        ],
-        "title": "ContextFileWrite",
-        "type": "object"
-      },
-      "ContextGoalError": {
-        "additionalProperties": false,
-        "properties": {
-          "cause_type": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cause Type"
-          },
-          "code": {
-            "$ref": "#/components/schemas/ContextGoalErrorCode"
-          },
-          "message": {
-            "title": "Message",
-            "type": "string"
-          },
-          "provider_category": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Provider Category"
-          },
-          "provider_code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Provider Code"
-          }
-        },
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ContextGoalError",
-        "type": "object"
-      },
-      "ContextGoalErrorCode": {
-        "enum": [
-          "run_failure",
-          "infra_failure",
-          "limit_killed"
-        ],
-        "title": "ContextGoalErrorCode",
-        "type": "string"
-      },
-      "ContextGoalResult": {
-        "additionalProperties": false,
-        "properties": {
-          "context_id": {
-            "minLength": 1,
-            "title": "Context Id",
-            "type": "string"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ContextGoalError"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "output": {
-            "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output"
-          },
-          "status": {
-            "$ref": "#/components/schemas/ContextGoalStatus"
-          },
-          "usage": {
-            "$ref": "#/components/schemas/UsageMetrics"
-          }
-        },
-        "required": [
-          "context_id",
-          "status",
-          "usage"
-        ],
-        "title": "ContextGoalResult",
-        "type": "object"
-      },
-      "ContextGoalStatus": {
-        "enum": [
-          "pending",
-          "returned",
-          "failed",
-          "closed"
-        ],
-        "title": "ContextGoalStatus",
-        "type": "string"
-      },
       "ContextLifecycle": {
         "enum": [
           "open",
@@ -2835,7 +2462,7 @@
             "title": "Expected Revision",
             "type": "integer"
           },
-          "goal": {
+          "instructions": {
             "anyOf": [
               {
                 "minLength": 1,
@@ -2845,7 +2472,7 @@
                 "type": "null"
               }
             ],
-            "title": "Goal"
+            "title": "Instructions"
           },
           "title": {
             "anyOf": [
@@ -2874,8 +2501,8 @@
             "title": "Context Id",
             "type": "string"
           },
-          "goal": {
-            "title": "Goal",
+          "instructions": {
+            "title": "Instructions",
             "type": "string"
           },
           "revision": {
@@ -2896,46 +2523,10 @@
         "required": [
           "context_id",
           "title",
-          "goal",
+          "instructions",
           "revision"
         ],
         "title": "ContextMetadataView",
-        "type": "object"
-      },
-      "ContextPendingInteraction": {
-        "additionalProperties": false,
-        "properties": {
-          "body": {
-            "default": "",
-            "title": "Body",
-            "type": "string"
-          },
-          "channel_id": {
-            "minLength": 1,
-            "title": "Channel Id",
-            "type": "string"
-          },
-          "intent": {
-            "$ref": "#/components/schemas/InteractionIntent"
-          },
-          "message_id": {
-            "minLength": 1,
-            "title": "Message Id",
-            "type": "string"
-          },
-          "title": {
-            "minLength": 1,
-            "title": "Title",
-            "type": "string"
-          }
-        },
-        "required": [
-          "message_id",
-          "channel_id",
-          "intent",
-          "title"
-        ],
-        "title": "ContextPendingInteraction",
         "type": "object"
       },
       "ContextPermissionObject": {
@@ -2972,16 +2563,6 @@
           "manual"
         ],
         "title": "ContextTitleSource",
-        "type": "string"
-      },
-      "CostBasis": {
-        "description": "How a reported cost was obtained.\n\nA price-table figure and a local estimate answer different questions and\nmust never be summed as one number. NONE means the cost is unknown, which\nis not the same as a cost of zero.",
-        "enum": [
-          "none",
-          "price_table",
-          "estimated"
-        ],
-        "title": "CostBasis",
         "type": "string"
       },
       "DataPlaneContentRoot": {
@@ -3087,7 +2668,7 @@
       },
       "EventFiredView": {
         "additionalProperties": false,
-        "description": "One fire and, for an action, the outcome of the CodeRun it ran.\n\nA firing with no action has no outcome: it is input to its owner's model,\na fact separate from the Context's goal result.",
+        "description": "One fire and, for an action, the outcome of the CodeRun it ran.\n\nA firing with no action has no outcome: it is input to its owner's model,\na fact separate from any WorkItem result.",
         "properties": {
           "activity_id": {
             "minLength": 1,
@@ -3891,18 +3472,6 @@
         "title": "InteractionDeliveryErrorView",
         "type": "object"
       },
-      "InteractionIntent": {
-        "enum": [
-          "approval",
-          "confirmation",
-          "collect_input",
-          "collect_secret",
-          "choose_one",
-          "choose_many"
-        ],
-        "title": "InteractionIntent",
-        "type": "string"
-      },
       "InteractionReply": {
         "additionalProperties": false,
         "description": "One exact reply to a canonical interaction request Message.",
@@ -4076,50 +3645,7 @@
         "title": "InteractionResult",
         "type": "object"
       },
-      "JsonObject": {
-        "additionalProperties": {
-          "$ref": "#/components/schemas/JsonValue-Input"
-        },
-        "type": "object"
-      },
-      "JsonScalar": {
-        "anyOf": [
-          {
-            "type": "boolean"
-          },
-          {
-            "type": "integer"
-          },
-          {
-            "type": "number"
-          },
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "JsonValue-Input": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/JsonScalar"
-          },
-          {
-            "items": {
-              "$ref": "#/components/schemas/JsonValue-Input"
-            },
-            "type": "array"
-          },
-          {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/JsonValue-Input"
-            },
-            "type": "object"
-          }
-        ]
-      },
+      "JsonValue": {},
       "LocaleText": {
         "additionalProperties": false,
         "description": "The text one locale reads.",
@@ -5029,8 +4555,8 @@
             "title": "Context Id",
             "type": "string"
           },
-          "goal": {
-            "title": "Goal",
+          "instructions": {
+            "title": "Instructions",
             "type": "string"
           },
           "layer": {
@@ -5068,7 +4594,7 @@
           "parent_context_id",
           "layer",
           "title",
-          "goal",
+          "instructions",
           "lifecycle"
         ],
         "title": "PublicContextListItem",
@@ -5104,9 +4630,6 @@
             "title": "Control Revision",
             "type": "integer"
           },
-          "goal_status": {
-            "$ref": "#/components/schemas/ContextGoalStatus"
-          },
           "status": {
             "$ref": "#/components/schemas/ContextExecutionStatus"
           }
@@ -5114,8 +4637,7 @@
         "required": [
           "context_id",
           "control_revision",
-          "status",
-          "goal_status"
+          "status"
         ],
         "title": "PublicContextSchedulingView",
         "type": "object"
@@ -5267,8 +4789,8 @@
             "title": "Cursor",
             "type": "string"
           },
-          "goal": {
-            "title": "Goal",
+          "instructions": {
+            "title": "Instructions",
             "type": "string"
           },
           "lifecycle": {
@@ -5299,7 +4821,7 @@
         "required": [
           "workspace_id",
           "title",
-          "goal",
+          "instructions",
           "revision",
           "lifecycle",
           "cursor"
@@ -5962,96 +5484,6 @@
         "title": "TimerEverySource",
         "type": "object"
       },
-      "UsageMetrics": {
-        "additionalProperties": false,
-        "description": "Token usage and cost returned by one provider call or aggregate.\n\ninput_tokens counts every input token including the cached ones, so a\ncache-hit rate is comparable across providers. Adapters convert to this\nconvention at their boundary.\n\nEvery token field is ``None`` when a provider did not report it, or when\nthis adapter does not collect it -- distinct from an explicit provider-\nreported ``0``. No adapter may substitute an estimate for a missing count.",
-        "properties": {
-          "cache_write_input_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cache Write Input Tokens"
-          },
-          "cached_input_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cached Input Tokens"
-          },
-          "cost_basis": {
-            "$ref": "#/components/schemas/CostBasis",
-            "default": "none"
-          },
-          "input_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Input Tokens"
-          },
-          "output_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Output Tokens"
-          },
-          "reasoning_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reasoning Tokens"
-          },
-          "total_cost": {
-            "default": 0.0,
-            "minimum": 0.0,
-            "title": "Total Cost",
-            "type": "number"
-          },
-          "total_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Total Tokens"
-          }
-        },
-        "title": "UsageMetrics",
-        "type": "object"
-      },
       "WebRequestAction": {
         "additionalProperties": false,
         "description": "The method and URL of one web request, as the Agent wrote them.",
@@ -6179,7 +5611,7 @@
             "type": "number"
           },
           "payload": {
-            "$ref": "#/components/schemas/pydantic__types__JsonValue"
+            "$ref": "#/components/schemas/JsonValue"
           }
         },
         "required": [
@@ -6210,38 +5642,6 @@
           "value"
         ],
         "title": "WebhookHeader",
-        "type": "object"
-      },
-      "WholeFileDiff": {
-        "additionalProperties": false,
-        "description": "Whole-file before and after text of one captured write.\n\n`old_text` is `None` only when the captured write's before-state is a\ngenuine \"no prior file\" (never a stand-in for \"unknown\").",
-        "properties": {
-          "new_text": {
-            "title": "New Text",
-            "type": "string"
-          },
-          "old_text": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Old Text"
-          },
-          "path": {
-            "title": "Path",
-            "type": "string"
-          }
-        },
-        "required": [
-          "path",
-          "new_text",
-          "old_text"
-        ],
-        "title": "WholeFileDiff",
         "type": "object"
       },
       "WorkItemEventPhase": {
@@ -6319,38 +5719,6 @@
         "title": "WorkItemEventValue",
         "type": "object"
       },
-      "WriteContentCaptureStatus": {
-        "description": "Why a captured write's before/after side does or does not carry text.\n\nApplies independently to the before side and the after side of one\n`CapturedFileWrite`. `ABSENT` is a genuine fact (no prior file; or the\npath no longer names a file after the write) and is never used to stand\nin for a capture failure -- `OVER_THRESHOLD`/`NOT_UTF8` name that\nseparately, so \"no prior file\" stays distinguishable from \"before-content\ncould not be captured\".",
-        "enum": [
-          "captured",
-          "absent",
-          "over_threshold",
-          "not_utf8",
-          "not_a_regular_file"
-        ],
-        "title": "WriteContentCaptureStatus",
-        "type": "string"
-      },
-      "perdura__primitive__json__JsonValue-Output": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/JsonScalar"
-          },
-          {
-            "items": {
-              "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output"
-            },
-            "type": "array"
-          },
-          {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/perdura__primitive__json__JsonValue-Output"
-            },
-            "type": "object"
-          }
-        ]
-      },
-      "pydantic__types__JsonValue": {},
       "upload": {
         "properties": {
           "file": {
@@ -8380,148 +7748,6 @@
         ]
       }
     },
-    "/api/v1/contexts/{context_id}/completion": {
-      "get": {
-        "operationId": "contexts.completion",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "context_id",
-            "required": true,
-            "schema": {
-              "title": "Context Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "wait_for_result",
-            "required": false,
-            "schema": {
-              "default": false,
-              "title": "Wait For Result",
-              "type": "boolean"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ContextCompletionReport"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Canonical client problem; request validation uses HTTP 400."
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "504": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          }
-        },
-        "summary": "Context Completion",
-        "tags": [
-          "contexts"
-        ]
-      }
-    },
     "/api/v1/contexts/{context_id}/events": {
       "get": {
         "operationId": "list_events_api_v1_contexts__context_id__events_get",
@@ -9697,148 +8923,6 @@
         "summary": "Resource",
         "tags": [
           "files"
-        ]
-      }
-    },
-    "/api/v1/contexts/{context_id}/result": {
-      "get": {
-        "operationId": "contexts.result",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "context_id",
-            "required": true,
-            "schema": {
-              "title": "Context Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "wait_for_result",
-            "required": false,
-            "schema": {
-              "default": false,
-              "title": "Wait For Result",
-              "type": "boolean"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ContextGoalResult"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "4XX": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Canonical client problem; request validation uses HTTP 400."
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          },
-          "504": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
-                }
-              }
-            },
-            "description": "Application boundary problem."
-          }
-        },
-        "summary": "Goal Result",
-        "tags": [
-          "contexts"
         ]
       }
     },

@@ -41,11 +41,11 @@ class ContextAgentRunControl:
     ) -> JsonObject:
         operation = ContextHostOperation(f"agents.{action.value}")
         if context_id == caller.context_id:
-            # An Agent ends its own goal with return or RunFailed; controls act
-            # on Agents below it.
+            # An Agent ends its own execution with return or RunFailed;
+            # controls act on Agents below it.
             raise ContextAccessDenied(
-                f"An Agent does not {action.value} its own Context: end the goal "
-                "with return, or raise RunFailed"
+                f"An Agent does not {action.value} its own Context: end the "
+                "execution with return, or raise RunFailed"
             )
         async with self._coordinator.hold():
             source = await self._access.validate_call(

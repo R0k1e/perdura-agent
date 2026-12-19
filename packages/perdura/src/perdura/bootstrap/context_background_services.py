@@ -17,7 +17,6 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_applications import ContextOwnedApplications
 from perdura.app.context_close_completion import ContextCloseCompletion
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
-from perdura.app.context_goal_pending import ContextGoalPendingProof
 from perdura.app.context_run_closing import ContextRunClosing
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.delivery_executor import DurableDeliveryExecutor
@@ -126,6 +125,7 @@ def compose_context_observers(
         schedule_clock=SystemScheduleClock(),
         naming=RunNaming(
             contexts=context_actors,
+            directory=lambda: runtime.state.contexts,
             commands=execution_authorities.commands,
             coordinator=context_admission,
             inference=RunNamingInference(
@@ -141,9 +141,6 @@ def compose_context_observers(
         ),
         operation_recovery=RecordedOperationRecovery(
             runtime=plugin_library_runtime,
-            durable_pending=ContextGoalPendingProof(
-                context_actors, lambda: runtime.state.contexts
-            ),
             owns_live_operation=owns_live_operation,
         ),
         source_bindings=EventSourceBindingRuntime(

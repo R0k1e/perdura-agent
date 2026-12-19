@@ -31,6 +31,7 @@ from time import time
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -121,7 +122,7 @@ _TICK = "None"
 async def _create(host: LaneHost, key: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Keep a timer and record what it reports",
+            instructions="Keep a timer and record what it reports",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(key),
@@ -210,7 +211,8 @@ async def test_firings_missed_across_a_stop_or_sleep_are_told_once_and_not_run(
         finished = await wait_for_context_state(
             host_server_state(host.app),
             context_id=context_id,
-            predicate=lambda state: state.record.goal_outcome is not None,
+            predicate=lambda state: run_outcome(state).status
+            is not RunOutcomeStatus.PENDING,
             what="the next regular firing and the Step it wakes",
         )
         assert _record(finished).fire_count == 2
@@ -334,7 +336,8 @@ async def test_a_waited_one_off_timer_that_passed_is_told_instead_of_fired(
             finished = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
+                predicate=lambda state: run_outcome(state).status
+                is not RunOutcomeStatus.PENDING,
                 what="the missed one-off timer to be told",
             )
             assert _record(finished).fire_count == 0

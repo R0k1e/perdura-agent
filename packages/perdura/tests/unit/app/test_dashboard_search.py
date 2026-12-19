@@ -255,12 +255,12 @@ async def test_a_workspace_named_by_its_goal_does_not_repeat_it(
 ) -> None:
     scenario = search_scenario(tmp_path)
     named = (await scenario.search().search(call_context(), "refresh it")).unwrap()
-    assert named.workspaces[0].goal is not None
-    assert "refresh it" in named.workspaces[0].goal
+    assert named.workspaces[0].instructions is not None
+    assert "refresh it" in named.workspaces[0].instructions
     workspace = scenario.states[WORKSPACE]
     scenario.states[WORKSPACE] = workspace.model_copy(
         update={"record": workspace.record.model_copy(update={"title": None})}
     )
     view = (await scenario.search().search(call_context(), QUERY)).unwrap()
     assert view.workspaces[0].title.startswith("Keep the **Hacker News**")
-    assert view.workspaces[0].goal is None
+    assert view.workspaces[0].instructions is None

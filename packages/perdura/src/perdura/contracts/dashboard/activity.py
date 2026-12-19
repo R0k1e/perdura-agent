@@ -60,7 +60,7 @@ class DashboardWorkActivityKind(StrEnum):
     CREATION = "creation"
     WORK_CHANGE = "work_change"
     STEP_OUTCOME = "step_outcome"
-    GOAL_RETURNED = "goal_returned"
+    RUN_RETURNED = "run_returned"
     STEP = "step"
     RESULT_SUBMISSION = "result_submission"
     INTERACTION_REQUEST = "interaction_request"
@@ -297,14 +297,14 @@ class DashboardWorkActivityTrigger(StrEnum):
     WEBHOOK = "webhook"
 
 
-class DashboardWorkActivityGoalReturned(_ActivityItem):
-    """The Context's goal returned, with or without a value: its job finished.
+class DashboardWorkActivityRunReturned(_ActivityItem):
+    """A Run returned: that execution of the Agent finished.
 
-    Projected from the Step exit that returned, which is what settled the goal.
+    Projected from the Step exit that returned.
     """
 
-    kind: Literal[DashboardWorkActivityKind.GOAL_RETURNED] = (
-        DashboardWorkActivityKind.GOAL_RETURNED
+    kind: Literal[DashboardWorkActivityKind.RUN_RETURNED] = (
+        DashboardWorkActivityKind.RUN_RETURNED
     )
     category: Literal[DashboardWorkActivityCategory.PROGRESS] = (
         DashboardWorkActivityCategory.PROGRESS
@@ -450,7 +450,7 @@ DashboardWorkActivityItem = Annotated[
     DashboardWorkActivityCreation
     | DashboardWorkActivityWorkChange
     | DashboardWorkActivityStepOutcome
-    | DashboardWorkActivityGoalReturned
+    | DashboardWorkActivityRunReturned
     | DashboardWorkActivityStep
     | DashboardWorkActivityResultSubmission
     | DashboardWorkActivityInteractionRequest

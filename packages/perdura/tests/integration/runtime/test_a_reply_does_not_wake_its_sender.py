@@ -60,7 +60,7 @@ async def test_a_reply_parks_without_waking_its_sending_run(
         async with open_test_http_client(instance) as client:
             started_result = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="Answer the next user message once.",
+                    instructions="Answer the next user message once.",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),

@@ -28,6 +28,7 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
     scripted_agent_host,
 )
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextExecutionStatus
 from perdura.sdk import ContextId as SdkContextId
@@ -129,7 +130,9 @@ async def test_a_step_and_a_shell_run_past_descriptor_1024(
                 "run a shell command with many descriptors open",
                 permissions=owned_context_permissions(),
             )
-            assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+            assert context_execution_status(run.state) is ContextExecutionStatus.IDLE, (
+                run.error
+            )
             report = await read_written_json_object(
                 store_root, ContextId(run.context_id), context="shell report"
             )
@@ -255,8 +258,8 @@ async def _run_many_contexts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
             )
             assert isinstance(completed, Success), completed
             parked = completed.unwrap()
-            assert parked.execution_status in _PARKED, parked
-            assert parked.execution_error is None, parked
+            assert context_execution_status(parked.state) in _PARKED, parked
+            assert parked.error is None, parked
             progress.advance()
             # The Context reads idle or waiting after its first Step parks, so
             # the report exists once the woken Run has read the command.

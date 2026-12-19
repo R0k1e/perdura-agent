@@ -108,7 +108,7 @@ class _NetworkLineage:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Web network",
-                    goal="",
+                    instructions="",
                 ),
             ),
             network=network,

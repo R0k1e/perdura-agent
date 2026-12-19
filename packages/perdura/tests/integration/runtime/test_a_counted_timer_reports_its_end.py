@@ -25,7 +25,10 @@ from time import time
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -44,7 +47,6 @@ from perdura.primitive.identities import OccurredAt
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -174,7 +176,7 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Run a counted timer and collect what it reports",
+                    instructions="Run a counted timer and collect what it reports",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("counted-timer"),
@@ -188,12 +190,12 @@ async def test_a_counted_timer_reports_its_end_and_a_cancelled_one_stays_quiet(
                 what="the Agent to cancel one timer and park",
             )
             clock.move_to(_last_firing_time(parked))
-            finished = await wait_for_context_completion(
-                host.sdk, ContextId(context_id)
+            finished = await wait_for_store_completion(
+                host.store_root, ContextId(context_id)
             )
             assert isinstance(finished, Success), finished
-            assert finished.unwrap().execution_status is ContextExecutionStatus.IDLE, (
-                finished.unwrap().execution_error
+            assert finished.unwrap().status is RunOutcomeStatus.RETURNED, (
+                finished.unwrap().error
             )
             report = await read_written_json_object(
                 store_root,

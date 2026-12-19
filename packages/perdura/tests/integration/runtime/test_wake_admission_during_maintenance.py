@@ -89,7 +89,7 @@ async def test_a_maintenance_step_admits_only_its_request_and_the_wake_survives_
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Take two ordinary Steps, maintain, then return.",
+                        instructions="Take two ordinary Steps, maintain, then return.",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("run:wake-during-maintenance"),

@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pytest
 from helpers.agent_context import empty_agent_data_plane
-from helpers.python_values import encoded_python_value
 from helpers.runtime_context import runtime_context
 from perdura.abi.notice.agent_context import AgentContext, AgentDefinition
 from perdura.abi.notice.message import Message
@@ -140,7 +139,7 @@ def render_one_item(
 
 
 def prepare_mailbox_binding(
-    visible, *, context_id, run_id, step_id, step=3, goal="Do it", arguments=None
+    visible, *, context_id, run_id, step_id, step=3, instructions="Do it"
 ):
     """Prepare a real sandbox mailbox through its public Step installation API."""
 
@@ -151,7 +150,10 @@ def prepare_mailbox_binding(
         update={
             "started_at": OccurredAt(9),
             "context": portable.context.model_copy(
-                update={"goal": goal, "opened_message_id": MessageId("context-opened")}
+                update={
+                    "instructions": instructions,
+                    "opened_message_id": MessageId("context-opened"),
+                }
             ),
             "mailbox": visible,
         }
@@ -161,8 +163,6 @@ def prepare_mailbox_binding(
         user_root=Path("/context/workspace"),
         workdir=Path("/context/workspace"),
         shared=Path("/context/shared"),
-        arguments=encoded_python_value(arguments or {}),
-        return_contract=None,
     )
     process = SandboxProcessContext(
         patch={},

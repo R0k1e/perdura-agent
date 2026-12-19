@@ -1,7 +1,7 @@
 """Personal operates any of its workspaces as the person does, and no workspace does.
 
 Through a real Host and scripted Agents: Personal renames a workspace the
-person created, revises its goal, reopens it after
+person created, revises its instructions, reopens it after
 the person archived it and deletes it once the person approves a card naming
 it; a denied card leaves it intact. A workspace Agent reaching a sibling
 workspace is refused each of these.
@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -42,7 +43,7 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 
 _PERSONAL = "You are the user's entry point"
 _WATCH = "W7-weather"
-_GOAL = f"Watch the weather ({_WATCH})."
+_INSTRUCTIONS = f"Watch the weather ({_WATCH})."
 _REVISED = f"Watch the weather twice a day ({_WATCH})."
 _TITLE = "Weather desk"
 _SUBSCRIBE = execute_python_turn(
@@ -90,7 +91,7 @@ def _personal_programs(workspace_id: str) -> dict[str, str]:
     return {
         "operate": reach
         + f"outcomes['title'] = (await ws.rename({_TITLE!r}))['title']\n"
-        + f"outcomes['goal'] = (await ws.revise({_REVISED!r}))['goal']\n"
+        + f"outcomes['instructions'] = (await ws.revise({_REVISED!r}))['instructions']\n"
         + _report_code("operate"),
         "reopen": reach
         + "outcomes['reopened'] = (await ws.reopen())['lifecycle']\n"
@@ -106,11 +107,13 @@ def _personal_programs(workspace_id: str) -> dict[str, str]:
     }
 
 
-async def _create(host: LaneHost, goal: str, key: str) -> str:
+async def _create(host: LaneHost, instructions: str, key: str) -> str:
     """A workspace the person creates from the Dashboard."""
 
     created = await host.http.post(
-        "/ui-api/v1/contexts", json={"goal": goal}, headers=headers(key, key)
+        "/ui-api/v1/contexts",
+        json={"instructions": instructions},
+        headers=headers(key, key),
     )
     assert created.status_code == 200, created.text
     return str(created.json()["context_id"])
@@ -211,12 +214,12 @@ async def test_personal_operates_a_workspace_the_person_created(
         await start_phase_models(store_root, server, monkeypatch)
         async with open_lane_host(store_root) as host:
             personal_id = await personal_context_id(host)
-            workspace_id = await _create(host, _GOAL, "person-workspace")
+            workspace_id = await _create(host, _INSTRUCTIONS, "person-workspace")
             subscribed = await _until(
                 host,
                 workspace_id,
                 lambda state: bool(state.events.subscriptions)
-                and state.record.goal_outcome is not None,
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 "the person's workspace subscribed",
             )
             assert subscribed.record.lifecycle is ContextLifecycle.OPEN
@@ -225,10 +228,10 @@ async def test_personal_operates_a_workspace_the_person_created(
             await _phase(host, personal_id, "PHASE-OPERATE")
             operated = _report(host, personal_id, "operate")
             assert operated["title"] == _TITLE
-            assert operated["goal"] == _REVISED
+            assert operated["instructions"] == _REVISED
             workspace = _current(host, workspace_id)
             assert workspace.record.title == _TITLE
-            assert workspace.record.goal == _REVISED
+            assert workspace.record.instructions == _REVISED
 
             lifecycle = await host.http.get(
                 f"/api/v1/workspaces/{workspace_id}/lifecycle"
@@ -295,7 +298,7 @@ async def test_personal_operates_a_workspace_the_person_created(
 def _sibling_attempts(sibling_id: str) -> str:
     attempts = {
         "rename": "await sibling.rename('Taken over')",
-        "revise": "await sibling.revise('Another goal')",
+        "revise": "await sibling.revise('Other instructions')",
         "reopen": "await sibling.reopen()",
         "delete": "await sibling.delete()",
     }
@@ -324,11 +327,11 @@ async def test_a_workspace_agent_does_not_operate_another_workspace(
     with server:
         await start_phase_models(store_root, server, monkeypatch)
         async with open_lane_host(store_root) as host:
-            sibling_id = await _create(host, _GOAL, "sibling-workspace")
+            sibling_id = await _create(host, _INSTRUCTIONS, "sibling-workspace")
             await _until(
                 host,
                 sibling_id,
-                lambda state: state.record.goal_outcome is not None,
+                lambda state: run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 "the sibling settled",
             )
             before = _current(host, sibling_id).record
@@ -341,7 +344,7 @@ async def test_a_workspace_agent_does_not_operate_another_workspace(
             await _until(
                 host,
                 intruder_id,
-                lambda state: state.record.goal_outcome is not None
+                lambda state: run_outcome(state).status is not RunOutcomeStatus.PENDING
                 or any(run.error is not None for run in state.runs),
                 "the intruder tried",
             )
@@ -354,9 +357,9 @@ async def test_a_workspace_agent_does_not_operate_another_workspace(
             }
             assert "done" not in outcomes.values(), outcomes
             after = _current(host, sibling_id)
-            assert (after.record.title, after.record.goal) == (
+            assert (after.record.title, after.record.instructions) == (
                 before.title,
-                before.goal,
+                before.instructions,
             )
             assert [record.cancelled for record in _timers(after)] == [False]
             directory = host_server_state(host.app).services.runtime.state.contexts

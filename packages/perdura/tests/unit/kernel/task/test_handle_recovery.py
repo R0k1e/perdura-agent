@@ -319,7 +319,7 @@ async def test_durable_control_reports_kernel_fields_not_snapshot_fields() -> No
     )
 
     restored = plan.handles[0]
-    assert dict(restored.data)["goal"] == "the kernel's goal"
+    assert dict(restored.data)["instructions"] == "the kernel's goal"
     # A WorkItem's own phase is the WorkItem's fact; the reference to it neither
     # mirrors it nor gains a state the Handle does not declare.
     assert restored.states == HandleStates()
@@ -1075,6 +1075,7 @@ async def test_an_agent_handle_is_restored_whatever_its_execution_phase(phase):
     ]
     (restored,) = plan.handles
     assert {key: dict(restored.data)[key] for key in identity} == identity
+    assert dict(restored.data)["instructions"] == state.record.instructions
     assert restored.states == HandleStates()
 
 

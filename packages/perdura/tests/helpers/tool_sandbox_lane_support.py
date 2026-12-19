@@ -37,17 +37,17 @@ from perdura.contracts.public.context_creation import (
 from perdura.primitive.identities import ContextId, ModelId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreated,
     IdempotencyKey,
-)
-from perdura.sdk import (
-    ContextId as SdkContextId,
 )
 from pydantic import TypeAdapter
 from returns.result import Success
 
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_steps,
@@ -177,7 +177,7 @@ async def create_agent_context(
             approval=approval,
         )
         created = await client.contexts.create(
-            ServerContextCreateRequest(goal=task, spec=spec),
+            ServerContextCreateRequest(instructions=task, spec=spec),
             idempotency_key=IdempotencyKey(idempotency_key or f"run:{task}"),
         )
         assert isinstance(created, Success), created
@@ -214,8 +214,8 @@ async def execute_agent_program(
     inference: QueuedInferenceServer | None = None,
     configure_created: Callable[[ContextCreated], Awaitable[None]] | None = None,
     operator: httpx.AsyncClient | None = None,
-) -> ContextCompletionReport:
-    """Create one Context and read its public work-completion report.
+) -> RunOutcome:
+    """Create one Context and read how its work ended.
 
     ``sandbox`` is this run's filesystem boundary. full-access does not select
     non-interactive and does not install an all-object grant.
@@ -230,18 +230,11 @@ async def execute_agent_program(
         configure_created=configure_created,
         operator=operator,
     )
-    completed = await wait_for_context_completion(
-        client, SdkContextId(created.context_id)
-    )
-    assert isinstance(completed, Success), completed
-    report = completed.unwrap()
-    if (
-        report.execution_status.value not in {"idle", "waiting"}
-        or report.execution_error is not None
-    ):
+    report = (await wait_for_context_completion(client, created.context_id)).unwrap()
+    if report.status is RunOutcomeStatus.FAILED or report.state.record.paused:
         raise AssertionError(
             f"execute_agent_program: task={task!r} Context work failed; context_id={report.context_id} "
-            f"status={report.execution_status.value} error={report.execution_error!r}"
+            f"status={report.status.value} error={report.error!r}"
         )
     return report
 
@@ -267,7 +260,7 @@ async def scripted_agent_host(
 
 async def tool_call_outcomes(
     store_root: Path,
-    result: ContextCompletionReport,
+    result: RunOutcome,
 ) -> frozenset[tuple[str, str]]:
     """Project durable (tool name, status) pairs recorded by one Context."""
     steps = await read_test_context_steps(store_root, ContextId(result.context_id))

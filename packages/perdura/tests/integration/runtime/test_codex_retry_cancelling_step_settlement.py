@@ -140,7 +140,7 @@ async def test_exhausted_codex_failure_settles_cancelling_step_once_after_respon
             "/api/v1/contexts",
             headers={"Idempotency-Key": "native-budget-settlement"},
             json={
-                "goal": "Settle one step",
+                "instructions": "Settle one step",
                 "spec": {
                     "model_id": "model",
                     "mcp_servers": [],

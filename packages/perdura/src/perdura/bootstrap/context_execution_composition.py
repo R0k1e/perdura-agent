@@ -17,12 +17,12 @@ from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_goal_completion import ContextGoalCompletion
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.email_connection_use_cases import EmailConnectionUseCases
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_agent_use_cases import PluginAgentUseCasesPort
 from perdura.app.settings_use_cases import SettingsUseCases
+from perdura.app.workspace_result_delivery import WorkspaceResultDelivery
 from perdura.bootstrap.context_code_residency import ContextCodeRuntimeFactory
 from perdura.bootstrap.context_execution_services import ContextExecutionAuthorities
 from perdura.bootstrap.context_inference import ContextCodeInferenceExecutor
@@ -36,9 +36,6 @@ from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.context_execution import (
     ContextExecutionSupervisor,
-)
-from perdura.infra.runtime.context_goal_value_transfer import (
-    FilesystemGoalResultTransfer,
 )
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.agent_projection_binding import (
@@ -76,6 +73,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
 from perdura.kernel.execution.code_history_compaction import CompactablePrefixMode
 from perdura.kernel.execution.step_prompt_record import recorded_definition_segment
+from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.continuation_planner import CurrentStateRunContinuationPlanner
 from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
@@ -260,6 +258,7 @@ def compose_context_execution_supervisor(
     execution_clock: Callable[[], OccurredAt],
     bootstrap: FinalBootstrapConfig,
     runtime_diagnostic_sink: RuntimeDiagnosticSink,
+    directory: Callable[[], ContextDirectory],
     code_runtime_factory: ContextCodeRuntimeFactory | None = None,
 ) -> ContextExecutionSupervisor:
     execution = ContextExecutionSupervisor(
@@ -291,14 +290,12 @@ def compose_context_execution_supervisor(
         opening_facts=projection.opening_facts(),
         complete_run=CompleteContextRun(
             context_configurations,
-            ContextGoalCompletion(
+            WorkspaceResultDelivery(
                 contexts=context_actors,
                 commands=execution_authorities.commands,
                 coordinator=context_admission,
+                directory=directory,
                 deadline=execution_deadline,
-                return_values=FilesystemGoalResultTransfer(
-                    config.instance_dir, execution_clock
-                ),
             ),
         ),
         step_admission=execution_authorities.step_admission,

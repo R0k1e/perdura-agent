@@ -57,7 +57,7 @@ _WAKE = """await events.subscribe(
 async def _open_workspace(host, key: str) -> tuple[ContextHostRuntime, ContextId]:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Keep the hourly ledger",
+            instructions="Keep the hourly ledger",
             spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
         ),
         idempotency_key=IdempotencyKey(key),

@@ -804,7 +804,7 @@ def _context_delivery_state(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Gateway delivery",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("context-opened"),
         ),
         communication=CommunicationState(

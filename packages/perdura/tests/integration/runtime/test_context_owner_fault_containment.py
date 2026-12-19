@@ -85,7 +85,7 @@ async def provision(opened: NativeExternalRuns, owner: ContextId) -> None:
             layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
             operation_id=OperationId(f"provision:{owner}"),
             title=str(owner),
-            goal="Owner isolation",
+            instructions="Owner isolation",
             initial_declarations=ContextDeclarations(),
             initial_responsible=responsible_descriptor(owner),
             parent_endpoint=responsible_descriptor(parent),
@@ -486,9 +486,9 @@ async def test_http_owner_fault_retains_diagnostic_and_requires_new_lifetime(
             still_unavailable = await host.http.get(path)
             assert still_unavailable.status_code == 503, still_unavailable.text
             personal = sibling.json()["context_id"]
-            completion = await host.http.get(f"/api/v1/contexts/{personal}/completion")
-            assert completion.status_code == 200, completion.text
-            assert completion.json()["context_id"] == personal
+            scheduling = await host.http.get(f"/api/v1/contexts/{personal}/state")
+            assert scheduling.status_code == 200, scheduling.text
+            assert scheduling.json()["context_id"] == personal
             assert (
                 len(
                     [

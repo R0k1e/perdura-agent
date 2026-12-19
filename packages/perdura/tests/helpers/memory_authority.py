@@ -183,7 +183,7 @@ class MemorySnapshots:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Preferences",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("source-opened"),
             declarations=ContextDeclarations(
                 plugin_bindings=bindings,
@@ -205,7 +205,7 @@ class MemorySnapshots:
                 parent_context_id=MEMORY_SHARED,
                 layer=AgentRole.WORKSPACE,
                 title=str(owner),
-                goal="",
+                instructions="",
                 opened_message_id=MessageId(f"opened-{owner}"),
             )
             for owner in (MEMORY_OWNER, MEMORY_OTHER)
@@ -230,7 +230,7 @@ class MemorySnapshots:
                     layer=record.layer,
                     operation_id=OperationId(f"create-{record.context_id}"),
                     title=record.title,
-                    goal=record.goal,
+                    instructions=record.instructions,
                     initial_responsible=responsible_descriptor(record.context_id),
                     initial_declarations=record.declarations,
                     parent_endpoint=None

@@ -41,7 +41,7 @@ def _node(
         parent_context_id=None if parent is None else ContextId(parent),
         layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
         title=identity,
-        goal="Retain useful work",
+        instructions="Retain useful work",
         revision=revision,
         declarations=declarations,
     )

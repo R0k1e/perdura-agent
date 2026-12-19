@@ -71,11 +71,15 @@ def test_context_creation_route_calls_application_once_and_propagates_request_id
                 "Idempotency-Key": "execute-request-1",
                 "X-Request-ID": "request-1",
             },
-            json={"goal": "compute", "args": {"value": 2}, "spec": _spec_json()},
+            json={
+                "instructions": "compute",
+                "args": {"value": 2},
+                "spec": _spec_json(),
+            },
         )
         legacy_response = client.post(
             "/run",
-            json={"goal": "compute", "spec": _spec_json()},
+            json={"instructions": "compute", "spec": _spec_json()},
         )
 
     assert response.status_code == 200
@@ -109,7 +113,7 @@ def test_context_creation_route_maps_application_boundary_failure_without_domain
                 "Idempotency-Key": "execute-request-2",
                 "X-Request-ID": "request-2",
             },
-            json={"goal": "compute", "spec": _spec_json()},
+            json={"instructions": "compute", "spec": _spec_json()},
         )
 
     assert response.status_code == 403
@@ -133,7 +137,7 @@ def test_context_creation_route_rejects_invalid_request_id_before_sdk_call() -> 
                 "Idempotency-Key": "execute-invalid-request",
                 "X-Request-ID": " ",
             },
-            json={"goal": "compute", "spec": _spec_json()},
+            json={"instructions": "compute", "spec": _spec_json()},
         )
 
     assert response.status_code == 400

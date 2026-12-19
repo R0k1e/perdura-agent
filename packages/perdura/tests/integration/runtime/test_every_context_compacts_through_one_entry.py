@@ -200,7 +200,7 @@ async def _run_to_return(
     async with open_lane_host(root) as host:
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal=_GOAL,
+                instructions=_GOAL,
                 spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
             ),
             idempotency_key=IdempotencyKey(key),
@@ -441,7 +441,7 @@ async def _run_secret(
     async with open_lane_host(root) as host:
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal=_GOAL,
+                instructions=_GOAL,
                 spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
             ),
             idempotency_key=IdempotencyKey(key),

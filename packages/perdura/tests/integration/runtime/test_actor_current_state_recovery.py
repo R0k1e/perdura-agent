@@ -412,7 +412,7 @@ async def test_store_admission_rejects_context_history_that_no_longer_decodes(
                     layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                     operation_id=OperationId(f"provision:{identity}"),
                     title=str(identity),
-                    goal="Retain canonical current state and history",
+                    instructions="Retain canonical current state and history",
                     initial_declarations=ContextDeclarations(),
                     initial_responsible=responsible_descriptor(identity),
                     parent_endpoint=responsible_descriptor(parent),
@@ -521,7 +521,7 @@ async def test_object_permission_updates_keep_their_authority_after_store_recove
                 layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                 operation_id=OperationId("provision-permission-recovery"),
                 title="Permission recovery",
-                goal="Retain current permission decisions",
+                instructions="Retain current permission decisions",
                 initial_declarations=ContextDeclarations(
                     permissions=PermissionConfiguration(rules=rules)
                 ),
@@ -597,7 +597,7 @@ async def test_corrupt_context_current_state_quarantines_only_its_owner(
                     layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                     operation_id=OperationId(f"provision:{identity}"),
                     title=str(identity),
-                    goal="Keep Context current-state failure owner-local",
+                    instructions="Keep Context current-state failure owner-local",
                     initial_declarations=ContextDeclarations(),
                     initial_responsible=responsible_descriptor(identity),
                     parent_endpoint=responsible_descriptor(parent),

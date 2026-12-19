@@ -12,7 +12,10 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.mcp_fixture import running_mcp_fixture, running_unauthorized_http_server
 from helpers.queued_inference import (
@@ -39,7 +42,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     OwnerScopeKind,
     PermissionLevel,
@@ -112,7 +114,7 @@ async def _observe(
                     created = (
                         await client.contexts.create(
                             ContextCreateRequest(
-                                goal="use a local HTTP MCP server",
+                                instructions="use a local HTTP MCP server",
                                 spec=ContextCreateSpec(
                                     model_id=SCRIPTED_MODEL_ID,
                                     mcp_servers=[
@@ -157,12 +159,12 @@ async def _observe(
                             )
                 finally:
                     inference.release_first_response()
-                completion = await wait_for_context_completion(
-                    client, SDKContextIdentity(created.context_id)
+                completion = await wait_for_store_completion(
+                    store_root, SDKContextIdentity(created.context_id)
                 )
                 assert isinstance(completion, Success), completion
                 run = completion.unwrap()
-                assert run.status is ContextGoalStatus.RETURNED, run
+                assert run.status is RunOutcomeStatus.RETURNED, run
                 return json_object(run.output, context="HTTP MCP run output")
 
 

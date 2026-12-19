@@ -41,6 +41,7 @@ from perdura.infra.runtime.python_value_repository import (
     context_python_values_root,
 )
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.python_value import (
     PythonValueProducer,
     PythonValueProducerId,
@@ -110,7 +111,9 @@ async def test_an_unreferenced_value_is_pruned_and_referenced_ones_survive_resta
             "keep one long value",
             permissions=owned_context_permissions(),
         )
-        assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+        assert context_execution_status(run.state) is ContextExecutionStatus.IDLE, (
+            run.error
+        )
     context_id = ContextId(run.context_id)
     referenced = _manifest_checksums(store_root, context_id)
     assert referenced

@@ -24,7 +24,7 @@ def _configuration(depth: int, *, leaf: AgentRole | None = None):
                 context_id=ContextId(f"agent-{index}"),
                 parent_context_id=None if not nodes else nodes[-1].context_id,
                 layer=layer,
-                goal="Work",
+                instructions="Work",
             )
         )
     return resolve_context(ContextLineage(nodes=tuple(nodes)))

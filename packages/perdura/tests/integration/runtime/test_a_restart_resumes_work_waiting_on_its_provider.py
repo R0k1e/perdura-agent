@@ -73,7 +73,7 @@ _PARK = execute_python_turn("Wait for the next tick.", "await suspend()")
 async def _create(host: LaneHost, goal: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=goal,
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(goal.replace(" ", "-")),

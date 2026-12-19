@@ -19,7 +19,10 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     ExecutePythonTurn,
@@ -43,7 +46,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -125,7 +127,7 @@ async def _outcomes(
                 ) as authorize:
                     started_result = await client.contexts.create(
                         ContextCreateRequest(
-                            goal=task,
+                            instructions=task,
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -137,12 +139,10 @@ async def _outcomes(
                     started = started_result.unwrap()
                     await authorize(started)
                 context_id = ContextId(started.context_id)
-                result = await wait_for_context_completion(client, context_id)
+                result = await wait_for_store_completion(store_root, context_id)
                 assert isinstance(result, Success), result
                 observed = result.unwrap()
-                assert observed.execution_status is ContextExecutionStatus.IDLE, (
-                    observed.execution_error
-                )
+                assert observed.status is RunOutcomeStatus.RETURNED, observed.error
                 report = await read_written_json_object(
                     store_root, context_id, context="search outcomes"
                 )

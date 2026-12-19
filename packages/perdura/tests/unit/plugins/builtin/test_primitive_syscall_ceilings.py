@@ -419,7 +419,7 @@ async def test_context_secret_backend_wait_is_cancelled_at_settle(
             "/api/v1/contexts",
             headers={"Idempotency-Key": f"secret-cancel-{phase}"},
             json={
-                "goal": "Exercise cancellable Context secret storage",
+                "instructions": "Exercise cancellable Context secret storage",
                 "spec": {
                     "model_id": "model",
                     "mcp_servers": [],

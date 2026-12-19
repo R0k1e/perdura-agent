@@ -724,7 +724,6 @@ def validate_live_operation_permission_origin(
     step = current.step(origin.step_id)
     if (
         (step.context_id, step.run_id) != (origin.context_id, origin.run_id)
-        or current.record.goal_outcome is not None
         or current.record.permission_goal_epoch != origin.goal_epoch
         or run.permission_goal_epoch != origin.goal_epoch
         or current.record.paused

@@ -80,7 +80,7 @@ async def test_a_workspace_dotenv_none_does_not_stop_python_startup(
                 "/ui-api/v1/contexts",
                 json={
                     "name": "Denied startup",
-                    "goal": "Run the startup probe",
+                    "instructions": "Run the startup probe",
                     "folder": str(folder),
                 },
                 headers=headers("dotenv-startup-context", "dotenv-startup-context"),

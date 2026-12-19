@@ -251,7 +251,6 @@ class ContextAuthority:
             raise ValueError("AgentHandle requires its exact Context identity")
         try:
             state = self.reader.resident_state(ContextId(context_id))
-            record = state.record
         except ContextDeletedError:
             return None
         # The observation reads current partitions only, so observing a
@@ -259,12 +258,7 @@ class ContextAuthority:
         observation = await context_read_observation(state, self.messages)
         return DurableControlObservation(
             refresh_details=True,
-            data={
-                **observation.model_dump(mode="json"),
-                "operation_id": None
-                if record.goal_signature.creator is None
-                else record.goal_signature.creator.operation_id,
-            },
+            data=observation.model_dump(mode="json"),
             # An Agent has no result of its own: work it was handed ends on
             # its WorkItem.
             states=HandleStates(),

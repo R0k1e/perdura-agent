@@ -60,7 +60,6 @@ from perdura.kernel.communication.transform import (
     CommunicationParentPreview,
     project_agent_interaction_request,
 )
-from perdura.kernel.context.goal_status import context_goal_status
 from perdura.kernel.context.observation import active_agent_subscriptions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkState
@@ -237,10 +236,7 @@ def build_agent_data_plane(
         active_subscriptions=active_agent_subscriptions(state),
         context=AgentDataPlaneContext(
             context_id=state.record.context_id,
-            goal=state.record.goal,
-            arguments_excerpt=state.record.goal_signature.arguments_excerpt,
-            return_shape_excerpt=state.record.goal_signature.return_contract_excerpt,
-            goal_status=context_goal_status(state),
+            instructions=state.record.instructions,
             reference_inputs=reference_inputs,
         ),
         contributions=contributions,

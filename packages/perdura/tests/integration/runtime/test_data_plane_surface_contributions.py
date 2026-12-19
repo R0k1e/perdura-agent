@@ -412,7 +412,7 @@ async def runtime(tmp_path: Path) -> AsyncIterator[_Runtime]:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Surfaces",
-                    goal="Read",
+                    instructions="Read",
                 )
             )
         )
@@ -1176,7 +1176,6 @@ async def test_a_run_reads_each_visible_package_once_across_many_steps(
     first, first_plane, _ = await runtime.project(run)
     opening = await runtime.factory.opening_facts()(
         run=run,
-        goal_signature=runtime.snapshots.state.record.goal_signature,
         filesystem=build_context_filesystem_projection(
             context_id=_CONTEXT_ID,
             run_id=run.invocation.run_id,

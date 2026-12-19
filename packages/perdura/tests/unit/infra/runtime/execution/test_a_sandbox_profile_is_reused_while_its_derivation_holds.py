@@ -81,7 +81,7 @@ def _activation(*rules: ObjectPermissionRule) -> RunActivation:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal="",
+                instructions="",
             )
         )
     )
@@ -111,7 +111,6 @@ def _activation(*rules: ObjectPermissionRule) -> RunActivation:
             goal_epoch=state.record.permission_goal_epoch,
             lineage=lineage,
         ),
-        goal_signature=state.record.goal_signature,
         run=state.run(_RUN),
         attempt=AttemptOrdinal(1),
         settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),

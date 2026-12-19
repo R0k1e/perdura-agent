@@ -1,12 +1,10 @@
 """A workspace's Dashboard reads state the state it is actually in.
 
 An acceptance run found workspaces whose work failed listed as idle, a
-recurring workspace whose failed goal held every firing still stating its next
-firing, a workspace whose folder was moved away called an internal error, and
-a workspace retrying an unreachable provider stating only that it worked. The
-reads now carry each fact: the failure attention counts, what the held firings
-wait for, the missing folder as the cause, and the provider retry with its
-attempts.
+workspace whose folder was moved away called an internal error, and a
+workspace retrying an unreachable provider stating only that it worked. The
+reads now carry each fact: the failure attention counts, the missing folder as
+the cause, and the provider retry with its attempts.
 """
 
 from __future__ import annotations
@@ -31,11 +29,8 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.plugin.events import EventSubscriptionOrigin
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
-from perdura.kernel.context.events.models import EventSubscriptionRecord
-from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.models import ErrorCategory
 from perdura.primitive.identities import OccurredAt
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -55,7 +50,7 @@ _OVERLOADED = ProviderRefusal(
 async def _create(host: LaneHost, goal: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=goal,
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(goal.replace(" ", "-")),
@@ -94,16 +89,7 @@ async def _retry(host: LaneHost, context_id: str, key: str) -> None:
     assert retried.status_code == 200, retried.text
 
 
-def _tick(state: ContextState) -> EventSubscriptionRecord:
-    (record,) = (
-        record
-        for record in state.events.subscriptions
-        if record.subscription.origin is EventSubscriptionOrigin.AGENT
-    )
-    return record
-
-
-async def test_a_failed_recurring_workspace_holds_its_firings_until_try_again(
+async def test_a_failed_recurring_workspace_needs_attention_until_try_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "failed-recurring"
@@ -164,44 +150,23 @@ async def test_a_failed_recurring_workspace_holds_its_firings_until_try_again(
 
             progress = await _progress(host, context_id)
             assert progress["attention_run_id"] == failed_run
-            assert progress["firings_held_until"] == "retry"
             listed = await _listed(host, context_id)
             assert listed["failed_run_count"] == 1
-            assert listed["firings_held_until"] == "retry"
             attention = await _read(host, "/ui-api/v1/attention")
             failed_runs = attention["failed_runs"]
             assert isinstance(failed_runs, list)
             assert [run["run_id"] for run in failed_runs] == [failed_run]
 
-            await fire_next(host, context_id)
-            held = await wait_for_context_state(
-                server,
-                context_id=context_id,
-                predicate=lambda state: _tick(state).fire_count == 2,
-                what="the second firing to arrive",
-            )
-            held_firing = _tick(held).last_fired_message_id
-            assert held_firing is not None
-            assert (await _progress(host, context_id))["firings_held_until"] == "retry"
-
             await _retry(host, context_id, "try-again-recurring")
-            delivered = await wait_for_context_state(
+            retried = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda state: any(
-                    held_firing in step.inbox_message_ids for step in state.steps
-                ),
-                what="the held firing to reach the retried execution",
-            )
-            assert len(delivered.runs) == len(failed.runs) + 1
-            await wait_for_context_state(
-                server,
-                context_id=context_id,
-                predicate=lambda state: state.runs[-1].phase is RunPhase.WAITING,
+                predicate=lambda state: len(state.runs) == len(failed.runs) + 1
+                and state.runs[-1].phase is RunPhase.WAITING,
                 what="the retried execution to park again",
             )
+            assert len(retried.runs) == len(failed.runs) + 1
             progress = await _progress(host, context_id)
-            assert progress["firings_held_until"] is None
             assert progress["attention_run_id"] is None
 
 

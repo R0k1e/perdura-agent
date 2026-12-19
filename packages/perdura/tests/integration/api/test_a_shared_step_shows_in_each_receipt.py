@@ -13,6 +13,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -46,7 +47,7 @@ async def test_a_shared_step_counts_in_each_receipt_and_once_in_statistics(
         async with open_lane_host(tmp_path / "instance") as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Build the report and summarise it.",
+                    instructions="Build the report and summarise it.",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("shared-step"),
@@ -56,9 +57,10 @@ async def test_a_shared_step_counts_in_each_receipt_and_once_in_statistics(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=ContextId(context_id),
-                predicate=lambda snapshot: snapshot.record.goal_outcome is not None
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED
                 and all(item.phase.is_terminal for item in snapshot.work.items),
-                what="both Work items and the workspace goal to finish",
+                what="both Work items and the workspace's Run to finish",
             )
             build, summary = (item.work_item_id for item in state.work.items)
             scopes = tuple(step.work_item_ids for step in state.steps)

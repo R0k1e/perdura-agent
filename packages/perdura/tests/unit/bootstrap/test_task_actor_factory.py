@@ -21,6 +21,7 @@ from perdura.abi.notice.agent_context import (
     AgentPromptWindowPolicy,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindowMode
+from perdura.abi.tool.availability import AgentRole
 from perdura.infra.persistence.context.layout import CONTEXT_RUNTIME_CACHE_AREA
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
 from perdura.infra.runtime.execution.python_runtime_factory import PythonRuntimeFactory
@@ -141,7 +142,6 @@ def _activation() -> RunActivation:
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,)),
         ),
-        goal_signature=state.record.goal_signature,
         run=run,
         attempt=AttemptOrdinal(1),
         settings=run.configuration.settings,
@@ -216,7 +216,7 @@ async def test_factory_binds_run_runtime_and_checkpoint_to_one_context_run(
             assert not orphan.exists()
             report = await actor.ref.ask(
                 ExecuteCommittedStep(
-                    goal_signature=activation.goal_signature,
+                    layer=AgentRole.WORKSPACE,
                     run=activation.run,
                     attempt=activation.attempt,
                     step_id=STEP_ID,

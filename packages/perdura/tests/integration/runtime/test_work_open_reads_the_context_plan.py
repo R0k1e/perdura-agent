@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
@@ -56,21 +57,19 @@ async def _run_scripted_task(
         async with open_lane_host(root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal=_GOAL,
+                    instructions=_GOAL,
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey(f"work-open-{root.name}"),
             )
             assert isinstance(created, Success), created
             context_id = str(created.unwrap().context_id)
-            response = await host.http.get(
-                f"/api/v1/contexts/{context_id}/completion",
-                params={"wait_for_result": True},
+            completed = await wait_for_context_completion(
+                host.sdk, ContextId(context_id)
             )
-            assert response.status_code == 200, response.text
-            report = response.json()
-            assert report["status"] == "returned", report
-            assert report["output"] == "done"
+            report = completed.unwrap()
+            assert report.status is RunOutcomeStatus.RETURNED, report
+            assert report.output == "done"
             assert inference.request_count == len(turns)
             snapshot = host_server_state(host.app).services.runtime.resident_state(
                 ContextId(context_id)

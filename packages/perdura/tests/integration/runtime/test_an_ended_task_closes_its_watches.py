@@ -12,6 +12,7 @@ from types import TracebackType
 import anyio
 import httpx
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import wait_for_context_state, wait_for_run_phase
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -171,8 +172,7 @@ class _Session:
     async def start(self, key: str) -> _Run:
         started = await self.client.contexts.create(
             ContextCreateRequest(
-                args={"marker": "from the subscription"},
-                goal="observe file Events while the Run is active",
+                instructions="observe file Events while the Run is active",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -258,10 +258,9 @@ _SUBSCRIBE_FOR_EVENT_EXECUTION = execute_python_turn(
 )
 await suspend()""",
 )
-_VERIFY_EVENT_RUN_ARGUMENTS = execute_python_turn(
-    "Verify the arguments delivered with this file Event.",
-    """assert me.context.args["marker"] == "from the subscription"
-firing = next(item.gist for item in me.mailbox[me.step] if item.meta["name"] == "event.fired")
+_VERIFY_EVENT_RUN_FIRING = execute_python_turn(
+    "Verify the file Event that started this Run.",
+    """firing = next(item.gist for item in me.mailbox[me.step] if item.meta["name"] == "event.fired")
 assert firing["event"]["kind"] == "file"
 assert firing["event"]["path"] == "arrivals/hit.txt"
 assert firing["event"]["change"] == "created"
@@ -431,14 +430,13 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
     async with _opened(
         tmp_path,
         monkeypatch,
-        (_SUBSCRIBE_FOR_EVENT_EXECUTION, _VERIFY_EVENT_RUN_ARGUMENTS),
+        (_SUBSCRIBE_FOR_EVENT_EXECUTION, _VERIFY_EVENT_RUN_FIRING),
     ) as session:
         registering_run = await session.start("run:watch-event-run")
         await _wait_for_phase(registering_run, RunPhase.WAITING)
-        pending = await session.client.contexts.result(
-            SDKContextId(str(registering_run.context_id))
+        assert run_outcome(registering_run.snapshot()).status is (
+            RunOutcomeStatus.PENDING
         )
-        assert pending.unwrap().status.value == "pending"
 
         [event] = registering_run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE
@@ -481,12 +479,7 @@ async def test_a_context_event_starts_a_run_after_its_registering_run_ends(
             run_id=str(event_run.invocation.run_id),
             phase=RunPhase.SUCCEEDED,
         )
-        goal = (
-            await session.client.contexts.result(
-                SDKContextId(str(registering_run.context_id))
-            )
-        ).unwrap()
-        assert goal.output is True
+        assert run_outcome(registering_run.snapshot()).output is True
 
         [event] = registering_run.agent_events()
         assert event.status is EventSubscriptionStatus.ACTIVE

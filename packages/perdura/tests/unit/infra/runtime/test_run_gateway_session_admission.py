@@ -60,7 +60,6 @@ def fixture():
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,)),
         ),
-        goal_signature=state.record.goal_signature,
         run=run,
         attempt=run.attempt,
         settings=run.configuration.settings,

@@ -17,8 +17,6 @@ from perdura.abi.notice.message import (
     MessageSourceKind,
     RuntimeMessageSource,
 )
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
-from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_ready import (
     ContextGoalIdentity,
     HandleReady,
@@ -26,9 +24,7 @@ from perdura.abi.tool.handle_ready import (
 )
 from perdura.kernel.context.execution_input import (
     prove_read_readiness,
-    settled_goal_holds_all_pending_input,
 )
-from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.operation.handle_ready import (
     HANDLE_READY,
     HANDLE_READY_SCHEMA_VERSION,
@@ -166,46 +162,3 @@ async def test_readiness_needs_positive_read_proof_for_each_notification(
     scoped = await prove_read_readiness(restated_state, read_evidence, read_child)
     assert scoped is not None and scoped.already_read == frozenset({messages[0]})
     assert scoped.operations.get(operations[1]) is not None
-
-
-@pytest.mark.parametrize("reopening", [False, True])
-def test_settled_goal_can_skip_only_non_reopening_input(reopening: bool) -> None:
-    state = state_with_active_step()
-    message_id = MessageId("pending")
-    frame = RunInboxFrame(
-        message_id=message_id,
-        schema_version=1,
-        meta=MessageMeta(
-            id=message_id,
-            name=MESSAGE_POSTED if reopening else HANDLE_READY,
-            source=RuntimeMessageSource(
-                kind=MessageSourceKind.RUNTIME,
-                content_authority=MessageAuthority.RUNTIME,
-                component_id=RuntimeComponentId("test:settled-goal"),
-            ),
-            at=OccurredAt(5),
-        ),
-        payload={},
-    )
-    outcome = ContextGoalReturned(
-        message_id=MessageId("outcome"),
-        occurred_at=OccurredAt(4),
-        execution_id=RUN_ID,
-        step_id=state.steps[0].step_id,
-    )
-    state = state.model_copy(
-        update={
-            "record": state.record.model_copy(
-                update={"layer": AgentRole.WORKSPACE, "goal_outcome": outcome}
-            ),
-            "inbox": RunInboxState(
-                frames=(frame,),
-                deliveries=(
-                    RunInboxDelivery(
-                        message_id=message_id, run_id=RUN_ID, position=LogPosition(1)
-                    ),
-                ),
-            ),
-        }
-    )
-    assert settled_goal_holds_all_pending_input(state.current_view()) is not reopening

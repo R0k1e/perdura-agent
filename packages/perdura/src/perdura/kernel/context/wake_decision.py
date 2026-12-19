@@ -6,14 +6,8 @@ from perdura.abi.execution.syscall import (
     OperationPhase,
     OperationState,
 )
-from perdura.abi.notice.message_name import MessageName
-from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.plugin.events import (
-    EventSubscriptionOrigin,
-    EventSubscriptionStatus,
-)
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -26,7 +20,6 @@ from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
     DelegationSettled,
 )
-from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.definition_installation import (
@@ -41,46 +34,9 @@ from perdura.kernel.operation.handle_ready import (
 )
 from perdura.primitive.identities import MessageId, RunId
 
-_REOPENS_A_SETTLED_GOAL = frozenset(
-    {
-        MESSAGE_POSTED,
-        CONTEXT_MESSAGE_RECEIVED,
-        CONTEXT_METADATA_CHANGED,
-        CODE_RUN_SETTLED,
-    }
-)
 _ENDED_EXECUTION_PHASES = frozenset(
     {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED}
 )
-
-
-def message_reopens_settled_goal(name: MessageName) -> bool:
-    return name in _REOPENS_A_SETTLED_GOAL
-
-
-def settled_goal_holds_input(state: ContextState) -> bool:
-    """Whether only a message or a goal revision can admit work now.
-
-    A workspace, worker or child whose goal returned or failed keeps every
-    other input, an event firing included, pending for the execution such a
-    message, a goal revision or a retry admits. Personal's goal never settles.
-    """
-
-    return (
-        state.record.goal_outcome is not None
-        and state.record.layer is not AgentRole.PERSONAL
-    )
-
-
-def event_firings_held(state: ContextState) -> bool:
-    """Whether an active Agent subscription's message firings wait for the person."""
-
-    return settled_goal_holds_input(state) and any(
-        record.status is EventSubscriptionStatus.ACTIVE
-        and record.subscription.origin is EventSubscriptionOrigin.AGENT
-        and record.subscription.action is None
-        for record in state.events.subscriptions
-    )
 
 
 def delegated_result_is_awaited(
@@ -132,8 +88,6 @@ def context_input_wakes(
     if name == DELEGATION_SETTLED and delegated_result_is_awaited(
         state, DelegationSettled.model_validate(frame.payload)
     ):
-        return False
-    if settled_goal_holds_input(state) and not message_reopens_settled_goal(name):
         return False
     if name == CODE_RUN_SETTLED:
         settlement = CodeRunSettlement.model_validate(frame.payload)

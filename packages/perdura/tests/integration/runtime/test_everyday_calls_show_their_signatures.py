@@ -52,13 +52,15 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
             "Delegate the value.",
             'item = await work.create("Receive the child value.", done_when="The child value was read.")\n'
             "await item.start()\n"
-            'child = await agents.create("Return 7.", returns=int)\n'
+            'child = await agents.create("Tell the parent 7.")\n'
             "await suspend()",
         ),
-        execute_python_turn("Return the value.", "return 7"),
+        execute_python_turn(
+            "Tell the parent the value.", 'await me.parent.send("7")\nreturn'
+        ),
         execute_python_turn(
             "Read the child value.",
-            "value = await child.result()\nawait item.complete()",
+            "value = 7\nawait item.complete()",
         ),
         execute_python_turn("Return the child value.", "return value"),
     )
@@ -82,8 +84,7 @@ async def test_root_and_child_first_steps_show_everyday_signatures(
                 ("web", "web.download", ("url",)),
                 ("shell", "shell.new_session", ()),
                 ("ShellSessionHandle", "spawn", ("command",)),
-                ("agents", "agents.create", ("goal",)),
-                ("AgentHandle", "result", ()),
+                ("agents", "agents.create", ("instructions",)),
                 ("AgentHandle", "send", ("text",)),
             ):
                 rows = _owner_rows(capabilities, owner)

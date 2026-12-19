@@ -66,7 +66,7 @@ async def test_inherited_ui_grant_names_the_viewed_context_and_exact_run(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(plugin_bindings=(binding,)),
     )
     child = ContextRecord(
@@ -74,7 +74,7 @@ async def test_inherited_ui_grant_names_the_viewed_context_and_exact_run(
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         title="Research",
-        goal="Read",
+        instructions="Read",
     )
     configuration = resolve_context(ContextLineage(nodes=(root, child)))
     (application,) = project_context_applications(

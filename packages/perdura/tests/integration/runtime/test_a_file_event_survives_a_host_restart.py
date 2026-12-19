@@ -16,7 +16,10 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -34,12 +37,7 @@ from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from pydantic import BaseModel, ConfigDict
 from returns.result import Success
@@ -155,7 +153,7 @@ def _park_then_hold_for_the_kill(root: Path, connection: Connection, cut: str) -
         ):
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Watch an inbox across a Host restart",
+                    instructions="Watch an inbox across a Host restart",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -281,11 +279,11 @@ async def test_a_waiting_file_subscription_wakes_its_context_after_a_host_restar
         inbox_fire = _file_subscription(finished, _WAITED).last_fired_message_id
         assert inbox_fire is not None
         assert finished.runs[-1].invocation.wake_message_id == inbox_fire
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(str(context_id))
+        completed = await wait_for_store_completion(
+            host.store_root, SDKContextIdentity(str(context_id))
         )
         assert isinstance(completed, Success), completed
         run = completed.unwrap()
-        assert run.status is ContextGoalStatus.RETURNED, run.error
+        assert run.status is RunOutcomeStatus.RETURNED, run.error
         assert run.output == {_WAITED: 1, _OLDER: 0, _FIRED: 1}
         assert inference.unserved_turns == 0

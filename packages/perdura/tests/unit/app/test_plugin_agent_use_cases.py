@@ -92,7 +92,7 @@ def _fixture(tmp_path):
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Read",
+                instructions="Read",
                 opened_message_id=MessageId("opened"),
                 declarations=ContextDeclarations(plugin_bindings=(pin,)),
             ),

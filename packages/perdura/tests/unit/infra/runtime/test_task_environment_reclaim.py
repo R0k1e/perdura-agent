@@ -9,14 +9,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.long_context_history import long_context
 from perdura.abi.execution.context import ExecutionSettings
-from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.host_ports import KernelOperationRegistration
 from perdura.abi.plugin.ownership import OwnerScopeKind
 from perdura.app.context_admission import ContextAdmissionCoordinator
-from perdura.app.context_goal_completion import ContextGoalCompletion
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.bootstrap.context_run_completion import CompleteContextRun
@@ -32,9 +31,6 @@ from perdura.infra.plugin.context_package_materialization import (
     ContextPluginRuntimeView,
 )
 from perdura.infra.process.managed_process import ProcessOutput
-from perdura.infra.runtime.context_goal_value_transfer import (
-    FilesystemGoalResultTransfer,
-)
 from perdura.infra.runtime.execution.task_environment import (
     SealedRuntime,
     TaskEnvironmentManager,
@@ -50,12 +46,9 @@ from perdura.infra.runtime.instance_cache import DISCARDED_AREA, InstanceCache
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.messaging.command import Command
-from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
-from perdura.primitive.identities import ContextId, OccurredAt, RunId
+from perdura.primitive.identities import ContextId, RunId
 
 _CONTEXT_ID = ContextId("environment/owner")
 _RUN_ID = RunId("same-run")
@@ -238,7 +231,6 @@ class _Snapshots:
         self.state = state
         self.runtime_root = runtime_root
         self.provider = provider
-        self.completed_reads: list[ContextId] = []
 
     def resident_state(self, context_id: ContextId) -> ContextState:
         assert context_id == self.state.record.context_id
@@ -247,9 +239,6 @@ class _Snapshots:
     async def current(self, context_id: ContextId) -> ContextState:
         return (await self.snapshot(context_id)).current_view()
 
-    async def read_goal_creator_operation(self, context_id, operation_id):
-        raise AssertionError("This Context has no creator Operation to read")
-
     async def snapshot(self, context_id: ContextId) -> ContextState:
         assert _clone_is_present(self.runtime_root)
         assert self.provider.released
@@ -257,15 +246,7 @@ class _Snapshots:
             pair == (context_id, self.state.runs[0].invocation.run_id)
             for pair in self.provider.released
         )
-        self.completed_reads.append(context_id)
         return self.resident_state(context_id)
-
-
-class _UnusedCommands:
-    async def submit_held(
-        self, context_id: ContextId, command: Command, *, deadline: LocalDeadline
-    ) -> AppendReceipt:
-        raise AssertionError("A directly admitted Run has no caller Handle to complete")
 
 
 class _PreparedRuntime:
@@ -317,17 +298,11 @@ def _completion(
         defaults=ExecutionSettings(),
         materializer=_PreparedRuntime(run.configuration, view),
     )
-    complete = ContextGoalCompletion(
-        contexts=snapshots,
-        commands=_UnusedCommands(),
-        coordinator=coordinator,
-        deadline=lambda: create_local_deadline(10),
-        return_values=FilesystemGoalResultTransfer(
-            instance_root, lambda: OccurredAt(1)
-        ),
-    )
 
-    callback = CompleteContextRun(queries, complete)
+    async def told(_run: RunRecord) -> None:
+        await anyio.lowlevel.checkpoint()
+
+    callback = CompleteContextRun(queries, told)
     return callback, run, runtime_root, snapshots, provider
 
 
@@ -343,7 +318,6 @@ async def test_native_completion_releases_the_runs_drivers_and_keeps_the_environ
 
     assert provider.released == [(run.invocation.context_id, run.invocation.run_id)]
     assert _clone_is_present(environment_root)
-    assert snapshots.completed_reads == [run.invocation.context_id]
     assert (cache / "marker").read_text(encoding="utf-8") == "shared"
 
 
@@ -356,7 +330,6 @@ async def test_unsettled_native_completion_preserves_all_leases(tmp_path: Path) 
 
     assert _clone_is_present(environment_root)
     assert provider.released == []
-    assert snapshots.completed_reads == []
 
 
 async def test_failed_driver_release_blocks_completion_and_keeps_the_environment(
@@ -371,7 +344,6 @@ async def test_failed_driver_release_blocks_completion_and_keeps_the_environment
 
     assert provider.released == [(run.invocation.context_id, run.invocation.run_id)]
     assert _clone_is_present(environment_root)
-    assert snapshots.completed_reads == []
 
 
 async def test_failed_driver_release_can_retry_before_completion(
@@ -382,9 +354,7 @@ async def test_failed_driver_release_can_retry_before_completion(
     )
     with pytest.raises(OSError, match="Driver release failed"):
         await callback(run)
-    assert snapshots.completed_reads == []
     provider.fail = False
     await callback(run)
     assert provider.released == [(run.invocation.context_id, run.invocation.run_id)] * 2
     assert _clone_is_present(environment_root)
-    assert snapshots.completed_reads == [run.invocation.context_id]

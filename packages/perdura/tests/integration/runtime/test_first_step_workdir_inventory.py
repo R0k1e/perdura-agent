@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     read_test_context_state,
@@ -33,17 +33,12 @@ from perdura.contracts.dashboard.steps import (
     DashboardStepFullContextView,
 )
 from perdura.infra.persistence.context.layout import ContextDirectories
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.opening_brief import RUN_OPENING_BRIEF
 from perdura.kernel.execution.step_write_receipt import STEP_WRITE_RECEIPT
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    Client,
-    ContextCompletionReport,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
@@ -102,13 +97,13 @@ _RETURN_PROGRAM = execute_python_turn("Finish after the memory write.", "return 
 async def _execute(
     client: Client,
     task: str,
-) -> ContextCompletionReport:
+) -> RunOutcome:
     spec = ContextCreateSpec(
         model_id=SCRIPTED_MODEL_ID,
         mcp_servers=[],
     )
     result = await client.contexts.create(
-        ContextCreateRequest(goal=task, spec=spec),
+        ContextCreateRequest(instructions=task, spec=spec),
         idempotency_key=IdempotencyKey(f"run:{task}"),
     )
     assert isinstance(result, Success), result
@@ -117,16 +112,16 @@ async def _execute(
     )
     assert isinstance(completed, Success), completed
     run = completed.unwrap()
-    if run.execution_error is not None:
+    if run.error is not None:
         raise AssertionError(
             f"location=first-step-workdir-inventory task={task!r} "
-            f"outcome={run.execution_status.value!r} error={run.error!r}"
+            f"outcome={context_execution_status(run.state).value!r} error={run.error!r}"
         )
     return run
 
 
 async def _step_context(
-    store_root: Path, run: ContextCompletionReport, step_index: int
+    store_root: Path, run: RunOutcome, step_index: int
 ) -> DashboardStepFullContextView:
     context_id = ContextId(run.context_id)
     steps = await read_test_context_steps(store_root, context_id)
@@ -136,7 +131,7 @@ async def _step_context(
 
 
 async def _memory_file_facts(
-    store_root: Path, run: ContextCompletionReport, app: FastAPI
+    store_root: Path, run: RunOutcome, app: FastAPI
 ) -> tuple[bool, bool, JsonObject]:
     runtime = host_server_state(app).services.runtime
     state = await read_test_context_state(store_root, ContextId(run.context_id))

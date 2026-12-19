@@ -25,7 +25,6 @@ from perdura.infra.runtime.execution.run_sandbox_profile import (
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.directives import RunActivation
@@ -64,7 +63,7 @@ def compiled_shell_filesystem_plan(
         context_id=ContextId("context-1"),
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Shell injection",
+        instructions="Shell injection",
     )
     if policy is not None:
         record = policy.lineage.nodes[-1]
@@ -122,7 +121,6 @@ def compiled_shell_filesystem_plan(
     )(
         activation=RunActivation(
             run=run,
-            goal_signature=ContextGoalSignature(),
             attempt=AttemptOrdinal(1),
             settings=settings,
             file_policy=policy,

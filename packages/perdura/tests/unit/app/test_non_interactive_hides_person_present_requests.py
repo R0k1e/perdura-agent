@@ -63,7 +63,7 @@ def _run_configuration(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Context",
-        goal="Run",
+        instructions="Run",
         declarations=ContextDeclarations(
             settings=ExecutionSettings(interaction_mode=interaction_mode)
         ),

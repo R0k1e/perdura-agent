@@ -71,7 +71,7 @@ def runtime_context(
         started_at=OccurredAt(1.0),
         context=StepContextBinding(
             revision=ContextRevision(context_id=context_id, revision=0),
-            goal="Run",
+            instructions="Run",
         ),
         mailbox=(),
         dashboard=StepDashboardBinding(

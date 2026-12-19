@@ -16,9 +16,6 @@ from perdura.abi.tool.documentation_snapshot import (
 from perdura.kernel.execution.models import (
     StepError,
 )
-from perdura.kernel.execution.return_contract import (
-    RETURN_CONTRACT_REJECTION_LOCATION,
-)
 from perdura.kernel.execution.step_sentences import StepSentence, step_sentence
 from perdura.kernel.run.boundary_refusal_guide import boundary_refusal_guides
 
@@ -31,21 +28,12 @@ STEP_FAILURE_GUIDE_RULE = (
 )
 
 
-RETURN_CONTRACT_GUIDE = (
-    "The returned value does not match this Context's return shape. The error "
-    "states the rejected fields. Judge the corrected value against "
-    "the goal, then return the corrected value."
-)
-
-
 def step_failure_guides(
     error: StepError,
     context: AgentViewContext,
 ) -> tuple[str, ...]:
     """Every next call one correctable Step failure already determines."""
 
-    if error.location == RETURN_CONTRACT_REJECTION_LOCATION:
-        return (RETURN_CONTRACT_GUIDE,)
     refusal = error.boundary_refusal
     if refusal is not None:
         # POLICY-REFUSAL-001 as HOLD-003 reshapes it: the named WorkItems and

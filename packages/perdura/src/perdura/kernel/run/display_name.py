@@ -7,8 +7,8 @@ no caller named, an excerpt of the Message it answers.
 
 A Run with no text of its own -- Try again, a resume, a recovery or a wake
 without an action text -- is shown by the request it serves: in a workspace,
-the workspace goal; in the Personal Context, whose goal instructs its Agent
-rather than states a request, the nearest earlier Run that has its own text.
+the workspace instructions; in the Personal Context, whose instructions
+direct its Agent rather than state a request, the nearest earlier Run that has its own text.
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ def _request(
     if own is not None or run.invocation.communication_origin is not None:
         return own, None
     if state.record.layer is not AgentRole.PERSONAL:
-        return state.record.goal or None, None
+        return state.record.instructions or None, None
     run_id = run.invocation.run_id
     position = (
         len(state.runs) - 1
@@ -97,7 +97,7 @@ def _request(
 
 
 def _display(
-    goal: str,
+    instructions: str,
     recorded: RunNameRecord | None,
     excerpt: str | None,
     followed_name: str | None,
@@ -109,7 +109,7 @@ def _display(
         if followed_name is not None
         else excerpt
         if excerpt is not None
-        else goal
+        else instructions
     )
     return RunDisplay(name=name, excerpt=excerpt, recorded=recorded)
 
@@ -124,7 +124,7 @@ def _single_display(
         None if followed is None else state.recorded_name(followed.invocation.run_id)
     )
     return _display(
-        state.record.goal,
+        state.record.instructions,
         recorded,
         excerpt,
         None if followed_record is None else followed_record.name,
@@ -151,9 +151,9 @@ def run_displays(state: ContextState) -> Iterator[tuple[RunRecord, RunDisplay]]:
         elif (
             own is None and run.invocation.communication_origin is None and not follows
         ):
-            excerpt = state.record.goal or None
+            excerpt = state.record.instructions or None
         display = _display(
-            state.record.goal,
+            state.record.instructions,
             recorded_names.get(run_id),
             excerpt,
             None if followed is None else followed.name,

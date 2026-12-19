@@ -100,7 +100,7 @@ def _write_runtime_overlay(
 
 def _context_request() -> ContextCreateRequest:
     return ContextCreateRequest(
-        goal="settle one started Step during Host shutdown",
+        instructions="settle one started Step during Host shutdown",
         spec=ContextCreateSpec(
             model_id="fake-model",
             mcp_servers=(),

@@ -256,7 +256,7 @@ reported as that limit, whatever kept failing.
 
 With the asynchronous runtime, every queued Run is one inference over one
 Inbox input: a message, a CodeRun settlement or reminder, a Handle or child
-result, a goal revision, or the Context opening. No queued Run falls back to
+result, an instructions revision, or the Context opening. No queued Run falls back to
 a Step. An inference is a tool loop. A turn that calls no tool ends the
 inference: `inference.reply_recorded` (an `InferenceEnded`) settles the Run,
 consumes its input and keeps the turn's text as one of the Context's latest

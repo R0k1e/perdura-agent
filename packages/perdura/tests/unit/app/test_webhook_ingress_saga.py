@@ -261,7 +261,7 @@ class _Runtime:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Webhook ingress",
-                goal="Route committed provider webhook events",
+                instructions="Route committed provider webhook events",
             ),
             communication=communication,
         )

@@ -180,7 +180,7 @@ def _admitted_context() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Inbound addressing",
-                goal="Route admitted Messages to a Context",
+                instructions="Route admitted Messages to a Context",
             ),
         )
     )

@@ -16,7 +16,11 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -47,7 +51,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
     MessageRequest,
 )
@@ -122,9 +125,7 @@ async def test_a_session_no_binding_names_is_closed_and_a_kept_one_still_serves(
         permissions=_OWNED_CONTEXT_PERMISSIONS,
     )
 
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
-    )
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
     dropped, kept, killed, used, _ended = run.steps()
 
     # The session a completed Step dropped was closed when that Step's namespace
@@ -216,7 +217,7 @@ async def test_a_new_execution_resolves_the_context_namespace_predecessor(
             ) as client:
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="retain a value for a later message",
+                        instructions="retain a value for a later message",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("namespace:first-execution"),
@@ -224,7 +225,7 @@ async def test_a_new_execution_resolves_the_context_namespace_predecessor(
                 assert isinstance(created, Success), created
                 context = created.unwrap()
                 sdk_context = SdkContextId(context.context_id)
-                first = await wait_for_context_completion(client, sdk_context)
+                first = await wait_for_store_completion(store_root, sdk_context)
                 assert isinstance(first, Success), first
                 before = state.services.runtime.resident_state(
                     ContextId(context.context_id)
@@ -258,8 +259,8 @@ async def test_a_new_execution_resolves_the_context_namespace_predecessor(
                         and current.steps[-1].terminal is not None,
                         what="the follow-up work to end after reading the retained namespace",
                     )
-                assert settled.record.goal_outcome is not None
-                assert settled.record.goal_outcome != before.record.goal_outcome
+                assert run_outcome(settled).status is not RunOutcomeStatus.PENDING
+                assert len(settled.runs) == len(before.runs) + 1
                 assert settled.runs[0] == before.runs[0]
                 read_step = settled.steps[-2]
                 assert read_step.execution is not None

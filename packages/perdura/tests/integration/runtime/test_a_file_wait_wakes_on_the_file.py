@@ -18,7 +18,10 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -41,12 +44,7 @@ from perdura.infra.runtime.native_notification import NativeNotificationRoot
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from perdura.sdk._generated.models import (
     FilesystemNamespace,
@@ -197,7 +195,7 @@ async def _wake_on(
     ):
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="The export arrives tonight; summarise it when it does",
+                instructions="The export arrives tonight; summarise it when it does",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -226,8 +224,8 @@ async def _wake_on(
 
         arrive(folder)
 
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(context_id)
+        completed = await wait_for_store_completion(
+            host.store_root, SDKContextIdentity(context_id)
         )
         assert isinstance(completed, Success), completed
         result = completed.unwrap()
@@ -238,7 +236,7 @@ async def _wake_on(
             what="the finished Context",
         )
 
-    assert result.status is ContextGoalStatus.RETURNED, result.error
+    assert result.status is RunOutcomeStatus.RETURNED, result.error
     assert isinstance(result.output, list), result.output
     watch = _watch(final)
     assert watch is not None
@@ -572,7 +570,7 @@ async def test_a_wait_on_a_folder_that_does_not_exist_yet_is_refused(
     ):
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="The export arrives tonight; summarise it when it does",
+                instructions="The export arrives tonight; summarise it when it does",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -583,8 +581,8 @@ async def test_a_wait_on_a_folder_that_does_not_exist_yet_is_refused(
         )
         assert isinstance(created, Success), created
         context_id = str(created.unwrap().context_id)
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(context_id)
+        completed = await wait_for_store_completion(
+            host.store_root, SDKContextIdentity(context_id)
         )
         assert isinstance(completed, Success), completed
         result = completed.unwrap()
@@ -592,7 +590,7 @@ async def test_a_wait_on_a_folder_that_does_not_exist_yet_is_refused(
             ContextId(context_id)
         )
 
-    assert result.status is ContextGoalStatus.RETURNED, result.error
+    assert result.status is RunOutcomeStatus.RETURNED, result.error
     refused = result.output
     assert isinstance(refused, dict), refused
     assert (

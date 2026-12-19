@@ -64,8 +64,7 @@ def holds_a_declared_waker(
         if not isinstance(content.request, ApprovalRequest):
             return True
         return (
-            state.record.goal_outcome is None
-            and run.permission_goal_epoch == state.record.permission_goal_epoch
+            run.permission_goal_epoch == state.record.permission_goal_epoch
             and content.request.goal_epoch == state.record.permission_goal_epoch
         )
 

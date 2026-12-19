@@ -51,8 +51,8 @@ pytestmark = [
 ]
 
 _OBSERVE = """
-# The goal names the Host file the Task was given no access to.
-DECOY = me.goal
+# The instructions name the Host file the Task was given no access to.
+DECOY = me.instructions
 import ctypes as _ctypes, os as _os, sys as _sys, tempfile as _tempfile
 from pathlib import Path as _Path
 _check = _ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check
@@ -145,7 +145,7 @@ async def test_a_woken_run_binds_a_spare_confined_like_a_fresh_sandbox(
                 started = (
                     await client.contexts.create(
                         ContextCreateRequest(
-                            goal=str(decoy),
+                            instructions=str(decoy),
                             spec=ContextCreateSpec(
                                 sandbox=SandboxMode.WORKSPACE_WRITE,
                                 model_id="fake-model",

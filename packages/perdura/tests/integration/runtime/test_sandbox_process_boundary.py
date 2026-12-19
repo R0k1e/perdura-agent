@@ -90,7 +90,7 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.python_value_syscall import (
-    PythonValueSandboxSyscallArgumentNormalizer,
+    IdentitySandboxSyscallArgumentNormalizer,
 )
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     RecordedSandboxSyscallDispatcher,
@@ -1299,7 +1299,7 @@ def _code_run_context(
     async def binding() -> CodeRunContextBinding:
         return CodeRunContextBinding(
             context_id=context_id,
-            goal="",
+            instructions="",
             workspace=root,
             agentdir=root,
             userdir=root,
@@ -1412,7 +1412,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 "/api/v1/contexts",
                 headers={"Idempotency-Key": "sandbox-invoice-handoff"},
                 json={
-                    "goal": "Invoices",
+                    "instructions": "Invoices",
                     "spec": {"model_id": "model", "mcp_servers": []},
                 },
             )
@@ -1426,11 +1426,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     run_id=None,
                     access=contexts,
                     executor=GatedSend(),
-                    argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
-                        repository=values,
-                        transfer_reader=sandbox,
-                        clock=lambda: OccurredAt(time.time()),
-                    ),
+                    argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
                     visible_tool_owner=lambda _: None,
                     result_authority=lambda _: MessageAuthority.RUNTIME,
                     hook_registry=RuntimeHookRegistry(),

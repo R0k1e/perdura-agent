@@ -252,7 +252,7 @@ async def _editors_observation(
             for index in range(2):
                 result = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal=f"Open Context {index} for Plugin configuration.",
+                        instructions=f"Open Context {index} for Plugin configuration.",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey(f"plugin-config-context-{index}"),

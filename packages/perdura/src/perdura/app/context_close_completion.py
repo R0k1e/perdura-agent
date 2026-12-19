@@ -23,9 +23,6 @@ from perdura.kernel.instance.context_provisioning import (
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_intent_digest, derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.context_goal_completion import (
-    plan_context_closed_completion,
-)
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -115,43 +112,3 @@ class ContextCloseCompletion:
                 ),
                 deadline=self._deadline(),
             )
-            await self._release_creator_held(context_id)
-
-    async def release_creator(self, context_id: ContextId) -> None:
-        """Release a closed delegated Context's creator result read, once."""
-
-        async with self._coordinator.hold():
-            await self._release_creator_held(context_id)
-
-    async def _release_creator_held(self, context_id: ContextId) -> None:
-        state = await self._contexts.current(context_id)
-        record = state.record
-        creator = record.goal_signature.creator
-        if (
-            record.lifecycle is not ContextLifecycle.CLOSED
-            or record.goal_outcome is not None
-            or creator is None
-        ):
-            return
-        entry = self._directory().entry(creator.context_id)
-        if entry is None or entry.phase is not ContextProvisioningPhase.READY:
-            return
-        source = await self._contexts.current(creator.context_id)
-        # A creator that is itself closing has its executions cancelled; its
-        # result read has nobody left to wake.
-        if source.record.lifecycle is not ContextLifecycle.OPEN:
-            return
-        operation = source.current_operations.get(creator.operation_id)
-        if operation is None or operation.outcome is not None:
-            return
-        await self._commands.submit_held(
-            creator.context_id,
-            plan_context_closed_completion(
-                context_id,
-                record.goal_signature,
-                operation,
-                closed_revision=record.revision,
-                occurred_at=self._clock(),
-            ),
-            deadline=self._deadline(),
-        )

@@ -264,7 +264,7 @@ async def test_a_context_closes_with_its_children_and_only_delete_removes_it(
             ):
                 started = await client.contexts.create(
                     ContextCreateRequest(
-                        goal=f"{_MARKER} parent provisions three children",
+                        instructions=f"{_MARKER} parent provisions three children",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -1100,7 +1100,7 @@ async def test_host_start_closes_an_open_child_left_under_a_closed_parent(
                 ) as client:
                     started = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="provision one child that parks",
+                            instructions="provision one child that parks",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -1225,7 +1225,7 @@ async def test_a_committed_step_closed_before_dispatch_settles_without_execution
             ) as client:
                 started = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Close a committed Step before it executes",
+                        instructions="Close a committed Step before it executes",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("close-before-dispatch"),
@@ -1313,7 +1313,7 @@ async def test_delete_joins_a_closed_environment_eviction(
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Park until the operator archives this workspace.",
+                    instructions="Park until the operator archives this workspace.",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("eviction-delete-create"),

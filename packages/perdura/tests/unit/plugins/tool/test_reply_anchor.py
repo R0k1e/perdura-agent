@@ -3,7 +3,6 @@ from __future__ import annotations
 import builtins
 
 import pytest
-from helpers.python_values import encoded_python_value
 from helpers.runtime_context import runtime_context
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import (
@@ -206,8 +205,6 @@ def mailbox_record(workdir, *, visible):
             workdir=workdir,
             shared=workdir / "shared",
             started_at=native.started_at,
-            arguments=encoded_python_value({}),
-            return_contract=None,
             context=native.context,
             mailbox=(visible,),
             dashboard=native.dashboard,

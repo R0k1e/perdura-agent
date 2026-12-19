@@ -50,9 +50,9 @@ def get_agent_module_docs() -> ModuleDocs:
     return ModuleDocs(
         prompt_summary=summary,
         info_doc=AGENT_CREATE_PASSAGE
-        + "cancel stops an Agent's current execution. Read the child's goal outcome with child.result(); attach files to messages with files=. Read recorded execution with child.history()"
+        + "cancel stops an Agent's current execution. Attach files to messages with files=. Read recorded execution with child.history()"
         + CHILD_SEARCH_CLAUSE
-        + ". Controls act on current work when the target Context processes the command, without a preceding state read. close() acknowledges the request; lifecycle closed confirms final closure. A goal result is not a closure barrier.",
+        + ". Controls act on current work when the target Context processes the command, without a preceding state read. close() acknowledges the request; lifecycle closed confirms final closure.",
     )
 
 
@@ -80,7 +80,7 @@ def get_workspace_module_docs() -> ModuleDocs:
     return ModuleDocs(
         prompt_summary=summary,
         info_doc=PERSONAL_OPERATES_PASSAGE
-        + "Each workspace owns its continuing goal, records and results; after its goal returns, it is archived once no work, subscriptions, requests to the person or apps keep it active. A message reopens it. Child Agents read settings and list/use stored secret references; Personal and workspace Agents may also manage their local declarations. References never grant permission by themselves. Workspace Handles are AgentHandles: see await man('AgentHandle').",
+        + "Each workspace owns its instructions, records and results; once its Agent has finished, it is archived when no work, subscriptions, requests to the person or apps keep it active. A message reopens it. Child Agents read settings and list/use stored secret references; Personal and workspace Agents may also manage their local declarations. References never grant permission by themselves. Workspace Handles are AgentHandles: see await man('AgentHandle').",
     )
 
 

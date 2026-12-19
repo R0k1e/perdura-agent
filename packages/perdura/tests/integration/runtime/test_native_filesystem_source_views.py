@@ -75,7 +75,7 @@ def _policy(rules: tuple[ObjectPermissionRule, ...] = ()) -> CurrentFilePolicy:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Native filesystem",
-        goal="Read the explicitly admitted local object",
+        instructions="Read the explicitly admitted local object",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(rules=rules)
         ),

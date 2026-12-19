@@ -19,7 +19,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -40,7 +40,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -165,7 +164,7 @@ async def _run_and_read_report(
 ) -> JsonObject:
     started_result = await client.contexts.create(
         ContextCreateRequest(
-            goal="read the effective runtime settings",
+            instructions="read the effective runtime settings",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -182,17 +181,16 @@ async def _run_and_read_report(
         and (
             snapshot.runs[-1].phase is RunPhase.SUCCEEDED
             or snapshot.runs[-1].phase in {RunPhase.FAILED, RunPhase.CANCELLED}
-            or snapshot.record.goal_outcome is not None
         ),
         what="Context execution to reach SUCCEEDED",
     )
     assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, execution_state.runs[
         -1
     ]
-    result = await wait_for_context_result(client, ContextId(started.context_id))
+    result = await wait_for_context_completion(client, ContextId(started.context_id))
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     return await read_written_json_object(
         store_root, run.context_id, context="runtime settings report"
     )

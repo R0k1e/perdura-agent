@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_steps,
@@ -36,14 +36,14 @@ from perdura.contracts.dashboard.steps import (
     DashboardRunStepView,
 )
 from perdura.infra.persistence.context.layout import context_namespace_root
+from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
     ContextExecutionStatus,
-    ContextGoalErrorCode,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId
@@ -324,10 +324,10 @@ report = {
 )
 
 
-async def _run(client: Client, task: str) -> ContextCompletionReport:
+async def _run(client: Client, task: str) -> RunOutcome:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -368,10 +368,8 @@ async def _file_tools_observation(
                 [name, status] for name, status in sorted(_tool_outcomes(steps))
             ]
             observation: JsonObject = {
-                "outcome": result.execution_status.value,
-                "error": None
-                if result.execution_error is None
-                else repr(result.execution_error),
+                "outcome": context_execution_status(result.state).value,
+                "error": None if result.error is None else result.error,
                 "report": report,
                 "tool_outcomes": tool_outcomes,
                 "statuses": [step.status for step in steps],
@@ -460,8 +458,11 @@ async def test_public_run_exercises_the_durable_memory_lifecycle(
             memory_success = await _run(client, "exercise durable memory lifecycle")
             context_id = ContextId(memory_success.context_id)
 
-            assert memory_success.execution_status is ContextExecutionStatus.IDLE, (
-                memory_success.execution_error,
+            assert (
+                context_execution_status(memory_success.state)
+                is ContextExecutionStatus.IDLE
+            ), (
+                memory_success.error,
                 [
                     step.model_dump(mode="json")
                     for step in await read_test_context_steps(store_root, context_id)
@@ -582,9 +583,9 @@ async def test_invalid_model_output_opens_next_step_and_infers_again(
             result = await _run(client, "correct an invalid first model output")
             context_id = ContextId(result.context_id)
 
-            assert result.execution_status is ContextExecutionStatus.IDLE, (
-                result.execution_error
-            )
+            assert (
+                context_execution_status(result.state) is ContextExecutionStatus.IDLE
+            ), result.error
             assert result.output == {"corrected_after_invalid_output": True}
             assert inference.request_count == 2
             steps = await read_test_context_steps(store_root, context_id)
@@ -644,9 +645,9 @@ async def test_completion_postamble_is_hidden_at_the_public_agent_boundary(
             )
             context_id = ContextId(result.context_id)
 
-            assert result.execution_status is ContextExecutionStatus.IDLE, (
-                result.execution_error
-            )
+            assert (
+                context_execution_status(result.state) is ContextExecutionStatus.IDLE
+            ), result.error
             assert result.output == {"greeted": True}
             assert inference.request_count == 1
 
@@ -670,9 +671,8 @@ async def test_provider_failure_terminalizes_without_agent_correction_turn(
             result = await _run(client, "recover after a provider outage")
             context_id = ContextId(result.context_id)
 
-            assert result.execution_error is not None
-            assert result.execution_error.code is ContextGoalErrorCode.INFRA_FAILURE
-            assert result.execution_error is not None
+            assert result.error is not None
+            assert result.failure_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
             assert inference.request_count == 1
             steps = await read_test_context_steps(store_root, context_id)
             assert tuple(step.status for step in steps) == ("error",)
@@ -684,9 +684,7 @@ async def test_provider_failure_terminalizes_without_agent_correction_turn(
             assert failed_detail.agent_summary is None
             assert failed_detail.canonical_code is None
             assert failed_detail.terminal_error is not None
-            assert (
-                failed_detail.terminal_error.summary == result.execution_error.message
-            )
+            assert failed_detail.terminal_error.summary == result.error
 
 
 pytestmark = pytest.mark.contract_family("runtime.events")

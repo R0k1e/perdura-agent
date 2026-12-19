@@ -145,7 +145,7 @@ _PROGRESS_THEN_WAIT = (
 
 
 @pytest.mark.anyio
-async def test_default_goal_edits_keep_the_legacy_partition_catalog(
+async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
@@ -153,16 +153,16 @@ async def test_default_goal_edits_keep_the_legacy_partition_catalog(
         created = await host.http.post(
             "/ui-api/v1/contexts",
             json={"name": "Review invoices"},
-            headers={"Idempotency-Key": "legacy-goal-workspace"},
+            headers={"Idempotency-Key": "legacy-instructions-workspace"},
         )
         assert created.status_code == 200, created.text
         owner = ContextId(created.json()["context_id"])
         runtime = host_server_state(host.app).services.runtime
         assert isinstance(runtime, ContextHostRuntime)
         for key, edit in (
-            ("first-goal", {"goal": "Check invoice 42"}),
+            ("first-instructions", {"instructions": "Check invoice 42"}),
             ("title-only", {"title": "Invoice review"}),
-            ("second-goal", {"goal": "Check invoice 43"}),
+            ("second-instructions", {"instructions": "Check invoice 43"}),
         ):
             state = await runtime.contexts.current(owner)
             changed = await host.http.patch(
@@ -189,7 +189,7 @@ async def test_default_goal_edits_keep_the_legacy_partition_catalog(
         runtime = host_server_state(host.app).services.runtime
         assert isinstance(runtime, ContextHostRuntime)
         reopened = await runtime.contexts.current(owner)
-        assert reopened.record.goal == "Check invoice 43"
+        assert reopened.record.instructions == "Check invoice 43"
         assert reopened.code_runs.goal_revision.value == 2
 
 
@@ -410,21 +410,21 @@ async def test_idle_schedule_uses_outstanding_steps_once(
 
 
 @pytest.mark.anyio
-async def test_a_settled_goal_runs_no_idle_maintenance(
+async def test_a_returned_workspace_runs_no_idle_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     keep_watching = execute_python_turn(
-        "Keep the workspace watching after the goal returned.",
+        "Keep the workspace watching after it returned.",
         "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn True",
     )
     async with scripted_inference(tmp_path, monkeypatch, (keep_watching, _MAINTAIN)):
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Return and keep watching",
+                    instructions="Return and keep watching",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
-                idempotency_key=IdempotencyKey("settled-goal-workspace"),
+                idempotency_key=IdempotencyKey("returned-workspace"),
             )
             assert isinstance(created, Success), created
             context_id = str(created.unwrap().context_id)
@@ -434,10 +434,9 @@ async def test_a_settled_goal_runs_no_idle_maintenance(
             settled = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: snapshot.record.goal_outcome is not None
-                and bool(snapshot.runs)
+                predicate=lambda snapshot: bool(snapshot.runs)
                 and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
-                what="the workspace goal to return",
+                what="the workspace Run to return",
             )
             assert settled.record.lifecycle is ContextLifecycle.OPEN
             assert [step.mode for step in settled.steps] == [StepMode.NORMAL]
@@ -1100,7 +1099,7 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
             created = (
                 await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Review invoices",
+                        instructions="Review invoices",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -1263,7 +1262,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 created = (
                     await host.sdk.contexts.create(
                         ContextCreateRequest(
-                            goal="Review invoices",
+                            instructions="Review invoices",
                             spec=ContextCreateSpec(
                                 model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                             ),
@@ -1463,7 +1462,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             created = (
                 await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Review invoices",
+                        instructions="Review invoices",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -1719,7 +1718,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             second = (
                 await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Independently review invoices",
+                        instructions="Independently review invoices",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -2057,7 +2056,7 @@ async def test_maintenance_freezes_each_workspace_channel_independently(
             created = (
                 await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Review invoices",
+                        instructions="Review invoices",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -2291,7 +2290,7 @@ async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_
             assert late in first
             assert initial not in first
             assert first != second
-            prefix, mailbox, _ = first.partition('{"goal"')
+            prefix, mailbox, _ = first.partition('{"instructions"')
             assert mailbox
             assert summary in prefix
             assert "Retain the approval outcome." in prefix
@@ -2625,7 +2624,7 @@ async def _start_runtime_work_item(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("revise_goal", (False, True))
-async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
+async def test_native_event_code_checks_its_instructions_before_dispatch_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, revise_goal: bool
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
@@ -2710,7 +2709,7 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
                         data=ChangeContextMetadata(
                             context_id=owner,
                             expected_revision=previous.record.revision,
-                            goal="Calculate the replacement invoice.",
+                            instructions="Calculate the replacement invoice.",
                             message_id=MessageId("invoice-goal-revised"),
                             occurred_at=OccurredAt(time()),
                             source=RuntimeMessageSource(
@@ -3133,7 +3132,7 @@ async def test_policy_change_replaces_idle_code_residency(
 
 
 @pytest.mark.anyio
-async def test_native_conversation_stays_native_after_goal_edit(
+async def test_native_conversation_stays_native_after_instruction_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
@@ -3176,7 +3175,7 @@ async def test_native_conversation_stays_native_after_goal_edit(
                     data=ChangeContextMetadata(
                         context_id=owner,
                         expected_revision=before.record.revision,
-                        goal="Check the posted invoice amount",
+                        instructions="Check the posted invoice amount",
                         message_id=MessageId("idle-invoice-goal"),
                         occurred_at=OccurredAt(time()),
                         source=RuntimeMessageSource(
@@ -3216,7 +3215,7 @@ async def test_native_conversation_stays_native_after_goal_edit(
 
 
 @pytest.mark.anyio
-async def test_parent_goal_change_interrupts_waiting_workspace_code(
+async def test_parent_instruction_change_interrupts_waiting_workspace_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
@@ -3243,7 +3242,7 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
             opened = (
                 await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Check the invoice",
+                        instructions="Check the invoice",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -3286,7 +3285,7 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
                     data=ChangeContextMetadata(
                         context_id=parent,
                         expected_revision=previous.record.revision,
-                        goal="Review all approved invoices",
+                        instructions="Review all approved invoices",
                         message_id=MessageId("changed-ancestor-goal"),
                         occurred_at=OccurredAt(time()),
                         source=RuntimeMessageSource(
@@ -3322,7 +3321,7 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("change_goal", [False, True], ids=["policy", "goal"])
+@pytest.mark.parametrize("change_goal", [False, True], ids=["policy", "instructions"])
 async def test_changed_authority_cancels_an_active_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_goal: bool
 ) -> None:
@@ -3383,7 +3382,9 @@ async def test_changed_authority_cancels_an_active_code_run(
                     data=ChangeContextMetadata(
                         context_id=owner,
                         expected_revision=running.record.revision,
-                        goal="Check the replacement invoice." if change_goal else None,
+                        instructions="Check the replacement invoice."
+                        if change_goal
+                        else None,
                         title=None if change_goal else "Invoice review",
                         message_id=MessageId("replacement-invoice-goal"),
                         occurred_at=OccurredAt(time()),

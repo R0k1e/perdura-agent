@@ -175,7 +175,7 @@ def _watching() -> ContextState:
         # A workspace record: Personal's own return never settles a goal.
         layer=AgentRole.WORKSPACE,
         title="Watch",
-        goal="Watch the price page.",
+        instructions="Watch the price page.",
         opened_message_id=MessageId("opened"),
     )
     state = bind_responsible(
@@ -316,7 +316,7 @@ def test_a_settled_goal_ends_every_grant_of_the_context() -> None:
             source=_SOURCE,
         ),
     )
-    assert settled.record.goal_outcome is not None
+    assert settled.run(RunId("tick-2")).phase is RunPhase.SUCCEEDED
     assert settled.record.permission_goal_epoch == epoch + 1
     assert not any(
         rule.lifetime is PermissionRuleLifetime.TASK
@@ -359,7 +359,6 @@ def test_a_run_that_ends_with_its_goal_pending_keeps_the_grants() -> None:
             source=_SOURCE,
         ),
     )
-    assert failed.record.goal_outcome is None
     assert failed.record.permission_goal_epoch == epoch
     assert any(
         rule.lifetime is PermissionRuleLifetime.TASK
@@ -389,13 +388,13 @@ def test_a_revised_goal_ends_every_grant_of_the_context() -> None:
             data=ContextMetadataChanged(
                 context_id=_CONTEXT,
                 expected_revision=state.record.revision,
-                goal="Watch another page.",
-                previous_goal=state.record.goal,
+                instructions="Watch another page.",
+                previous_instructions=state.record.instructions,
             ),
         ),
     )
     assert isinstance(revised, ContextState)
-    assert revised.record.goal == "Watch another page."
+    assert revised.record.instructions == "Watch another page."
     assert revised.record.permission_goal_epoch == epoch + 1
     assert not any(
         rule.lifetime is PermissionRuleLifetime.TASK

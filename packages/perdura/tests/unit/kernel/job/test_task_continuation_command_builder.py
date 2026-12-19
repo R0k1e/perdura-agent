@@ -1914,7 +1914,7 @@ async def test_http_admitted_run_reaches_one_actual_step_with_its_canonical_cloc
             "/api/v1/contexts",
             headers={"Idempotency-Key": "loop-first"},
             json={
-                "goal": "Native planner admission",
+                "instructions": "Native planner admission",
                 "spec": {
                     "model_id": "model",
                     "mcp_servers": [],
@@ -2167,7 +2167,7 @@ async def test_provisioning_is_idempotent_and_never_executes_until_its_own_run_i
             source_context_id=parent if source_context else None,
             operation_id=OperationId("child-provisioning"),
             title="Child",
-            goal="Wait for a Run",
+            instructions="Wait for a Run",
             initial_responsible=responsible_descriptor(owner),
             initial_declarations=ContextDeclarations(),
             parent_endpoint=responsible_descriptor(parent),

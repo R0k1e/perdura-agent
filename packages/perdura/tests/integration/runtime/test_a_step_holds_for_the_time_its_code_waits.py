@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import open_test_http_client, read_test_context_steps
 from helpers.queued_inference import (
     execute_python_turn,
@@ -21,12 +21,7 @@ from helpers.queued_inference import (
 )
 from perdura.contracts.dashboard.steps import DashboardStepResultStatus
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
@@ -77,7 +72,7 @@ async def test_a_step_holds_while_its_code_blocks_and_a_refused_sleep_is_stated(
         async with open_test_http_client(store_root) as client:
             created_result = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="wait inside a Step",
+                    instructions="wait inside a Step",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("run:a-step-holds-while-it-waits"),
@@ -89,7 +84,7 @@ async def test_a_step_holds_while_its_code_blocks_and_a_refused_sleep_is_stated(
 
             assert isinstance(result, Success), result
             run = result.unwrap()
-            assert run.status is ContextGoalStatus.RETURNED, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
 
             steps = await read_test_context_steps(store_root, ContextId(run.context_id))
 

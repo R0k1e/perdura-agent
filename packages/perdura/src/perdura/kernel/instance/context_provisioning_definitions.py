@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from perdura.abi.context import validate_context_goal
+from perdura.abi.context import validate_context_instructions
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -139,7 +139,7 @@ def _ack_payload(command: AcknowledgeContext) -> ContextReadyAcknowledged:
 
 def _decide_provision(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     command = _provision(data)
-    validate_context_goal(command.intent.goal)
+    validate_context_instructions(command.intent.instructions)
     directory = _state(state).contexts
     resulting = admit_context_intent(directory, command.intent, command.message_id)
     if resulting is directory:

@@ -183,7 +183,7 @@ def _render(*rows: _Row) -> MailboxRendering:
             base_instructions=("Follow the committed context.",)
         ),
         data_plane=AgentDataPlane(
-            context=AgentDataPlaneContext(context_id="context-1", goal="Goal"),
+            context=AgentDataPlaneContext(context_id="context-1", instructions="Goal"),
             skills=(),
             timezone_policy=TimezonePolicy(),
         ),
@@ -424,7 +424,7 @@ def _report_with_output(display: str) -> AgentContext:
             base_instructions=("Follow the committed context.",)
         ),
         data_plane=AgentDataPlane(
-            context=AgentDataPlaneContext(context_id="context-1", goal="Goal"),
+            context=AgentDataPlaneContext(context_id="context-1", instructions="Goal"),
             skills=(),
             timezone_policy=TimezonePolicy(),
         ),

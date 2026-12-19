@@ -51,7 +51,10 @@ class CodeRunMe:
     @property
     def context(self) -> AgentHandle:
         handle = resolve_declared_handle_class("AgentHandle").model_validate(
-            {"context_id": self._binding.context_id, "goal": self._binding.goal}
+            {
+                "context_id": self._binding.context_id,
+                "instructions": self._binding.instructions,
+            }
         )
         if not isinstance(handle, AgentHandle):
             raise TypeError("Declared AgentHandle lacks its native Context identity")

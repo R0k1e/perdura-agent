@@ -418,7 +418,7 @@ def test_context_goal_readiness_carries_the_identity_created_by_admission() -> N
         request=SyscallRequest(
             name=SyscallName("agents.create"),
             result_authority=MessageAuthority.RUNTIME,
-            arguments={"goal": "Return a result"},
+            arguments={"instructions": "Return a result"},
         ),
         message_id=MessageId("context-run-requested"),
         occurred_at=OccurredAt(1.0),

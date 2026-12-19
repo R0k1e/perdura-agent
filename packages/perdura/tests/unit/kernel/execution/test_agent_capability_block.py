@@ -31,7 +31,7 @@ def _definition(
 
 def _data_plane() -> AgentDataPlane:
     return AgentDataPlane(
-        context=AgentDataPlaneContext(context_id="context-1", goal="Goal"),
+        context=AgentDataPlaneContext(context_id="context-1", instructions="Goal"),
         skills=(),
         timezone_policy=TimezonePolicy(),
     )

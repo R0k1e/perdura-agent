@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -56,7 +57,7 @@ _REPORT = "report.json"
 
 
 class _ByAgentServer(QueuedInferenceServer):
-    """Answers Personal and the workspace from their own scripts, by goal.
+    """Answers Personal and the workspace from their own scripts, by instructions.
 
     It records the model each Agent's requests named, in order.
     """
@@ -265,10 +266,11 @@ async def test_an_approved_folder_becomes_the_workspace_and_its_model_runs_it(
             workspace = await wait_for_context_state(
                 state,
                 context_id=workspace_id,
-                predicate=lambda current: current.record.goal_outcome is not None,
-                what="the folder workspace finishing its goal",
+                predicate=lambda current: run_outcome(current).status
+                is not RunOutcomeStatus.PENDING,
+                what="the folder workspace finishing its Run",
             )
-            assert workspace.record.goal_outcome is not None, [
+            assert run_outcome(workspace).status is not RunOutcomeStatus.PENDING, [
                 run.error for run in workspace.runs
             ]
             report = _report(host, workspace_id)
@@ -423,10 +425,11 @@ async def test_a_folder_card_answered_after_its_step_ended_opens_the_workspace(
             workspace = await wait_for_context_state(
                 state,
                 context_id=workspace_id,
-                predicate=lambda current: current.record.goal_outcome is not None,
-                what="the folder workspace finishing its goal",
+                predicate=lambda current: run_outcome(current).status
+                is not RunOutcomeStatus.PENDING,
+                what="the folder workspace finishing its Run",
             )
-            assert workspace.record.goal_outcome is not None
+            assert run_outcome(workspace).status is not RunOutcomeStatus.PENDING
             [opened] = [
                 entry.intent
                 for entry in state.services.runtime.state.contexts.entries

@@ -13,12 +13,6 @@ import json
 import pytest
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
 from helpers.recorded_prompt_histories import capture_definition
-from perdura.abi.execution.canonical_code import (
-    ReturnConstruct,
-    ReturnConstructKind,
-    ReturnNotTaken,
-    ReturnNotTakenReason,
-)
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.agent_context import (
@@ -70,10 +64,6 @@ from perdura.kernel.execution.prompt_composition import (
     provider_message_breakdown,
     provider_messages_text,
 )
-from perdura.kernel.execution.return_not_taken import (
-    return_not_taken_sentence,
-    return_not_taken_summary,
-)
 from perdura.kernel.execution.step_report import StepReport, StepReportOutcome
 from perdura.kernel.run.models import RunRecord
 from perdura.kernel.run.transcript import render_generation_turn
@@ -107,7 +97,7 @@ def _context(message_id: str) -> AgentContext:
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
                 context_id=LONG_CONTEXT_ID,
-                goal="Preserve the recorded call and result",
+                instructions="Preserve the recorded call and result",
             ),
             skills=(),
             timezone_policy=TimezonePolicy(),
@@ -537,15 +527,15 @@ def test_a_call_result_states_its_sections_in_one_fixed_order() -> None:
     assert [segment.media for segment in rendering.items] == [(), (), (image,), ()]
 
 
-def test_a_return_that_was_not_taken_reads_as_partial() -> None:
-    """The replayed lead says the prefix stands. The stored outcome stays failed."""
+def test_a_recorded_return_that_was_not_taken_reads_as_partial() -> None:
+    """A Step recorded before every return was taken replays as partial.
 
-    not_taken = ReturnNotTaken(
-        reason=ReturnNotTakenReason.NAME_FROM_THIS_STEP,
-        constructs=(ReturnConstruct(kind=ReturnConstructKind.NAME, name="rows"),),
-    )
-    sentence = return_not_taken_sentence(
-        line=6, not_taken=not_taken, value_row_minted=False
+    The replayed lead says the prefix stands. The stored outcome stays failed.
+    """
+
+    sentence = (
+        "Return not taken at line 6: rows was bound in this Step; "
+        "read it, then return it."
     )
     report = StepReport(
         context_id=LONG_CONTEXT_ID,
@@ -557,9 +547,7 @@ def test_a_return_that_was_not_taken_reads_as_partial() -> None:
         error=StepError(
             category=ErrorCategory.EXECUTION_FAILED,
             developer=DeveloperDiagnostic(
-                summary=return_not_taken_summary(
-                    6, ReturnNotTakenReason.NAME_FROM_THIS_STEP
-                )
+                summary="line 6: return not taken: name from this Step"
             ),
             agent_sentence=sentence,
             location="agent_code:6",

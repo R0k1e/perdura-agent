@@ -21,7 +21,11 @@ import anyio
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import (
     describe_context_progress,
@@ -54,11 +58,9 @@ from perdura.plugins.builtin.web.driver import WebClients
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreated,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
 )
 from perdura.sdk import (
@@ -193,7 +195,7 @@ async def test_a_configured_backend_answers_a_search_that_outlives_its_step(
         backend.release.set()
         result, report = await observe()
 
-        assert result.status is ContextGoalStatus.RETURNED, result.error
+        assert result.status is RunOutcomeStatus.RETURNED, result.error
         assert report == {
             "submitted_type": "WebSearchHandle",
             "keys": ["query", "results"],
@@ -224,7 +226,7 @@ async def test_empty_providers_use_the_active_model_search(
     ):
         result, report = await observe()
 
-        assert result.status is ContextGoalStatus.RETURNED, result.error
+        assert result.status is RunOutcomeStatus.RETURNED, result.error
         assert report == {
             "submitted_type": "WebSearchHandle",
             "keys": ["query", "results"],
@@ -271,7 +273,7 @@ async def test_a_failed_keyed_backend_does_not_fall_through_to_provider_search(
                 ) as authorize:
                     started_result = await client.contexts.create(
                         ContextCreateRequest(
-                            goal=task,
+                            instructions=task,
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -291,7 +293,7 @@ async def test_a_failed_keyed_backend_does_not_fall_through_to_provider_search(
                     store_root, ContextId(started.context_id), context=task
                 )
 
-    assert observed.status is ContextGoalStatus.RETURNED, observed.error
+    assert observed.status is RunOutcomeStatus.RETURNED, observed.error
     assert report["got"] is False
     assert len(backend.requests) == 1
     assert inference.search_request_count == 0
@@ -368,7 +370,7 @@ async def test_tavily_without_a_key_raises_in_the_submitting_step(
                 ) as authorize:
                     started_result = await client.contexts.create(
                         ContextCreateRequest(
-                            goal=task,
+                            instructions=task,
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -389,7 +391,7 @@ async def test_tavily_without_a_key_raises_in_the_submitting_step(
                 )
                 handle_operations = _handle_operations(_snapshot(state, started))
 
-    assert observed.status is ContextGoalStatus.RETURNED, observed.error
+    assert observed.status is RunOutcomeStatus.RETURNED, observed.error
     assert report["has_handle"] is False
     assert report["code"] == "kernel_operation_refused"
     details = report["details"]
@@ -412,7 +414,7 @@ async def _a_started_run(
         QueuedInferenceServer,
         HostServerState,
         ContextCreated,
-        Callable[[], Awaitable[tuple[ContextCompletionReport, JsonObject]]],
+        Callable[[], Awaitable[tuple[RunOutcome, JsonObject]]],
     ]
 ]:
     """Start one scripted run on a model whose provider declares hosted search."""
@@ -441,7 +443,7 @@ async def _a_started_run(
                 ) as authorize:
                     started_result = await client.contexts.create(
                         ContextCreateRequest(
-                            goal=task,
+                            instructions=task,
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -453,7 +455,7 @@ async def _a_started_run(
                     started = started_result.unwrap()
                     await authorize(started)
 
-                async def observe() -> tuple[ContextCompletionReport, JsonObject]:
+                async def observe() -> tuple[RunOutcome, JsonObject]:
                     result = await wait_for_context_completion(
                         client, SdkContextId(started.context_id)
                     )

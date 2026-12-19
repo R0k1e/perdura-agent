@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import pytest
 from helpers.context_completion import (
-    wait_for_context_completion,
-    wait_for_context_result,
+    RunOutcomeStatus,
+    wait_for_store_completion,
 )
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
@@ -31,7 +31,6 @@ from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -78,7 +77,7 @@ async def test_get_reaches_an_authorized_origin_without_tool_approval(
         )
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="Read a public origin.",
+                instructions="Read a public origin.",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -88,8 +87,8 @@ async def test_get_reaches_an_authorized_origin_without_tool_approval(
             idempotency_key=IdempotencyKey("owned-get"),
         )
         assert isinstance(created, Success), created
-        result = await wait_for_context_result(
-            host.sdk, RemoteContextId(created.unwrap().context_id)
+        result = await wait_for_store_completion(
+            host.store_root, RemoteContextId(created.unwrap().context_id)
         )
         assert result.unwrap().output is True
 
@@ -167,7 +166,7 @@ async def test_a_request_without_a_body_declares_none_and_one_with_a_body_keeps_
         lane_inference.load((_start_turn(origin), _COLLECT_TURN))
         executed = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="send every web request shape to one origin",
+                instructions="send every web request shape to one origin",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -177,15 +176,15 @@ async def test_a_request_without_a_body_declares_none_and_one_with_a_body_keeps_
             idempotency_key=IdempotencyKey("run:bodyless-web-request"),
         )
         assert isinstance(executed, Success), executed
-        executed = await wait_for_context_completion(
-            host.sdk, RemoteContextId(executed.unwrap().context_id)
+        executed = await wait_for_store_completion(
+            host.store_root, RemoteContextId(executed.unwrap().context_id)
         )
 
         assert isinstance(executed, Success)
 
         run = executed.unwrap()
 
-        assert run.status is ContextGoalStatus.RETURNED, run.error
+        assert run.status is RunOutcomeStatus.RETURNED, run.error
 
         report = await host.read(
             read_written_json_object,

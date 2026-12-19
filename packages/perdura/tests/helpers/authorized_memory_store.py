@@ -210,7 +210,7 @@ class AuthorizedMemoryStore:
             context_id=self._owner,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Exercise the component memory store",
+            instructions="Exercise the component memory store",
         )
         policy = CurrentFilePolicy(
             instance_id=LOCAL_INSTANCE_ID,

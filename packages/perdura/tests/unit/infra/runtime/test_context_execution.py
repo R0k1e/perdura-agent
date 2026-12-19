@@ -329,7 +329,7 @@ async def _context(tmp_path: Path) -> AsyncIterator[ContextSupervisor]:
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Personal",
-            goal="Work",
+            instructions="Work",
         ),
         MessageId("provisioned"),
     )
@@ -2263,7 +2263,7 @@ async def _admit_external_run(
         "/api/v1/contexts",
         headers={"Idempotency-Key": idempotency_key},
         json={
-            "goal": "Exercise Context residency",
+            "instructions": "Exercise Context residency",
             "spec": {
                 "model_id": "model",
                 "mcp_servers": [],
@@ -3018,7 +3018,7 @@ async def test_code_judgment_is_a_durable_context_input(
                     data=ChangeContextMetadata(
                         context_id=_OWNER,
                         expected_revision=state.record.revision,
-                        goal="A different goal",
+                        instructions="A different goal",
                         message_id=MessageId("code-judgment-goal-revised"),
                         occurred_at=OccurredAt(time()),
                         source=_SOURCE,
@@ -3067,7 +3067,7 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
                 data=ChangeContextMetadata(
                     context_id=_OWNER,
                     expected_revision=state.record.revision,
-                    goal="A different goal",
+                    instructions="A different goal",
                     message_id=MessageId("queued-code-goal-revised"),
                     occurred_at=_now(),
                     source=_SOURCE,
@@ -3178,7 +3178,10 @@ async def _delegate_two_requests(
         response = await opened.client.post(
             "/api/v1/contexts",
             headers={"Idempotency-Key": key},
-            json={"goal": key, "spec": {"model_id": "model", "mcp_servers": []}},
+            json={
+                "instructions": key,
+                "spec": {"model_id": "model", "mcp_servers": []},
+            },
         )
         assert response.status_code == 200, response.text
         return ContextCreated.model_validate_json(response.content).context_id

@@ -10,7 +10,9 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -267,7 +269,7 @@ async def _start_parked_activation(
 ) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Connect a controlled IM profile across a delivery interruption.",
+            instructions="Connect a controlled IM profile across a delivery interruption.",
             spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
         ),
         idempotency_key=IdempotencyKey("im-delivery-interruption"),
@@ -541,8 +543,8 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
                     final.operations.require(evidence.operation_id).outcome
                     is OperationOutcome.CANCELLED
                 )
-                result = await wait_for_context_result(
-                    host.sdk, SdkContextId(str(context_id))
+                result = await wait_for_store_completion(
+                    host.store_root, SdkContextId(str(context_id))
                 )
                 assert isinstance(result, Success), result
                 report = await read_written_json_object(
@@ -606,8 +608,8 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
                 else DeliveryPhase.ABANDONED
             )
             assert delivery.completed_attempts == 1
-            result = await wait_for_context_result(
-                host.sdk, SdkContextId(str(evidence.context_id))
+            result = await wait_for_store_completion(
+                host.store_root, SdkContextId(str(evidence.context_id))
             )
             assert isinstance(result, Success), result
             report = await read_written_json_object(

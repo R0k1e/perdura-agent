@@ -1088,7 +1088,7 @@ async def test_the_same_queued_smtp_effect_survives_goal_expiry_but_obeys_curren
                     data=ChangeContextMetadata(
                         context_id=owner,
                         expected_revision=before.record.revision,
-                        goal="The next independent goal",
+                        instructions="The next independent goal",
                         message_id=MessageId("smtp-next-goal"),
                         occurred_at=OccurredAt(8),
                         source=EndpointMessageSource(

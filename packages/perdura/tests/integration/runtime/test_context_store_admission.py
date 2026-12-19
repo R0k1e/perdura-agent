@@ -42,7 +42,7 @@ def _state() -> ContextState:
             parent_context_id=ContextId("root"),
             layer=AgentRole.WORKSPACE,
             title="Research",
-            goal="A child retains its own identity",
+            instructions="A child retains its own identity",
         ),
     )
 

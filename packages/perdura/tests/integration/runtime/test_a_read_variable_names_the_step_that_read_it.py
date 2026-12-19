@@ -8,10 +8,10 @@ variable, the Step that read it.
 from __future__ import annotations
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
 from helpers.recorded_run import run_and_record
-from perdura.sdk import ContextExecutionStatus
 
 pytestmark = [
     pytest.mark.xdist_group("read-variable-names-its-step"),
@@ -38,9 +38,7 @@ async def test_the_namespace_index_names_the_step_that_read_a_variable(
         task="bind a value, then read it",
     )
 
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
-    )
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
     row = await run.step_context(run.steps()[-1].step_id)
     assert row.variable_attribution is not None
     attribution = {entry.public_path: entry for entry in row.variable_attribution}

@@ -193,7 +193,7 @@ async def test_real_resource_admission_and_restart_use_native_context_artifacts(
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create"),
             title="Research",
-            goal="Read",
+            instructions="Read",
         ),
         MessageId("intent"),
     )
@@ -303,7 +303,7 @@ async def test_first_child_run_installs_inherited_definitions_before_restart(
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create-parent"),
             title="Parent",
-            goal="",
+            instructions="",
             initial_responsible=parent_endpoint,
             parent_endpoint=None,
             initial_declarations=ContextDeclarations(
@@ -360,7 +360,7 @@ async def test_first_child_run_installs_inherited_definitions_before_restart(
             layer=AgentRole.PERSONAL if parent_id is None else AgentRole.WORKSPACE,
             operation_id=OperationId("create-child"),
             title="Child",
-            goal="",
+            instructions="",
             initial_responsible=child_endpoint,
             parent_endpoint=parent_endpoint,
             initial_declarations=ContextDeclarations(),

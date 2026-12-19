@@ -13,7 +13,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.host_state import host_server_state
 from helpers.im_activation import (
     BOT_FIRST_ACTIVATE_TURN,
@@ -62,12 +62,7 @@ from perdura.kernel.communication.messages import (
 from perdura.kernel.communication.models import ImEndpointDescriptor, TextMessageContent
 from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
@@ -108,7 +103,7 @@ async def _run(
         client = host.sdk
         created = await client.contexts.create(
             ContextCreateRequest(
-                goal="connect feishu",
+                instructions="connect feishu",
                 spec=ContextCreateSpec(
                     model_id=SCRIPTED_MODEL_ID,
                     mcp_servers=[],
@@ -416,7 +411,7 @@ async def _run(
             work.inbound.put_nowait(incoming)
             await work.ingress_consumed.wait()
             inference.report_released.set()
-            completed = await wait_for_context_result(
+            completed = await wait_for_context_completion(
                 client, SdkContextId(str(context_id))
             )
         if not isinstance(completed, Success):
@@ -430,7 +425,7 @@ async def _run(
                     [repr(step.terminal) for step in observed.steps],
                 )
             )
-        assert completed.unwrap().status is ContextGoalStatus.RETURNED, (
+        assert completed.unwrap().status is RunOutcomeStatus.RETURNED, (
             completed.unwrap()
         )
         settled = host_server_state(host.app).services.runtime.resident_state(
@@ -451,7 +446,7 @@ async def _run(
                     for operation in settled.operations.operations
                     if operation.request.name == "im.activation"
                 ],
-                "goal": completed.unwrap().model_dump(mode="json"),
+                "instructions": completed.unwrap().model_dump(mode="json"),
             }
         )
         assert received[0].sender_endpoint_id == destination.endpoint_id

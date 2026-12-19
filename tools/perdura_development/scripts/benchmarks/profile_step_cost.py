@@ -29,12 +29,12 @@ from helpers.queued_inference import (
 )
 from loguru import logger
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalResult,
-    ContextGoalStatus,
+    ContextExecutionStatus,
     IdempotencyKey,
 )
 from perdura.sdk import (
@@ -45,7 +45,6 @@ from returns.result import Success
 
 @dataclass(frozen=True)
 class HostMeasurement:
-    result: ContextGoalResult
     state: ContextState
     wall_seconds: float
     inference_requests: int
@@ -95,7 +94,7 @@ async def execute_script(
                 started = time.perf_counter()
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Execute the local scripted measurement.",
+                        instructions="Execute the local scripted measurement.",
                         spec=spec
                         or ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
@@ -103,19 +102,26 @@ async def execute_script(
                 )
                 if not isinstance(created, Success):
                     raise RuntimeError(f"HTTP Context creation failed: {created}")
-                executed = await client.contexts.result(
-                    RemoteContextId(created.unwrap().context_id), wait_for_result=True
-                )
+                context_id = created.unwrap().context_id
+                # The scripted turns run as the workspace's opening Run; the
+                # measurement ends when it settles. Delegating the work and
+                # awaiting its WorkItem replaces this once that route exists.
+                while True:
+                    observed = await client.contexts.state(RemoteContextId(context_id))
+                    if not isinstance(observed, Success):
+                        raise RuntimeError(f"HTTP state read failed: {observed}")
+                    if observed.unwrap().status is ContextExecutionStatus.FAILED:
+                        raise RuntimeError("Scripted Context failed")
+                    state = await read_test_context_state(
+                        instance, ContextId(context_id)
+                    )
+                    if state.runs and all(
+                        run.phase in SETTLED_RUN_PHASES for run in state.runs
+                    ):
+                        break
+                    await anyio.sleep(0.05)
                 wall = time.perf_counter() - started
-                if not isinstance(executed, Success):
-                    raise RuntimeError(f"HTTP execution failed: {executed}")
-                result = executed.unwrap()
-                if result.status is not ContextGoalStatus.RETURNED:
-                    raise RuntimeError(f"Scripted Context failed: {result.error}")
-                state = await read_test_context_state(
-                    instance, ContextId(result.context_id)
-                )
-                return HostMeasurement(result, state, wall, inference.request_count)
+                return HostMeasurement(state, wall, inference.request_count)
     finally:
         monkeypatch.undo()
 

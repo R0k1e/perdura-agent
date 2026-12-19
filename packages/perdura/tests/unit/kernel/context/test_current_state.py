@@ -102,7 +102,7 @@ def state() -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Read sources",
+            instructions="Read sources",
             responsible_endpoint_id=context_endpoint_id(context_id),
             declarations=ContextDeclarations(
                 resource_grants=(

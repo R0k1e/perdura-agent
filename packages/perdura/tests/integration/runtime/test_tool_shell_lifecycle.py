@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import os
 import platform
 import shutil
@@ -21,7 +22,12 @@ from typing import cast
 import anyio
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
 from helpers.grounded_work_prelude import GROUNDED_WORK_PRELUDE_STEPS, grounded_programs
 from helpers.host_context_observation import (
     describe_context_progress,
@@ -80,6 +86,7 @@ from perdura.app.config.sections.execution import ExecutionSettingsPatch
 from perdura.infra.runtime.sandbox.shell import PersistentShell
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.directives import RunActivation
 from perdura.primitive.idempotency import IdempotencyKey as RuntimeIdempotencyKey
 from perdura.primitive.identities import (
@@ -91,7 +98,6 @@ from perdura.sdk import (
     ApprovalResponse,
     ChannelId,
     Client,
-    ContextCompletionReport,
     ContextCreated,
     ContextCreateRequest,
     ContextCreateSpec,
@@ -252,12 +258,20 @@ _SHELL_REPORT_PROGRAM = execute_python_turn(
     "Executing the requested step.", """return observation_report"""
 )
 
+
+def _instructions_with_arguments(instructions: str, arguments: JsonObject) -> str:
+    """Instructions whose last line carries what the scripted program reads."""
+
+    return f"{instructions}\n{json.dumps(arguments)}"
+
+
 # KEEP: the next Step verifies the synchronous result is not reposted to Mailbox.
 _READ_A_DENIAL_PROGRAM = execute_python_turn(
     "Executing the requested step.",
     """from pathlib import Path
 session = await shell.new_session()
-denied_target = Path(me.context.args["boundary-input"])
+import json
+denied_target = Path(json.loads(me.instructions.splitlines()[-1])["boundary-input"])
 denied_job = session.spawn(
     ["bash", "-c", 'cat "$1/readable"; printf refused > "$1/proof"', "probe", str(denied_target)]
 )
@@ -507,8 +521,10 @@ async def _denial_read_facet(
         (read_only_input / "readable").write_text("visible", encoding="utf-8")
         executed = await client.contexts.create(
             ContextCreateRequest(
-                args={"boundary-input": str(str(read_only_input))},
-                goal="read the result of a denied command",
+                instructions=_instructions_with_arguments(
+                    "read the result of a denied command",
+                    {"boundary-input": str(read_only_input)},
+                ),
                 spec=ContextCreateSpec(
                     model_id=SCRIPTED_MODEL_ID,
                     mcp_servers=[],
@@ -523,7 +539,7 @@ async def _denial_read_facet(
         )
         assert isinstance(completed, Success), completed
         run = completed.unwrap()
-        assert run.execution_error is None, run.error
+        assert run.error is None, run.error
         assert sorted(path.name for path in read_only_input.iterdir()) == ["readable"]
         assert (read_only_input / "readable").read_text(encoding="utf-8") == "visible"
         interaction_requests = await _interaction_requests_for_context(
@@ -643,7 +659,7 @@ async def _nested_sandbox_external_facet(
     )
     started = await client.contexts.create(
         ContextCreateRequest(
-            goal="compare the refused external command with the sandboxed one",
+            instructions="compare the refused external command with the sandboxed one",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=[]),
         ),
         idempotency_key=IdempotencyKey("nested-original-call"),
@@ -696,8 +712,10 @@ async def _refused_write_facet(
         read_admitted = Path(directory).resolve()
         executed = await client.contexts.create(
             ContextCreateRequest(
-                args={"read-admitted": str(read_admitted)},
-                goal="write where reads are admitted",
+                instructions=_instructions_with_arguments(
+                    "write where reads are admitted",
+                    {"read-admitted": str(read_admitted)},
+                ),
                 spec=ContextCreateSpec(
                     model_id=SCRIPTED_MODEL_ID,
                     mcp_servers=[],
@@ -712,7 +730,7 @@ async def _refused_write_facet(
         )
         assert isinstance(completed, Success), completed
         run = completed.unwrap()
-        assert run.execution_error is None, run.error
+        assert run.error is None, run.error
         return {
             "report": await read_written_json_object(
                 store_root,
@@ -1015,7 +1033,8 @@ def _a_refused_write_program() -> ExecutePythonTurn:
         "Executing the requested step.",
         """from pathlib import Path
 session = await shell.new_session()
-target_directory = Path(me.context.args["read-admitted"])
+import json
+target_directory = Path(json.loads(me.instructions.splitlines()[-1])["read-admitted"])
 target = target_directory / "probe"
 writer = session.spawn(["bash", "-c", 'echo x > "$1"', "probe", str(target)])
 try:
@@ -1310,7 +1329,7 @@ def _shell_context_request(
     # A permission-rule draft is not a creation field. A stored rule does not grant or deny.
     del permissions
     return ContextCreateRequest(
-        goal=task,
+        instructions=task,
         spec=ContextCreateSpec(
             model_id="fake-model",
             mcp_servers=[],
@@ -1321,8 +1340,9 @@ def _shell_context_request(
 
 async def _wait_for_shell_terminal_context(
     state: HostServerState, started: ContextCreated, client: Client
-) -> ContextCompletionReport:
-    await wait_for_context_state(
+) -> RunOutcome:
+    del client
+    finished = await wait_for_context_state(
         state,
         context_id=started.context_id,
         predicate=lambda snapshot: bool(snapshot.runs)
@@ -1333,10 +1353,7 @@ async def _wait_for_shell_terminal_context(
         in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
         what="the Context's current shell execution finished",
     )
-    result = await client.contexts.completion(ContextId(started.context_id))
-    if not isinstance(result, Success):
-        raise AssertionError(f"Context completion failed: result={result!r}")
-    return result.unwrap()
+    return run_outcome(finished)
 
 
 async def _wait_for_shell_approval(
@@ -1785,14 +1802,14 @@ async def _approval_flows_observation(
                     observed[name] = {
                         "request": request.model_dump(mode="json"),
                         "invocations": _shell_invocation_count(state, started),
-                        "outcome": run.execution_status.value,
+                        "outcome": context_execution_status(run.state).value,
                         "error": None if run.error is None else str(run.error),
                         "report": await read_written_json_object(
                             store_root,
                             _runtime_context_id(run.context_id),
                             context=f"{name} report",
                         )
-                        if run.execution_error is None
+                        if run.error is None
                         else None,
                     }
                 return observed
@@ -2151,7 +2168,7 @@ async def _build_brew_fixture(
     return bottle_name, bottle_digest
 
 
-_BREW_SETUP_CODE = 'brew_prefix = str(me.context.args["controlled-brew"])\nbrew = f"{brew_prefix}/bin/brew"\nformula = "perdura/controlled/perdura-brew-proof"\nbrew_env = {\n    "HOMEBREW_NO_AUTO_UPDATE": "1",\n    "HOMEBREW_NO_INSTALL_FROM_API": "1",\n    "HOMEBREW_NO_ANALYTICS": "1",\n    "HOMEBREW_CURL_RETRIES": "0",\n    "HOMEBREW_CURL_VERBOSE": "1",\n    "HOME": f"{brew_prefix}/home",\n    "HOMEBREW_CACHE": f"{brew_prefix}/cache",\n    "HOMEBREW_TEMP": f"{brew_prefix}/temp",\n    "HOMEBREW_DEVELOPER": "1",\n    "XDG_CONFIG_HOME": f"{brew_prefix}/config",\n}\nsession = await shell.new_session()\nprepared_job = session.spawn([\n    "mkdir", "-p", brew_env["HOME"], brew_env["HOMEBREW_TEMP"]\n])\nprepared = await prepared_job\nif prepared["exit_code"] != 0:\n    raise RuntimeError(f"controlled Homebrew setup failed: {prepared[\'stderr\']}")\n'
+_BREW_SETUP_CODE = 'import json\nbrew_prefix = str(json.loads(me.instructions.splitlines()[-1])["controlled-brew"])\nbrew = f"{brew_prefix}/bin/brew"\nformula = "perdura/controlled/perdura-brew-proof"\nbrew_env = {\n    "HOMEBREW_NO_AUTO_UPDATE": "1",\n    "HOMEBREW_NO_INSTALL_FROM_API": "1",\n    "HOMEBREW_NO_ANALYTICS": "1",\n    "HOMEBREW_CURL_RETRIES": "0",\n    "HOMEBREW_CURL_VERBOSE": "1",\n    "HOME": f"{brew_prefix}/home",\n    "HOMEBREW_CACHE": f"{brew_prefix}/cache",\n    "HOMEBREW_TEMP": f"{brew_prefix}/temp",\n    "HOMEBREW_DEVELOPER": "1",\n    "XDG_CONFIG_HOME": f"{brew_prefix}/config",\n}\nsession = await shell.new_session()\nprepared_job = session.spawn([\n    "mkdir", "-p", brew_env["HOME"], brew_env["HOMEBREW_TEMP"]\n])\nprepared = await prepared_job\nif prepared["exit_code"] != 0:\n    raise RuntimeError(f"controlled Homebrew setup failed: {prepared[\'stderr\']}")\n'
 
 
 def _approval_endpoints(message: ChannelMessageView) -> set[tuple[str, int]]:
@@ -2197,7 +2214,7 @@ async def _approve_request(
 
 async def _wait_for_package_terminal(
     client: Client, state: HostServerState, *, started: ContextCreated, stage: str
-) -> ContextCompletionReport:
+) -> RunOutcome:
     logger.info(
         "[controlled-package] stage={} phase=begin context={}",
         stage,
@@ -2209,7 +2226,7 @@ async def _wait_for_package_terminal(
             logger.info(
                 "[controlled-package] stage={} phase=end outcome={}",
                 stage,
-                result.execution_status.value,
+                context_execution_status(result.state).value,
             )
             return result
     except TimeoutError as error:
@@ -2251,8 +2268,8 @@ async def _next_controlled_approval(
                 current = state.services.runtime.resident_state(
                     _runtime_context_id(started.context_id)
                 )
-                assert current.record.goal_outcome is None, describe_context_progress(
-                    current
+                assert run_outcome(current).status is RunOutcomeStatus.PENDING, (
+                    describe_context_progress(current)
                 )
                 await subscription.receive()
     finally:
@@ -2419,7 +2436,7 @@ async def test_controlled_apt_uses_endpoint_grants_and_sessionless_sudo(
     )
     store_root = tmp_path / "controlled-apt-instance"
     request = ContextCreateRequest(
-        goal="install from controlled apt endpoints",
+        instructions="install from controlled apt endpoints",
         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=[]),
     )
     logger.info("[controlled-package] stage=apt-fixture phase=end")
@@ -2520,7 +2537,7 @@ async def test_controlled_apt_uses_endpoint_grants_and_sessionless_sudo(
         await secondary.stop()
         await redirected.stop()
 
-    assert run.execution_error is None, run.error
+    assert run.error is None, run.error
     assert not host_install.exists()
     assert primary.requests
     assert secondary.requests
@@ -2590,8 +2607,10 @@ async def test_controlled_brew_uses_endpoint_grants_and_explicit_external_instal
     host_brew_digest = hashlib.sha256(host_brew.read_bytes()).hexdigest()
     store_root = tmp_path / "controlled-brew-instance"
     request = ContextCreateRequest(
-        args={"controlled-brew": str(fixture_prefix)},
-        goal="install from controlled Homebrew endpoints",
+        instructions=_instructions_with_arguments(
+            "install from controlled Homebrew endpoints",
+            {"controlled-brew": str(fixture_prefix)},
+        ),
         spec=ContextCreateSpec(
             model_id="fake-model", mcp_servers=[], folder=str(fixture_prefix)
         ),
@@ -2683,7 +2702,7 @@ async def test_controlled_brew_uses_endpoint_grants_and_explicit_external_instal
         await primary.stop()
         await redirected.stop()
 
-    assert run.execution_error is None, run.error
+    assert run.error is None, run.error
     assert output["install_exit"] == 0
     assert output["ordinary_uid"] == str(os.getuid())
     assert (
@@ -2708,14 +2727,16 @@ _NETWORK_OFF_PROXY_APPLIES = (
 
 _NETWORK_OFF_REQUEST_PROGRAM = execute_python_turn(
     "Fetch the routed endpoint and try one direct connection.",
-    """session = await shell.new_session()
+    """import json
+arguments = json.loads(me.instructions.splitlines()[-1])
+session = await shell.new_session()
 routed_job = session.spawn(
-    ["curl", "--fail", "--silent", "--show-error", me.context.args["routed"]],
+    ["curl", "--fail", "--silent", "--show-error", arguments["routed"]],
     timeout=None,
 )
 routed = await routed_job
 direct_job = session.spawn(
-    ["curl", "--verbose", "--silent", "--show-error", "--noproxy", "*", me.context.args["direct"]],
+    ["curl", "--verbose", "--silent", "--show-error", "--noproxy", "*", arguments["direct"]],
     timeout=None,
 )
 try:
@@ -2778,11 +2799,13 @@ async def test_network_off_asks_for_an_endpoint_through_the_egress_proxy(
 
     store_root = tmp_path / "network-off-instance"
     request = ContextCreateRequest(
-        args={
-            "routed": f"http://{routed_name}:{origin.port}/proof",
-            "direct": f"http://127.0.0.1:{origin.port}/proof",
-        },
-        goal="fetch an endpoint with network off",
+        instructions=_instructions_with_arguments(
+            "fetch an endpoint with network off",
+            {
+                "routed": f"http://{routed_name}:{origin.port}/proof",
+                "direct": f"http://127.0.0.1:{origin.port}/proof",
+            },
+        ),
         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=[]),
     )
     try:
@@ -2853,7 +2876,7 @@ async def test_network_off_asks_for_an_endpoint_through_the_egress_proxy(
     finally:
         await origin.stop()
 
-    assert run.execution_error is None, run.error
+    assert run.error is None, run.error
     assert output["routed_exit"] == 0
     assert output["routed_stdout"] == "reached"
     assert output["direct"] == {

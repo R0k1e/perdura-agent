@@ -133,11 +133,24 @@ async def _next_output(
     )
 
 
+# The Context execution statuses a finished session reads once its work ended.
+_ENDED_STATUSES = frozenset({"idle", "failed"})
+
+
 async def _start_and_finish(
-    store_root: Path, *, task: str, spec: _OutputObject
+    store_root: Path,
+    *,
+    task: str,
+    spec: _OutputObject,
+    inference: QueuedInferenceServer,
 ) -> tuple[_OutputObject, list[str]]:
-    """Start one Context through a real `perdura session`, finish it, and
-    return the `session.finished` output with every stdout line."""
+    """Start one Context through a real `perdura session`, finish it once its
+    work ended, and return that `session.finished` output with every stdout line.
+
+    A finish reads the Context's state as it stands. Once the scripted turns
+    were served, the session finishes, and while the state still reads
+    working it attaches again and finishes again.
+    """
 
     process = await anyio.open_process(
         [sys.executable, "-m", "perdura", "session"],
@@ -193,21 +206,46 @@ async def _start_and_finish(
                     matching=_is_session_started,
                     what="session.started",
                 )
-                finish_line = json.dumps(
-                    {
-                        "kind": "session.finish",
-                        "request_id": "request-finish",
-                        "context_id": started["context_id"],
-                    }
-                )
-                await stdin.send((finish_line + "\n").encode())
-                finished = await _next_output(
-                    receive_output,
-                    process,
-                    stderr,
-                    matching=lambda output: output["kind"] == "session.finished",
-                    what="session.finished",
-                )
+                context_id = started["context_id"]
+                await inference.await_script_consumed()
+                attempt = 0
+                while True:
+                    attempt += 1
+                    finish_line = json.dumps(
+                        {
+                            "kind": "session.finish",
+                            "request_id": f"request-finish-{attempt}",
+                            "context_id": context_id,
+                        }
+                    )
+                    await stdin.send((finish_line + "\n").encode())
+                    finished = await _next_output(
+                        receive_output,
+                        process,
+                        stderr,
+                        matching=lambda output: output["kind"] == "session.finished",
+                        what="session.finished",
+                    )
+                    state = finished["result"]
+                    assert isinstance(state, dict)
+                    if state["status"] in _ENDED_STATUSES:
+                        break
+                    await anyio.sleep(0.2)
+                    attach_line = json.dumps(
+                        {
+                            "kind": "session.attach",
+                            "request_id": f"request-attach-{attempt}",
+                            "context_id": context_id,
+                        }
+                    )
+                    await stdin.send((attach_line + "\n").encode())
+                    await _next_output(
+                        receive_output,
+                        process,
+                        stderr,
+                        matching=lambda output: output["kind"] == "session.attached",
+                        what="session.attached",
+                    )
                 await stdin.aclose()
                 await process.wait()
     finally:
@@ -234,8 +272,9 @@ async def test_session_subprocess_stays_clean_ndjson_through_a_real_provider_fai
     litellm's real exception-handling code to run against a malformed error
     body, whatever that code does internally.
 
-    The test addresses the created Context in `session.finish`; its shared
-    completion wait observes either the returned goal or the failed work.
+    The test addresses the created Context in `session.finish` and reads
+    its state once the work ended: idle after a return, failed after the
+    provider failure.
     """
     store_root = tmp_path / "session-instance"
     responses = (
@@ -255,11 +294,11 @@ async def test_session_subprocess_stays_clean_ndjson_through_a_real_provider_fai
                 "interaction_mode": "non_interactive",
                 "sandbox": "full-access",
             },
+            inference=inference,
         )
-        report = finished["result"]
-        assert isinstance(report, dict)
-        assert report["status"] == ("returned" if idle_completion else "failed")
-        assert report["execution_status"] == ("idle" if idle_completion else "failed")
+        state = finished["result"]
+        assert isinstance(state, dict)
+        assert state["status"] == ("idle" if idle_completion else "failed")
         assert inference.request_count >= 1
 
     assert stdout_lines, "expected at least the session.started line on stdout"
@@ -279,10 +318,12 @@ async def test_session_start_works_in_its_prepared_folder(
     responses = [
         execute_python_turn(
             "Read the prepared input",
+            "import json\n"
             "import os\n"
-            'seen = {"input": (me.workspace / "input.txt").read_text(), "cwd": os.getcwd()}',
+            'seen = {"input": (me.workspace / "input.txt").read_text(), "cwd": os.getcwd()}\n'
+            '(me.workspace / "seen.json").write_text(json.dumps(seen))',
         ),
-        execute_python_turn("Return what was read", "return seen"),
+        execute_python_turn("Finish after reading", "return True"),
     ]
 
     with QueuedInferenceServer(responses) as inference:
@@ -297,12 +338,13 @@ async def test_session_start_works_in_its_prepared_folder(
                 "sandbox": "full-access",
                 "folder": str(folder),
             },
+            inference=inference,
         )
 
-    report = finished["result"]
-    assert isinstance(report, dict)
-    assert report["status"] == "returned"
-    assert report["output"] == {
+    state = finished["result"]
+    assert isinstance(state, dict)
+    assert state["status"] == "idle"
+    assert json.loads((folder / "seen.json").read_text()) == {
         "input": "prepared before the start",
         "cwd": str(folder.resolve()),
     }

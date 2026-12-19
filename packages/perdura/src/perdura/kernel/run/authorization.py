@@ -27,7 +27,6 @@ def authorization_wait_resumable(
     if (
         record.lifecycle is not ContextLifecycle.OPEN
         or record.opened_message_id is None
-        or record.goal_outcome is not None
         or record.paused
         or record.permission_goal_epoch != authorization.goal_epoch
     ):

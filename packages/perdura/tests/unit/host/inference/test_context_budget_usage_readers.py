@@ -98,7 +98,7 @@ def _snapshot(*, static_prompt: str) -> AgentPromptSnapshot:
                 {
                     "kind": "context",
                     "title": "Context",
-                    "body": "goal",
+                    "body": "instructions",
                     "placement": "definition",
                 },
             ),

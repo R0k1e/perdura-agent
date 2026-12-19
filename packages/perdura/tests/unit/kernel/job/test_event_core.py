@@ -1155,7 +1155,7 @@ def _context_record(context_id: ContextId = _OWNER_CONTEXT_ID) -> ContextRecord:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Event owner",
-        goal="Run Context-owned event subscriptions",
+        instructions="Run Context-owned event subscriptions",
         responsible_endpoint_id=context_endpoint_id(context_id),
         opened_message_id=MessageId(f"{context_id}:opened"),
     )

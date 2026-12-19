@@ -34,7 +34,6 @@ from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.run_step_report import run_step_exit_command
 from perdura.kernel.actor.ref import ActorClosedError
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.directives import (
@@ -154,7 +153,7 @@ class _FailingExecutor(_Executor):
 
 def _directive(run: RunRecord | None = None) -> ExecuteCommittedStep:
     return ExecuteCommittedStep(
-        goal_signature=ContextGoalSignature(),
+        layer=AgentRole.WORKSPACE,
         run=_run() if run is None else run,
         attempt=AttemptOrdinal(1),
         step_id=StepId("step-1"),
@@ -184,7 +183,7 @@ def _run() -> RunRecord:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Actor",
-        goal="Execute",
+        instructions="Execute",
     )
     return RunRecord(
         permission_goal_epoch=0,
@@ -304,7 +303,7 @@ async def test_parent_response_loss_reuses_command_without_rerunning_executor(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "lost-reply"},
             json={
-                "goal": "Commit once",
+                "instructions": "Commit once",
                 "spec": {
                     "model_id": "model",
                     "mcp_servers": [],

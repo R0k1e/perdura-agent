@@ -20,7 +20,6 @@ from perdura.abi.notice.agent_context import (
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindowMode
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.code_history_compaction import (
@@ -280,7 +279,7 @@ def _directive(
     step_index: int = 3,
 ) -> ExecuteCommittedStep:
     return ExecuteCommittedStep(
-        goal_signature=ContextGoalSignature(),
+        layer=AgentRole.WORKSPACE,
         run=_run_record(run_id),
         attempt=AttemptOrdinal(attempt),
         step_id=StepId(f"step-{step_index}"),
@@ -316,7 +315,7 @@ def _run_record(run_id: str) -> RunRecord:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Context",
-        goal="Run goal",
+        instructions="Run goal",
         responsible_endpoint_id=context_endpoint_id(context_id),
     )
     lineage = ContextLineage(nodes=(record,))
@@ -362,7 +361,7 @@ async def test_adapter_executes_only_the_bound_run_attempt() -> None:
     assert report.exit.kind is StepExitKind.COMPLETED
     assert runtime.executions == [
         CommittedStepExecution(
-            goal_signature=_directive().goal_signature,
+            layer=AgentRole.WORKSPACE,
             run=_run_record("run-1"),
             attempt=AttemptOrdinal(2),
             step_id=StepId("step-3"),
@@ -756,7 +755,7 @@ async def test_step_counts_every_change_it_lists_not_only_additions() -> None:
 
 def test_adapter_contract_has_no_session_driver_or_persistence_capability() -> None:
     assert set(CommittedStepExecution.model_fields) == {
-        "goal_signature",
+        "layer",
         "run",
         "attempt",
         "step_id",

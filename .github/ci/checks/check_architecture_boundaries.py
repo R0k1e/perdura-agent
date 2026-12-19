@@ -452,11 +452,11 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/exec_flow.py": (
-        36,
+        35,
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/exec_output.py": (
-        4,
+        2,
         "runtime-schema",
     ),
     "packages/perdura/src/perdura/infra/runtime/sandbox/patches.py": (7, "third-party"),
@@ -530,7 +530,7 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura-sdk/src/perdura/sdk/_generated/models.py": (
-        5,
+        1,
         "external-protocol",
     ),
 }
@@ -1168,15 +1168,14 @@ def shape_doc_keys_match_returns(corpus: Corpus) -> Iterator[Finding]:
 
 # The modules that assemble what an Agent reads. Each states an error through
 # its `agent_sentence` alone (decision-constraints: the Agent reads the
-# sentence); developer text lives on `.developer` and in the boundary refusal
-# summary, which the import contract keeps out of these modules.
+# sentence); developer text lives on `.developer`, which the import contract
+# keeps out of these modules.
 _AGENT_TEXT_MODULES = (
     f"{PERDURA}/kernel/execution/agent_prompt_",
     f"{PERDURA}/kernel/execution/step_report_transform.py",
     f"{PERDURA}/kernel/execution/code_history_entry.py",
     f"{PERDURA}/kernel/execution/code_history_state.py",
     f"{PERDURA}/kernel/execution/step_failure_guide.py",
-    f"{PERDURA}/kernel/execution/return_not_taken.py",
     f"{PERDURA}/kernel/run/boundary_refusal_guide.py",
     f"{PERDURA}/kernel/run/parked_waker.py",
     f"{ABI}/abi/plugin/tool_result.py",

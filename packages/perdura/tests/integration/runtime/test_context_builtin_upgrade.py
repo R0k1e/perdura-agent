@@ -134,7 +134,7 @@ async def test_a_builtin_source_change_repins_at_start_and_every_context_opens(
         assert after.record.revision == before.record.revision + 1
         assert after.log_position == before.log_position + 1
         assert after.operations.operations == before.operations.operations
-        assert after.record.goal == before.record.goal
+        assert after.record.instructions == before.record.instructions
         assert (
             after.record.declarations.permissions
             == before.record.declarations.permissions

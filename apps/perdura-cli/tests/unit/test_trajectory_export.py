@@ -159,7 +159,7 @@ def _state(run_id: str) -> ContextState:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Trajectory",
-        goal="Test",
+        instructions="Test",
         opened_message_id=MessageId("opened"),
         responsible_endpoint_id=context_endpoint_id(CONTEXT),
         declarations=ContextDeclarations(
@@ -215,7 +215,6 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
         "canonical/prompts.jsonl",
         "canonical/context_budget_crossings.jsonl",
         "canonical/context.json",
-        "canonical/result.json",
         "canonical/usage.json",
         "canonical/chat.jsonl",
         "canonical/python_value_bodies.jsonl",
@@ -223,8 +222,9 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
         PROMPT_DEFINITIONS_MEMBER,
     } == names
     assert manifest["context_id"] == "context-1"
-    # The fixture's goal is still pending, so its trajectory is not complete.
-    assert manifest["complete"] is False
+    # The fixture's one Run settled, so its trajectory is complete.
+    assert manifest["complete"] is True
+    assert manifest["schema_version"] == 2
     assert {row["path"] for row in manifest["files"]} == names - {"manifest.json"}
     # A Task none of whose Steps recorded a prompt has both members, empty.
     assert {
@@ -242,8 +242,8 @@ def test_trajectory_export_writes_canonical_members_and_manifest(
             .splitlines()
         ]
     assert len(chat_entries) == 1
-    assert chat_entries[0]["source"] == "context_goal"
-    assert chat_entries[0]["arguments_excerpt"] is None
+    assert chat_entries[0]["source"] == "context"
+    assert chat_entries[0]["instructions"] == "Test"
 
     output.write_bytes(b"sentinel")
     with pytest.raises(FileExistsError):
@@ -499,7 +499,7 @@ def test_trajectory_export_chat_jsonl_covers_chat_and_interaction_in_order() -> 
     all_entries = [json.loads(line) for line in lines]
 
     assert len(all_entries) == 6
-    assert all_entries[0]["source"] == "context_goal"
+    assert all_entries[0]["source"] == "context"
     entries = all_entries[1:]
     assert len(entries) == 5
     assert all(entry["source"] == "channel" for entry in entries)
@@ -719,7 +719,7 @@ def test_trajectory_export_chat_jsonl_merges_assistant_and_tool_call_when_channe
 
     assert len(chat_entries) == 3
     assert [entry["source"] for entry in chat_entries] == [
-        "context_goal",
+        "context",
         "tool_call",
         "assistant",
     ]
