@@ -255,7 +255,10 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.context.work.returns import WorkReturnRefused
 from perdura.kernel.context.work.waits import work_wait_ended, work_wait_for
 from perdura.kernel.execution.code_run_context import code_run_context_binding
-from perdura.kernel.execution.context_state_elements import WorkspaceReading
+from perdura.kernel.execution.context_state_elements import (
+    WorkspaceReading,
+    workspace_reading,
+)
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
 from perdura.kernel.execution.namespace_generation import (
     NamespaceCodeRunOwner,
@@ -536,7 +539,7 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
 async def workspace_readings(
     runtime: ContextPythonRuntimeFactory, personal_id: ContextId
 ) -> tuple[WorkspaceReading, ...]:
-    """Personal's open Workspaces, each read from its own current record."""
+    """Personal's open Workspaces, each read from its own current state."""
 
     readings: list[WorkspaceReading] = []
     for entry in runtime.catalog.state.contexts.entries:
@@ -548,15 +551,14 @@ async def workspace_readings(
         ):
             continue
         try:
+            # The metadata alone tells a closed Workspace, so none is opened.
             metadata = await runtime.contexts.read_routing_metadata(intent.context_id)
+            if metadata.lifecycle is not ContextLifecycle.OPEN:
+                continue
+            state = await runtime.contexts.current(intent.context_id)
         except ContextRuntimeUnavailableError:
             continue
-        if metadata.lifecycle is ContextLifecycle.OPEN:
-            readings.append(
-                WorkspaceReading(
-                    context_id=metadata.context_id, instructions=metadata.instructions
-                )
-            )
+        readings.append(workspace_reading(state))
     return tuple(readings)
 
 

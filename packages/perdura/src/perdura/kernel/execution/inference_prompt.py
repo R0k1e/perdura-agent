@@ -108,7 +108,8 @@ MAINTENANCE_PROTOCOL = (
 )
 
 _PERSONAL_PROTOCOL = (
-    " Hand a request to a Workspace from the Workspaces list, or to a new one"
+    " Current state lists each Workspace with what it is doing and how far your"
+    " delegations there are. Hand a request to one of them, or to a new one"
     " for a continuing project: agent = await workspace.open(instructions)."
     " item = await agent.delegate(task, returns=...) gives the WorkItem it owns; its"
     " result reaches the person under their request, and await item returns"

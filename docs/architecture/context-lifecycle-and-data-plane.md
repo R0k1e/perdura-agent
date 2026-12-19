@@ -138,10 +138,14 @@ message or a WorkItem) and the top-level names it writes; the variable
 observation below; the declared `AGENTS.md` entries, active Skills and the
 Memory Index; and, for Personal, the Workspace directory, one row per
 workspace with its name, instructions, status (idle, inferring, running code,
-waiting on the person, paused) and its delegations in progress. Personal's
-state also lists the routes taken since its last inference, counted by target.
-Every rendered state line is current state; a standing rule about how to read
-it is stated once, in T1.
+waiting for the user, paused) and its open delegations, each with the phase
+and latest progress line of its WorkItem. A row is read from that Workspace's
+own current state when the prompt is rendered or code reads `me.context`, and
+nothing keeps a copy; hiding a row lasts until the row changes. When several
+statuses hold, the order is paused, waiting for the user, running code,
+inferring. Personal's state also lists the routes taken since its last
+inference, counted by target. Every rendered state line is current state; a
+standing rule about how to read it is stated once, in T1.
 
 ### `me.context`
 
