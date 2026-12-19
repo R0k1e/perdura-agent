@@ -1,4 +1,4 @@
-"""Which mailbox rows a full section admits first and evicts last.
+"""Which mailbox rows and context entries are protected from removal.
 
 Each row declares its own protection (PROTECT-001..005). The
 declaration is a pure function of one already-projected row -- its name, its
@@ -73,4 +73,26 @@ def mailbox_row_protection(message: AgentVisibleMessage) -> MailboxRowProtection
         error = data.get("error")
         if isinstance(error, str) and error:
             return MailboxRowProtection.CONTROL
+    return MailboxRowProtection.ORDINARY
+
+
+# The context entries an inference must always see. An Agent's edit that
+# removes or rewrites one of them is undone at settlement, and the omission
+# fallback never drops one: the same CONTROL tier, applied to context entries.
+REQUIRED_CONTEXT_KINDS = frozenset(
+    {
+        "instructions",
+        "work_item",
+        "running_code",
+        "card",
+        "needs_decision",
+    }
+)
+
+
+def context_entry_protection(kind: str) -> MailboxRowProtection:
+    """The tier of one context entry: CONTROL for a required item."""
+
+    if kind in REQUIRED_CONTEXT_KINDS:
+        return MailboxRowProtection.CONTROL
     return MailboxRowProtection.ORDINARY

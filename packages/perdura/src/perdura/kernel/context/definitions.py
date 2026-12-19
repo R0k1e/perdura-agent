@@ -74,6 +74,10 @@ from perdura.kernel.context.communication import (
     reduce_context_delivery,
     select_context_delivery,
 )
+from perdura.kernel.context.context_editing import (
+    context_editing_command_definitions,
+    context_editing_message_definitions,
+)
 from perdura.kernel.context.control import (
     context_control_commands,
     context_control_messages,
@@ -106,7 +110,6 @@ from perdura.kernel.context.lifecycle_commands import (
     lifecycle_message_definitions,
 )
 from perdura.kernel.context.maintenance_history import (
-    maintained_history_command,
     maintained_history_message,
 )
 from perdura.kernel.context.messages import (
@@ -986,6 +989,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *publication_message_definitions(),
         *event_message_definitions(reduce_context_event),
         *code_run_message_definitions(),
+        *context_editing_message_definitions(),
         workspace_handoff_message(),
         *delegation_message_definitions(),
         *routing_message_definitions(),
@@ -1093,7 +1097,7 @@ def context_command_definitions(
         *delegation_command_definitions(),
         *routing_command_definitions(),
         *subscription_claim_command_definitions(),
-        maintained_history_command(),
+        *context_editing_command_definitions(),
         *event_command_definitions(
             EventCommandDependencies(state_selector=select_context_events)
         ),

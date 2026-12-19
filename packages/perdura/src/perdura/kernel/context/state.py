@@ -34,6 +34,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunState,
     CodeRunStillRunning,
 )
+from perdura.kernel.context.context_sections import ContextSections
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
     RunCommunicationOrigin,
@@ -127,6 +128,8 @@ class ContextState(BaseModel):
     definition_pins: tuple[ContextDefinitionPin, ...] = ()
     code_runs: CodeRunState = CodeRunState()
     maintained_history: MaintainedContextHistory | None = None
+    # The editable model context: standing, history and tail lists.
+    context_sections: ContextSections = ContextSections()
     events: EventState = EventState()
     work: WorkState = WorkState()
     # What this Agent delegated to others and how each delegation ended.

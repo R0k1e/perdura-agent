@@ -128,7 +128,6 @@ from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.maintenance_history import prepare_maintenance_history
 from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
@@ -1446,15 +1445,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
             ) -> None:
                 if is_idle_maintenance(run.invocation):
-                    prepared = prepare_maintenance_history(state)
-                    assert prepared is not None
-                    now = OccurredAt(time.time())
-                    await submit_model_code(
+                    maintained = await submit_model_code(
                         opened.commands,
                         context_id=owner,
                         inference_id=origin.operation_id,
                         inference_origin=origin,
-                        maintenance_input=prepared,
+                        maintenance=True,
                         goal_revision=state.code_runs.goal_revision.value,
                         completion=ModelCompletion(
                             usage=UsageMetrics(),
@@ -1464,15 +1460,43 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                                     name="code",
                                     call_id="edit-history",
                                     arguments={
-                                        "code": "history = args['history']\nassert history\nhistory[:] = [dict(history[-1], text='The invoice is still under review.')]\nargs"
+                                        "code": "'The invoice is still under review.'"
                                     },
                                 ),
                             ),
                         ),
-                        occurred_at=now,
+                        occurred_at=OccurredAt(time.time()),
                         admission_deadline=create_local_deadline(
                             RUNTIME_OBSERVATION_BUDGET_SECONDS
                         ),
+                        turn=0,
+                    )
+                    # The inference waits for its code, then ends on a turn
+                    # without a call; that end publishes the revision.
+                    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                        while not any(
+                            item.claim.code_run_id == maintained.code_run_id
+                            for item in (
+                                await contexts.current(owner)
+                            ).code_runs.settled
+                        ):
+                            await anyio.sleep(0.05)
+                    await record_inference_end(
+                        opened.commands,
+                        context_id=owner,
+                        inference_id=origin.operation_id,
+                        inference_origin=origin,
+                        goal_revision=state.code_runs.goal_revision.value,
+                        completion=ModelCompletion(
+                            content="Curated.",
+                            usage=UsageMetrics(),
+                            finish_reason="stop",
+                        ),
+                        occurred_at=OccurredAt(time.time()),
+                        admission_deadline=create_local_deadline(
+                            RUNTIME_OBSERVATION_BUDGET_SECONDS
+                        ),
+                        turn=1,
                     )
                     return
                 assert state.code_runs.running
@@ -1513,11 +1537,9 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                     route_inferences.append(origin.operation_id)
                     code_submitted.set()
                     return
-                prompt = render_inference_prompt(state, run, origin, history_limit=3)
-                assert (
-                    json.loads(prompt.current_mailbox_content)["user_message"]
-                    == "How is the task going?"
-                )
+                prompt = render_inference_prompt(state, run, origin).snapshot
+                assert prompt.context_segments is not None
+                assert "How is the task going?" in prompt.context_segments.volatile
                 assert prompt.current_inbox_message_ids == (origin.input_message_id,)
                 inference_ids.append(run.invocation.operation_id)
                 for _ in range(2):
@@ -1661,7 +1683,9 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                         owner, OccurredAt(time.time() + 3600), lambda *_: True
                     )
                     with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                        while not (await contexts.current(owner)).maintained_history:
+                        while not (
+                            await contexts.current(owner)
+                        ).context_sections.head.published_version:
                             await subscription.receive()
                 finally:
                     await subscription.aclose()
@@ -1688,7 +1712,10 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             assert not any(
                 item.reply_to == anchor for item in state.communication.messages
             )
-            assert [note.text for note in state.code_runs.notes] == ["Still working"]
+            assert [note.text for note in state.code_runs.notes] == [
+                "Still working",
+                "Curated.",
+            ]
             # The two released CodeRuns run at once, so either may settle first.
             *released_runs, maintenance = state.code_runs.settled
             (settlement,) = (
@@ -1697,12 +1724,15 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 if item.claim.code_run_id == receipt.code_run_id
             )
             (judgment,) = (item for item in released_runs if item is not settlement)
-            assert maintenance.outcome is CodeRunOutcome.SUCCEEDED
-            assert state.maintained_history is not None
-            assert state.maintained_history.edit is not None
-            (entry,) = state.maintained_history.edit.history
-            assert entry.text == "The invoice is still under review."
-            assert state.maintained_history.through_message_id == route_anchor
+            assert maintenance.outcome is CodeRunOutcome.SUCCEEDED, maintenance.detail
+            assert maintenance.value_excerpt == repr(
+                "The invoice is still under review."
+            )
+            assert state.context_sections.head.published_version > 0
+            assert any(
+                str(route_anchor) in item.sources
+                for item in state.context_sections.tail
+            )
             for terminal in (settlement, judgment):
                 (sent,) = tuple(
                     record

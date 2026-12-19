@@ -1809,6 +1809,8 @@ async def _open_instance_runtime_capabilities(
                             continuation_planner(
                                 context_id=context_id
                             ).idle_maintenance_fits,
+                            native=os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME")
+                            == "1",
                         )
                     )
 

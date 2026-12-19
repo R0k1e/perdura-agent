@@ -1116,7 +1116,17 @@ class ContextConversationDispatcher:
         context_id: ContextId,
         now: OccurredAt,
         fits: Callable[[ContextState, RunRecord], bool],
+        *,
+        native: bool = False,
     ) -> OccurredAt | None:
+        """Start Maintenance when it is asked for or the Context is idle.
+
+        On the native runtime a recorded request starts Maintenance as soon as
+        no Run is queued or active, whatever the context's size: Maintenance
+        reads its tail page by page. A failed Maintenance is not retried for
+        the same request; a new request or a new idle period starts another.
+        """
+
         async with self._coordinator.hold():
             state = await self._contexts.current(context_id)
             if (
@@ -1131,6 +1141,8 @@ class ContextConversationDispatcher:
                 )
             ):
                 return None
+            if native:
+                return await self._native_maintenance(state, now)
             last = state.runs[-1]
             settlement = last.transition_message_id
             native_conversation = (
@@ -1168,6 +1180,48 @@ class ContextConversationDispatcher:
             except ContextAccessDenied:
                 return None
             return None
+
+    async def _native_maintenance(
+        self, state: ContextState, now: OccurredAt
+    ) -> OccurredAt | None:
+        sections = state.context_sections
+        if sections.head.maintenance is not None:
+            return None
+        context_id = state.record.context_id
+        wake: MessageId | None = None
+        urgent = [request for request in sections.head.requests if request.urgent]
+        if urgent:
+            wake = urgent[-1].request_id
+        else:
+            last = state.runs[-1]
+            if (
+                last.phase in {RunPhase.CANCELLED, RunPhase.PAUSED}
+                or is_idle_maintenance(last.invocation)
+                or awaits_system_recovery(last)
+                or last.settled_at is None
+                or last.transition_message_id is None
+                or not (sections.tail or sections.head.requests)
+            ):
+                return None
+            due_at = OccurredAt(
+                last.settled_at + self._execution.maintenance_idle_seconds
+            )
+            if now < due_at:
+                return due_at
+            wake = last.transition_message_id
+        if any(
+            run.invocation.run_id == idle_maintenance_run_id(context_id, wake)
+            for run in state.runs
+        ):
+            return None
+        try:
+            await self._configurations.require_context_access_held(context_id)
+            await self._admit_wake(
+                state, wake, now, idle_maintenance_fits=lambda _state, _run: True
+            )
+        except ContextAccessDenied:
+            return None
+        return None
 
     @staticmethod
     def _directory_occurrence(state: ContextState) -> OccurredAt:

@@ -41,6 +41,11 @@ from perdura.kernel.communication.models import (
     ContextEndpointDescriptor,
 )
 from perdura.kernel.communication.reducer import CommunicationState, EndpointProjection
+from perdura.kernel.context.context_sections import (
+    ContextEntry,
+    ContextSections,
+    context_entry_id,
+)
 from perdura.kernel.context.current_state import (
     assemble_context_state,
     plan_context_state_commit,
@@ -343,6 +348,43 @@ def test_a_store_without_the_grant_partition_reads_no_workspace_grant() -> None:
     plan = plan_initial_context_state(state())
     assert ActorStatePartition.CONTEXT_WORKSPACE_GRANTS not in plan.required_partitions
     assert assemble_context_state(materialize(plan)).workspace_grants == ()
+
+
+def test_context_sections_survive_reassembly() -> None:
+    """The edited context lists are current state: a Context reloaded after
+    its history was released renders the same lists in the same order."""
+
+    later = ContextEntry(id=context_entry_id("test", "b"), kind="message", text="B")
+    earlier = ContextEntry(id=context_entry_id("test", "a"), kind="message", text="A")
+    sections = (
+        ContextSections()
+        .appended(later)
+        .appended(earlier)
+        .model_copy(
+            update={
+                "standing": (
+                    ContextEntry(
+                        id=context_entry_id("test", "fact"), kind="fact", text="F"
+                    ),
+                )
+            }
+        )
+    )
+    edited = state().model_copy(update={"context_sections": sections})
+    plan = plan_initial_context_state(edited)
+    assert ActorStatePartition.CONTEXT_SECTIONS_HEAD in plan.required_partitions
+    assert ActorStatePartition.CONTEXT_SECTION_ENTRY in plan.required_partitions
+    restored = assemble_context_state(materialize(plan))
+    assert restored.context_sections == sections
+    assert restored.current_view() == edited.current_view()
+
+
+def test_a_store_without_context_sections_reads_empty_lists() -> None:
+    plan = plan_initial_context_state(state())
+    assert ActorStatePartition.CONTEXT_SECTIONS_HEAD not in plan.required_partitions
+    assert assemble_context_state(materialize(plan)).context_sections == (
+        ContextSections()
+    )
 
 
 def test_absent_current_state_cannot_fabricate_a_root_context() -> None:

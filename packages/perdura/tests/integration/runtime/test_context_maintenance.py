@@ -44,9 +44,7 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_definition import MessageScope
-from perdura.abi.notice.message_name import parse_message_name
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.plugin.provider import ModelCompletion
 from perdura.abi.plugin.resource import MediaType
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
@@ -71,16 +69,8 @@ from perdura.kernel.communication.message_commands import (
     PostCommunicationMessage,
 )
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
-from perdura.kernel.context.code_run_definitions import InferenceEnded
 from perdura.kernel.context.code_run_state import CodeRunOutcome, CodeRunSubmission
-from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.maintenance_history import (
-    COMMIT_MAINTAINED_HISTORY,
-    CommitMaintainedHistory,
-    apply_maintained_history,
-    prepare_maintenance_history,
-)
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
@@ -103,11 +93,6 @@ from perdura.kernel.context.work.records import WorkCancellationReason
 from perdura.kernel.messaging.actor_state_partitions import ActorStatePartition
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.operation.deadline import create_local_deadline
-from perdura.kernel.run.maintenance_round import (
-    MAINTENANCE_HISTORY_LIMIT,
-    MaintainedContextHistory,
-    MaintenanceEntry,
-)
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.special_requests import RunMaintenanceRequested
 from perdura.primitive.identities import (
@@ -354,31 +339,6 @@ async def test_idle_schedule_uses_outstanding_steps_once(
                     ),
                     deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
                 )
-                maintained = MaintainedContextHistory(
-                    revision=1,
-                    channel_id=boundary.channel_id,
-                    through_message_id=boundary.message_id,
-                    entries=("The user asked to retain working names.",),
-                )
-                await runtime.commands.submit(
-                    context,
-                    Command(
-                        command_id=CommandId("maintenance-history-edit"),
-                        name=COMMIT_MAINTAINED_HISTORY,
-                        data=CommitMaintainedHistory(
-                            run_id=current.runs[-1].invocation.run_id,
-                            history=maintained,
-                            message_id=MessageId("maintenance-history-committed"),
-                            occurred_at=OccurredAt(time()),
-                            source=RuntimeMessageSource(
-                                kind=MessageSourceKind.RUNTIME,
-                                content_authority=MessageAuthority.RUNTIME,
-                                component_id=RuntimeComponentId("maintenance"),
-                            ),
-                        ),
-                    ),
-                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
-                )
             finally:
                 inference.release_first_response()
             settled = await wait_for_context_state(
@@ -388,7 +348,6 @@ async def test_idle_schedule_uses_outstanding_steps_once(
                 and snapshot.runs[-1].phase is RunPhase.SUCCEEDED,
                 what="the idle Maintenance execution to settle",
             )
-            assert settled.maintained_history == maintained
             assert settled.communication.posted_message(boundary.message_id) == boundary
             assert settled.communication.posted_message(
                 late_message
@@ -474,9 +433,9 @@ async def test_native_code_restores_the_committed_context_namespace(
             "The new total is 50.",
             execute_python_turn(
                 "Read the saved values and check their provenance.",
-                "page = await me.context.history(limit=1)\n"
+                "page = await me.history(limit=1)\n"
                 "assert page['items'][0]['result'] == '50'\n"
-                "older = await me.context.history(limit=1, before=page['next_before'])\n"
+                "older = await me.history(limit=1, before=page['next_before'])\n"
                 "assert older['items'][0]['step'] == 0 and 'next_before' not in older\n"
                 "sum(invoice_values)",
             ),
@@ -1387,33 +1346,34 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                 )
                 inference.load(
                     (
-                        execute_python_turn(
+                        code_tool_turn(
                             "Retain the completed invoice verification.",
-                            "entry = args['history'][-1]\n"
-                            "args['history'][:] = [dict(entry, text='Invoice 42 verified.')]\n"
-                            "args",
+                            "me.context.history.append(\n"
+                            "    {'kind': 'history', 'text': 'Invoice 42 verified.'}\n"
+                            ")\n"
+                            "None",
                         ),
+                        "Maintained.",
                     )
                 )
                 context = ContextId(personal)
                 due_at = await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time()), lambda *_: True
+                    context, OccurredAt(time()), lambda *_: True, native=True
                 )
                 assert due_at is not None
                 await runtime.conversations.reconcile_idle_maintenance(
-                    context, due_at, lambda *_: True
+                    context, due_at, lambda *_: True, native=True
                 )
                 maintained = await wait_for_context_state(
                     server,
                     context_id=personal,
-                    predicate=lambda state: state.maintained_history is not None,
+                    predicate=lambda state: state.context_sections.head.published_version
+                    > 0,
                     what="Maintenance to curate the delegation's conversation",
                 )
-                assert maintained.maintained_history is not None
-                edit = maintained.maintained_history.edit
-                assert edit is not None
                 assert any(
-                    entry.text == "Invoice 42 verified." for entry in edit.history
+                    entry.text == "Invoice 42 verified."
+                    for entry in maintained.context_sections.history
                 )
                 assert any(
                     outcome.claim == waiting.code_runs.running[0]
@@ -1928,286 +1888,6 @@ async def test_native_host_replies_during_code_and_recovers_its_interrupted_clai
             )
             assert not recovered.code_runs.running
             assert not recovered.steps
-
-
-@pytest.mark.anyio
-async def test_maintenance_freezes_each_workspace_channel_independently(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    async with scripted_inference(
-        tmp_path,
-        monkeypatch,
-        (
-            execute_python_turn(
-                "Open the Workspace for invoice updates.",
-                "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3), "
-                ")\nTrue",
-            ),
-            "",
-            "Invoice status noted.",
-        ),
-    ):
-        async with open_lane_host(tmp_path) as host:
-            personal = ContextId(await personal_context_id(host))
-            created = (
-                await host.sdk.contexts.create(
-                    ContextCreateRequest(
-                        instructions="Review invoices",
-                        spec=ContextCreateSpec(
-                            model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
-                        ),
-                    ),
-                    idempotency_key=IdempotencyKey("maintenance-workspace-channels"),
-                )
-            ).unwrap()
-            owner = ContextId(str(created.context_id))
-            server = host_server_state(host.app)
-            runtime = server.services.runtime
-            assert isinstance(runtime, ContextHostRuntime)
-            await wait_for_context_state(
-                server,
-                context_id=str(owner),
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
-                what="the Workspace to complete opening",
-            )
-            await converse(host, str(owner), "Record the invoice status")
-            parent_channel = parent_context_channel_id(owner, personal)
-
-            async def report(identity: str) -> MessageId:
-                message_id = MessageId(identity)
-                await runtime.commands.submit(
-                    owner,
-                    Command(
-                        command_id=CommandId(identity),
-                        name=POST_MESSAGE,
-                        data=PostCommunicationMessage(
-                            channel_id=parent_channel,
-                            sender_endpoint_id=context_endpoint_id(owner),
-                            content=TextMessageContent(
-                                kind=MessageContentKind.TEXT, text=identity
-                            ),
-                            attachments=(),
-                            message_id=message_id,
-                            occurred_at=OccurredAt(time()),
-                            reply_to=None,
-                            origin=None,
-                        ),
-                    ),
-                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
-                )
-                return message_id
-
-            parent_source = await report("Invoice status for Personal")
-            before = await runtime.contexts.snapshot(owner)
-            prepared = prepare_maintenance_history(before)
-            assert prepared is not None and prepared.edit is not None
-            assert prepared.through(parent_channel) == parent_source
-            assert len(prepared.boundaries()) == 2
-            assert len({entry.channel_id for entry in prepared.edit.history}) == 2
-
-            late = await report("Late parent-channel update")
-            current = await runtime.contexts.snapshot(owner)
-            conflicting = prepared.edit.history[-1].model_copy(
-                update={"sources": (late,)}
-            )
-            invalid = prepared.model_copy(
-                update={
-                    "edit": prepared.edit.model_copy(update={"history": (conflicting,)})
-                }
-            )
-            with pytest.raises(ContextCommandRefused, match="frozen channel range"):
-                apply_maintained_history(current, invalid)
-            accepted = apply_maintained_history(current, prepared)
-            assert accepted.maintained_history is not None
-            assert accepted.maintained_history.edit == prepared.edit
-            assert accepted.maintained_history.boundaries() == prepared.boundaries()
-            next_edit = prepare_maintenance_history(accepted)
-            assert next_edit is not None and next_edit.edit is not None
-            assert next_edit.through(parent_channel) == late
-            assert next_edit.edit.history[-1].sources == (late,)
-
-            full_history = (
-                *prepared.edit.history,
-                *(
-                    MaintenanceEntry(id=f"retained-{index}", text="Keep this evidence")
-                    for index in range(
-                        MAINTENANCE_HISTORY_LIMIT - len(prepared.edit.history)
-                    )
-                ),
-            )
-            full = prepared.model_copy(
-                update={
-                    "edit": prepared.edit.model_copy(update={"history": full_history})
-                }
-            )
-            filled = apply_maintained_history(current, full)
-            page = prepare_maintenance_history(filled)
-            assert page is not None and page.edit is not None and page.page is not None
-            assert page.through(parent_channel) == late
-            assert page.edit.history[-1].sources == (late,)
-            left, right = page.page.start, page.page.stop
-            unseen = full_history[right:]
-            assert unseen
-            changed = page.edit.history[0].model_copy(
-                update={"text": "Reviewed in the first page"}
-            )
-            edit = page.edit.model_copy(
-                update={"history": (changed, *page.edit.history[1:])}
-            )
-            collected = apply_maintained_history(
-                filled, page.model_copy(update={"edit": edit})
-            )
-            assert collected.maintained_history is not None
-            assert collected.maintained_history.edit is not None
-            assert collected.maintained_history.edit.history == (
-                *full_history[:left],
-                *edit.history,
-                *unseen,
-            )
-            conflicting_id = changed.model_copy(update={"id": unseen[-1].id})
-            duplicate = edit.model_copy(
-                update={"history": (conflicting_id, *edit.history[1:])}
-            )
-            with pytest.raises(
-                ContextCommandRefused, match="unique outside the edited page"
-            ):
-                apply_maintained_history(
-                    filled, page.model_copy(update={"edit": duplicate})
-                )
-            with pytest.raises(
-                ContextCommandRefused, match="outdated history revision"
-            ):
-                apply_maintained_history(collected, page)
-            reopened = prepare_maintenance_history(collected)
-            assert reopened is not None and reopened.edit is not None
-            assert reopened.edit.history == unseen
-            erased = reopened.edit.model_copy(update={"history": ()})
-            compacted = apply_maintained_history(
-                collected, reopened.model_copy(update={"edit": erased})
-            )
-            assert compacted.maintained_history is not None
-            assert compacted.maintained_history.edit is not None
-            assert compacted.maintained_history.edit.history == (
-                *full_history[:left],
-                *edit.history,
-            )
-
-
-@pytest.mark.anyio
-async def test_native_maintenance_preserves_the_live_tail_and_projects_it_after_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    initial = "Keep the approved invoice status"
-    summary = "The invoice status is approved."
-    late = "The payment date is Friday"
-    async with scripted_inference(
-        tmp_path, monkeypatch, ("I saved the status.",)
-    ) as inference:
-        async with open_lane_host(tmp_path) as host:
-            context_id = await personal_context_id(host)
-            await converse(host, context_id, initial)
-            state = host_server_state(host.app)
-            runtime = state.services.runtime
-            assert isinstance(runtime, ContextHostRuntime)
-            context = ContextId(context_id)
-            previous = await wait_for_context_state(
-                state,
-                context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.runs)
-                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
-                what="the ordinary conversation to finish before Maintenance",
-            )
-            boundary = previous.communication.messages[-1]
-            inference.load(
-                (
-                    execute_python_turn(
-                        "Curate the approved invoice status.",
-                        "first = args['history'][0]\n"
-                        "args['standing_context'][:] = [dict(first, id='approval', text='Retain the approval outcome.')]\n"
-                        f"args['history'][:] = [dict(args['history'][-1], text={summary!r})]\n"
-                        "args",
-                    ),
-                    "I saved the payment date.",
-                )
-            )
-            inference.hold_first_response()
-            try:
-                due_at = await runtime.conversations.reconcile_idle_maintenance(
-                    context, OccurredAt(time()), lambda *_: True
-                )
-                assert due_at is not None
-                await runtime.conversations.reconcile_idle_maintenance(
-                    context, due_at, lambda *_: True
-                )
-                assert await anyio.to_thread.run_sync(
-                    inference.first_response_requested.wait, 10.0
-                )
-                late_id = await post_directed_message(host, context_id, late)
-            finally:
-                inference.release_first_response()
-            settled = await wait_for_context_state(
-                state,
-                context_id=context_id,
-                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
-                and answered(snapshot, late_id),
-                what="the Maintenance CodeRun and the concurrent message's inference",
-            )
-            maintained = settled.maintained_history
-            assert maintained is not None, [
-                (item.outcome, item.detail, item.traceback)
-                for item in settled.code_runs.settled
-            ]
-            assert maintained.through_message_id == boundary.message_id
-            assert maintained.edit is not None
-            (standing,) = maintained.edit.standing_context
-            (history,) = maintained.edit.history
-            assert standing.text == "Retain the approval outcome."
-            assert history.text == summary
-            assert history.sources == (boundary.message_id,)
-            assert settled.communication.posted_message(boundary.message_id) == boundary
-            assert not settled.steps
-
-        inference.load(
-            ("The status and payment date are available.", "The status is approved.")
-        )
-        inference.cached_input_tokens = 6
-        async with open_lane_host(tmp_path) as host:
-            await converse(host, context_id, "Summarize the current invoice")
-            await converse(host, context_id, "What is the approved status?")
-            contents = [
-                str(message["content"])
-                for payload in inference.received_payloads
-                for message in payload["messages"]
-                if message["role"] == "user"
-            ]
-            first, second = contents
-            assert late in first
-            assert initial not in first
-            assert first != second
-            prefix, mailbox, _ = first.partition('{"instructions"')
-            assert mailbox
-            assert summary in prefix
-            assert "Retain the approval outcome." in prefix
-            assert second.startswith(prefix + mailbox)
-            recovered = host_server_state(host.app).services.runtime
-            assert isinstance(recovered, ContextHostRuntime)
-            replies = await recovered.read_by_name(
-                context,
-                parse_message_name("inference.reply_recorded"),
-                after=LogPosition(0),
-                limit=16,
-            )
-            usage = [
-                ModelCompletion.model_validate(message.data.provider_completion).usage
-                for _, _, message in replies
-                if isinstance(message.data, InferenceEnded)
-            ]
-            assert [row.cached_input_tokens for row in usage] == [None, None, 6, 6]
-            assert all(row.input_tokens == 10 for row in usage)
-            assert all(row.cache_write_input_tokens is None for row in usage)
 
 
 @pytest.mark.anyio
@@ -2873,14 +2553,14 @@ async def test_managed_python_creates_and_completes_its_work_item(
             "I recorded the separate purchase.",
             execute_python_turn(
                 "Read the work item's original execution.",
-                "page = await me.context.history(limit=1, work_item_id=item.work_item_id)\n"
+                "page = await me.history(limit=1, work_item_id=item.work_item_id)\n"
                 "assert len(page['items']) == 1\n"
                 "assert 'second check' in page['items'][0]['code']\n"
-                "older = await me.context.history(limit=1, work_item_id=item.work_item_id, before=page['next_before'])\n"
+                "older = await me.history(limit=1, work_item_id=item.work_item_id, before=page['next_before'])\n"
                 "assert len(older['items']) == 1\n"
                 "assert 'Review invoice' in older['items'][0]['code']\n"
                 "assert 'next_before' not in older\n"
-                "assert not (await me.context.history(work_item_id='unrelated'))['items']\n"
+                "assert not (await me.history(work_item_id='unrelated'))['items']\n"
                 "page['items'][0]['status']",
             ),
             "I found the recorded check.",

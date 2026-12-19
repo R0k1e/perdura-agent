@@ -19,6 +19,7 @@ from perdura.app.context_execution_port import (
     ContextExecutionMessages,
 )
 from perdura.app.context_search import ContextHistorySearch
+from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     code_run_settlement_command_id,
@@ -266,6 +267,38 @@ class ContextHistoryPage:
         return response
 
 
+async def _ref_record(
+    messages: ContextExecutionMessages, state: ContextState, ref: str
+) -> JsonObject:
+    """The exact record one context-entry source names."""
+
+    context_id = state.record.context_id
+    posted = message_by_id(state.communication, MessageId(ref))
+    if posted is not None:
+        return {"ref": ref, "message": posted.model_dump(mode="json")}
+    for outcome in state.code_runs.settled:
+        if str(outcome.claim.code_run_id) != ref:
+            continue
+        submitted = await messages.get_message(
+            context_id, derive_message_id(CommandId(ref), 0)
+        )
+        source = None if submitted is None else submitted[2].data
+        return {
+            "ref": ref,
+            "code": source.canonical_code
+            if isinstance(source, CodeRunSubmitted)
+            else None,
+            "settlement": outcome.model_dump(mode="json"),
+        }
+    for note in state.code_runs.notes:
+        if str(note.inference_id) == ref:
+            return {"ref": ref, "inference_note": note.text}
+    item = state.work.get(WorkItemId(ref))
+    if item is not None:
+        return {"ref": ref, "work_item": item.model_dump(mode="json")}
+    return {"ref": ref, "missing": "No record with this id is kept in this Context."}
+
+
 async def context_execution_history(
     messages: ContextExecutionMessages,
     state: ContextState,
@@ -274,8 +307,15 @@ async def context_execution_history(
     step_seq: int | None = None,
     before: MessageId | None = None,
     work_item_id: WorkItemId | None = None,
+    refs: tuple[str, ...] = (),
 ) -> ContextHistoryPage:
     """Project exact execution facts after the caller has been authorized."""
+    if refs:
+        if step_seq is not None or before is not None or work_item_id is not None:
+            raise ValueError("History refs are read alone, without a cursor or filter")
+        return ContextHistoryPage(
+            items=[await _ref_record(messages, state, ref) for ref in refs]
+        )
     if step_seq is not None:
         if before is not None or work_item_id is not None:
             raise ValueError(

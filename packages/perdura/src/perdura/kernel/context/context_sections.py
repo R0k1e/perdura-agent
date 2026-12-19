@@ -1,0 +1,312 @@
+"""The stored snapshot of one Context's editable model context.
+
+The prompt has five sections. The system section belongs to the Runtime and is
+not stored here. Standing context and work history are lists the Agent writes
+in Maintenance; the tail is the list of raw facts since the last Maintenance,
+appended when each fact commits; current state is derived from the Context's
+other snapshots at read time, and only the Agent's hide or replace overrides of
+its entries are stored. Every entry carries the snapshot version at which its
+text was last set, which is what a later edit is checked against.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+from perdura.primitive.hash import sha256_hex
+from perdura.primitive.identities import MessageId, OccurredAt, RunId
+from perdura.primitive.object_identity import ObjectKind, short_id_from_digest
+from pydantic import BaseModel, ConfigDict, Field
+
+# The kind of the standing context's read-only head: the Context's
+# instructions, which only the creator revises.
+INSTRUCTIONS_KIND = "instructions"
+ENTRY_TEXT_CHARS = 200_000
+ENTRY_KIND_CHARS = 64
+ENTRY_SOURCE_LIMIT = 64
+# The newest requests a Context keeps while no Maintenance has claimed them.
+MAINTENANCE_REQUEST_LIMIT = 16
+MAINTENANCE_REASON_CHARS = 500
+# A request whose reason starts so asks because the context exceeds its budget.
+BUDGET_REASON_PREFIX = "context budget"
+_EDIT_LIMIT = 10_000
+
+
+class ContextSegment(StrEnum):
+    """The four sections the Agent edits, in prompt order."""
+
+    STANDING = "standing"
+    HISTORY = "history"
+    TAIL = "tail"
+    STATE = "state"
+
+
+STORED_SEGMENTS = (ContextSegment.STANDING, ContextSegment.HISTORY, ContextSegment.TAIL)
+
+
+def context_entry_id(*parts: str) -> str:
+    """The short id of the entry one intent names, such as ``e_3k9xqa7m2pdt``."""
+
+    return short_id_from_digest(
+        ObjectKind.CONTEXT_ENTRY, sha256_hex("context-entry\x00" + "\x00".join(parts))
+    )
+
+
+class ContextEntry(BaseModel):
+    """One entry of a section, as the prompt and ``me.context`` show it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1, max_length=128)
+    kind: str = Field(min_length=1, max_length=ENTRY_KIND_CHARS)
+    text: str = Field(max_length=ENTRY_TEXT_CHARS)
+    sources: tuple[str, ...] = Field(default=(), max_length=ENTRY_SOURCE_LIMIT)
+    # The snapshot version at which this text was set.
+    version: int = Field(default=0, ge=0)
+
+    def digest(self) -> str:
+        """What a reader compares to tell whether this entry changed."""
+
+        return entry_digest(self.kind, self.text, self.sources)
+
+
+def entry_digest(kind: str, text: str, sources: tuple[str, ...]) -> str:
+    return sha256_hex("\x00".join((kind, text, *sources)))
+
+
+class StoredContextEntry(BaseModel):
+    """One stored entry of the standing, history or tail list, in its place."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    segment: ContextSegment
+    order: int = Field(ge=0)
+    entry: ContextEntry
+
+
+class StateOverride(BaseModel):
+    """The Agent hid or rewrote one current-state entry.
+
+    It holds while the entry's own text still has ``digest``; once the fact
+    behind it changes, the entry shows again as the Runtime renders it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1, max_length=256)
+    digest: str = Field(min_length=64, max_length=64)
+    # None hides the entry.
+    text: str | None = Field(default=None, max_length=ENTRY_TEXT_CHARS)
+    version: int = Field(ge=0)
+
+
+class MaintenanceRequest(BaseModel):
+    """One reason the next inference should run as Maintenance."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    request_id: MessageId
+    reason: str = Field(min_length=1, max_length=MAINTENANCE_REASON_CHARS)
+    at: OccurredAt
+    # The Agent's own request and budget pressure start Maintenance as soon
+    # as the Context is free; a milestone or source change waits for idle.
+    urgent: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class StagedMaintenance(BaseModel):
+    """The revision one Maintenance inference edits, published when it ends.
+
+    It freezes the version and the tail it started from. Its code edits these
+    staged lists; entries appended to the live tail after the freeze are not
+    part of it and stay in the tail when it publishes.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: RunId
+    requests: tuple[MaintenanceRequest, ...] = ()
+    frozen_version: int = Field(ge=0)
+    frozen_tail: tuple[str, ...] = ()
+    standing: tuple[ContextEntry, ...] = ()
+    history: tuple[ContextEntry, ...] = ()
+    tail: tuple[ContextEntry, ...] = ()
+
+
+class ContextSectionsHead(BaseModel):
+    """Everything about the sections that is not one of their entries."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: int = Field(default=0, ge=0)
+    # Whether the sections were seeded from what this Context held before
+    # they existed; a Context created since is seeded empty at its first fact.
+    seeded: bool = False
+    # The version the latest Maintenance published, 0 before any.
+    published_version: int = Field(default=0, ge=0)
+    # The published version a budget request was last made for: a context
+    # still over budget after one Maintenance asks once more, not every turn.
+    budget_requested_for: int | None = Field(default=None, ge=0)
+    state_overrides: tuple[StateOverride, ...] = ()
+    requests: tuple[MaintenanceRequest, ...] = ()
+    maintenance: StagedMaintenance | None = None
+
+
+class ContextSections(BaseModel):
+    """The standing, history and tail lists and their head."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    head: ContextSectionsHead = ContextSectionsHead()
+    standing: tuple[ContextEntry, ...] = ()
+    history: tuple[ContextEntry, ...] = ()
+    tail: tuple[ContextEntry, ...] = ()
+
+    def segment(self, segment: ContextSegment) -> tuple[ContextEntry, ...]:
+        if segment is ContextSegment.STANDING:
+            return self.standing
+        if segment is ContextSegment.HISTORY:
+            return self.history
+        if segment is ContextSegment.TAIL:
+            return self.tail
+        raise ValueError("Current state is derived, not stored")
+
+    def stored_entries(self) -> tuple[StoredContextEntry, ...]:
+        return tuple(
+            StoredContextEntry(segment=segment, order=order, entry=entry)
+            for segment in STORED_SEGMENTS
+            for order, entry in enumerate(self.segment(segment))
+        )
+
+    def bumped(self) -> tuple[ContextSections, int]:
+        """This snapshot one version later, and that version."""
+
+        version = self.head.version + 1
+        return (
+            self.model_copy(
+                update={"head": self.head.model_copy(update={"version": version})}
+            ),
+            version,
+        )
+
+    def appended(self, entry: ContextEntry) -> ContextSections:
+        """Append one fact to the tail at a new version, once per id."""
+
+        if any(item.id == entry.id for item in self.tail):
+            return self
+        sections, version = self.bumped()
+        return sections.model_copy(
+            update={
+                "tail": (*sections.tail, entry.model_copy(update={"version": version}))
+            }
+        )
+
+    def requested(self, request: MaintenanceRequest) -> ContextSections:
+        """Ask for Maintenance once per request identity."""
+
+        if any(item.request_id == request.request_id for item in self.head.requests):
+            return self
+        update: dict[str, object] = {
+            "requests": (*self.head.requests, request)[-MAINTENANCE_REQUEST_LIMIT:]
+        }
+        if request.reason.startswith(BUDGET_REASON_PREFIX):
+            update["budget_requested_for"] = self.head.published_version
+        return self.model_copy(update={"head": self.head.model_copy(update=update)})
+
+    def staged_edits_of(self, run_id: RunId) -> bool:
+        """Whether this Maintenance inference already staged an edit."""
+
+        staged = self.head.maintenance
+        if staged is None or staged.run_id != run_id:
+            return False
+        return (
+            staged.standing != self.standing
+            or staged.history != self.history
+            or tuple(entry.id for entry in staged.tail) != staged.frozen_tail
+            or any(entry.version > staged.frozen_version for entry in staged.tail)
+        )
+
+    def wants_budget_request(self) -> bool:
+        """Whether an over-budget render should ask for Maintenance now."""
+
+        head = self.head
+        return head.maintenance is None and head.budget_requested_for != (
+            head.published_version
+        )
+
+
+class ContextEditEntry(BaseModel):
+    """One element of an edited list; an unchanged entry carries only its id."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str | None = Field(default=None, max_length=256)
+    kind: str | None = Field(default=None, min_length=1, max_length=64)
+    text: str | None = None
+    sources: tuple[str, ...] | None = None
+
+
+class ContextEntryRead(BaseModel):
+    """One entry as the code read it: its id and the digest of what it showed."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    digest: str
+
+
+class ContextSegmentEdit(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    base: tuple[ContextEntryRead, ...] = Field(default=(), max_length=_EDIT_LIMIT)
+    entries: tuple[ContextEditEntry, ...] = Field(default=(), max_length=_EDIT_LIMIT)
+
+
+class ContextEdit(BaseModel):
+    """What one CodeRun's code left in ``me.context``, against what it read."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: int = Field(ge=0)
+    standing: ContextSegmentEdit | None = None
+    history: ContextSegmentEdit | None = None
+    tail: ContextSegmentEdit | None = None
+    state: ContextSegmentEdit | None = None
+
+
+def assemble_sections(
+    head: ContextSectionsHead | None, entries: tuple[StoredContextEntry, ...]
+) -> ContextSections:
+    """Rebuild the snapshot from its two stored partitions."""
+
+    ordered = sorted(entries, key=lambda item: item.order)
+    return ContextSections(
+        head=ContextSectionsHead() if head is None else head,
+        **{
+            segment.value: tuple(
+                item.entry for item in ordered if item.segment is segment
+            )
+            for segment in STORED_SEGMENTS
+        },
+    )
+
+
+__all__ = [
+    "ENTRY_TEXT_CHARS",
+    "INSTRUCTIONS_KIND",
+    "STORED_SEGMENTS",
+    "ContextEdit",
+    "ContextEditEntry",
+    "ContextEntry",
+    "ContextEntryRead",
+    "ContextSections",
+    "ContextSectionsHead",
+    "ContextSegment",
+    "ContextSegmentEdit",
+    "MaintenanceRequest",
+    "StagedMaintenance",
+    "StateOverride",
+    "StoredContextEntry",
+    "assemble_sections",
+    "context_entry_id",
+    "entry_digest",
+]

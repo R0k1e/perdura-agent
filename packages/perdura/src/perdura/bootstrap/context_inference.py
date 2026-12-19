@@ -13,6 +13,7 @@ from perdura.app.code_run_submission import (
     CodeSubmissionWriter,
 )
 from perdura.app.code_tool_loop import CodeRunStateAccess
+from perdura.app.context_maintenance import request_maintenance
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.infra.runtime.execution.step_decision_provider import (
     LiveStepInputProvider,
@@ -31,18 +32,20 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     ContextInferenceOrigin,
 )
+from perdura.kernel.context.context_sections import BUDGET_REASON_PREFIX
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.maintenance_history import prepare_maintenance_history
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.context_state_elements import WorkspaceReading
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
+from perdura.kernel.messaging.idempotency import derive_intent_digest
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.maintenance_round import (
     is_idle_maintenance,
 )
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import ContextId, OccurredAt
+from perdura.primitive.identities import ContextId, MessageId, OccurredAt
 from returns.result import Failure, Result
 
 
@@ -142,6 +145,22 @@ class RunNamingInference:
         )
 
 
+# Characters per token when a request's size is judged before it is sent.
+_CHARS_PER_TOKEN = 3
+
+
+def _budget_chars(configured: SystemRuntimeConfig, model_id: str) -> int:
+    """The characters one request may hold under the model's context budget."""
+
+    model = configured.models.get(model_id)
+    window = 128_000 if model is None else model.context_window
+    factor = min(
+        configured.context_budget_measured_factor,
+        configured.context_budget_estimated_factor,
+    )
+    return int(window * factor * _CHARS_PER_TOKEN)
+
+
 @dataclass(frozen=True)
 class ContextCodeInferenceExecutor:
     """Resolve the configured Provider and complete an admitted native inference."""
@@ -156,7 +175,7 @@ class ContextCodeInferenceExecutor:
     clock: Callable[[], OccurredAt]
     admission_deadline: Callable[[], LocalDeadline]
     execution: StepExecutionConfig
-    workspace_routes: Callable[[ContextId], Awaitable[tuple[dict[str, str], ...]]]
+    workspace_routes: Callable[[ContextId], Awaitable[tuple[WorkspaceReading, ...]]]
     state_access: CodeRunStateAccess | None = None
 
     async def __call__(
@@ -188,12 +207,8 @@ class ContextCodeInferenceExecutor:
             state_access=self.state_access,
         )
         goal_revision = state.code_runs.goal_revision.value
-        maintenance_input = (
-            prepare_maintenance_history(state)
-            if is_idle_maintenance(run.invocation)
-            else None
-        )
-        if maintenance_input is not None:
+        maintenance = is_idle_maintenance(run.invocation)
+        if maintenance:
             anchor = None
         elif run.invocation.communication_origin is not None:
             # Only the owner's Dashboard and a parent handoff anchor the code
@@ -217,21 +232,38 @@ class ContextCodeInferenceExecutor:
             anchor = settlement.conversation_reply_to
         workspaces = (
             await self.workspace_routes(state.record.context_id)
-            if state.record.layer is AgentRole.PERSONAL and maintenance_input is None
+            if state.record.layer is AgentRole.PERSONAL and not maintenance
             else ()
         )
+        rendered = render_inference_prompt(
+            state,
+            run,
+            origin,
+            conversation_anchor=anchor,
+            maintenance=maintenance,
+            workspaces=workspaces,
+            now=self.clock(),
+            budget_chars=_budget_chars(configured, model_id),
+        )
+        if rendered.omitted and state.context_sections.wants_budget_request():
+            await request_maintenance(
+                self.writer,
+                context_id=state.record.context_id,
+                request_id=MessageId(
+                    derive_intent_digest(
+                        "context.maintenance.budget", str(origin.operation_id)
+                    )
+                ),
+                reason=(
+                    f"{BUDGET_REASON_PREFIX}: {len(rendered.omitted)} tail entries "
+                    "did not fit"
+                ),
+                occurred_at=self.clock(),
+                deadline=self.admission_deadline(),
+            )
         result = await adapter.complete(
             model_id=model_id,
-            snapshot=render_inference_prompt(
-                state,
-                run,
-                origin,
-                history_limit=configured.code_context_keep_steps,
-                conversation_anchor=anchor,
-                maintenance_input=maintenance_input,
-                workspaces=workspaces,
-                now=self.clock(),
-            ),
+            snapshot=rendered.snapshot,
             inference_id=origin.operation_id,
             goal_revision=goal_revision,
             deadline=lambda: create_local_deadline(
@@ -240,7 +272,7 @@ class ContextCodeInferenceExecutor:
             admission_deadline=self.admission_deadline,
             conversation_anchor=anchor,
             inference_origin=origin,
-            maintenance_input=maintenance_input,
+            maintenance=maintenance,
         )
         if isinstance(result, Failure):
             raise ValueError(f"Context inference failed: {result.failure().code}")

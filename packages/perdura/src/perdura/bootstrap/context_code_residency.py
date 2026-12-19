@@ -114,6 +114,7 @@ from perdura.app.context_delegation import (
     delegation_result,
     terminal_result,
 )
+from perdura.app.context_maintenance import request_maintenance
 from perdura.app.interaction_use_cases import (
     agent_interaction_request_lifecycle,
     interaction_request_lifecycle,
@@ -163,6 +164,7 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
+from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -201,6 +203,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStopPoint,
     CodeRunSubmission,
 )
+from perdura.kernel.context.context_editing import context_view
 from perdura.kernel.context.conversation_projection import awaited_reply
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.events.commands import (
@@ -252,6 +255,7 @@ from perdura.kernel.context.work.records import (
 from perdura.kernel.context.work.returns import WorkReturnRefused
 from perdura.kernel.context.work.waits import work_wait_ended, work_wait_for
 from perdura.kernel.execution.code_run_context import code_run_context_binding
+from perdura.kernel.execution.context_state_elements import WorkspaceReading
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
 from perdura.kernel.execution.namespace_generation import (
     NamespaceCodeRunOwner,
@@ -529,6 +533,33 @@ def _local_object(state: ContextState, object_id: str) -> ResolvedObject | None:
     return None
 
 
+async def workspace_readings(
+    runtime: ContextPythonRuntimeFactory, personal_id: ContextId
+) -> tuple[WorkspaceReading, ...]:
+    """Personal's open Workspaces, each read from its own current record."""
+
+    readings: list[WorkspaceReading] = []
+    for entry in runtime.catalog.state.contexts.entries:
+        intent = entry.intent
+        if (
+            entry.phase is not ContextProvisioningPhase.READY
+            or intent.parent_context_id != personal_id
+            or intent.layer is not AgentRole.WORKSPACE
+        ):
+            continue
+        try:
+            metadata = await runtime.contexts.read_routing_metadata(intent.context_id)
+        except ContextRuntimeUnavailableError:
+            continue
+        if metadata.lifecycle is ContextLifecycle.OPEN:
+            readings.append(
+                WorkspaceReading(
+                    context_id=metadata.context_id, instructions=metadata.instructions
+                )
+            )
+    return tuple(readings)
+
+
 @dataclass(frozen=True)
 class ContextCodeEffects:
     runtime: ContextPythonRuntimeFactory
@@ -762,6 +793,30 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=resolved.model_dump(mode="json"))
             )
+        if request.name in {CONTEXT_READ, MAINTAIN}:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("me.context requires a CodeRun claim")
+                if request.name == CONTEXT_READ:
+                    value = await self._read_context(origin, operation_id)
+                else:
+                    reason = (
+                        request.arguments.get("reason")
+                        if isinstance(request.arguments, dict)
+                        else None
+                    )
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ValueError("me.maintain(reason) takes a reason")
+                    value = await self._request_maintenance(
+                        reason, origin, operation_id, deadline
+                    )
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
         if request.name == ContextHostOperation.HISTORY:
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
@@ -1533,6 +1588,60 @@ class ContextCodeEffects:
             view = await self.capabilities.read_held(state)
         return view.model_dump(mode="json")
 
+    async def _read_context(
+        self, origin: CodeRunOperationOrigin, operation_id: OperationId
+    ) -> JsonObject:
+        """The four lists this CodeRun's ``me.context`` starts from."""
+
+        runtime = self.runtime
+        # Empty for any Context but Personal: only it has Workspaces below it.
+        workspaces = await workspace_readings(runtime, self.context_id)
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.snapshot(self.context_id)
+            _require_live_code_run_operation(state, origin, operation_id)
+            submission = state.code_runs.running_submission(origin.claim_message_id)
+            inference = None if submission is None else submission.inference_origin
+            maintenance_run = (
+                inference.run_id
+                if submission is not None
+                and submission.maintenance
+                and inference is not None
+                else None
+            )
+            view = context_view(
+                state,
+                maintenance_run=maintenance_run,
+                now=runtime.clock(),
+                workspaces=workspaces,
+            )
+            return validate_json_object_projection(
+                view.reading(), location="me.context"
+            )
+
+    async def _request_maintenance(
+        self,
+        reason: str,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> JsonObject:
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.snapshot(self.context_id)
+            _require_live_code_run_operation(state, origin, operation_id)
+        request_id = MessageId(
+            derive_intent_digest("context.maintenance.request", str(operation_id))
+        )
+        await request_maintenance(
+            runtime.contexts,
+            context_id=self.context_id,
+            request_id=request_id,
+            reason=reason,
+            occurred_at=runtime.clock(),
+            deadline=deadline,
+        )
+        return {"requested": True, "reason": reason.strip()}
+
     async def _read_agent_history(
         self,
         request: ContextHistoryRequest,
@@ -1594,6 +1703,7 @@ class ContextCodeEffects:
                 step_seq=request.step_seq,
                 before=request.before,
                 work_item_id=request.work_item_id,
+                refs=request.refs,
             )
             return page.response(request.context_id)
 
@@ -2231,13 +2341,13 @@ class _ResidentCodeRuns:
         settlement = await self._execute(submission, claim)
         namespace = None
         async with self._commit:
-            if (
-                submission.maintenance_input is None
-                # A cancelled CodeRun was stopped because its authority, goal or
-                # operator said so; what it bound is not committed.
-                and settlement.outcome
-                not in {CodeRunOutcome.INTERRUPTED, CodeRunOutcome.CANCELLED}
-            ):
+            # A cancelled CodeRun was stopped because its authority, goal or
+            # operator said so; what it bound is not committed. Maintenance
+            # code curates the context and binds nothing for the Agent.
+            if not submission.maintenance and settlement.outcome not in {
+                CodeRunOutcome.INTERRUPTED,
+                CodeRunOutcome.CANCELLED,
+            }:
                 current = await self._contexts.current(self._owner)
                 command_id = code_run_settlement_command_id(claim.claim_id)
                 reference, _ = await self._publication.publish(
@@ -2275,31 +2385,8 @@ class ContextCodeRuntimeFactory:
 
     async def workspace_routes(
         self, personal_id: ContextId
-    ) -> tuple[dict[str, str], ...]:
-        entries = self.runtime.catalog.state.contexts.entries
-        routes: list[dict[str, str]] = []
-        for entry in entries:
-            intent = entry.intent
-            if (
-                entry.phase is not ContextProvisioningPhase.READY
-                or intent.parent_context_id != personal_id
-                or intent.layer is not AgentRole.WORKSPACE
-            ):
-                continue
-            try:
-                metadata = await self.runtime.contexts.read_routing_metadata(
-                    intent.context_id
-                )
-            except ContextRuntimeUnavailableError:
-                continue
-            if metadata.lifecycle is ContextLifecycle.OPEN:
-                routes.append(
-                    {
-                        "context_id": str(metadata.context_id),
-                        "instructions": metadata.instructions,
-                    }
-                )
-        return tuple(routes)
+    ) -> tuple[WorkspaceReading, ...]:
+        return await workspace_readings(self.runtime, personal_id)
 
     @asynccontextmanager
     async def __call__(

@@ -24,6 +24,10 @@ from perdura.kernel.context.code_run_state import (
     InferenceNote,
     NamespaceView,
 )
+from perdura.kernel.context.context_sections import (
+    ContextSectionsHead,
+    StoredContextEntry,
+)
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.current_state_records import (
@@ -119,6 +123,14 @@ CONTEXT_DELEGATION = keyed_partition_contract(
 )
 CONTEXT_WORKSPACE_GRANTS = singleton_partition_contract(
     ActorStatePartition.CONTEXT_WORKSPACE_GRANTS, ContextWorkspaceGrants
+)
+CONTEXT_SECTIONS_HEAD = singleton_partition_contract(
+    ActorStatePartition.CONTEXT_SECTIONS_HEAD, ContextSectionsHead
+)
+CONTEXT_SECTION_ENTRY = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_SECTION_ENTRY,
+    StoredContextEntry,
+    lambda item: actor_state_record_key(item.entry.id),
 )
 CONTEXT_RESULT_STORE = singleton_partition_contract(
     ActorStatePartition.CONTEXT_RESULT_STORE, ResultStore
@@ -368,6 +380,8 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_RECLAIM_ARCHIVE,
             CONTEXT_DELEGATION,
             CONTEXT_WORKSPACE_GRANTS,
+            CONTEXT_SECTIONS_HEAD,
+            CONTEXT_SECTION_ENTRY,
             CONTEXT_SCHEDULE,
             CONTEXT_OPERATION,
             CONTEXT_CURRENT_OPERATION,
