@@ -192,6 +192,20 @@ class ContextState(BaseModel):
         )
         return None if position is None else self.runs[position]
 
+    def unsettled_operations(self) -> tuple[OperationRecord, ...]:
+        """The Operations without a terminal outcome, in the order they began."""
+
+        operations = self.operations
+        return tuple(
+            operations.operations[position]
+            for position in sorted(
+                operations.position(identity)
+                for identity in _INDEXES.of(
+                    self, lambda: _index(self)
+                ).unsettled_operations
+            )
+        )
+
     def has_conversation_origin(self, origin: RunCommunicationOrigin) -> bool:
         return origin in _INDEXES.of(self, lambda: _index(self)).run_origins
 

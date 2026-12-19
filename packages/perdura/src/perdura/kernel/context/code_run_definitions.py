@@ -3,8 +3,10 @@
 from typing import Annotated
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    OperationOutcome,
     OperationRecord,
     operation_outcome_certainty,
 )
@@ -32,6 +34,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
     INFERENCE_NOTE_CHARS,
     INFERENCE_NOTE_LIMIT,
     CodeRunClaim,
@@ -433,10 +436,30 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             "settled_at": message.meta.at,
         }
     )
-    return state.with_execution(settled).model_copy(
-        update={
-            "inbox": consume_message_deliveries(state.inbox, origin.input_message_id)
-        }
+    inbox = consume_message_deliveries(state.inbox, origin.input_message_id)
+    for answer in _answers_read_with(state, origin):
+        inbox = consume_message_deliveries(inbox, answer)
+    return state.with_execution(settled).model_copy(update={"inbox": inbox})
+
+
+def _answers_read_with(
+    state: ContextState, origin: ContextInferenceOrigin
+) -> tuple[MessageId, ...]:
+    """The answers an inference read with the settlement of the code they were for."""
+
+    if (
+        not state.inbox.has_frame(origin.input_message_id)
+        or (frame := state.inbox.frame(origin.input_message_id)).meta.name
+        != CODE_RUN_SETTLED
+    ):
+        return ()
+    settlement = CodeRunSettlement.model_validate(frame.payload)
+    return tuple(
+        answer
+        for answer in settlement.unread_answers
+        if (item := state.conversation_input(answer)) is not None
+        and not item.claimed
+        and item.assigned_run_id == origin.run_id
     )
 
 
@@ -759,6 +782,11 @@ def _settlement_fact(
         for operation in state.operations.of_code_run(claim.claim_id)
         if operation.request.name != TOOL_OUTCOME_SYSCALL
     )
+    lost_waits = {
+        str(operation.operation_id)
+        for operation in operations
+        if operation.outcome is not OperationOutcome.SUCCEEDED
+    }
     fact = data.settlement.model_copy(
         update={
             "conversation_reply_to": anchor,
@@ -775,6 +803,13 @@ def _settlement_fact(
                     ),
                 )
                 for operation in operations
+            ),
+            "unread_answers": tuple(
+                item.message_id
+                for item in state.conversation_inputs
+                if item.claimed_by is not None
+                and item.claimed_by.kind is InputClaimKind.CODE
+                and item.claimed_by.consumer_id in lost_waits
             ),
         }
     )

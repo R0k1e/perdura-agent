@@ -478,6 +478,7 @@ class ContextRunLoop:
         self._leases: set[RunId] = set()
         self._resident_lock = anyio.Lock()
         self._code_value_lock = anyio.Lock()
+        self._code_observation_lock = anyio.Lock()
         self._code_running: dict[MessageId, _RunningCode] = {}
         self._code_residency_broken = False
         self._dispatching: MessageId | None = None
@@ -1790,9 +1791,7 @@ class ContextRunLoop:
                             )
                             if execute is not None and (
                                 resident_policy is None
-                                or not resident_policy.same_execution_authority(
-                                    file_policy
-                                )
+                                or not file_policy.keeps_authority_of(resident_policy)
                             ):
                                 for active in tuple(self._code_running.values()):
                                     active.cancel(
@@ -1803,6 +1802,7 @@ class ContextRunLoop:
                                     await subscription.receive()
                                 await residency.aclose()
                                 execute = None
+                            resident_policy = file_policy
                             if await self._cancel_obsolete_code_claim(claim):
                                 continue
                             if execute is None:
@@ -1812,7 +1812,6 @@ class ContextRunLoop:
                                 execute = await residency.enter_async_context(
                                     factory(submission, file_policy=file_policy)
                                 )
-                                resident_policy = file_policy
                                 self._code_residency_broken = False
                             if await self._cancel_obsolete_code_claim(claim):
                                 continue
@@ -1988,6 +1987,12 @@ class ContextRunLoop:
         active.scope.cancel()
 
     async def _observe_code_cancellation(self) -> None:
+        # One observation at a time: each compares the policy it reads with
+        # the one before it, so a policy read earlier must not be judged later.
+        async with self._code_observation_lock:
+            await self._observe_code_cancellation_held()
+
+    async def _observe_code_cancellation_held(self) -> None:
         running = tuple(self._code_running.values())
         if not running:
             return
@@ -1997,8 +2002,11 @@ class ContextRunLoop:
             for active in running:
                 active.cancel("The Context execution authority became unavailable")
             return
+        policy: CurrentFilePolicy | None
         try:
-            policy = await self._configurations.runtime_file_policy(state)
+            state, policy = await self._configurations.runtime_file_authority(
+                self.context_id
+            )
         except (ContextCommandRefused, ContextRuntimeUnavailableError, PermissionError):
             policy = None
         operator_cancelled = await self._operator_cancelled_since(state, running)
@@ -2015,7 +2023,7 @@ class ContextRunLoop:
             submission = state.code_runs.running_submission(claim.claim_id)
             if claim.goal_revision != goal_revision:
                 active.cancel("The Context goal changed during this CodeRun")
-            elif policy is None or not active.policy.same_execution_authority(policy):
+            elif policy is None or not policy.keeps_authority_of(active.policy):
                 active.cancel(
                     "The Context execution authority changed during this CodeRun"
                 )
@@ -2023,6 +2031,10 @@ class ContextRunLoop:
                 active.cancel(submission.cancel_reason)
             elif claim.claim_id in operator_cancelled:
                 active.cancel("The operator cancelled this CodeRun")
+            else:
+                # What was widened here counts as held from now on, so taking
+                # it back is a narrowing.
+                active.policy = policy
 
     async def _operator_cancelled_since(
         self, state: ContextState, running: tuple[_RunningCode, ...]
