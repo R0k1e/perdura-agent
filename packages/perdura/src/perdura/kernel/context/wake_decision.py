@@ -21,6 +21,7 @@ from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
     DelegationSettled,
 )
+from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.state import ContextState
@@ -89,8 +90,14 @@ def context_input_wakes(
         return False
     frame = state.inbox.frame(message_id)
     name = frame.meta.name
-    if claimed is None and name not in _REOPENS_ENDED_STEPS and steps_ended(state):
-        # A report of the ended Run's own calls is read with the next input.
+    if (
+        (claimed is None or name in SOURCE_FAILURE_MESSAGE_NAMES)
+        and name not in _REOPENS_ENDED_STEPS
+        and steps_ended(state)
+    ):
+        # A report of the ended Run's own calls, or of a source's health, is
+        # read with the next input. A connection that keeps failing would
+        # otherwise start a Run for every failure.
         return False
     if name == DELEGATION_SETTLED and delegated_result_is_awaited(
         state, DelegationSettled.model_validate(frame.payload)

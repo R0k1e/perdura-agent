@@ -250,7 +250,8 @@ subscription, then the wake table.
 
 While the Step executor remains, a Workspace or child Agent whose last Run
 returned or finally failed in Steps is not woken by a late report of its own
-calls, such as a ready Handle or an abandoned delivery. The report stays
+calls, such as a ready Handle or an abandoned delivery, nor by a notice that a
+source refused an item, became unavailable or was restored. The report stays
 pending and is read with the next message, instruction change or event firing.
 
 ### Delegation
