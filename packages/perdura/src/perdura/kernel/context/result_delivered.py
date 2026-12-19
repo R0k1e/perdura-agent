@@ -53,7 +53,7 @@ RECORD_CONTEXT_RESULT_DELIVERED = CommandName("context.record_result_delivered")
 
 
 class DeliveredResultFile(BaseModel):
-    """One delivered file, by the id `AgentHandle.fetch` takes."""
+    """One delivered file: its resource id and its name."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

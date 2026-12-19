@@ -620,12 +620,13 @@ export const fixtureApi: ApiClient = {
           context_id: item.context_id, updated_at: now - index * 60, working,
           totals: { active_seconds: totals.active_seconds, cost: totals.cost, cost_basis: totals.cost_basis, step_count: totals.step_count, input_tokens: totals.input_tokens, output_tokens: totals.output_tokens, received_count: 0, answered_count: 0 },
           work: working ? { context_id: item.context_id, work_item_id: item.context_id + "-work", goal,
-            activity: manyWorkspaces ? [{
-              kind: "work_change", category: "progress", context_id: item.context_id, message_id: item.context_id + "-wait", source_seq: 2, recorded_at: now - index * 30,
-              message_name: "work.started", goal, work_item_ids: [item.context_id + "-work"],
-              associations: { plans: { availability: "unavailable", references: [] }, results: { availability: "unavailable", references: [] } },
-              detail: { kind: "raw_message", context_id: item.context_id, message_id: item.context_id + "-wait" },
-            }] : [],
+            activity: manyWorkspaces ? [((result) => ({
+              kind: "result_submission" as const, category: "results" as const, context_id: item.context_id, message_id: item.context_id + "-draft", source_seq: 2, recorded_at: result.committed_at,
+              result, title: result.title, version: result.version, work_item_id: result.work_item_id,
+              source_context_id: result.source_context_id, source_run_id: result.source_run_id,
+              associations: { plans: { availability: "unavailable" as const, references: [] }, results: { availability: "unavailable" as const, references: [] } },
+              detail: { kind: "result" as const, context_id: item.context_id, result_id: result.result_id },
+            }))({ ...results[0]!, unseen: false, context_id: item.context_id, result_id: item.context_id + "-draft", title: goal, version: 1, source_context_id: item.context_id, source_run_id: null, work_item_id: item.context_id + "-work", resources: [{ resource_id: item.context_id + "-draft", name: "draft.md", media_type: "text/markdown" }], primary_resource_id: item.context_id + "-draft", committed_at: now - index * 30 })] : [],
           } : null,
           triggers: trigger ? [{
             event_id: item.context_id + "-timer", source_message_id: item.context_id + "-registered",

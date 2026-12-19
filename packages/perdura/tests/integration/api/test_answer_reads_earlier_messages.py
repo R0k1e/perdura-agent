@@ -30,7 +30,8 @@ pytestmark = [
 _ASK_BETWEEN_TWO_MESSAGES = execute_python_turn(
     "Report, ask, and report again.",
     """await me.dashboard.send("Before the question")
-await me.dashboard.request_confirmation("Accept the new date?", "Answer when ready.")
+question = me.dashboard.request_confirmation("Accept the new date?", "Answer when ready.")
+await question.handle()
 await me.dashboard.send("After the question")
 await suspend()""",
 )

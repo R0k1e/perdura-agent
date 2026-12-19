@@ -189,7 +189,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
         shape_doc_from_model(
             MCPCallResult,
             name="MCPCallResultDict",
-            summary="What the MCPCallHandle.get method returns: the kept content blocks.",
+            summary="What awaiting the MCPCallHandle returns: the kept content blocks.",
             descriptions={
                 "content": (
                     "The content blocks, structured first. Each is a dict; "

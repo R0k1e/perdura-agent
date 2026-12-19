@@ -71,7 +71,9 @@ report = {
     signature = activation["signature"]
     assert isinstance(signature, str)
     (function,) = ast.parse(signature + ":\n    pass").body
-    assert isinstance(function, ast.AsyncFunctionDef)
+    assert isinstance(function, ast.FunctionDef)
+    assert function.returns is not None
+    assert ast.unparse(function.returns) == "IMActivationHandle"
     parameters = dict(
         zip(function.args.kwonlyargs, function.args.kw_defaults, strict=True)
     )

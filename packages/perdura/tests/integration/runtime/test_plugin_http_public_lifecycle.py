@@ -238,7 +238,7 @@ def test_plugin_detail_covers_every_surface_category_and_confines_asset_reads(
         download_tool = next(
             tool for tool in detail["tools"] if tool["name"] == "download"
         )
-        assert download_tool["signature"].startswith("await web.download(")
+        assert download_tool["signature"].startswith("web.download(")
         assert download_tool["return_kind"] == "async_handle"
         assert download_tool["handle_type"] == "WebDownloadHandle"
 
@@ -262,10 +262,17 @@ def test_plugin_detail_covers_every_surface_category_and_confines_asset_reads(
                 if protocol.get("method") is not None
             ],
         ]
-        assert any(
-            method["signature"] == "async def get() -> str"
-            for method in serialized_methods
-        )
+        # The download is read by awaiting the Handle itself, so its result
+        # protocol names no reader method; cancel() is the one it serializes.
+        (async_result,) = [
+            protocol
+            for protocol in download_handle["protocols"]
+            if protocol["kind"] == "async_result"
+        ]
+        assert async_result.get("method") is None
+        assert [method["signature"] for method in serialized_methods] == [
+            "async def cancel() -> ControlStatusDict"
+        ]
 
         # A plugin declaring no Hook/Provider/Memory surface reports it as an
         # empty tuple/null, not an error — the category still round-trips.

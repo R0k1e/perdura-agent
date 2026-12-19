@@ -1882,7 +1882,9 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 == invoice
             )
             # The delegation, the report, its settlement wake and the Personal
-            # follow-up.
+            # follow-up. The settlement wake may follow the restart, so the
+            # count is read once the second Workspace has taken its last turn.
+            await inference.await_script_consumed()
             assert held_requests + inference.request_count == 4
 
             cancelled_id = WorkItemId("cancelled-invoice-review")

@@ -301,7 +301,7 @@ class InteractionChooseManyResult(BaseModel):
 _APPROVAL_RESULT_SHAPE = shape_doc_from_model(
     InteractionDecisionResult,
     name="ApprovalResultDict",
-    summary="Terminal answer to request_approval, returned by the ApprovalRequestHandle.get method.",
+    summary="Terminal answer to request_approval, returned by awaiting the ApprovalRequestHandle.",
     descriptions={
         "status": "Terminal interaction status.",
         "message_id": "The answering Message's identifier, once answered.",
@@ -318,7 +318,7 @@ _APPROVAL_RESULT_SHAPE = shape_doc_from_model(
 _CONFIRMATION_RESULT_SHAPE = shape_doc_from_model(
     InteractionConfirmationResult,
     name="ConfirmationResultDict",
-    summary="Terminal answer to request_confirmation, returned by the ConfirmationRequestHandle.get method.",
+    summary="Terminal answer to request_confirmation, returned by awaiting the ConfirmationRequestHandle.",
     descriptions={
         "status": "'answered' when the responder said yes; 'declined' when they said no.",
         "message_id": "The answering Message's identifier, once answered.",
@@ -335,7 +335,7 @@ _CONFIRMATION_RESULT_SHAPE = shape_doc_from_model(
 _INPUT_RESULT_SHAPE = shape_doc_from_model(
     InteractionInputResult,
     name="InputResultDict",
-    summary="Terminal answer to request_input, returned by the InputRequestHandle.get method.",
+    summary="Terminal answer to request_input, returned by awaiting the InputRequestHandle.",
     descriptions={
         "status": "'answered' when the responder submitted the form; 'declined' when they declined it.",
         "message_id": "The answering Message's identifier, once answered.",
@@ -352,7 +352,7 @@ _INPUT_RESULT_SHAPE = shape_doc_from_model(
 _SECRET_RESULT_SHAPE = shape_doc_from_model(
     InteractionSecretResult,
     name="SecretResultDict",
-    summary="Terminal answer to request_secret, returned by the SecretRequestHandle.get method.",
+    summary="Terminal answer to request_secret, returned by awaiting the SecretRequestHandle.",
     descriptions={
         "status": "'answered' when the responder submitted the secrets; 'declined' when they declined.",
         "message_id": "The answering Message's identifier, once answered.",
@@ -371,7 +371,7 @@ _SECRET_RESULT_SHAPE = shape_doc_from_model(
 _CHOOSE_ONE_RESULT_SHAPE = shape_doc_from_model(
     InteractionChooseOneResult,
     name="ChooseOneResultDict",
-    summary="Terminal answer to request_choice, returned by the ChooseOneRequestHandle.get method.",
+    summary="Terminal answer to request_choice, returned by awaiting the ChooseOneRequestHandle.",
     descriptions={
         "status": "Terminal interaction status.",
         "message_id": "The answering Message's identifier, once answered.",
@@ -390,7 +390,7 @@ _CHOOSE_ONE_RESULT_SHAPE = shape_doc_from_model(
 _CHOOSE_MANY_RESULT_SHAPE = shape_doc_from_model(
     InteractionChooseManyResult,
     name="ChooseManyResultDict",
-    summary="Terminal answer to request_choices, returned by the ChooseManyRequestHandle.get method.",
+    summary="Terminal answer to request_choices, returned by awaiting the ChooseManyRequestHandle.",
     descriptions={
         "status": "Terminal interaction status.",
         "message_id": "The answering Message's identifier, once answered.",

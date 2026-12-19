@@ -397,8 +397,6 @@ def _command_definitions(
                 active_origin_validator=_origin_is_active,
                 visible_plugin_validator=_plugin_is_active,
                 message_definitions=definitions,
-                terminal_settlement_planner=lambda state, batch: (),
-                terminal_settlement_message_names=frozenset(),
             )
         )
     }

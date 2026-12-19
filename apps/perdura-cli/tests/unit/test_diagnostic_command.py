@@ -477,8 +477,6 @@ def test_subtree_export_keeps_failed_descendants_and_excludes_sibling(
     assert b"<secret:PERDURA_DIAG_SECRET_TOKEN>" in rendered
     assert b"sandbox_failed" in rendered
     assert tree.operation_id.encode() in rendered
-    assert tree.wait_message_id.encode() in rendered
-    assert tree.awaited_message_id.encode() in rendered
     assert tree.failure_message_id.encode() in rendered
     assert tree.grandchild_run_id.encode() in rendered
     assert b"context.closed" in rendered

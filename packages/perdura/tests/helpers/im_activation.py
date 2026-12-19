@@ -274,17 +274,21 @@ TYPED_REPORT_TURN = typed_report_program()
 DELAYED_ACTIVATE_TURN = TYPED_ACTIVATE_TURN.replace(
     'activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")',
     """activation = profile.activate_for_context(chat_id=chosen.session_id, greeting="Connection ready.")
+import asyncio
+# The provider holds the greeting until the test sees the park marker, so a
+# bounded wait expires first; stopping it leaves the activation running.
 try:
-    await activation
-except Exception:
-    pending_read_refused = True
+    async with asyncio.timeout(1):
+        await activation
+except TimeoutError:
+    pending_wait_expired = True
 else:
-    raise AssertionError("An unacknowledged activation was already readable")""",
+    raise AssertionError("An unacknowledged activation already had its outcome")""",
 )
 
 DELAYED_REPORT_TURN = TYPED_REPORT_TURN.replace(
     'report = {"activation_refusals": activation_refusals,',
-    'report = {"pending_read_refused": pending_read_refused, "activation_refusals": activation_refusals,',
+    'report = {"pending_wait_expired": pending_wait_expired, "activation_refusals": activation_refusals,',
 )
 
 # The scanned flow records every refusal instead of failing its Step, so the

@@ -243,7 +243,7 @@ async def _run(
                 for operation in pending.operations.operations
                 if operation.request.name == "im.activation"
             ]
-            assert pending_activation.outcome is None
+            assert pending_activation.outcome is None, pending_activation.error
             assert pending_activation.result is None
             assert (len(work.greeted) if bot_first else len(work.sent)) == 1
             assert work.receipts == []
@@ -542,7 +542,7 @@ async def test_scanned_profile_attaches_only_the_explicitly_granted_discovered_c
 
 
 @pytest.mark.anyio
-async def test_an_activation_is_not_readable_until_its_provider_acknowledges(
+async def test_an_activation_has_no_outcome_until_its_provider_acknowledges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     report, doubles = await _run(
@@ -555,7 +555,7 @@ async def test_an_activation_is_not_readable_until_its_provider_acknowledges(
         delayed_send=True,
     )
     assert report == {
-        "pending_read_refused": True,
+        "pending_wait_expired": True,
         "activation_refusals": ["missing", "unknown"],
         "status": "connected",
         "session": "oc_direct",

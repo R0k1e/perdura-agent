@@ -1,10 +1,10 @@
-"""Personal reads idle once a handed-off job is delivered and forwarded.
+"""Personal reads idle once a handed-off job is delivered and announced.
 
 Personal hands a comparison to a workspace. The workspace completes a Work
 item with the file and waits; the delivered result reaches Personal as a
-notice. Personal fetches and forwards the file, thanks the workspace, which
-then returns, and parks once the result is in. The Dashboard reads Personal
-as idle, and automatic Run names expose no Host path.
+notice. Personal tells the person, thanks the workspace, which then returns,
+and parks once the result is in. The Dashboard reads Personal as idle, and
+automatic Run names expose no Host path.
 
 The workspace returns only after Personal has taken the delivery, so the
 delivery alone starts Personal's second Run. The person's request is the
@@ -55,18 +55,11 @@ await comparison.complete(title="Framework comparison", files=[path])
 await suspend()""",
 )
 _CHILD_RETURNS = execute_python_turn("Thanked; return.", "return")
-_FETCH_AND_FORWARD = execute_python_turn(
-    "Fetch the file, forward it, thank the workspace and park.",
-    """from pathlib import Path
-listed = await workspace.list(include_archived=True)
-rows = await listed[0].deliveries()
-row, = rows
-assert row["kind"] == "result"
-assert row["name"] == "framework-comparison.md"
-written = await listed[0].fetch(row)
-assert Path(written).read_bytes() == b"# Comparison\\n"
-await me.dashboard.send("Here is the comparison.", files=[written])
-await listed[0].send("Thanks, it is forwarded.")
+_ANNOUNCE_AND_THANK = execute_python_turn(
+    "Tell the person, thank the workspace and park.",
+    """listed = await workspace.list(include_archived=True)
+await me.dashboard.send("The comparison is ready.")
+await listed[0].send("Thanks, the person has it.")
 await suspend()""",
 )
 _RESULT_IN = execute_python_turn("The workspace returned; park.", "await suspend()")
@@ -91,7 +84,7 @@ async def test_a_delivered_and_forwarded_handoff_reads_idle(
     turns = (
         _HAND_OFF,
         _CHILD_DELIVERS,
-        _FETCH_AND_FORWARD,
+        _ANNOUNCE_AND_THANK,
         _CHILD_RETURNS,
         _RESULT_IN,
     )

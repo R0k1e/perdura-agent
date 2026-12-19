@@ -37,12 +37,13 @@ pytestmark = pytest.mark.anyio
 
 _CHOICE_PROGRAM = execute_python_turn(
     "Ask the operator to pick a color.",
-    """await me.dashboard.request_choice(
+    """choice = me.dashboard.request_choice(
     "Choose color",
     "Pick one color.",
     question="Red or blue?",
     options=[{"value": "blue", "label": "Blue"}, {"value": "red", "label": "Red"}],
 )
+await choice.handle()
 await suspend()""",
 )
 _WAIT_PROGRAM = execute_python_turn(

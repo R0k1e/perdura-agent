@@ -48,7 +48,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
     web_search_results = shape_doc_from_model(
         WebSearchResultsView,
         name="WebSearchResultsDict",
-        summary="The value returned by the WebSearchHandle.get method.",
+        summary="The value returned by awaiting the WebSearchHandle.",
         descriptions={
             "query": "The query that was searched.",
             "results": "Ranked search hits.",
@@ -63,7 +63,7 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
         web_search_results,
         ShapeDoc(
             name="WebResponseDict",
-            summary="The response returned by the WebRequestHandle.get method: what a requests.Response holds as data.",
+            summary="The response returned by awaiting the WebRequestHandle: what a requests.Response holds as data.",
             fields=(
                 ShapeFieldDoc(
                     name="status_code",

@@ -96,7 +96,7 @@ async def test_a_stopped_await_leaves_the_operation_running_for_the_next_await(
                     "try:\n"
                     # The origin holds the body until the test sees this wait
                     # end, so this bound always expires first.
-                    "    async with asyncio.timeout(0.2):\n"
+                    "    async with asyncio.timeout(5):\n"
                     "        await download\n"
                     "except TimeoutError:\n"
                     "    stopped = True\n"
@@ -174,7 +174,7 @@ async def test_a_cancelled_await_ends_its_code_run_and_a_later_code_run_reads_th
                     "import asyncio\n"
                     f"download = web.download({url!r})\n"
                     "try:\n"
-                    "    async with asyncio.timeout(0.2):\n"
+                    "    async with asyncio.timeout(5):\n"
                     "        await download\n"
                     "except TimeoutError:\n"
                     "    stopped = True\n"

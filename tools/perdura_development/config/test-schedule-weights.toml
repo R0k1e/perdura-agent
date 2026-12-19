@@ -138,7 +138,7 @@
 "packages/perdura/tests/integration/runtime/test_every_context_compacts_through_one_entry.py::test_every_window_compacts_and_falls_back_within_budget[asyncio-minus_l]" = 18
 "packages/perdura/tests/integration/runtime/test_every_context_compacts_through_one_entry.py::test_every_window_compacts_and_falls_back_within_budget[asyncio-minus_pi]" = 18
 "packages/perdura/tests/integration/runtime/test_every_handed_off_thing_is_a_workspace.py::test_no_agent_closes_itself_and_personal_reopens_an_archived_workspace[asyncio]" = 18
-"packages/perdura/tests/integration/runtime/test_im_activation_on_a_host.py::test_an_activation_is_not_readable_until_its_provider_acknowledges[asyncio]" = 18
+"packages/perdura/tests/integration/runtime/test_im_activation_on_a_host.py::test_an_activation_has_no_outcome_until_its_provider_acknowledges[asyncio]" = 18
 "packages/perdura/tests/integration/runtime/test_im_activation_on_a_host.py::test_scanned_profile_attaches_only_the_explicitly_granted_discovered_chat[asyncio]" = 18
 "packages/perdura/tests/integration/runtime/test_started_step_settlement.py::test_a_started_step_settles_after_its_compute_deadline_with_recorded_evidence[asyncio]" = 18
 "packages/perdura/tests/integration/runtime/test_tool_browser_lifecycle.py::test_page_input_properties_record_only_calls_and_keep_siblings_after_timeout[asyncio]" = 18
