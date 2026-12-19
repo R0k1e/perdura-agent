@@ -462,3 +462,44 @@ An explicitly configured service likewise retains its original Instance or
 Context declaring owner. A Context selecting a service does not become its
 owner. Credential references resolve in that declaring namespace, while
 permission decisions still use the full caller lineage and current NONE rules.
+
+## Source versions
+
+An Operation that reads an external source records which version it read, in
+the `sources` of its ledger record. The Operation ledger is the only record of
+a read; there is no source registry beside it.
+
+| Source | Version | Recorded on |
+| --- | --- | --- |
+| A file Agent code opened in the resident process | Digest of the bytes read | One `file.read` Operation per report: when the CodeRun ends, or with a call that declares `based_on` |
+| A page fetched by `web.download` | Its `ETag`, else its `Last-Modified`, else none | The download |
+| The file a download wrote | Digest of its bytes; not recorded when a secret was masked in it | The download |
+| The Context's instructions | Their revision | The CodeRun that ran under them |
+
+A page that states no version, or that was requested with headers or secrets a
+later check would not repeat, is recorded with no version. The Runtime never
+derives one.
+
+A mutating call and `item.complete` accept `based_on=[...]`, at most 64 paths,
+URLs, Handles, context entries or object ids. A path or URL stands for the
+version this CodeRun read last, else the one its Context read last. An `r_` id
+stands for everything that CodeRun read and the instructions it ran under, a
+`w_` id for the sources its completion declared, and an `e_` id for the
+versions stored with the entry. A conclusion drawn by an earlier CodeRun is
+therefore cited by its `r_` or `e_` id, since the path may have been read again
+since. A source never read, or read without a version, is refused, because
+nothing could be compared.
+
+The Runtime compares twice: before the call prepares anything, and again under
+the Host's mutation hold immediately before the effect is submitted. A
+difference fails the Operation and raises `StaleSource` with `.reference`,
+`.read` and `.current` (None when the source is gone). A source that cannot be
+checked also stops the effect, as `OperationFailed`. The comparison calls no
+model. The versions a WorkItem's completion rested on are stored with it.
+
+Two windows remain, because these sources are not the Runtime's to lock. A
+page is asked once, with a conditional request of at most 10 seconds before the
+hold, and may change after it answered. Another program may write a file
+between the second comparison and the commit. Revisions the Runtime owns have
+no window. A file that this CodeRun wrote itself counts as read in the version
+it wrote.

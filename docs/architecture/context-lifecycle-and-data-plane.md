@@ -199,9 +199,9 @@ and `raise NeedsDecision(...)` asks for the model's judgment.
 After each CodeRun settles, the resident process produces the variable
 observation, the default content of the current state's namespace rows: each
 top-level name with its type, a short value, the CodeRun (id and title) that
-last wrote it, when, whether running code is writing it now, and the source and
-version of a value read from a source; each function with its signature,
-docstring and defining CodeRun. It is part of the namespace snapshot and
+last wrote it, when, and whether running code is writing it now; each function
+with its signature, docstring and defining CodeRun. A value rests on what that
+CodeRun read, so the `r_` id in its row is the reference to cite for it. It is part of the namespace snapshot and
 renders without any per-turn source.
 
 ### Settings
@@ -323,7 +323,17 @@ ids, and requests Maintenance again. Every omitted entry stays readable through
 `me.history`.
 
 T2 and T3 entries record their `sources` as the ids of the records they came
-from. When a WorkItem one of them cites is updated, completed or cancelled,
+from, and the Runtime stores beside them the version of each file, page and
+instructions revision those records rest on. Rewriting an entry keeps both the
+link and the version: the version advances only when a CodeRun of the same
+inference read the source again, and dropping a link takes a new entry. When
+Maintenance starts, the Runtime compares each stored version with the source
+and its input lists every changed one with the version read, the current one,
+the record that read it and the entries resting on it. An unchanged source adds
+nothing, and files and pages are compared only then and at an effect that
+declares them: no watcher runs for them.
+[Operations and their sources](tool-kernel-execution-model.md#source-versions)
+owns the versions and the comparison. When a WorkItem one of them cites is updated, completed or cancelled,
 the Runtime requests Maintenance and names the citing entries; Maintenance
 input lists them, and the Agent rewrites them from the source rather than
 patching a copy. A WorkItem completed or cancelled is also a milestone
