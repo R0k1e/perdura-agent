@@ -412,8 +412,7 @@ def _revocation_script(attempts: str):
             "Connect and send once.",
             _START + 'connecting = comms.email.connect("vendor")\n'
             "account = await connecting\n"
-            "original = await account.open('INBOX', '7')\n"
-            "await original\n" + _send("Granted") + _PARK,
+            "original = await account.open('INBOX', '7')\n" + _send("Granted") + _PARK,
         ),
         execute_python_turn("Use the revoked object.", _REFUSED + attempts + _PARK),
         execute_python_turn("Finish.", "await ledger.cancel()\nreturn"),

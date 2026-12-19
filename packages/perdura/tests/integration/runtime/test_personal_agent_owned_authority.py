@@ -454,15 +454,6 @@ await request.reply("child-ready")
 await suspend()""",
                 ),
             )
-            # Completing the ordinary outside report wakes this goal once.
-            # That wake is not a new model decision and must stay parked.
-            inference.enqueue_for(
-                "Check inherited boundaries and reply.",
-                execute_python_turn(
-                    "Park after the ordinary outside report completes.",
-                    "await suspend()",
-                ),
-            )
             inference.enqueue_for(
                 "Own and communicate with a child.",
                 execute_python_turn(
