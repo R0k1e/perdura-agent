@@ -147,4 +147,72 @@ async def test_every_page_of_a_delivered_task_agrees_on_its_code_runs(
         assert whole["code_run_count"] == 3
 
 
+_DELIVER_TWICE = """\
+from pathlib import Path
+
+report = Path(me.workspace) / "report.md"
+report.write_text("North 40, south 2.")
+for title in ("Report the harvest", "Report the solstice"):
+    item = await work.create(title, done_when="report.md is delivered.")
+    await item.start()
+    await item.complete(result=title, files=[report])
+"""
+
+
+async def test_each_task_keeps_its_own_delivery_of_an_identical_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (code_tool_turn("Deliver both.", _DELIVER_TWICE), "Both are delivered."),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Report both")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: bool(state.code_runs.settled),
+                what="both deliveries",
+            )
+            (run,) = state.code_runs.settled
+            assert run.traceback is None
+            delivered = {}
+            for item in state.work.items:
+                receipt = await _read(
+                    host, f"contexts/{context}/receipts/{item.work_item_id}"
+                )
+                shown = receipt["item"]
+                assert isinstance(shown, dict)
+                (result,) = _rows(shown["results"])
+                assert result["title"] == item.goal
+                assert result["work_item_id"] == item.work_item_id
+                (resource,) = _rows(result["resources"])
+                delivered[item.goal] = (result["version"], resource["resource_id"])
+            (harvest, harvest_file) = delivered["Report the harvest"]
+            (solstice, solstice_file) = delivered["Report the solstice"]
+            assert (harvest, solstice) == (1, 2)
+            digests = {
+                state.resources.require(resource_id).digest
+                for resource_id in (harvest_file, solstice_file)
+            }
+            assert len(digests) == 1
+            submissions = [
+                row
+                for row in _rows(
+                    (
+                        await _read(
+                            host, f"contexts/{context}/activity?filter=all&limit=50"
+                        )
+                    )["items"]
+                )
+                if row["kind"] == "result_submission"
+            ]
+            assert {row["work_item_id"] for row in submissions} == {
+                item.work_item_id for item in state.work.items
+            }
+
+
 __all__: list[str] = []

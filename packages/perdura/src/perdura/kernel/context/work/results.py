@@ -69,8 +69,11 @@ def publish_files(
     for index, item in enumerate({file.path: file for file in files}.values()):
         head = heads.get(item.path)
         digest = state.resources.require(item.resource.resource_id).digest
-        if head is not None and (
-            state.resources.require(head.file.resource.resource_id).digest == digest
+        # The bytes are stored once, but each WorkItem records its own delivery.
+        if (
+            head is not None
+            and work_item_id in (None, head.work_item_id)
+            and state.resources.require(head.file.resource.resource_id).digest == digest
         ):
             refs.append(head.ref)
             continue

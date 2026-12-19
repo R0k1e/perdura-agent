@@ -656,8 +656,10 @@ disclosures.
 
 A delivered file has one result per delivering Context and canonical actual path.
 The Context writer snapshots each authorized path, including files outside the
-workspace. Changed bytes advance the version. Identical bytes reuse the head
-and keep its position. `await item.complete(result=..., files=[...])` commits
+workspace. Changed bytes advance the version. Identical bytes from
+the same WorkItem, or published without one, reuse the head and keep its
+position. Another WorkItem that delivers the same bytes gets the next version
+under its own title and time; the bytes are stored once. `await item.complete(result=..., files=[...])` commits
 the completion with its exact file version references, after validating
 `result` against the delegator's `returns`. The completion title defaults to
 the WorkItem's title. With no files, completion records fulfilment alone.
