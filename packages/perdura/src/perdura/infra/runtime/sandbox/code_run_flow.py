@@ -26,6 +26,7 @@ import os
 import signal
 import sys
 import threading
+import time
 import traceback
 import types
 from collections.abc import Coroutine, Iterator, Mapping
@@ -121,6 +122,7 @@ class CodeRunTask(ContextHolder):
     filename: str
     source_lines: list[str]
     args: Mapping[str, object]
+    started_at: float = field(default_factory=time.time)
     stdout: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
     stderr: _TailBuffer = field(default_factory=lambda: _TailBuffer(OUTPUT_TAIL_CHARS))
     tasks: set[asyncio.Task[object]] = field(default_factory=set)

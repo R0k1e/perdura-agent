@@ -99,6 +99,21 @@ class InteractionRequestContent(BaseModel):
     )
     subscription_id: SubscriptionId | None = None
 
+    @property
+    def answered_each_time(self) -> bool:
+        """Whether the code that asked uses this approval once and leaves no rule."""
+
+        return (
+            self.run_id is None
+            and self.subscription_id is None
+            and isinstance(self.request, ApprovalRequest)
+            and any(
+                is_person_answered_object(requirement.object)
+                for permission in self.request.permissions
+                for requirement in permission.requirements
+            )
+        )
+
     @model_validator(mode="after")
     def _require_approval_disclosure(self) -> InteractionRequestContent:
         if self.run_id is not None and self.subscription_id is not None:
@@ -110,15 +125,17 @@ class InteractionRequestContent(BaseModel):
             self.run_id is None
             and self.subscription_id is None
             and isinstance(self.request, ApprovalRequest)
-            and not all(
-                is_person_answered_object(requirement.object)
-                for permission in self.request.permissions
-                for requirement in permission.requirements
+            and len(
+                {
+                    is_person_answered_object(requirement.object)
+                    for permission in self.request.permissions
+                    for requirement in permission.requirements
+                }
             )
+            > 1
         ):
             raise ValueError(
-                "An approval of its Context asks only about what the person answers "
-                "for each time"
+                "A folder, a deletion or an instance change is asked on its own card"
             )
         if self.subscription_id is not None and not isinstance(
             self.request, ApprovalRequest

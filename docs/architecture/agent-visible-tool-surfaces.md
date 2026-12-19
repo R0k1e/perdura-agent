@@ -758,7 +758,7 @@ from the runtime is a valid input wherever an instant is accepted.
 | Surface | Direction | Kind |
 | --- | --- | --- |
 | `item.meta["at"]` | read | ISO-8601 string carrying the Agent's UTC offset |
-| `me.started_at` | read | ISO-8601 string carrying the Agent's UTC offset, byte-identical between its printed line and its live binding |
+| `me.started_at` | read | ISO-8601 string carrying the Agent's UTC offset, byte-identical between its printed line and its live binding; in a CodeRun, when that CodeRun started |
 | Inbox header `at=` | read (comment) | the same wall-clock time without the offset; the zone is stated once in `me.settings.user_timezone` |
 | `timestamp` on task history, shell and browser records | read | epoch seconds, `float` |
 | `IMSetupState.expire_at` | read | epoch seconds, `float` (the gateway and Dashboard statuses keep the provider's milliseconds) |
@@ -983,9 +983,11 @@ inherits through lineage and is not copied into a child. An explicit none remain
 
 `ChannelHandle.request_approval(permissions)` remains an explicit typed
 request on a Channel the caller belongs to and a person reads. The same
-interaction protocol serves IM session handles. A CodeRun does not ask
-approvals: the operation that needs a permission asks for it. Requests already decided by current policy receive the
+interaction protocol serves IM session handles. Code that awaits the request
+holds the answer and goes on with it. Requests already decided by current policy receive the
 policy answer; pending equivalent requirements reuse their existing request.
+A folder, a deletion or an instance change is asked on its own card and is
+answered for that one use only.
 The returned `ApprovalRequestHandle` exposes that request's recorded decision.
 Reasons explain canonical requirements; command output and private boundary
 facts remain execution evidence rather than a second approval authority.

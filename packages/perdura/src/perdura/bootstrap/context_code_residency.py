@@ -51,7 +51,11 @@ from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.execution.workdir import PRIVATE_DOWNLOADS_ROOT_RELATIVE, FileAccess
 from perdura.abi.json import JsonObject, JsonValue, validate_json_object_projection
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.plugin.channel import ChannelOperation, ChannelSendIntent
+from perdura.abi.plugin.channel import (
+    ChannelHistoryIntent,
+    ChannelOperation,
+    ChannelSendIntent,
+)
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import (
     CANCEL_EVENT_SUBSCRIPTION,
@@ -86,6 +90,7 @@ from perdura.abi.plugin.permission import (
     PermissionLevel,
     PermissionRequirement,
     RuntimeResourcePermissionObject,
+    is_person_answered_object,
 )
 from perdura.abi.plugin.secret_boundary import bound_secret_arguments
 from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
@@ -162,10 +167,16 @@ from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     step_operation_origin,
 )
 from perdura.infra.runtime.execution.run_communication_operations import (
+    channel_history_page,
     required_text,
 )
 from perdura.infra.runtime.execution.run_interaction_operations import (
+    PermissionApprovalIntent,
+    approval_card,
+    honor_denied_answers,
     interaction_request,
+    missing_permission,
+    requested_requirements,
 )
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
@@ -200,6 +211,7 @@ from perdura.kernel.communication.queries import (
     interaction_response_for,
     members_for_channel,
     message_by_id,
+    pending_permission_request,
 )
 from perdura.kernel.context.code_run_definitions import (
     code_run_settlement_command_id,
@@ -437,16 +449,21 @@ class CodeCardQuery(BaseModel):
     interaction_intent: InteractionIntent
 
 
-# The cards a CodeRun asks a person. An approval is asked by the operation
-# that needs the permission, never by code.
+# The cards a CodeRun asks a person.
 _CARD_OPERATIONS = frozenset(
     {
+        InteractionOperation.REQUEST_APPROVAL.value,
         InteractionOperation.REQUEST_CONFIRMATION.value,
         InteractionOperation.COLLECT_INPUT.value,
         InteractionOperation.COLLECT_SECRET.value,
         InteractionOperation.CHOOSE_ONE.value,
         InteractionOperation.CHOOSE_MANY.value,
     }
+)
+
+
+_CHANNEL_HISTORY = frozenset(
+    {ChannelOperation.MESSAGES.value, ChannelOperation.THREAD.value}
 )
 
 
@@ -925,18 +942,23 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
-        if request.name == ChannelOperation.MESSAGES.value:
-            # Inputs reach the model through the conversation and routing;
-            # what this Agent received and did is read with me.history.
-            return RecordedSyscallFailure(
-                error=expected_syscall_error(
-                    "channel.messages() is not offered here; read me.history()",
-                    category=SyscallErrorCategory.POLICY,
-                    code=SyscallErrorCode("channel_messages_refused"),
-                    summary="read me.history() instead",
-                    details={},
+        if request.name in _CHANNEL_HISTORY:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("A Channel read requires its current CodeRun")
+                value = await self._read_channel(
+                    ChannelOperation(request.name),
+                    ChannelHistoryIntent.model_validate(request.arguments),
+                    origin,
+                    operation_id,
                 )
-            )
+            except (LookupError, PermissionDeniedError, OSError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
         raise PermissionError("This operation has no CodeRun authority")
 
     async def _send_channel(
@@ -946,13 +968,13 @@ class ContextCodeEffects:
         operation_id: OperationId,
         deadline: LocalDeadline,
     ) -> JsonObject:
-        """Post one text message from this Context on a Channel it belongs to.
+        """Post one message from this Context on a Channel it belongs to.
 
         This is the only way code speaks: the model's own text reaches nobody.
+        A secret reference in place of the text is posted as its name.
         """
 
-        if not isinstance(intent.text, str) or intent.files or intent.alert:
-            raise ValueError("A message from code carries plain text only")
+        text = str(intent.text)
         runtime = self.runtime
         sender = context_endpoint_id(self.context_id)
         command_id = CommandId(
@@ -967,8 +989,7 @@ class ContextCodeEffects:
                 raise PermissionError("A message requires its current CodeRun")
             communication = state.communication
             channel_id = intent.channel_id
-            if not communication.is_member(channel_id, sender):
-                raise PermissionError("This Agent is not a member of the Channel")
+            self._require_member(state, channel_id)
             reply_to = (
                 MessageId(intent.reply_to_message_id)
                 if intent.reply_to_message_id
@@ -981,21 +1002,14 @@ class ContextCodeEffects:
                         "A reply must answer a message of the same Channel"
                     )
             if message_by_id(communication, message_id) is None:
-                policy = await runtime.configurations.runtime_file_policy(state)
-                channel = PermissionRequirement(
-                    object=ChannelPermissionObject(
-                        instance_id=policy.instance_id,
-                        context_id=self.context_id,
-                        channel_id=channel_id,
-                    ),
-                    level=PermissionLevel.READ_WRITE,
+                await self._require_channel_held(
+                    state, channel_id, PermissionLevel.READ_WRITE
                 )
-                decision = policy.resolve((channel,), ownership=(channel,))
-                if not decision.permits_effect:
-                    raise PermissionDeniedError(
-                        tuple(dict.fromkeys((*decision.denied, *decision.missing))),
-                        refusal=decision.refusal,
-                    )
+                occurred_at = runtime.clock()
+                attach = self._attacher(intent.files, self.context_id)
+                attachments = (
+                    () if attach is None else await attach(command_id, occurred_at)
+                )
                 await runtime.contexts.submit(
                     self.context_id,
                     Command(
@@ -1005,13 +1019,14 @@ class ContextCodeEffects:
                             channel_id=channel_id,
                             sender_endpoint_id=sender,
                             content=TextMessageContent(
-                                kind=MessageContentKind.TEXT, text=intent.text
+                                kind=MessageContentKind.TEXT, text=text
                             ),
-                            attachments=(),
+                            attachments=attachments,
                             message_id=message_id,
-                            occurred_at=runtime.clock(),
+                            occurred_at=occurred_at,
                             reply_to=reply_to,
                             origin=None,
+                            alert=intent.alert,
                             code_run_id=str(claim.code_run_id),
                         ),
                     ),
@@ -1020,9 +1035,59 @@ class ContextCodeEffects:
         return {
             "channel_id": str(channel_id),
             "message_id": str(message_id),
-            "text": intent.text,
+            "text": text,
             "reply_to_message_id": intent.reply_to_message_id,
         }
+
+    def _require_member(self, state: ContextState, channel_id: ChannelId) -> None:
+        if not state.communication.is_member(
+            channel_id, context_endpoint_id(self.context_id)
+        ):
+            raise PermissionError("This Agent is not a member of the Channel")
+
+    async def _require_channel_held(
+        self, state: ContextState, channel_id: ChannelId, level: PermissionLevel
+    ) -> None:
+        policy = await self.runtime.configurations.runtime_file_policy(state)
+        channel = PermissionRequirement(
+            object=ChannelPermissionObject(
+                instance_id=policy.instance_id,
+                context_id=self.context_id,
+                channel_id=channel_id,
+            ),
+            level=level,
+        )
+        decision = policy.resolve((channel,), ownership=(channel,))
+        if not decision.permits_effect:
+            raise PermissionDeniedError(
+                tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                refusal=decision.refusal,
+            )
+
+    async def _read_channel(
+        self,
+        operation: ChannelOperation,
+        intent: ChannelHistoryIntent,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        """One page of a Channel this Agent belongs to, or of a thread in it."""
+
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.snapshot(self.context_id)
+            _require_live_code_run_operation(state, origin, operation_id)
+            await runtime.configurations.require_context_access_held(self.context_id)
+            self._require_member(state, intent.channel_id)
+            await self._require_channel_held(
+                state, intent.channel_id, PermissionLevel.READ
+            )
+        return channel_history_page(
+            state,
+            operation,
+            intent,
+            private_root=self.publications.projection.shared_root,
+        )
 
     async def _create_agent(
         self,
@@ -1404,7 +1469,6 @@ class ContextCodeEffects:
         it, or the model as an input when no code awaits it.
         """
 
-        card = interaction_request(operation, arguments)
         channel_id = ChannelId(required_text(arguments, "channel_id"))
         runtime = self.runtime
         async with runtime.coordinator.hold():
@@ -1413,6 +1477,20 @@ class ContextCodeEffects:
             claim = state.code_runs.running_claim(origin.claim_message_id)
             if claim is None:
                 raise PermissionError("A card requires its current CodeRun")
+            if operation is InteractionOperation.REQUEST_APPROVAL:
+                intent = InteractionIntent.APPROVAL
+                asked = await self._approval_held(
+                    state, PermissionApprovalIntent.model_validate(arguments)
+                )
+                if not isinstance(asked, ApprovalRequest):
+                    return {
+                        "request_message_id": str(asked),
+                        "interaction_intent": intent.value,
+                    }
+                card: InteractionRequest = asked
+            else:
+                card = interaction_request(operation, arguments)
+                intent = card.intent
             message_id = await self._post_card_held(
                 state,
                 card,
@@ -1423,8 +1501,40 @@ class ContextCodeEffects:
             )
         return {
             "request_message_id": str(message_id),
-            "interaction_intent": card.intent.value,
+            "interaction_intent": intent.value,
         }
+
+    async def _approval_held(
+        self, state: ContextState, asked: PermissionApprovalIntent
+    ) -> ApprovalRequest | MessageId:
+        """The card for what is still missing, or the open card that asks it all."""
+
+        goal_epoch = state.record.permission_goal_epoch
+        requirements = requested_requirements(asked.permissions)
+        pending = [
+            pending_permission_request(
+                state.communication,
+                context_id=self.context_id,
+                goal_epoch=goal_epoch,
+                requirement=requirement,
+            )
+            for requirement in requirements
+        ]
+        open_cards = [posted.message_id for posted in pending if posted is not None]
+        if pending and len(open_cards) == len(pending):
+            return open_cards[0]
+        policy = await self.runtime.configurations.runtime_file_policy(state)
+        decision = honor_denied_answers(state, policy.resolve(requirements))
+        card = approval_card(
+            missing_permission(asked.permissions, decision),
+            goal_epoch=goal_epoch,
+            always_allow=decision.asks,
+            scope_options=decision.scope_options,
+        )
+        if any(is_person_answered_object(item.object) for item in decision.missing):
+            # The person answers for each of these, so no answer outlives its use.
+            return card.model_copy(update={"allow_task": False, "allow_always": False})
+        return card
 
     async def _post_card_held(
         self,
@@ -1443,8 +1553,7 @@ class ContextCodeEffects:
         )
         message_id = derive_message_id(command_id, 0)
         communication = state.communication
-        if not communication.is_member(channel_id, sender):
-            raise PermissionError("This Agent is not a member of the Channel")
+        self._require_member(state, channel_id)
         if not any(
             resolve_endpoint_authority(member.endpoint.descriptor)
             is MessageAuthority.USER
@@ -1453,21 +1562,7 @@ class ContextCodeEffects:
             raise PermissionError("A card needs a person in the Channel")
         if message_by_id(communication, message_id) is not None:
             return message_id
-        policy = await runtime.configurations.runtime_file_policy(state)
-        channel = PermissionRequirement(
-            object=ChannelPermissionObject(
-                instance_id=policy.instance_id,
-                context_id=self.context_id,
-                channel_id=channel_id,
-            ),
-            level=PermissionLevel.READ_WRITE,
-        )
-        decision = policy.resolve((channel,), ownership=(channel,))
-        if not decision.permits_effect:
-            raise PermissionDeniedError(
-                tuple(dict.fromkeys((*decision.denied, *decision.missing))),
-                refusal=decision.refusal,
-            )
+        await self._require_channel_held(state, channel_id, PermissionLevel.READ_WRITE)
         await runtime.contexts.submit(
             self.context_id,
             Command(

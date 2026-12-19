@@ -297,7 +297,7 @@ def _policies(
         raise ValueError("Only a secret request response can contain secret bindings")
     if not isinstance(request, ApprovalRequest):
         return ()
-    if content.run_id is None and content.subscription_id is None:
+    if content.answered_each_time:
         # The code's operation reads this answer itself and uses it once, so it
         # leaves no rule that would admit a second effect.
         return ()
