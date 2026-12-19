@@ -1279,6 +1279,13 @@ describe("approval card decisions", () => {
     await act(async () => root.unmount());
   });
 
+  it("offers no later rule for a refused request that could only be allowed once", async () => {
+    const { container, root } = await renderCard(fileRequest({ waits_for_decision: false, allow_task: false, allow_always: false }));
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).not.toContain(t("chat.interactionCards.reviewRefusal"));
+    expect(container.textContent).not.toContain(t("chat.interactionCards.reviewFutureOnly"));
+    await act(async () => root.unmount());
+  });
+
   it("reviews a recorded denial in place and shows a stale revision", async () => {
     const parent = blockedRequest();
     const event = buildEvent({ messageKind: "response", messageId: "response-1", replyToMessageId: parent.messageId, interactionRequest: null,
