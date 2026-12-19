@@ -45,7 +45,10 @@ from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import failure_was_reported
 from perdura.infra.runtime.sandbox.bootstrap_builtins import ToolArgumentBindingError
-from perdura.infra.runtime.sandbox.code_task_scope import managed_code_tasks
+from perdura.infra.runtime.sandbox.code_task_scope import (
+    bind_submitted_handles,
+    managed_code_tasks,
+)
 from perdura.infra.runtime.sandbox.deadline_stop import (
     AGENT_CODE_FILENAME,
     armed_deadline_stop,
@@ -786,15 +789,20 @@ async def _exec_block(
         )  # Type-boundary rationale: NodeTransformer.visit returns AST; concrete subclass always returns Module here
     ast.fix_missing_locations(transformed)
     compiled = compile(transformed, AGENT_CODE_FILENAME, "exec", flags=_COMPILE_FLAGS)
-    async with _agent_exec_scope(ctx):
-        coro = _evaluate_compiled_agent(compiled, ns)
-        if inspect.isawaitable(coro):
-            await coro
-        elif coro is not None:
-            raise TypeError(
-                "sandbox agent block evaluated to a non-awaitable value "
-                f"value_type={type(coro).__name__}"
-            )
+    try:
+        async with _agent_exec_scope(ctx):
+            coro = _evaluate_compiled_agent(compiled, ns)
+            if inspect.isawaitable(coro):
+                await coro
+            elif coro is not None:
+                raise TypeError(
+                    "sandbox agent block evaluated to a non-awaitable value "
+                    f"value_type={type(coro).__name__}"
+                )
+    finally:
+        # The scope has settled every submission, so the next Step restores
+        # the committed Handle rather than its submission wrapper.
+        bind_submitted_handles(ns)
 
 
 def _step_text_output(ctx: SandboxProcessContext) -> str:

@@ -28,7 +28,7 @@ import sys
 import threading
 import traceback
 import types
-from collections.abc import Coroutine, Iterator, Mapping, MutableMapping
+from collections.abc import Coroutine, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Unpack
@@ -44,7 +44,11 @@ from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_RESULT,
     CODE_RUN_STACKS_FILE,
 )
-from perdura.infra.runtime.sandbox.code_task_scope import TaskFactory, TaskOptions
+from perdura.infra.runtime.sandbox.code_task_scope import (
+    TaskFactory,
+    TaskOptions,
+    bind_submitted_handles,
+)
 from perdura.infra.runtime.sandbox.entropy_bridge import refill_entropy_pool
 from perdura.infra.runtime.sandbox.exec_flow import (
     LineTrackingInjector,
@@ -451,14 +455,6 @@ def _unobserved_submission_failure(run: CodeRunTask) -> BaseException | None:
     )
 
 
-def _bind_submitted_handles(ns: MutableMapping[str, object]) -> None:
-    """Name each committed submission's Handle itself in the shared namespace."""
-
-    for name, value in tuple(ns.items()):
-        if isinstance(value, SubmittedHandle) and value.submitted:
-            ns[name] = value.resolved()
-
-
 async def _settle_failure(
     run: CodeRunTask, error: BaseException, report: dict[str, Any]
 ) -> None:
@@ -554,7 +550,7 @@ async def _run(
         host.runs.pop(run.token, None)
         _SCOPES.pop(run.token, None)
     try:
-        _bind_submitted_handles(ns)
+        bind_submitted_handles(ns)
         sync_fn_registrations(ns, ctx, tool_maps)
         drain = getattr(ns, "drain_module_changes", None)
         if callable(drain):

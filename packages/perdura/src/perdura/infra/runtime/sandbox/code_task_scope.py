@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Coroutine, MutableMapping
 from contextlib import asynccontextmanager
 from contextvars import Context, ContextVar
 from typing import Protocol, TypedDict, Unpack, runtime_checkable
@@ -13,6 +13,14 @@ from perdura.abi.tool.submitted_handle import (
     SubmittedHandle,
     settle_submissions,
 )
+
+
+def bind_submitted_handles(ns: MutableMapping[str, object]) -> None:
+    """Name each committed submission's Handle itself in the shared namespace."""
+
+    for name, value in tuple(ns.items()):
+        if isinstance(value, SubmittedHandle) and value.submitted:
+            ns[name] = value.resolved()
 
 
 class TaskOptions(TypedDict, total=False):

@@ -72,9 +72,7 @@ except Exception as exc:
         }
     )
 """
-_SEARCH = f"""search_handle = await web.search(
-    "{_QUERY}", num_results=2, timeout=60
-).handle()
+_SEARCH = f"""search_handle = web.search("{_QUERY}", num_results=2, timeout=60)
 await suspend()"""
 
 
