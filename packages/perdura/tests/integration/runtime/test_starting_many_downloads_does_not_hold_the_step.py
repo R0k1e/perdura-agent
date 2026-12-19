@@ -91,9 +91,7 @@ class _Origin:
     reason="Emit one web download from the repr-quoted loopback origin with a fixed data filename, then wait for it and suspend; no dependency installer is involved.",
 )
 def _quick_program(origin: _Origin):
-    # The quick result is read in the next Step, once the Work wait has seen
-    # it settle: an Agent Step's get() waits five seconds and then refuses,
-    # and a loaded machine can take longer than that to finish a transfer.
+    # The quick result is awaited in the next Step.
     return execute_python_turn(
         "Download the quick file and wait for it.",
         f"""quick = web.download({origin.url("quick")!r}, filename="quick.bin")
@@ -118,7 +116,7 @@ quick_size = os.path.getsize(await quick)
 started_at = time.monotonic() if measure else None
 slow = []
 for index, url in enumerate({slow_urls!r}):
-    slow.append(await web.download(url, filename=f"slow-{{index}}.bin"))
+    slow.append(web.download(url, filename=f"slow-{{index}}.bin"))
 start_seconds = time.monotonic() - started_at if measure else None
 
 read_at = time.monotonic() if measure else None
@@ -131,7 +129,7 @@ for download in slow:
     except Exception as exc:
         refusals.append(type(exc).__name__)
 read_seconds = time.monotonic() - read_at if measure else None
-await web.download({origin.url("release")!r}, filename="release.bin")
+web.download({origin.url("release")!r}, filename="release.bin")
 await suspend()""",
     )
 

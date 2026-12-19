@@ -22,9 +22,7 @@ from perdura.sdk import Client
 
 pytestmark = pytest.mark.contract_family("runtime.shell")
 
-# Each reuse probe is read only after the Work wait has seen it settle: an
-# Agent Step's get() waits five seconds and then refuses, and a loaded machine
-# can take longer than that to launch a process.
+# Each reuse probe is started in one Step and awaited to its result in the next.
 _SPAWN_PROGRAM = execute_python_turn(
     "Exercise shell session cancellation, then wait for each reuse probe.",
     """probes = []
@@ -33,7 +31,7 @@ for index in range(4):
     running = session.spawn(["sleep", "30"], timeout=None)
     cancelled = await running.cancel()
     assert cancelled["status"] == "cancelled"
-    probes.append((session, await session.spawn(["bash", "-c", "ps -p $$"])))
+    probes.append((session, session.spawn(["bash", "-c", "ps -p $$"])))
 await suspend()""",
 )
 
