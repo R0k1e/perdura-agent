@@ -46,10 +46,7 @@ from perdura.abi.execution.expected_failure import (
     build_syscall_error,
     expected_syscall_error,
 )
-from perdura.abi.execution.file_read_capture import (
-    FILE_READ_OPERATION,
-    CapturedSourceReads,
-)
+from perdura.abi.execution.file_read_capture import CapturedSourceReads
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.permission_failure import permission_failure
 from perdura.abi.execution.run_owned_operations import (
@@ -59,7 +56,6 @@ from perdura.abi.execution.run_owned_operations import (
 from perdura.abi.execution.sandbox import SyscallHandlerStepAbort
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.scope_write import ScopeWriteRefused
-from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.syscall import (
     AUTHORIZATION_WAIT_DEFERRED,
     CodeOperationOrigin,
@@ -180,6 +176,7 @@ from perdura.kernel.context.permissions import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.state import WorkTransitionError
+from perdura.kernel.execution.captured_file_operations import source_reads_request
 from perdura.kernel.execution.captured_write_messages import captured_write_arguments
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.kernel.execution.python_value import PythonValueRepository
@@ -188,6 +185,7 @@ from perdura.kernel.instance.context_provisioning import ContextDeletedError
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.syscall.commands import (
+    RECORD_SOURCE_READS,
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_FAILURE,
@@ -195,6 +193,7 @@ from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     RECORD_SYSCALL_SUCCESS,
     RECORD_SYSCALL_TIMED_OUT,
+    RecordSourceReads,
     RecordSyscallCancelled,
     RecordSyscallExecutionStarted,
     RecordSyscallFailure,
@@ -1401,48 +1400,14 @@ class RecordedSandboxSyscallDispatcher:
         deadline_at: OccurredAt | None,
         capture: CapturedFileWrite,
     ) -> None:
-        await self._record_observed_operation(
-            step_id=step_id,
-            deadline_at=deadline_at,
-            operation_id=capture.operation_id,
-            name=SyscallName(capture.op_name),
-            arguments=captured_write_arguments(capture),
-        )
-
-    async def record_source_reads(
-        self, *, step_id: StepId, captured: CapturedSourceReads
-    ) -> None:
-        """Record the files a CodeRun read as one settled Operation."""
-
-        await self._record_observed_operation(
-            step_id=step_id,
-            deadline_at=None,
-            operation_id=captured.operation_id,
-            name=FILE_READ_OPERATION,
-            arguments={"files": len({read.source for read in captured.reads})},
-            sources=captured.reads,
-        )
-
-    async def _record_observed_operation(
-        self,
-        *,
-        step_id: StepId,
-        deadline_at: OccurredAt | None,
-        operation_id: OperationId,
-        name: SyscallName,
-        arguments: JsonObject,
-        sources: tuple[SourceRead, ...] = (),
-    ) -> None:
-        """Commit one Operation the sandbox already finished."""
-
         request = SandboxSyscallRequest(
-            operation_id=operation_id,
+            operation_id=capture.operation_id,
             step_id=step_id,
             deadline_at=deadline_at,
-            name=name,
+            name=SyscallName(capture.op_name),
             tool_name=None,
             invocation_key=None,
-            arguments=arguments,
+            arguments=captured_write_arguments(capture),
         )
         canonical_request = SyscallRequest(
             name=request.name,
@@ -1462,7 +1427,44 @@ class RecordedSandboxSyscallDispatcher:
             origin=origin,
         )
         await self._record_execution_started(request)
-        await self._record_success(request, SyscallResult(value={}), sources=sources)
+        await self._record_success(request, SyscallResult(value={}))
+
+    async def record_source_reads(
+        self, *, step_id: StepId, captured: CapturedSourceReads
+    ) -> None:
+        """Record the files a CodeRun read before a call that rests on them.
+
+        One commit: the reads already happened, so nothing can end between the
+        request and its result.
+        """
+
+        command_id = derive_syscall_command_id(captured.operation_id, "source-reads")
+        await self._access.submit(
+            self._context_id,
+            Command(
+                command_id=command_id,
+                name=RECORD_SOURCE_READS,
+                data=RecordSourceReads(
+                    request=RecordSyscallRequest(
+                        operation_id=captured.operation_id,
+                        context_id=self._context_id,
+                        run_id=self._run_id,
+                        origin=CodeRunOperationOrigin(
+                            claim_message_id=MessageId(str(step_id))
+                        ),
+                        request=source_reads_request(captured),
+                        message_id=derive_message_id(command_id, 0),
+                        occurred_at=self._clock(),
+                        deadline_at=None,
+                        host_handle_source_operation_id=None,
+                    ),
+                    sources=captured.reads,
+                    started_message_id=derive_message_id(command_id, 1),
+                    settled_message_id=derive_message_id(command_id, 2),
+                ),
+            ),
+            deadline=self._local_deadline(None),
+        )
 
     def _operation_lock(self, operation_id: OperationId) -> anyio.Lock:
         key = str(operation_id)
@@ -2509,8 +2511,6 @@ class RecordedSandboxSyscallDispatcher:
         self,
         request: SandboxSyscallRequest,
         result: SyscallResult,
-        *,
-        sources: tuple[SourceRead, ...] = (),
     ) -> None:
         operation_id = request.operation_id
         command_id = derive_syscall_command_id(operation_id, "success")
@@ -2523,7 +2523,6 @@ class RecordedSandboxSyscallDispatcher:
                 data=RecordSyscallSuccess(
                     operation_id=operation_id,
                     result=result,
-                    sources=sources,
                     message_id=derive_message_id(command_id, 0),
                     occurred_at=self._clock(),
                 ),

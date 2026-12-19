@@ -6,6 +6,7 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
     OperationRecord,
     operation_outcome_certainty,
 )
@@ -80,6 +81,7 @@ from perdura.kernel.context.source_basis import (
 )
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_table import code_run_settlement_wakes
+from perdura.kernel.execution.captured_file_operations import with_source_reads
 from perdura.kernel.execution.models import StepProgress, text_sha256
 from perdura.kernel.execution.namespace_generation import NamespaceLineageEntry
 from perdura.kernel.messaging.command import (
@@ -362,10 +364,35 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
                 "running": tuple(
                     claim for claim in queue.running if claim != fact.claim
                 ),
-                "settled": (*queue.settled, fact),
+                "settled": (
+                    *queue.settled,
+                    fact.model_copy(update={"source_reads": None}),
+                ),
             }
         )
     raise ValueError("Unknown code run fact")
+
+
+def _with_source_reads(
+    state: ContextState, settlement: CodeRunSettlement, anchor: MessageMeta
+) -> ContextState:
+    """The Context with the reads a settlement carries in its ledger."""
+
+    if settlement.source_reads is None:
+        return state
+    return state.model_copy(
+        update={
+            "operations": with_source_reads(
+                state.operations,
+                settlement.source_reads,
+                context_id=settlement.claim.context_id,
+                origin=CodeRunOperationOrigin(
+                    claim_message_id=settlement.claim.claim_id
+                ),
+                anchor=anchor,
+            )
+        }
+    )
 
 
 def _reduce(state: BaseModel, message: Message) -> BaseModel:
@@ -390,6 +417,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         )
     if isinstance(data, CodeRunSettlement):
         state = _hold_stalled_subscription(state, submission, data)
+        state = _with_source_reads(state, data, message.meta)
     if isinstance(data, CodeRunSettlement) and data.namespace_commit is not None:
         committed = data.namespace_commit
         if (
@@ -982,7 +1010,15 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     elif isinstance(data, SettleCodeRun):
         name = "code_run.settled"
         fact, head = _settlement_fact(state, data)
-        fact, edited = _context_edit(state, data, fact, head)
+        settling = MessageMeta(
+            id=data.message_id,
+            name=parse_message_name(name),
+            at=data.occurred_at,
+            source=data.source,
+        )
+        fact, edited = _context_edit(
+            _with_source_reads(state, fact, settling), data, fact, head
+        )
         if data.namespace is not None and fact.namespace_commit is not None:
             edits = (
                 *edits,

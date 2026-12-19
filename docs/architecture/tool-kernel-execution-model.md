@@ -471,7 +471,7 @@ a read; there is no source registry beside it.
 
 | Source | Version | Recorded on |
 | --- | --- | --- |
-| A file Agent code opened in the resident process | Digest of the bytes read | One `file.read` Operation per report: when the CodeRun ends, or with a call that declares `based_on` |
+| A file Agent code opened in the resident process | Digest of the bytes read | One `file.read` Operation in the commit that settles the CodeRun; reads made before a call that declares `based_on` are committed before that call |
 | A page fetched by `web.download` | Its `ETag`, else its `Last-Modified`, else none | The download |
 | The file a download wrote | Digest of its bytes; not recorded when a secret was masked in it | The download |
 | The Context's instructions | Their revision | The CodeRun that ran under them |
@@ -490,8 +490,10 @@ therefore cited by its `r_` or `e_` id, since the path may have been read again
 since. A source never read, or read without a version, is refused, because
 nothing could be compared.
 
-The Runtime compares twice: before the call prepares anything, and again under
-the Host's mutation hold immediately before the effect is submitted. A
+The Runtime compares under the Host's mutation hold immediately before the
+effect is submitted. A call that prepares something before its commit, such as
+opening an Agent, starting a download or registering files, is also compared
+before it prepares anything. Each comparison reads every named file once. A
 difference fails the Operation and raises `StaleSource` with `.reference`,
 `.read` and `.current` (None when the source is gone). A source that cannot be
 checked also stops the effect, as `OperationFailed`. The comparison calls no
@@ -500,6 +502,6 @@ model. The versions a WorkItem's completion rested on are stored with it.
 Two windows remain, because these sources are not the Runtime's to lock. A
 page is asked once, with a conditional request of at most 10 seconds before the
 hold, and may change after it answered. Another program may write a file
-between the second comparison and the commit. Revisions the Runtime owns have
+between the comparison and the commit. Revisions the Runtime owns have
 no window. A file that this CodeRun wrote itself counts as read in the version
 it wrote.
