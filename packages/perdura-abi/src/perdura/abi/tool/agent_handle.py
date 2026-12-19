@@ -18,8 +18,6 @@ from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.python_value import PythonReturnContract
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
-from perdura.abi.notice.message_transform import agent_visible_gist
-from perdura.abi.tool.async_result import HandleResultUnavailable, read_async_result
 from perdura.abi.tool.availability import (
     AVAILABLE,
     PERSONAL_ONLY,
@@ -29,13 +27,9 @@ from perdura.abi.tool.communication_message import (
     CommunicationMessageHandle,
     communication_message_handle,
 )
-from perdura.abi.tool.gist import shape_digest
-from perdura.abi.tool.handle import BaseHandle, HandleTool, ResultCapability
-from perdura.abi.tool.handle_ready import HandleIdentityKind
+from perdura.abi.tool.handle import BaseHandle, HandleTool
 from perdura.abi.tool.registration import builtin_handle
-from perdura.abi.tool.search_plane import SearchPlane
 from perdura.abi.tool.specification import (
-    AsyncResultProtocol,
     HandleDisclosureTier,
     HandleLifecycleKind,
     HandleMethodExecutorKind,
@@ -49,12 +43,14 @@ from perdura.abi.tool.specification import (
     ToolReturnKind,
     handle_method_contract,
 )
+from perdura.abi.tool.submitted_handle import declared_handle_class
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
     OperationId,
 )
 from pydantic import ConfigDict, Field, PrivateAttr, TypeAdapter
+from pydantic_core import to_jsonable_python
 
 _JSON_OBJECT = TypeAdapter(JsonObject)
 _JSON_ROWS = TypeAdapter(list[JsonObject])
@@ -114,29 +110,31 @@ async def _context_call(
     )
 
 
-def _search_result_row(row: JsonObject) -> JsonObject:
-    public = {
-        key: value
-        for key, value in row.items()
-        if key not in {"context_id", "step_id", "mailbox"}
-    }
-    if "mailbox" in row:
-        messages = _JSON_ROWS.validate_python(row["mailbox"])
-        public["mailbox"] = [
-            {
-                "name": _JSON_OBJECT.validate_python(message["meta"])["name"],
-                "at": _JSON_OBJECT.validate_python(message["meta"])["at"],
-                "gist": agent_visible_gist(
-                    _JSON_OBJECT.validate_python(message["data"])
-                ),
-            }
-            for message in messages
-        ]
-    return public
+def _return_schema(returns: object | None) -> tuple[JsonObject | None, object | None]:
+    """A ``returns`` declaration as a JSON Schema, and the Python type it came from."""
+
+    if returns is None:
+        return None, None
+    if isinstance(returns, dict):
+        return _JSON_OBJECT.validate_python(returns), None
+    return _JSON_OBJECT.validate_python(TypeAdapter(returns).json_schema()), returns
+
+
+def _parent_reference(parent: object) -> JsonObject:
+    if isinstance(parent, BaseHandle):
+        identity = parent.identity_data()
+        context_id = identity.get("context_id")
+        work_item_id = identity.get("work_item_id")
+    else:
+        context_id = get_sandbox_ctx().context_id
+        work_item_id = parent
+    if not isinstance(work_item_id, str) or not isinstance(context_id, str):
+        raise TypeError("parent= takes one of your WorkItemHandles or its id")
+    return {"context_id": context_id, "work_item_id": work_item_id}
 
 
 @builtin_handle
-class AgentHandle(ResultCapability, BaseHandle):
+class AgentHandle(BaseHandle):
     model_config = ConfigDict(arbitrary_types_allowed=True, validate_assignment=True)
 
     context_id: ContextId = Field(frozen=True)
@@ -186,14 +184,9 @@ class AgentHandle(ResultCapability, BaseHandle):
     def returns(self) -> PythonReturnContract | None:
         return self._returns
 
-    @classmethod
-    def result_digest(cls, value: object) -> object:
-        return {key: item for key, item in shape_digest(value).items() if key != "head"}
-
     contract: ClassVar[HandleSpec] = HandleSpec(
-        native_identity_kind=HandleIdentityKind.CONTEXT_GOAL,
         handle_type="AgentHandle",
-        catalog_signed_methods=("result", "send"),
+        catalog_signed_methods=("delegate", "send"),
         description="An Agent reference. state() reads a flat, Step-frozen dict: goal, status, lifecycle, paused, plan, active_subscriptions and latest_result when available. Each Step refreshes held Handles.",
         resource_type="context",
         identity_fields=("context_id",),
@@ -246,22 +239,6 @@ class AgentHandle(ResultCapability, BaseHandle):
             ),
         ),
         lifecycle_kind=HandleLifecycleKind.DURABLE_CONTROL,
-        protocols=(
-            AsyncResultProtocol(
-                required_identity_fields=("context_id",),
-                method=handle_method_contract(
-                    "result",
-                    description="Read this Agent's goal outcome: its typed value, or None after a return without a return shape. Suspension, pause and cancellation leave a pending goal pending; goal failure, or close before any outcome, raises.",
-                    signature="async def result() -> object",
-                    executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
-                    return_kind=ToolReturnKind.VALUE,
-                    gist=ToolGist.DIGEST,
-                    kernel_ops=frozenset({"operation.result.read"}),
-                    result_authority=MessageAuthority.RUNTIME,
-                ),
-                result_authority=MessageAuthority.RUNTIME,
-            ),
-        ),
         custom_methods=(
             context_control_method_contract(
                 "cancel",
@@ -289,12 +266,6 @@ class AgentHandle(ResultCapability, BaseHandle):
                 "async def history(*, limit: int = 20, before: str | None = None, work_item_id: str | None = None) -> dict[str, object]",
                 "Read this Agent's recorded execution. Pass next_before as before for older rows. Filter by work_item_id for execution recorded against one WorkItem.",
             ),
-            context_control_method_contract(
-                "search",
-                ContextHostOperation.SEARCH,
-                "async def search(query: str, plane: SearchPlane = 'mailbox', limit: int | None = None) -> list[dict[str, object]]",
-                "Search this Agent's code, Mailbox or observations. plane is 'mailbox' (default), 'code' or 'observation'; descendants are not searched implicitly.",
-            ),
             handle_method_contract(
                 "send",
                 description="Send text/files to this Agent; keep its Message Handle to wait for a reply.",
@@ -306,11 +277,36 @@ class AgentHandle(ResultCapability, BaseHandle):
                 kernel_ops=frozenset({ContextHostOperation.SEND.value}),
                 result_authority=MessageAuthority.RUNTIME,
             ),
+            handle_method_contract(
+                "delegate",
+                description=(
+                    "Delegate a task to this Agent: one message plus the WorkItem it owns, "
+                    "created when it receives the task. Await the returned WorkItemHandle "
+                    "for its result; a failed or abandoned item raises with the owner's note. "
+                    "done_when states when it is done. returns= is a type or a JSON Schema the "
+                    "result must match. inputs= is a JSON object handed over with the task. "
+                    "parent= is your own WorkItem this delegation is for; cancelling it asks "
+                    "this Agent to stop. files= are paths sent with the task."
+                ),
+                signature=(
+                    "async def delegate(task: str, *, done_when: str | list[str] | None = None, "
+                    "returns: type | dict | None = None, inputs: dict | None = None, "
+                    "parent: WorkItemHandle | str | None = None, files: list[str] | None = None) "
+                    "-> WorkItemHandle"
+                ),
+                executor_kind=HandleMethodExecutorKind.KERNEL_CALL,
+                # WorkItemHandle belongs to the work Plugin, which this
+                # declaration cannot reference; the call builds it in process.
+                return_kind=ToolReturnKind.VALUE,
+                gist=ToolGist.VALUE,
+                kernel_ops=frozenset({ContextHostOperation.DELEGATE.value}),
+                result_authority=MessageAuthority.RUNTIME,
+            ),
             context_control_method_contract(
                 "close",
                 ContextHostOperation.CLOSE,
                 'async def close() -> {"context_id": str, "lifecycle": str, "revision": int}',
-                "Request close of a Context below your own; it and every open Context below it close once their Runs settle. Returns the accepted lifecycle without waiting; closing is pending and closed confirms final closure. result() observes the goal outcome, not final closure.",
+                "Request close of a Context below your own; it and every open Context below it close once their Runs settle. Returns the accepted lifecycle without waiting; closing is pending and closed confirms final closure.",
                 availability=PERSONAL_ONLY,
             ),
             context_control_method_contract(
@@ -401,37 +397,6 @@ class AgentHandle(ResultCapability, BaseHandle):
                 page["next_before"] = result["next_before"]
             return page
 
-    class search(HandleTool):
-        async def __call__(
-            self,
-            query: str,
-            plane: SearchPlane = SearchPlane.MAILBOX,
-            limit: int | None = None,
-        ) -> list[JsonObject]:
-            if not query.strip() or (limit is not None and limit < 1):
-                raise ValueError(
-                    "Search requires a query and a positive optional limit"
-                )
-            result = _JSON_OBJECT.validate_python(
-                await _context_call(
-                    self._handle,
-                    ContextHostOperation.SEARCH,
-                    {"query": query, "plane": SearchPlane(plane).value, "limit": limit},
-                )
-            )
-            rows = _JSON_ROWS.validate_python(result["items"])
-            return [_search_result_row(row) for row in rows]
-
-    class result(HandleTool):
-        async def __call__(self) -> object:
-            handle = self._handle
-            if not isinstance(handle, AgentHandle) or handle.operation_id is None:
-                raise HandleResultUnavailable(
-                    "This Context reference has no creator result operation"
-                )
-            value = await read_async_result(handle, operation_id=handle.operation_id)
-            return type(handle).result_outcome(value)
-
     class send(HandleTool):
         async def __call__(
             self, text: str, *, files: list[str] | None = None
@@ -446,6 +411,57 @@ class AgentHandle(ResultCapability, BaseHandle):
                     {"message": text, "files": list(files or ())},
                 )
             )
+
+    class delegate(HandleTool):
+        async def __call__(
+            self,
+            task: str,
+            *,
+            done_when: str | list[str] | None = None,
+            returns: object | None = None,
+            inputs: dict[str, object] | None = None,
+            parent: object | None = None,
+            files: list[str] | None = None,
+        ) -> BaseHandle:
+            handle = self._handle
+            if not isinstance(handle, AgentHandle):
+                raise TypeError("delegate requires an AgentHandle receiver")
+            if not isinstance(task, str) or not task.strip():
+                raise ValueError("delegate: task must be non-empty text")
+            schema, python_type = _return_schema(returns)
+            payload: JsonObject = {"task": task, "files": list(files or ())}
+            if done_when is not None:
+                payload["done_when"] = (
+                    [done_when] if isinstance(done_when, str) else list(done_when)
+                )
+            if schema is not None:
+                payload["returns"] = schema
+            if inputs is not None:
+                payload["inputs"] = _JSON_OBJECT.validate_python(
+                    to_jsonable_python(inputs)
+                )
+            if parent is not None:
+                payload["parent"] = _parent_reference(parent)
+            value = _JSON_OBJECT.validate_python(
+                await _context_call(handle, ContextHostOperation.DELEGATE, payload)
+            )
+            item_class = declared_handle_class("WorkItemHandle")
+            if item_class is None:
+                raise RuntimeError("WorkItemHandle is not declared in this process")
+            item = item_class.model_validate(
+                {
+                    "context_id": value["context_id"],
+                    "work_item_id": value["work_item_id"],
+                    "goal": value.get("goal", task),
+                    "phase": value.get("phase", "active"),
+                }
+            )
+            bind = getattr(item, "bind_returns", None)
+            if python_type is not None and callable(bind):
+                bind(python_type)
+            if not isinstance(item, BaseHandle):
+                raise TypeError("WorkItemHandle is not a Handle")
+            return item
 
     class close(HandleTool):
         async def __call__(self) -> JsonObject:

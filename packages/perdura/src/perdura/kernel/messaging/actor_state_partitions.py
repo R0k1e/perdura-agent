@@ -56,6 +56,7 @@ class ActorStatePartition(StrEnum):
     CONTEXT_INFERENCE_NOTE = "context.inference_note"
     CONTEXT_NAMESPACE_VIEW = "context.namespace_view"
     CONTEXT_RECLAIM_ARCHIVE = "context.reclaim_archive"
+    CONTEXT_DELEGATION = "context.delegation"
     CONTEXT_WORK_ITEM = "context.work_item"
     CONTEXT_SCHEDULE = "context.schedule"
     CONTEXT_OPERATION = "context.operation"
@@ -117,6 +118,7 @@ def accepts_partition_catalog(
         ActorStatePartition.CONTEXT_INFERENCE_NOTE,
         ActorStatePartition.CONTEXT_NAMESPACE_VIEW,
         ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE,
+        ActorStatePartition.CONTEXT_DELEGATION,
     }
     return actual == tuple(
         partition

@@ -170,7 +170,6 @@ from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import event_firings_held
 from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase
 from perdura.kernel.context.workspace import workspace_of
-from perdura.kernel.context.workspace_handoff import WorkspaceHandoff
 from perdura.kernel.delivery.attention import unread_failed_sends
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.execution.models import ErrorCategory
@@ -561,7 +560,7 @@ class ContextDashboardQueries:
         result_queries: ContextResultQueries,
         work_handoffs: Callable[
             [ContextId, ContextId, frozenset[MessageId]],
-            Awaitable[tuple[tuple[WorkspaceHandoff, WorkItemRecord], ...]],
+            Awaitable[tuple[tuple[MessageId, WorkItemRecord], ...]],
         ]
         | None = None,
         activity_queries: ContextActivityQueries | None = None,
@@ -822,13 +821,13 @@ class ContextDashboardQueries:
                 continue
             rows.extend(
                 DashboardPersonalDelegationView(
-                    request_message_id=handoff.dashboard_request_id,
-                    workspace_id=handoff.workspace_context_id,
+                    request_message_id=request_id,
+                    workspace_id=entry.intent.context_id,
                     work_item_id=item.work_item_id,
                     goal=item.goal,
                     phase=DashboardContextWorkPhase(item.phase.value),
                 )
-                for handoff, item in work
+                for request_id, item in work
             )
         return tuple(rows)
 

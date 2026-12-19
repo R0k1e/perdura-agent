@@ -121,7 +121,9 @@ class SubmittedHandle:
         return f"<{self._handle_type} submitting>"
 
 
-def _handle_class(handle_type: str) -> type[BaseModel] | None:
+def declared_handle_class(handle_type: str) -> type[BaseModel] | None:
+    """The loaded Handle class declaring ``handle_type``, if one is loaded."""
+
     # Every Handle type is a pydantic model declaring a Handle contract.
     pending: list[type[BaseModel]] = [BaseModel]
     while pending:
@@ -135,7 +137,7 @@ def _handle_class(handle_type: str) -> type[BaseModel] | None:
 def _declares_method(handle_type: str, name: str) -> bool:
     """Whether the Handle type has ``name`` as a callable member."""
 
-    handle_class = _handle_class(handle_type)
+    handle_class = declared_handle_class(handle_type)
     if handle_class is None:
         return True
     member = getattr(handle_class, name, None)
@@ -212,6 +214,7 @@ __all__ = [
     "CURRENT_SUBMISSIONS",
     "SUBMITTING_RETURN_KIND",
     "SubmittedHandle",
+    "declared_handle_class",
     "resolve_submitted",
     "settle_submissions",
     "submit_call",

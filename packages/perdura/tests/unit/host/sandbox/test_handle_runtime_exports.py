@@ -23,9 +23,7 @@ def test_channel_and_context_handles_declare_their_separate_protocols() -> None:
         HandleProtocolKind.MESSAGE_ENDPOINT,
         HandleProtocolKind.INTERACTION_ENDPOINT,
     }
-    assert {protocol.kind for protocol in AgentHandle.contract.protocols} == {
-        HandleProtocolKind.ASYNC_RESULT
-    }
+    assert not AgentHandle.contract.protocols
 
 
 @pytest.mark.anyio

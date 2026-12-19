@@ -524,7 +524,7 @@ def compose_context_execution_services(
             context_reads,
             clock=lambda: OccurredAt(time()),
             result_queries=context_results,
-            work_handoffs=conversations.workspace_work_handoffs,
+            work_handoffs=conversations.personal_request_delegations,
             activity_queries=ContextActivityQueries(
                 LocalContextActivityReads(
                     contexts=contexts,

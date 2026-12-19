@@ -31,6 +31,7 @@ from perdura.kernel.context.current_state_records import (
     ContextReclaimArchive,
     ContextSecretDisabled,
 )
+from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 from perdura.kernel.context.models import (
     ContextDefinitionPin,
@@ -109,6 +110,11 @@ CONTEXT_NAMESPACE_VIEW = singleton_partition_contract(
 )
 CONTEXT_RECLAIM_ARCHIVE = singleton_partition_contract(
     ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE, ContextReclaimArchive
+)
+CONTEXT_DELEGATION = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_DELEGATION,
+    DelegationRecord,
+    lambda item: actor_state_record_key(str(item.delegation_id)),
 )
 CONTEXT_RESULT_STORE = singleton_partition_contract(
     ActorStatePartition.CONTEXT_RESULT_STORE, ResultStore
@@ -356,6 +362,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_INFERENCE_NOTE,
             CONTEXT_NAMESPACE_VIEW,
             CONTEXT_RECLAIM_ARCHIVE,
+            CONTEXT_DELEGATION,
             CONTEXT_SCHEDULE,
             CONTEXT_OPERATION,
             CONTEXT_CURRENT_OPERATION,

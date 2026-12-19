@@ -30,7 +30,11 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.plugin.events import EventSubscriptionOrigin, event_task_argument
+from perdura.abi.plugin.events import (
+    EventSubscriptionOrigin,
+    MessageEventValue,
+    event_task_argument,
+)
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticCode,
@@ -1676,6 +1680,9 @@ class ContextRunLoop:
                             notify=subscription.notify,
                             title=subscription.name,
                             subscription_id=subscription.subscription_id,
+                            claimed_message_id=fire.source.id
+                            if isinstance(fire.source, MessageEventValue)
+                            else None,
                         ),
                     ),
                 ),

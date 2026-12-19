@@ -24,6 +24,7 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
 )
 from perdura.kernel.context.conversation import ContextConversationInput
+from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -45,7 +46,7 @@ from perdura.primitive.identities import (
     OccurredAt,
     SchemaVersion,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 RECEIVE_CONTEXT_MESSAGE = CommandName("context.receive_message")
 CONTEXT_MESSAGE_RECEIVED = parse_message_name("context.message_received")
@@ -62,6 +63,11 @@ class ContextMessageReceived(BaseModel):
     endpoints: tuple[CommunicationEndpoint, ...]
     members: tuple[EndpointId, ...]
     attachments: tuple[ResourceAttachment, ...]
+    # Source, target and basis of this delivery. Absent on receipts recorded
+    # before deliveries stated their basis.
+    routing: DeliveryRouting | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     def source_framed_message(
         self, definitions: EffectiveMessageDefinitionRegistry
@@ -133,10 +139,11 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     ):
         raise ValueError("Received input requires its exact canonical source Message")
     payload = MessagePosted.model_validate(frame.payload)
+    routing = received.routing
+    routed = routing is not None and routing.basis is DeliveryBasis.REPLY_CHAIN
     if (
-        payload.channel_id != received.channel.channel_id
-        or context_endpoint_id(context.record.context_id) not in received.members
-    ):
+        not routed and payload.channel_id != received.channel.channel_id
+    ) or context_endpoint_id(context.record.context_id) not in received.members:
         raise ValueError(
             "Received input requires the receiver's canonical Channel membership"
         )
@@ -178,11 +185,14 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
     )
     posted = PostedCommunicationMessage(
         message_id=received.source_message_id,
-        channel_id=payload.channel_id,
+        channel_id=received.channel.channel_id,
         sender_endpoint_id=payload.sender_endpoint_id,
         content=payload.content,
         attachments=received.attachments,
-        reply_to=frame.meta.reply_to,
+        # A routed copy answers the receiver's own delegation message.
+        reply_to=routing.reply_to
+        if routed and routing is not None
+        else frame.meta.reply_to,
         occurred_at=frame.meta.at,
         origin=payload.origin,
         addressing=payload.addressing,

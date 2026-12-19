@@ -6,11 +6,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
+from typing import Annotated
 
 from perdura.abi.execution.run_owned_operations import (
     WorkCancellationOutcome,
 )
 from perdura.abi.execution.work_claim import validate_claim
+from perdura.abi.notice.message import ExternalProtocolData
 from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.primitive.carried_index import remember_carried
 from perdura.primitive.derived_index import DerivedIndex
@@ -24,7 +26,14 @@ from perdura.primitive.identities import (
     WorkItemId,
 )
 from perdura.primitive.identity_span import IdentitySpan
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    field_validator,
+)
 
 
 class WorkPhase(StrEnum):
@@ -87,6 +96,60 @@ class WorkWait(BaseModel):
     target_id: str = Field(min_length=1)
 
 
+class WorkParentRef(BaseModel):
+    """The delegator's own WorkItem a delegation was made for."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    work_item_id: WorkItemId
+
+
+def _object_or_none(value: JsonValue) -> JsonValue:
+    if value is not None and not isinstance(value, dict):
+        raise ValueError("Expected a JSON object")
+    return value
+
+
+# A JSON object a delegator hands over: the result schema or the inputs.
+DelegatedObject = Annotated[
+    JsonValue | None,
+    ExternalProtocolData(protocol="work.delegation.object"),
+    AfterValidator(_object_or_none),
+]
+
+
+class WorkDelegation(BaseModel):
+    """Who asked for one WorkItem, under which request, and what it must return.
+
+    Recorded on the receiver's WorkItem in the transaction that receives the
+    delegation. ``delegator_context_id`` is absent for work an operator
+    delegated through the Public API. ``anchor_message_id`` is the delegator's
+    own message the result is posted under (Personal: the person's original
+    request). ``request_message_id`` is the delegation message in the
+    receiver's store. ``returns`` is a JSON Schema the result is checked
+    against at completion; ``inputs`` are values handed to the owner.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    delegation_id: MessageId
+    delegator_context_id: ContextId | None = None
+    anchor_message_id: MessageId | None = None
+    request_message_id: MessageId
+    parent: WorkParentRef | None = None
+    returns: DelegatedObject = None
+    inputs: DelegatedObject = None
+
+
+class WorkReturn(BaseModel):
+    """The JSON value an owner returned when it completed a WorkItem."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    value: Annotated[JsonValue, ExternalProtocolData(protocol="work.return.value")]
+
+
 class WorkResultHead(BaseModel):
     """Immutable version metadata; file bytes and full resources stay in history."""
 
@@ -127,6 +190,24 @@ class WorkItemRecord(BaseModel):
     waiting_for: WorkWait | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # The owner's latest progress line, shown to the delegator.
+    progress: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Present on a WorkItem another Agent or an operator delegated.
+    delegation: WorkDelegation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The value the latest completion returned, if it returned one.
+    returned: WorkReturn | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The fact that last ended this item; cleared when it starts again.
+    terminal_message_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The owner's account of a cancelled item.
+    cancellation_note: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("done_when", mode="before")
     @classmethod
@@ -144,6 +225,9 @@ class WorkItemDefinition(BaseModel):
     goal: str = Field(min_length=1)
     done_when: tuple[str, ...] | None = None
     origin: WorkItemOrigin
+    delegation: WorkDelegation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("done_when")
     @classmethod

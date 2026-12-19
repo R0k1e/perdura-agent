@@ -130,6 +130,7 @@ from perdura.app.settings_use_cases import SettingsUseCases, remember_always_all
 from perdura.app.setup_dashboard_service import SetupApplicationService
 from perdura.app.update_use_cases import UpdateUseCases
 from perdura.app.webhook_use_cases import WebhookUseCases
+from perdura.app.work_item_use_cases import WorkItemUseCases
 from perdura.bootstrap.context_background_services import (
     compose_context_lifecycle_services,
     compose_context_observers,
@@ -2136,6 +2137,9 @@ async def _build_application_services(
         context_completion=ContextCompletionUseCases(
             runtime=capabilities.execution_authorities.operator,
             diagnostics=runtime_diagnostic_store,
+        ),
+        work_items=WorkItemUseCases(
+            runtime=capabilities.execution_authorities.operator
         ),
         history=MessageHistoryUseCases(
             LocalMessageHistoryReads(

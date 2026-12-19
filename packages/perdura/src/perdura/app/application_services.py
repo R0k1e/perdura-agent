@@ -51,6 +51,7 @@ from perdura.app.setup_dashboard_service import (
 )
 from perdura.app.update_use_cases import UpdateApplicationService
 from perdura.app.webhook_use_cases import WebhookApplicationService
+from perdura.app.work_item_use_cases import WorkItemApplicationService
 from pydantic import BaseModel
 
 
@@ -65,6 +66,7 @@ class ApplicationServices:
     runtime: ApplicationRuntime
     context_creation: ContextCreation
     context_completion: ContextCompletionApplicationService
+    work_items: WorkItemApplicationService
     contexts: ContextApplicationService
     activity: ContextActivityApplicationService
     context_settings: ContextSettingsApplicationService

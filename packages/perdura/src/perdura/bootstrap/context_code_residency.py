@@ -14,6 +14,7 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context_operations import (
+    ContextDelegateRequest,
     ContextHistoryRequest,
     ContextHostOperation,
     ContextSendRequest,
@@ -58,6 +59,7 @@ from perdura.abi.plugin.events import (
     EventSubscription,
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
+    MessageEventSource,
     RegisterEventSubscription,
     ResumeEventSubscription,
     SubscriptionId,
@@ -101,7 +103,15 @@ from perdura.app.context_actor_access import (
 )
 from perdura.app.context_agent_reads import context_execution_history
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
-from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.app.context_conversation_dispatch import (
+    ContextConversationDispatcher,
+    sent_message_id,
+)
+from perdura.app.context_delegation import (
+    Attach,
+    DelegationRefused,
+    delegation_result,
+)
 from perdura.app.interaction_use_cases import (
     agent_interaction_request_lifecycle,
     interaction_request_lifecycle,
@@ -188,7 +198,8 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStopPoint,
     CodeRunSubmission,
 )
-from perdura.kernel.context.conversation_projection import pending_code_reply
+from perdura.kernel.context.conversation_projection import awaited_reply
+from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.events.commands import (
     first_event_timer_due,
     resumed_timer_due,
@@ -207,12 +218,14 @@ from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.observation import active_agent_subscriptions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import (
+    CANCEL_WORK,
     COMPLETE_WORK,
     CREATE_WORK,
     START_WORK,
     UPDATE_WORK,
 )
 from perdura.kernel.context.work.models import (
+    CancelWorkItem,
     CompleteWorkItem,
     CreateWorkItem,
     StartWorkItem,
@@ -227,8 +240,14 @@ from perdura.kernel.context.work.projection import (
     project_work_terminal_fact,
 )
 from perdura.kernel.context.work.publications import PublishedResult
+from perdura.kernel.context.work.records import (
+    WorkCancellationOutcome,
+    WorkCancellationReason,
+    WorkItemRecord,
+    WorkReturn,
+)
+from perdura.kernel.context.work.returns import WorkReturnRefused
 from perdura.kernel.context.work.waits import work_wait_ended, work_wait_for
-from perdura.kernel.context.workspace_handoff import code_sent_handoff
 from perdura.kernel.execution.code_run_context import code_run_context_binding
 from perdura.kernel.execution.handle_recovery import plan_handle_recovery
 from perdura.kernel.execution.namespace_generation import (
@@ -279,7 +298,9 @@ if TYPE_CHECKING:
     )
     from perdura.plugins.tool.download_files import DownloadDestination
 
-_WORK_ITEM_MUTATIONS = frozenset({CREATE_WORK, START_WORK, UPDATE_WORK, COMPLETE_WORK})
+_WORK_ITEM_MUTATIONS = frozenset(
+    {CREATE_WORK, START_WORK, UPDATE_WORK, COMPLETE_WORK, CANCEL_WORK}
+)
 
 
 def _created_work_item_id(work: WorkState, operation_id: str) -> WorkItemId:
@@ -287,6 +308,34 @@ def _created_work_item_id(work: WorkState, operation_id: str) -> WorkItemId:
 
     short, legacy = work_item_id_forms(operation_id)
     return legacy if work.get(legacy) is not None else short
+
+
+def _work_item_value(item: WorkItemRecord) -> JsonObject:
+    """A WorkItem as a delegator's handle reads it."""
+
+    return {
+        "context_id": str(item.context_id),
+        "work_item_id": str(item.work_item_id),
+        "goal": item.goal,
+        "phase": item.phase.value,
+        **({} if item.progress is None else {"progress": item.progress}),
+    }
+
+
+def _settled_input(state: ContextState, delegation_id: MessageId) -> JsonObject:
+    """The input a delegation's result became, for the wait that takes it."""
+
+    for item in state.conversation_inputs:
+        if item.channel_id is not None:
+            continue
+        frame = state.inbox.frame(item.message_id)
+        if (
+            frame.meta.name == DELEGATION_SETTLED
+            and isinstance(frame.payload, dict)
+            and frame.payload.get("delegation_id") == str(delegation_id)
+        ):
+            return {"claimed_input": str(item.source_message_id)}
+    return {}
 
 
 class WorkCreationRequest(BaseModel):
@@ -307,12 +356,19 @@ class WorkCompletionRequest(BaseModel):
 class WorkSettlementRequest(WorkCompletionRequest):
     files: tuple[str, ...] = ()
     title: str | None = None
+    result: WorkReturn | None = None
 
 
 class WorkUpdateRequest(WorkCompletionRequest):
     goal: str | None = None
     done_when: tuple[str, ...] | None = None
     waiting_for: str | None = Field(default=None, min_length=1)
+    progress: str | None = Field(default=None, max_length=400)
+
+
+class WorkCancelRequest(WorkCompletionRequest):
+    result: WorkCancellationOutcome = WorkCancellationOutcome.ABANDONED
+    note: str | None = None
 
 
 _TIMER_SOURCES = (TimerAtSource, TimerEverySource, TimerCronSource)
@@ -468,7 +524,7 @@ class ContextCodeEffects:
         if request.name == ContextHostOperation.SEND:
             try:
                 send = ContextSendRequest.model_validate(request.arguments)
-                value = await self._send_workspace(send, origin, operation_id)
+                value = await self._send_agent(send, origin, operation_id)
             except (OSError, ValueError, LookupError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
@@ -476,6 +532,35 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name == ContextHostOperation.DELEGATE:
+            try:
+                delegate = ContextDelegateRequest.model_validate(request.arguments)
+                item = await self.conversations.delegate_from_code_operation(
+                    self.context_id,
+                    origin,
+                    operation_id,
+                    delegate,
+                    attach=self._attacher(delegate.files, delegate.context_id),
+                )
+            except (DelegationRefused, WorkReturnRefused) as refusal:
+                return RecordedSyscallFailure(
+                    error=expected_syscall_error(
+                        str(refusal),
+                        category=SyscallErrorCategory.POLICY,
+                        code=SyscallErrorCode("delegate_refused"),
+                        summary=str(refusal),
+                        details={},
+                    )
+                )
+            except (OSError, ValueError, LookupError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(
+                result=SyscallResult(value=_work_item_value(item))
+            )
         if request.name == ChannelOperation.SEND.value:
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
@@ -733,6 +818,18 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
+        if request.name == ChannelOperation.MESSAGES.value:
+            # Inputs reach the model through the conversation and routing;
+            # what this Agent received and did is read with me.history.
+            return RecordedSyscallFailure(
+                error=expected_syscall_error(
+                    "channel.messages() is not offered here; read me.history()",
+                    category=SyscallErrorCategory.POLICY,
+                    code=SyscallErrorCode("channel_messages_refused"),
+                    summary="read me.history() instead",
+                    details={},
+                )
+            )
         raise PermissionError("This operation has no CodeRun authority")
 
     async def _send_channel(
@@ -818,12 +915,11 @@ class ContextCodeEffects:
             "reply_to_message_id": intent.reply_to_message_id,
         }
 
-    async def _send_workspace(
-        self,
-        send: ContextSendRequest,
-        origin: OperationOrigin,
-        operation_id: OperationId,
-    ) -> JsonObject:
+    def _attacher(self, files: tuple[str, ...], target_id: ContextId) -> Attach | None:
+        """Copy the files a message from this Agent carries into its receiver."""
+
+        if not files:
+            return None
         runtime = self.runtime
 
         async def attach(
@@ -834,7 +930,7 @@ class ContextCodeEffects:
             policy = await runtime.configurations.runtime_file_policy(state)
             prepared = {}
             source = runtime.authorities.resources(self.context_id)
-            for path in dict.fromkeys(send.files):
+            for path in dict.fromkeys(files):
                 if path.startswith("result:"):
                     version = await runtime.contexts.get_message(
                         self.context_id, MessageId(path.removeprefix("result:"))
@@ -862,7 +958,7 @@ class ContextCodeEffects:
                     prepared.setdefault(
                         file.canonical_path, (file.name, file.media_type, file.content)
                     )
-            target = runtime.authorities.resources(send.context_id)
+            target = runtime.authorities.resources(target_id)
             attachments = []
             for key, (name, media_type, content) in prepared.items():
                 resource_id = await target.register(
@@ -878,12 +974,20 @@ class ContextCodeEffects:
                 )
             return tuple(attachments)
 
+        return attach
+
+    async def _send_agent(
+        self,
+        send: ContextSendRequest,
+        origin: OperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
         message_id = await self.conversations.send_from_code_operation(
             self.context_id,
             origin,
             operation_id,
             send,
-            attach=attach if send.files else None,
+            attach=self._attacher(send.files, send.context_id),
         )
         return {
             "message_id": str(message_id),
@@ -1075,13 +1179,6 @@ class ContextCodeEffects:
         """Wait for the first reply someone else posts to one message of this Context."""
 
         runtime = self.runtime
-        async with runtime.coordinator.hold():
-            retained = await runtime.contexts.snapshot(self.context_id)
-            workspace_id = code_sent_handoff(retained, origin.claim_message_id, anchor)
-        if workspace_id is not None:
-            return await self._await_workspace_acceptance(
-                anchor, workspace_id, origin, operation_id
-            )
         subscription = runtime.contexts.subscribe(self.context_id)
         try:
             while True:
@@ -1104,9 +1201,10 @@ class ContextCodeEffects:
                         or recorded.phase is not OperationPhase.EXECUTING
                     ):
                         raise PermissionError("Reply waiting requires a live CodeRun")
-                    if request is None:
+                    if request is None and not self._sent_by_this_agent(state, anchor):
                         raise PermissionError(
-                            "A reply can be awaited only for a message of this Agent"
+                            "A reply can be awaited only for a message this Agent "
+                            "posted or sent"
                         )
                     first_wait = next(
                         operation
@@ -1120,7 +1218,7 @@ class ContextCodeEffects:
                         raise PermissionError(
                             "Other code already awaits the reply to this message"
                         )
-                    reply = pending_code_reply(state, request)
+                    reply = awaited_reply(state, anchor)
                     if reply is not None and isinstance(
                         reply.content, TextMessageContent
                     ):
@@ -1132,6 +1230,25 @@ class ContextCodeEffects:
         finally:
             with CancelScope(shield=True):
                 await subscription.aclose()
+
+    def _sent_by_this_agent(self, state: ContextState, anchor: MessageId) -> bool:
+        """Whether ``anchor`` is a message this Agent sent to an Agent below it."""
+
+        for operation in state.current_operations.operations:
+            if operation.request.name != ContextHostOperation.SEND.value:
+                continue
+            try:
+                send = ContextSendRequest.model_validate(operation.request.arguments)
+            except ValidationError:
+                continue
+            if (
+                sent_message_id(
+                    self.context_id, send.context_id, operation.operation_id
+                )
+                == anchor
+            ):
+                return True
+        return False
 
     async def _post_card(
         self,
@@ -1292,81 +1409,6 @@ class ContextCodeEffects:
             with CancelScope(shield=True):
                 await subscription.aclose()
 
-    async def _await_workspace_acceptance(
-        self,
-        anchor: MessageId,
-        workspace_id: ContextId,
-        origin: CodeRunOperationOrigin,
-        operation_id: OperationId,
-    ) -> JsonObject:
-        runtime = self.runtime
-        subscription = runtime.contexts.subscribe_changes()
-        try:
-            while True:
-                async with runtime.coordinator.hold():
-                    source = await runtime.contexts.current(self.context_id)
-                    claim = source.code_runs.running_claim(origin.claim_message_id)
-                    operation = source.current_operations.get(operation_id)
-                    if (
-                        source.record.paused
-                        or claim is None
-                        or claim.claim_id != origin.claim_message_id
-                        or claim.goal_revision != source.code_runs.goal_revision.value
-                        or operation is None
-                        or operation.origin != origin
-                        or operation.phase is not OperationPhase.EXECUTING
-                    ):
-                        raise PermissionError("Acceptance requires the sending CodeRun")
-                    await runtime.configurations.require_context_access_held(
-                        self.context_id
-                    )
-                    await runtime.configurations.require_context_access_held(
-                        workspace_id
-                    )
-                    workspace = await runtime.contexts.current(workspace_id)
-                    policy = await runtime.configurations.runtime_file_policy(workspace)
-                    read = PermissionRequirement(
-                        object=ContextPermissionObject(
-                            instance_id=policy.instance_id, context_id=workspace_id
-                        ),
-                        level=PermissionLevel.READ,
-                    )
-                    decision = policy.resolve((read,), ownership=(read,))
-                    if not decision.permits_effect:
-                        raise PermissionDeniedError(
-                            tuple(dict.fromkeys((*decision.denied, *decision.missing))),
-                            refusal=decision.refusal,
-                        )
-                    for item in workspace.work.items:
-                        if not any(ref.message_id == anchor for ref in item.refs):
-                            continue
-                        handoff = await self.conversations.work_handoff_held(
-                            workspace, item.work_item_id, self.context_id
-                        )
-                        if (
-                            handoff is not None
-                            and handoff.workspace_message_id == anchor
-                        ):
-                            return {
-                                "message_id": str(anchor),
-                                "work_item": {
-                                    "context_id": str(workspace_id),
-                                    "work_item_id": str(item.work_item_id),
-                                    "goal": item.goal,
-                                    "phase": item.phase.value,
-                                },
-                            }
-                while True:
-                    changes = await subscription.receive()
-                    if (
-                        changes.unscoped
-                        or {self.context_id, workspace_id} & changes.contexts
-                    ):
-                        break
-        finally:
-            with CancelScope(shield=True):
-                await subscription.aclose()
-
     async def _get_object(
         self,
         request: ObjectGetRequest,
@@ -1504,10 +1546,12 @@ class ContextCodeEffects:
         deadline: LocalDeadline,
     ) -> JsonObject:
         source = registration.source
-        if not isinstance(source, (*_TIMER_SOURCES, WorkItemEventSource)):
+        if not isinstance(
+            source, (*_TIMER_SOURCES, WorkItemEventSource, MessageEventSource)
+        ):
             raise OperationRefused(
-                "Code here subscribes to timer and WorkItem sources; a file or "
-                "webhook source is not watched for it, so nothing was "
+                "Code here subscribes to timer, WorkItem and message sources; a "
+                "file or webhook source is not watched for it, so nothing was "
                 "subscribed.",
                 details={"source": source.kind.value},
             )
@@ -1728,6 +1772,22 @@ class ContextCodeEffects:
         deadline: LocalDeadline,
     ) -> JsonObject:
         runtime = self.runtime
+        if request.name == CANCEL_WORK:
+            cancel = WorkCancelRequest.model_validate(request.arguments)
+            if cancel.context_id != self.context_id:
+                # A WorkItem this Agent delegated: ask its owner to stop it.
+                item = await self.conversations.request_cancel_from_code(
+                    self.context_id,
+                    cancel.context_id,
+                    cancel.work_item_id,
+                    operation_id=operation_id,
+                    reason=cancel.note,
+                    occurred_at=runtime.clock(),
+                )
+                return {
+                    **_work_item_value(item),
+                    "active_subscriptions": [],
+                }
         async with runtime.coordinator.hold():
             state = await runtime.contexts.current(self.context_id)
             queue = state.code_runs
@@ -1762,18 +1822,16 @@ class ContextCodeEffects:
             )
             message_id = derive_message_id(command_id, 0)
             at = runtime.clock()
-            data: CreateWorkItem | StartWorkItem | UpdateWorkItem | CompleteWorkItem
+            data: (
+                CreateWorkItem
+                | StartWorkItem
+                | UpdateWorkItem
+                | CompleteWorkItem
+                | CancelWorkItem
+            )
             if request.name == "work.create":
                 creation = WorkCreationRequest.model_validate(request.arguments)
-                anchor = running.conversation_reply_to
-                refs = tuple(
-                    dict.fromkeys(
-                        (
-                            *creation.initial_refs,
-                            *((anchor,) if anchor is not None else ()),
-                        )
-                    )
-                )
+                refs = tuple(dict.fromkeys(creation.initial_refs))
                 for ref in refs:
                     if await runtime.contexts.get_message(self.context_id, ref) is None:
                         raise PermissionError(
@@ -1796,6 +1854,8 @@ class ContextCodeEffects:
                     if request.name == COMPLETE_WORK
                     else WorkUpdateRequest.model_validate(request.arguments)
                     if request.name == UPDATE_WORK
+                    else WorkCancelRequest.model_validate(request.arguments)
+                    if request.name == CANCEL_WORK
                     else WorkCompletionRequest.model_validate(request.arguments)
                 )
                 if (
@@ -1811,6 +1871,17 @@ class ContextCodeEffects:
                         files=await self._publication_files(
                             target.files, policy, command_id, at
                         ),
+                        returned=target.result,
+                        message_id=message_id,
+                        occurred_at=at,
+                    )
+                elif isinstance(target, WorkCancelRequest):
+                    name = CANCEL_WORK
+                    data = CancelWorkItem(
+                        work_item_id=target.work_item_id,
+                        reason=WorkCancellationReason.REQUESTED,
+                        result=target.result,
+                        note=target.note,
                         message_id=message_id,
                         occurred_at=at,
                     )
@@ -1828,7 +1899,11 @@ class ContextCodeEffects:
                     if wait is not None and work_wait_ended(state, wait):
                         # What it would wait for has already ended: no wait.
                         wait = None
-                        if target.goal is None and target.done_when is None:
+                        if (
+                            target.goal is None
+                            and target.done_when is None
+                            and target.progress is None
+                        ):
                             return project_work_item_handle_data(
                                 state.work,
                                 target.work_item_id,
@@ -1842,6 +1917,7 @@ class ContextCodeEffects:
                         goal=target.goal,
                         done_when=validate_claim(target.done_when),
                         waiting_for=wait,
+                        progress=target.progress,
                         message_id=message_id,
                         occurred_at=at,
                     )
@@ -1915,6 +1991,13 @@ class ContextCodeEffects:
         origin: CodeRunOperationOrigin,
         operation_id: OperationId,
     ) -> JsonObject:
+        """Wait for one WorkItem to end and return how it ended.
+
+        A WorkItem this Agent delegated ends for it when the result reached its
+        own ledger; the wait then takes that input, so it wakes nobody. Any
+        other WorkItem is read from its owner's log.
+        """
+
         runtime = self.runtime
         subscription = runtime.contexts.subscribe_changes()
         cursor: LogPosition | None = None
@@ -1958,14 +2041,12 @@ class ContextCodeEffects:
                     item = target.work.get(request.work_item_id)
                     if item is None or item.context_id != request.context_id:
                         raise PermissionError("WorkItem is unavailable in this Context")
-                    handoff = (
+                    delegated = (
                         None
-                        if target is source
-                        else await self.conversations.work_handoff_held(
-                            target, item.work_item_id, self.context_id
-                        )
+                        if target is source or item.delegation is None
+                        else source.delegation(item.delegation.delegation_id)
                     )
-                    if handoff is None:
+                    if delegated is None:
                         require_context_control_access(
                             policy.lineage, self.context_id, FileAccess.READ_ONLY
                         )
@@ -1983,47 +2064,62 @@ class ContextCodeEffects:
                             writable_roots_only=decision.writable_roots_only,
                             refusal=decision.refusal,
                         )
-                    if cursor is None:
-                        if target is source:
-                            request_fact = await runtime.contexts.get_message(
-                                self.context_id, operation.request_message_id
-                            )
-                            if request_fact is None:
-                                raise PermissionError(
-                                    "WorkItem wait has no committed request"
-                                )
-                            cursor = request_fact[0]
-                        else:
-                            cursor = target.log_position
-                    page = await runtime.contexts.read_after(
-                        request.context_id, cursor, limit=64
-                    )
-                    for _, _, message in page:
-                        fact = message.data
-                        if (
-                            isinstance(fact, (WorkCompleted, WorkCancelled))
-                            and fact.work_item_id == item.work_item_id
-                        ):
-                            return project_work_terminal_fact(
-                                target.work, message, target.results
-                            )
-                    if page:
-                        cursor = page[-1][0]
-                    if len(page) == 64:
-                        continue
-                    if item.phase.is_terminal:
-                        return project_work_item_handle_data(
-                            target.work,
-                            item.work_item_id,
-                            user_timezone=None,
-                            ref_locations={},
-                            results=target.results,
-                        )
                     relevant = frozenset(
                         node.context_id
                         for lineage in (source_policy.lineage, policy.lineage)
                         for node in lineage.nodes
                     )
+                    if delegated is not None:
+                        if delegated.outcome is not None and item.phase.is_terminal:
+                            return {
+                                **_work_item_value(item),
+                                **delegation_result(item),
+                                **_settled_input(source, delegated.delegation_id),
+                            }
+                    else:
+                        if cursor is None:
+                            if target is source:
+                                request_fact = await runtime.contexts.get_message(
+                                    self.context_id, operation.request_message_id
+                                )
+                                if request_fact is None:
+                                    raise PermissionError(
+                                        "WorkItem wait has no committed request"
+                                    )
+                                cursor = request_fact[0]
+                            else:
+                                cursor = target.log_position
+                        page = await runtime.contexts.read_after(
+                            request.context_id, cursor, limit=64
+                        )
+                        for _, _, message in page:
+                            fact = message.data
+                            if (
+                                isinstance(fact, (WorkCompleted, WorkCancelled))
+                                and fact.work_item_id == item.work_item_id
+                            ):
+                                ended = target.work.require(item.work_item_id)
+                                return {
+                                    **project_work_terminal_fact(
+                                        target.work, message, target.results
+                                    ),
+                                    **delegation_result(ended),
+                                }
+                        if page:
+                            cursor = page[-1][0]
+                        if len(page) == 64:
+                            continue
+                        if item.phase.is_terminal:
+                            return {
+                                **project_work_item_handle_data(
+                                    target.work,
+                                    item.work_item_id,
+                                    user_timezone=None,
+                                    ref_locations={},
+                                    results=target.results,
+                                ),
+                                **delegation_result(item),
+                            }
                 while True:
                     changes = await subscription.receive()
                     if changes.unscoped or not relevant.isdisjoint(changes.contexts):
@@ -2139,7 +2235,10 @@ class ContextCodeRuntimeFactory:
                 continue
             if metadata.lifecycle is ContextLifecycle.OPEN:
                 routes.append(
-                    {"context_id": str(metadata.context_id), "goal": metadata.goal}
+                    {
+                        "context_id": str(metadata.context_id),
+                        "instructions": metadata.goal,
+                    }
                 )
         return tuple(routes)
 
@@ -2203,7 +2302,8 @@ class ContextCodeRuntimeFactory:
                 for tool in tools
                 if (tool.module, tool.name) in {("work", "create"), ("web", "download")}
                 or tool.module in _CODE_RUN_EVENT_MODULES
-                or (tool.module, tool.name) == ("events.source", "work_item")
+                or (tool.module, tool.name)
+                in {("events.source", "work_item"), ("events.source", "messages")}
             )
             modules = registry.build_module_specs_for(link_map_for_tools(native_tools))
             for directory in (artifacts, media, runtime_root / "package-cache"):

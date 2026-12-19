@@ -1,7 +1,11 @@
 """Decide pending input wakes against the state at a scheduling boundary."""
 
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import OperationState
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationPhase,
+    OperationState,
+)
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
@@ -16,6 +20,11 @@ from perdura.kernel.context.code_run_state import (
     CODE_RUN_STILL_RUNNING,
     CodeRunSettlement,
     CodeRunStillRunning,
+)
+from perdura.kernel.context.delegation import (
+    AWAIT_WORK_COMPLETION,
+    DELEGATION_SETTLED,
+    DelegationSettled,
 )
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
@@ -74,6 +83,31 @@ def event_firings_held(state: ContextState) -> bool:
     )
 
 
+def delegated_result_is_awaited(
+    state: ContextState, settled: DelegationSettled
+) -> bool:
+    """Whether live code of this Agent awaits the delegated WorkItem now."""
+
+    for operation in state.current_operations.operations:
+        arguments = operation.request.arguments
+        if (
+            operation.request.name != AWAIT_WORK_COMPLETION
+            or operation.phase
+            not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
+            or not isinstance(origin := operation.origin, CodeRunOperationOrigin)
+            or not isinstance(arguments, dict)
+        ):
+            continue
+        active = state.code_runs.running_claim(origin.claim_message_id)
+        if (
+            active is not None
+            and arguments.get("context_id") == settled.receiver_context_id
+            and arguments.get("work_item_id") == settled.work_item_id
+        ):
+            return True
+    return False
+
+
 def context_input_wakes(
     state: ContextState,
     message_id: MessageId,
@@ -89,8 +123,16 @@ def context_input_wakes(
     Context receives input. No answer is retained in a delivery.
     """
 
+    claimed = state.conversation_input(message_id)
+    if claimed is not None and claimed.claimed:
+        # A coroutine, a subscription or the router took it before the model.
+        return False
     frame = state.inbox.frame(message_id)
     name = frame.meta.name
+    if name == DELEGATION_SETTLED and delegated_result_is_awaited(
+        state, DelegationSettled.model_validate(frame.payload)
+    ):
+        return False
     if settled_goal_holds_input(state) and not message_reopens_settled_goal(name):
         return False
     if name == CODE_RUN_SETTLED:

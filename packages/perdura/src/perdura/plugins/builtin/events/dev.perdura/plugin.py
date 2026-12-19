@@ -28,6 +28,7 @@ from perdura.plugins.builtin.events.events import (
     FileWatchSourceTool,
     ListSubscriptionsTool,
     ListWebhookEndpointsTool,
+    MessageSourceTool,
     RegisterWebhookEndpointTool,
     RemoveWebhookEndpointTool,
     SubscribeTool,
@@ -79,7 +80,7 @@ def register(ctx: PluginContext) -> None:
     register_builtin_tool_module(
         ctx,
         "events.source",
-        tools=(WebhookSourceTool, WorkItemSourceTool),
+        tools=(WebhookSourceTool, WorkItemSourceTool, MessageSourceTool),
         module_docs=get_source_module_docs(),
         parent_module_name="events",
     )

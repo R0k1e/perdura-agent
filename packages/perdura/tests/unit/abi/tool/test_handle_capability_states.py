@@ -86,7 +86,7 @@ _DECLARED_CAPABILITIES: dict[str, frozenset[HandleCapability]] = {
     "PackagesHandle": _REFERENCE,
     "ShellInvocationHandle": _RESULT,
     "ShellSessionHandle": _SESSION,
-    "AgentHandle": _RESULT,
+    "AgentHandle": _REFERENCE,
     "WorkItemHandle": _REFERENCE,
     "WebDownloadHandle": _RESULT,
     "WebSearchHandle": _RESULT,

@@ -5,12 +5,10 @@ not a Host. These calls exercise the actual Agent admission application boundary
 """
 
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.context_plugin_services import _call
-from helpers.direct_tool_invoker import direct_tool_invoker
 from helpers.native_active_run import start_native_run
 from helpers.native_creation_scenario import native_creation_scenario as _scenario
 from helpers.native_external_runs import native_external_runs
@@ -23,9 +21,7 @@ from perdura.abi.execution.context_operations import (
 from perdura.abi.execution.current_context import set_sandbox_ctx
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.python_value import PythonValueTransfer
-from perdura.abi.execution.sandbox import ISandboxCtx
 from perdura.abi.execution.syscall import (
-    OperationFailed,
     SandboxSyscallRequest,
     SyscallName,
 )
@@ -37,7 +33,6 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.tool.agent_handle import AgentHandle
-from perdura.abi.tool.handle_ready import HandleReady
 from perdura.app.context_actor_access import ContextAccessDenied, ContextLineageNotOpen
 from perdura.app.context_close_completion import ContextCloseCompletion
 from perdura.app.context_lifecycle_use_cases import ContextLifecycleUseCases
@@ -51,7 +46,6 @@ from perdura.infra.runtime.execution.python_value_syscall import (
 from perdura.infra.runtime.sandbox.bootstrap_builtins import invoke_visible_tool_async
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
-from perdura.kernel.context.goal import ContextGoalFailed
 from perdura.kernel.context.security_commands import ChangeContextResourceGrants
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.models import (
@@ -64,10 +58,6 @@ from perdura.kernel.execution.python_value import (
     PythonValueGraph,
 )
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.operation.context_goal_completion import (
-    plan_context_goal_completion,
-)
-from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.run.commands import (
     RecordStepExit,
     RunFail,
@@ -76,11 +66,6 @@ from perdura.kernel.run.definitions import (
     RECORD_STEP_EXIT,
 )
 from perdura.kernel.run.failure import RunFailure, RunFailureClaimOrigin
-from perdura.kernel.syscall.commands import (
-    decide_record_failure,
-)
-from perdura.kernel.syscall.messages import reduce_syscall_message
-from perdura.kernel.syscall.outcome_lookup import lookup_recorded_outcome
 from perdura.plugins.builtin.context.tools import AgentCreateTool
 from perdura.primitive.identities import (
     CommandId,
@@ -480,18 +465,6 @@ def _visible_handle_calls():
     set_sandbox_ctx(None)
 
 
-@pytest.mark.parametrize("plane", ["secrets"])
-async def test_search_rejects_an_undocumented_plane_before_querying(tmp_path, plane):
-    async with _scenario(tmp_path) as scenario:
-        tool = AgentHandle(context_id=ContextId("search-owner")).search
-        sandbox = _InputSandbox(scenario)
-        set_sandbox_ctx(sandbox)
-        before = scenario.counter
-        with pytest.raises(ValueError):
-            await tool("searchable", plane=plane)
-        assert scenario.counter == before
-
-
 async def _close_settled_target(scenario, receipt):
     current = await scenario.opened.contexts.snapshot(receipt.context_id)
     result = await ContextLifecycleUseCases(
@@ -525,45 +498,6 @@ async def test_closed_target_refuses_context_control_without_a_write(tmp_path):
         with pytest.raises(ContextLineageNotOpen):
             await scenario.cancel(receipt)
         assert await scenario.opened.contexts.snapshot(receipt.context_id) == closed
-
-
-async def test_context_goal_failure_retains_the_typed_exit_code_through_its_recorded_wire(
-    tmp_path,
-):
-    async with _scenario(tmp_path) as scenario:
-        caller, receipt, signature = await scenario.invoke(scenario.requested())
-        await _fail_goal(scenario, receipt, exit_code=9)
-        target = await scenario.opened.contexts.snapshot(receipt.context_id)
-        failed = target.record.goal_outcome
-        assert isinstance(failed, ContextGoalFailed)
-        owner = await scenario.opened.contexts.snapshot(caller.context_id)
-        operation = owner.operations.require(caller.operation_id)
-        completion = plan_context_goal_completion(
-            receipt.context_id, signature, failed, operation
-        )
-        operations = NativeOperationState(operations=(operation,))
-        messages = decide_record_failure(
-            completion.data,
-            operations,
-            visible_payload=HandleReady.model_validate(completion.data.visible_payload),
-        )
-        operations = reduce_syscall_message(operations, messages[0])
-        outcome = lookup_recorded_outcome(operations, operation.operation_id)
-        context = Mock(spec=ISandboxCtx)
-        context.tool_docs_snapshot = None
-        context.sys_call = AsyncMock(return_value=outcome.model_dump(mode="json"))
-        set_sandbox_ctx(context)
-        set_tool_invoker(direct_tool_invoker())
-        try:
-            with pytest.raises(OperationFailed) as raised:
-                await AgentHandle(**receipt.model_dump()).result()
-        finally:
-            set_sandbox_ctx(None)
-            set_tool_invoker(invoke_visible_tool_async)
-        failure = RunFailure.model_validate(raised.value.error.details)
-        assert failure == failed.error
-        assert failure.exit_code == 9
-        assert raised.value.error.code == "run_failure"
 
 
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]

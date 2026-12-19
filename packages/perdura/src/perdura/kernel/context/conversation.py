@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from enum import StrEnum
+
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -9,7 +11,35 @@ from perdura.primitive.identities import (
     MessageId,
     RunId,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class InputClaimKind(StrEnum):
+    """Which consumer took one Inbox input, in the order they are asked."""
+
+    # A coroutine awaiting it: a reply, a card answer or a delegated result.
+    CODE = "code"
+    # A subscription whose source is this Agent's messages.
+    SUBSCRIPTION = "subscription"
+    # The router passed it on to the Agent its reply chain names.
+    ROUTED = "routed"
+
+
+class InputClaim(BaseModel):
+    """The one consumer that claimed an input, recorded with the claim.
+
+    ``consumer_id`` is the awaiting Operation, the subscription, or the Agent
+    the input was routed to.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: InputClaimKind
+    consumer_id: str = Field(min_length=1)
+
+
+# Inputs consumed by awaiting code before the consumer was recorded.
+_UNRECORDED_CODE_CONSUMER = "unrecorded"
 
 
 class ContextConversationInput(BaseModel):
@@ -20,7 +50,27 @@ class ContextConversationInput(BaseModel):
     channel_id: ChannelId | None = None
     position: LogPosition
     assigned_run_id: RunId | None = None
-    code_reply_consumed: bool = Field(default=False, exclude_if=lambda value: not value)
+    claimed_by: InputClaim | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _decode_consumed_flag(cls, value: object) -> object:
+        # Stores written before claims were recorded hold a bare flag.
+        if isinstance(value, dict) and "code_reply_consumed" in value:
+            decoded = dict(value)
+            if decoded.pop("code_reply_consumed") and decoded.get("claimed_by") is None:
+                decoded["claimed_by"] = {
+                    "kind": InputClaimKind.CODE.value,
+                    "consumer_id": _UNRECORDED_CODE_CONSUMER,
+                }
+            return decoded
+        return value
+
+    @property
+    def claimed(self) -> bool:
+        return self.claimed_by is not None
 
 
 class RunCommunicationOrigin(BaseModel):

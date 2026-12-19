@@ -87,6 +87,10 @@ from perdura.kernel.context.creation import (
     context_creation_commands,
     context_creation_messages,
 )
+from perdura.kernel.context.delegation import (
+    delegation_command_definitions,
+    delegation_message_definitions,
+)
 from perdura.kernel.context.events.definitions import (
     EventCommandDependencies,
     event_command_definitions,
@@ -137,6 +141,11 @@ from perdura.kernel.context.result_delivered import (
     result_delivered_command_definition,
     result_delivered_message_definition,
 )
+from perdura.kernel.context.routing import (
+    routing_command_definitions,
+    routing_message_definitions,
+    subscription_claim_command_definitions,
+)
 from perdura.kernel.context.scheduling.definitions import (
     schedule_command_definitions,
     schedule_message_definitions,
@@ -166,10 +175,7 @@ from perdura.kernel.context.work.definitions import (
 from perdura.kernel.context.work.publication_commands import (
     publication_message_definitions,
 )
-from perdura.kernel.context.workspace_handoff import (
-    workspace_handoff_command,
-    workspace_handoff_message,
-)
+from perdura.kernel.context.workspace_handoff import workspace_handoff_message
 from perdura.kernel.delivery.definitions import (
     DeliveryCommandDependencies,
     DeliveryPolicyResolver,
@@ -977,6 +983,8 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *event_message_definitions(reduce_context_event),
         *code_run_message_definitions(),
         workspace_handoff_message(),
+        *delegation_message_definitions(),
+        *routing_message_definitions(),
         maintained_history_message(),
         *schedule_message_definitions(reduce_context_schedule),
         context_changed_message_definition(reduce_context_observation),
@@ -1077,7 +1085,9 @@ def context_command_definitions(
         ),
         *schedule_command_definitions(select_context_schedules),
         *code_run_command_definitions(),
-        workspace_handoff_command(),
+        *delegation_command_definitions(),
+        *routing_command_definitions(),
+        *subscription_claim_command_definitions(),
         maintained_history_command(),
         *event_command_definitions(
             EventCommandDependencies(state_selector=select_context_events)

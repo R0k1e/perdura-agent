@@ -16,6 +16,8 @@ from perdura.abi.plugin.events import (
     EventSubscriptionStatus,
     FileEventSource,
     FileEventValue,
+    MessageEventSource,
+    MessageEventValue,
     SubscriptionHoldReason,
     SubscriptionId,
     SubscriptionName,
@@ -50,9 +52,14 @@ EventSourceSpecView = (
     | WebhookEventSourceView
     | FileEventSource
     | WorkItemEventSource
+    | MessageEventSource
 )
 EventSourceValueView = Annotated[
-    TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
+    TimerEventValue
+    | FileEventValue
+    | WebhookEventValue
+    | WorkItemEventValue
+    | MessageEventValue,
     Field(discriminator="kind"),
 ]
 

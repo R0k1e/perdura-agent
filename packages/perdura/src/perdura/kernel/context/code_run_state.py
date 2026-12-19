@@ -70,7 +70,6 @@ def code_run_id_forms(command_id: CommandId) -> tuple[CodeRunId, CodeRunId]:
 
 CODE_RUN_SETTLED = parse_message_name("code_run.settled")
 CODE_RUN_STILL_RUNNING = parse_message_name("code_run.still_running")
-WORKSPACE_HANDOFF_SYSCALL = SyscallName("workspace.handoff")
 
 # A long-running CodeRun reminds its submitter after this much time without
 # progress, and then after twice the previous interval.
@@ -89,13 +88,6 @@ INFERENCE_NOTE_LIMIT = 32
 
 def event_code_command_id(fired_message_id: MessageId) -> CommandId:
     return derive_downstream_command_id(fired_message_id, SUBMIT_CODE_RUN)
-
-
-class WorkspaceHandoffArguments(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
-
-    workspace_context_id: ContextId
-    instruction: str = Field(min_length=1)
 
 
 class ContextInferenceOrigin(BaseModel):
@@ -141,6 +133,11 @@ class CodeRunSubmission(BaseModel):
     # one was admitted. Advisory: both run, sharing one namespace.
     name_collisions: tuple[CodeRunNameCollision, ...] = ()
     subscription_id: SubscriptionId | None = None
+    # The received message a message-source subscription claimed and runs
+    # this CodeRun for; absent for every other CodeRun.
+    claimed_message_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Whether the submitting inference is waiting for this CodeRun inline. Its
     # settlement then answers that inference and wakes nobody.
     awaited_inline: bool = False
@@ -277,6 +274,11 @@ class CodeRunSettlement(BaseModel):
     result: PythonValueRef | HandleResultRef | None = None
     decision: CodeDecisionRequest | None = None
     conversation_reply_to: MessageId | None = None
+    # The message a message-source subscription claimed and ran this CodeRun
+    # for, copied from its submission so a judgment can show it.
+    claimed_message_id: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     value_excerpt: str | None = None
     maintenance_output: MaintainedContextHistory | None = None
     namespace_commit: NamespaceGenerationCommit | None = Field(

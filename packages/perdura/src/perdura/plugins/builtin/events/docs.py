@@ -14,6 +14,7 @@ from __future__ import annotations
 from perdura.abi.plugin.events import (
     EventSourceKind,
     FileEventValue,
+    MessageEventValue,
     TimerEventValue,
     WebhookEventValue,
     WorkItemEventValue,
@@ -66,6 +67,7 @@ def _firing_facts_by_source_kind() -> str:
             (EventSourceKind.FILE, FileEventValue),
             (EventSourceKind.WEBHOOK, WebhookEventValue),
             (EventSourceKind.WORK_ITEM, WorkItemEventValue),
+            (EventSourceKind.MESSAGE, MessageEventValue),
         )
     )
 

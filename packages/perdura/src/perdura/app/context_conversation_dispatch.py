@@ -1,12 +1,13 @@
 """Admit directed canonical input through the same Context command writer."""
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from hashlib import sha256
 from typing import Protocol
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.context_operations import (
+    ContextDelegateRequest,
     ContextHostOperation,
     ContextSendRequest,
 )
@@ -39,6 +40,11 @@ from perdura.app.context_command_admission import (
     ContextCommandActorPort,
     ContextCommandAdmission,
 )
+from perdura.app.context_delegation import (
+    Attach,
+    ContextDelegations,
+    idle_work_reminder,
+)
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.kernel.communication.context_opening import (
@@ -59,9 +65,7 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.admission import admit_run
-from perdura.kernel.context.code_run_state import (
-    CodeRunClaim,
-)
+from perdura.kernel.context.code_run_state import CodeRunClaim
 from perdura.kernel.context.commands import (
     AdmitConversationRun,
     AdmitRun,
@@ -93,6 +97,7 @@ from perdura.kernel.context.received_message import (
     ContextMessageReceived,
     ReceiveContextMessage,
 )
+from perdura.kernel.context.routing import DeliveryBasis, DeliveryRouting
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
     ContextState,
@@ -100,17 +105,10 @@ from perdura.kernel.context.state import (
 )
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.commands import CANCEL_WORK
-from perdura.kernel.context.work.messages import WORK_COMPLETED
-from perdura.kernel.context.work.models import CancelWorkItem, WorkCompleted
+from perdura.kernel.context.work.models import CancelWorkItem
 from perdura.kernel.context.work.records import (
     WorkCancellationReason,
     WorkItemRecord,
-    WorkPhase,
-)
-from perdura.kernel.context.workspace_handoff import (
-    POST_WORKSPACE_HANDOFF,
-    PostWorkspaceHandoff,
-    WorkspaceHandoff,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
@@ -155,6 +153,24 @@ def _needs_history(
     except ContextHistoryNotLoaded:
         return True
     return False
+
+
+def _send_command_id(
+    sender_id: ContextId, receiver_id: ContextId, operation_id: OperationId
+) -> CommandId:
+    return CommandId(
+        derive_intent_digest(
+            "context.send", str(sender_id), str(receiver_id), str(operation_id)
+        )
+    )
+
+
+def sent_message_id(
+    sender_id: ContextId, receiver_id: ContextId, operation_id: OperationId
+) -> MessageId:
+    """The message one ``send`` operation posts into its receiver."""
+
+    return derive_message_id(_send_command_id(sender_id, receiver_id, operation_id), 0)
 
 
 class ContextWakeActorPort(ContextCommandActorPort, Protocol):
@@ -203,7 +219,13 @@ class ContextConversationDispatcher:
         self._deadline = deadline
         self._execution = execution_config
         self._resources = resources
-        self._work_completion_positions: dict[ContextId, LogPosition] = {}
+        self._delegations = ContextDelegations(
+            contexts=contexts,
+            commands=commands,
+            configurations=configurations,
+            deadline=deadline,
+            resources=resources,
+        )
 
     async def dispatch_pending_context_conversation(
         self, context_id: ContextId
@@ -211,7 +233,10 @@ class ContextConversationDispatcher:
         async with self._coordinator.hold():
             state = await self._contexts.current(context_id)
             await self._forward_context_messages(state)
-            await self._forward_workspace_work_results(state)
+            await self._delegations.reconcile_held(state)
+            await self._delegations.route_inputs_held(state)
+            await self._delegations.claim_for_subscriptions_held(state)
+            state = await self._contexts.current(context_id)
             if (
                 state.record.lifecycle is not ContextLifecycle.OPEN
                 or state.record.paused
@@ -307,7 +332,7 @@ class ContextConversationDispatcher:
                     ).sender_endpoint_id
                     != context_endpoint_id(context_id)
                     and item.assigned_run_id is None
-                    and not item.code_reply_consumed
+                    and not item.claimed
                     and not conversation_origin_was_admitted(
                         state,
                         RunCommunicationOrigin(
@@ -376,6 +401,13 @@ class ContextConversationDispatcher:
                     await self._admit_wake(
                         state, opening, self._directory_occurrence(state)
                     )
+                elif (
+                    not pending_conversation
+                    and (reminder := idle_work_reminder(state)) is not None
+                ):
+                    await self._commands.submit_held(
+                        context_id, reminder, deadline=self._deadline()
+                    )
                 state = await self._contexts.current(context_id)
             for pending in state.conversation_inputs:
                 if pending.channel_id is None or pending.assigned_run_id is not None:
@@ -393,7 +425,7 @@ class ContextConversationDispatcher:
                 if (
                     actual.channel_id is None
                     or actual.assigned_run_id is not None
-                    or actual.code_reply_consumed
+                    or actual.claimed
                 ):
                     continue
                 previous_runs = tuple(
@@ -538,11 +570,196 @@ class ContextConversationDispatcher:
         origin: OperationOrigin,
         operation_id: OperationId,
         request: ContextSendRequest,
-        attach: Callable[
-            [CommandId, OccurredAt], Awaitable[tuple[ResourceAttachment, ...]]
-        ]
-        | None = None,
+        attach: Attach | None = None,
     ) -> MessageId:
+        """Post one message from this Agent into an Agent directly below it."""
+
+        async with self._coordinator.hold():
+            state = await self._require_code_operation(
+                context_id, origin, operation_id, ContextHostOperation.SEND
+            )
+            if (
+                ContextSendRequest.model_validate(
+                    state.current_operations.require(operation_id).request.arguments
+                )
+                != request
+            ):
+                raise ContextAccessDenied("send requires its current CodeRun operation")
+            receiver_id = request.context_id
+            await self._configurations.require_context_access_held(receiver_id)
+            receiver = await self._contexts.current(receiver_id)
+            channel_id = parent_context_channel_id(receiver_id, context_id)
+            sender = context_endpoint_id(context_id)
+            if (
+                receiver.record.parent_context_id != context_id
+                or not receiver.communication.is_member(channel_id, sender)
+            ):
+                raise ContextAccessDenied(
+                    "send reaches only the Agents directly below you"
+                )
+            if receiver.record.lifecycle is not ContextLifecycle.OPEN:
+                raise ContextAccessDenied(
+                    "That Agent is closed: reopen() it before sending to it"
+                )
+            policy = await self._configurations.runtime_file_policy(state)
+            channel = PermissionRequirement(
+                object=ChannelPermissionObject(
+                    instance_id=policy.instance_id,
+                    context_id=receiver_id,
+                    channel_id=channel_id,
+                ),
+                level=PermissionLevel.READ_WRITE,
+            )
+            decision = policy.resolve((channel,), ownership=(channel,))
+            if not decision.permits_effect:
+                raise PermissionDeniedError(
+                    tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                    refusal=decision.refusal,
+                )
+            command_id = _send_command_id(context_id, receiver_id, operation_id)
+            message_id = derive_message_id(command_id, 0)
+            if message_by_id(receiver.communication, message_id) is not None:
+                return message_id
+            occurred_at = state.current_operations.require(operation_id).requested_at
+            await self._commands.submit_held(
+                receiver_id,
+                Command(
+                    command_id=command_id,
+                    name=POST_MESSAGE,
+                    data=PostCommunicationMessage(
+                        channel_id=channel_id,
+                        sender_endpoint_id=sender,
+                        content=TextMessageContent(
+                            kind=MessageContentKind.TEXT, text=request.message
+                        ),
+                        attachments=()
+                        if attach is None
+                        else await attach(command_id, occurred_at),
+                        message_id=message_id,
+                        occurred_at=occurred_at,
+                        reply_to=None,
+                        origin=None,
+                    ),
+                ),
+                deadline=self._deadline(),
+            )
+            return message_id
+
+    async def delegate_from_code_operation(
+        self,
+        context_id: ContextId,
+        origin: OperationOrigin,
+        operation_id: OperationId,
+        request: ContextDelegateRequest,
+        attach: Attach | None = None,
+    ) -> WorkItemRecord:
+        """Delegate the task one CodeRun operation asked for."""
+
+        async with self._coordinator.hold():
+            state = await self._require_code_operation(
+                context_id, origin, operation_id, ContextHostOperation.DELEGATE
+            )
+            operation = state.current_operations.require(operation_id)
+            if ContextDelegateRequest.model_validate(operation.request.arguments) != (
+                request
+            ) or not isinstance(origin, CodeRunOperationOrigin):
+                raise ContextAccessDenied(
+                    "delegate requires its current CodeRun operation"
+                )
+            claim = state.code_runs.running_claim(origin.claim_message_id)
+            if claim is None:
+                raise ContextAccessDenied("delegate requires a current CodeRun claim")
+            return await self._delegate_held(
+                state, claim, operation_id, request, operation.requested_at, attach
+            )
+
+    async def delegate_for_claim(
+        self,
+        claim: CodeRunClaim,
+        operation_id: OperationId,
+        request: ContextDelegateRequest,
+        *,
+        occurred_at: OccurredAt,
+        attach: Attach | None = None,
+    ) -> WorkItemRecord:
+        """Delegate one task for a running CodeRun of the delegating Agent."""
+
+        async with self._coordinator.hold():
+            await self._configurations.require_context_access_held(claim.context_id)
+            state = await self._contexts.current(claim.context_id)
+            return await self._delegate_held(
+                state, claim, operation_id, request, occurred_at, attach
+            )
+
+    async def _delegate_held(
+        self,
+        state: ContextState,
+        claim: CodeRunClaim,
+        operation_id: OperationId,
+        request: ContextDelegateRequest,
+        occurred_at: OccurredAt,
+        attach: Attach | None,
+    ) -> WorkItemRecord:
+        queue = state.code_runs
+        if (
+            queue.running_claim(claim.claim_id) != claim
+            or claim.goal_revision != queue.goal_revision.value
+        ):
+            raise ContextAccessDenied("delegate requires a current CodeRun claim")
+        return await self._delegations.delegate_held(
+            state,
+            request,
+            intent=str(operation_id),
+            anchor_message_id=self._delegation_anchor(state, claim, request),
+            occurred_at=occurred_at,
+            attach=attach,
+        )
+
+    @staticmethod
+    def _delegation_anchor(
+        state: ContextState,
+        claim: CodeRunClaim,
+        request: ContextDelegateRequest,
+    ) -> MessageId | None:
+        """The person's request a Personal delegation answers, if there is one.
+
+        A delegation made for one of the delegator's own WorkItems hangs under
+        that WorkItem, not under a message. Otherwise it answers the message
+        that woke the inference, or the message a subscription claimed.
+        """
+
+        if request.parent is not None or state.record.layer is not AgentRole.PERSONAL:
+            return None
+        submission = state.code_runs.submission(claim.code_run_id)
+        if submission is None:
+            return None
+        if submission.inference_origin is not None:
+            candidate = submission.inference_origin.input_message_id
+            received = state.conversation_input(candidate)
+            candidate = candidate if received is None else received.source_message_id
+        else:
+            candidate = submission.claimed_message_id
+        if candidate is None:
+            return None
+        posted = message_by_id(state.communication, candidate)
+        if (
+            posted is None
+            or posted.channel_id != operator_channel_id(state.record.context_id)
+            or posted.sender_endpoint_id
+            != dashboard_endpoint_id(state.record.context_id)
+        ):
+            return None
+        return posted.message_id
+
+    async def _require_code_operation(
+        self,
+        context_id: ContextId,
+        origin: OperationOrigin,
+        operation_id: OperationId,
+        name: ContextHostOperation,
+    ) -> ContextState:
+        self._coordinator.require_held()
+        await self._configurations.require_context_access_held(context_id)
         state = await self._contexts.current(context_id)
         claim = (
             state.code_runs.running_claim(origin.claim_message_id)
@@ -551,192 +768,87 @@ class ContextConversationDispatcher:
         )
         operation = state.current_operations.get(operation_id)
         if (
-            not isinstance(origin, CodeRunOperationOrigin)
-            or claim is None
-            or claim.claim_id != origin.claim_message_id
+            claim is None
             or operation is None
             or operation.origin != origin
             or operation.phase is not OperationPhase.EXECUTING
-            or operation.request.name != ContextHostOperation.SEND
-            or ContextSendRequest.model_validate(operation.request.arguments) != request
+            or operation.request.name != name
         ):
-            raise ContextAccessDenied(
-                "Workspace handoff requires its current CodeRun operation"
-            )
-        return await self.handoff_from_code(
-            claim=claim,
-            operation_id=operation_id,
-            workspace_context_id=request.context_id,
-            instruction=request.message,
-            attach=attach,
-        )
+            raise ContextAccessDenied(f"{name} requires its current CodeRun operation")
+        return state
 
-    async def handoff_from_code(
+    async def request_cancel_from_code(
         self,
+        context_id: ContextId,
+        receiver_id: ContextId,
+        work_item_id: WorkItemId,
         *,
-        claim: CodeRunClaim,
         operation_id: OperationId,
-        workspace_context_id: ContextId,
-        instruction: str,
-        attach: Callable[
-            [CommandId, OccurredAt], Awaitable[tuple[ResourceAttachment, ...]]
-        ]
-        | None = None,
-    ) -> MessageId:
-        """Route using the current code claim's own conversation anchor."""
+        reason: str | None,
+        occurred_at: OccurredAt,
+    ) -> WorkItemRecord:
         async with self._coordinator.hold():
-            await self._configurations.require_context_access_held(claim.context_id)
-            personal = await self._contexts.current(claim.context_id)
-            queue = personal.code_runs
-            if (
-                queue.running_claim(claim.claim_id) != claim
-                or claim.goal_revision != queue.goal_revision.value
-                or queue.submission(claim.code_run_id) is None
-            ):
-                raise ContextAccessDenied(
-                    "Workspace handoff requires a current CodeRun claim"
-                )
-            submission = queue.submission(claim.code_run_id)
-            if submission is None:
-                raise ContextAccessDenied(
-                    "Workspace handoff requires a current CodeRun claim"
-                )
-            anchor = submission.conversation_reply_to
-            if submission.inference_origin is None or anchor is None:
-                raise ContextAccessDenied(
-                    "Workspace handoff requires an anchored inference"
-                )
-            return await self._post_handoff_held(
-                personal,
-                operation_id,
-                workspace_context_id,
-                anchor,
-                instruction,
-                attach,
+            await self._configurations.require_context_access_held(receiver_id)
+            return await self._delegations.request_cancel_held(
+                context_id,
+                receiver_id,
+                work_item_id,
+                intent=str(operation_id),
+                reason=reason,
+                occurred_at=occurred_at,
             )
 
-    async def _post_handoff_held(
+    async def _project_delegated_reply(
         self,
-        personal: ContextState,
-        operation_id: OperationId,
-        workspace_context_id: ContextId,
-        dashboard_request_id: MessageId,
-        instruction: str,
-        attach: Callable[
-            [CommandId, OccurredAt], Awaitable[tuple[ResourceAttachment, ...]]
-        ]
-        | None,
-    ) -> MessageId:
-        personal_context_id = personal.record.context_id
-        await self._configurations.require_context_access_held(workspace_context_id)
-        request = personal.communication.posted_message(dashboard_request_id)
-        if (
-            personal.record.layer is not AgentRole.PERSONAL
-            or personal.record.lifecycle is not ContextLifecycle.OPEN
-            or request.channel_id != operator_channel_id(personal_context_id)
-            or request.sender_endpoint_id != dashboard_endpoint_id(personal_context_id)
-        ):
-            raise ContextAccessDenied(
-                "Workspace handoff requires a Personal Dashboard request"
-            )
-        workspace = await self._contexts.current(workspace_context_id)
-        channel_id = parent_context_channel_id(
-            workspace_context_id, personal_context_id
-        )
-        if (
-            workspace.record.parent_context_id != personal_context_id
-            or workspace.record.layer is not AgentRole.WORKSPACE
-            or not workspace.communication.is_member(
-                channel_id, context_endpoint_id(personal_context_id)
-            )
-        ):
-            raise ContextAccessDenied(
-                "Workspace handoff requires the Personal Context's own channel"
-            )
-        policy = await self._configurations.runtime_file_policy(personal)
-        channel = PermissionRequirement(
-            object=ChannelPermissionObject(
-                instance_id=policy.instance_id,
-                context_id=workspace_context_id,
-                channel_id=channel_id,
-            ),
-            level=PermissionLevel.READ_WRITE,
-        )
-        target_policy = await self._configurations.runtime_file_policy(workspace)
-        for selected_policy in (policy, target_policy):
-            decision = selected_policy.resolve((channel,), ownership=(channel,))
-            if not decision.permits_effect:
-                raise PermissionDeniedError(
-                    tuple(dict.fromkeys((*decision.denied, *decision.missing))),
-                    refusal=decision.refusal,
-                )
-        command_id = CommandId(
-            derive_intent_digest(
-                "workspace.handoff",
-                str(personal_context_id),
-                str(workspace_context_id),
-                str(dashboard_request_id),
-                str(operation_id),
-            )
-        )
-        handoff_id = derive_message_id(command_id, 0)
-        workspace_message_id = derive_message_id(command_id, 1)
-        await self._commands.submit_held(
-            workspace_context_id,
-            Command(
-                command_id=command_id,
-                name=POST_WORKSPACE_HANDOFF,
-                data=PostWorkspaceHandoff(
-                    handoff=WorkspaceHandoff(
-                        personal_context_id=personal_context_id,
-                        workspace_context_id=workspace_context_id,
-                        dashboard_request_id=dashboard_request_id,
-                        workspace_message_id=workspace_message_id,
-                    ),
-                    instruction=instruction,
-                    attachments=()
-                    if attach is None
-                    else await attach(command_id, request.occurred_at),
-                    occurred_at=request.occurred_at,
-                    source=RuntimeMessageSource(
-                        kind=MessageSourceKind.RUNTIME,
-                        content_authority=MessageAuthority.RUNTIME,
-                        component_id=RuntimeComponentId("personal-handoff"),
-                    ),
-                    message_id=handoff_id,
-                ),
-            ),
-            deadline=self._deadline(),
-        )
-        return workspace_message_id
-
-    async def _project_routed_workspace_reply(
-        self,
-        workspace: ContextState,
+        receiver: ContextState,
         personal: ContextState,
         posted: PostedCommunicationMessage,
     ) -> bool:
+        """Show an Agent's reply on a delegated request in Personal's conversation.
+
+        The reply's chain reaches either a message the person routed to this
+        Agent, which Personal holds under the same id, or the delegated request
+        itself, which hangs under the person's original message.
+        """
+
         parent_id = personal.record.context_id
-        workspace_id = workspace.record.context_id
+        receiver_id = receiver.record.context_id
         if (
             personal.record.layer is not AgentRole.PERSONAL
-            or workspace.record.layer is not AgentRole.WORKSPACE
-            or workspace.record.parent_context_id != parent_id
-            or posted.channel_id != parent_context_channel_id(workspace_id, parent_id)
-            or posted.sender_endpoint_id != context_endpoint_id(workspace_id)
-            or posted.reply_to is None
+            or receiver.record.parent_context_id != parent_id
+            or posted.channel_id != parent_context_channel_id(receiver_id, parent_id)
+            or posted.sender_endpoint_id != context_endpoint_id(receiver_id)
             or not isinstance(posted.content, TextMessageContent)
         ):
             return False
-        handoff = await self._workspace_handoff(
-            workspace_id, parent_id, posted.reply_to
-        )
-        if handoff is None:
+        requests = {
+            item.delegation.request_message_id: item.delegation
+            for item in receiver.work.items
+            if item.delegation is not None
+            and item.delegation.delegator_context_id == parent_id
+        }
+        operator = operator_channel_id(parent_id)
+        reply_to: MessageId | None = None
+        seen: set[MessageId] = set()
+        cursor = posted.reply_to
+        while cursor is not None and cursor not in seen:
+            seen.add(cursor)
+            routed = message_by_id(personal.communication, cursor)
+            if routed is not None and routed.channel_id == operator:
+                reply_to = routed.message_id
+                break
+            delegation = requests.get(cursor)
+            if delegation is not None:
+                reply_to = delegation.anchor_message_id
+                break
+            parent = message_by_id(receiver.communication, cursor)
+            cursor = None if parent is None else parent.reply_to
+        if reply_to is None or message_by_id(personal.communication, reply_to) is None:
             return False
         command_id = CommandId(
             derive_intent_digest(
-                "workspace.handoff.reply",
-                str(workspace_id),
+                "context.delegated_reply",
+                str(receiver_id),
                 str(posted.message_id),
                 str(parent_id),
             )
@@ -750,15 +862,15 @@ class ContextConversationDispatcher:
                 command_id=command_id,
                 name=POST_MESSAGE,
                 data=PostCommunicationMessage(
-                    channel_id=operator_channel_id(parent_id),
+                    channel_id=operator,
                     sender_endpoint_id=context_endpoint_id(parent_id),
                     content=posted.content,
                     attachments=await self._copy_message_attachments(
-                        posted, workspace_id, parent_id, command_id, posted.occurred_at
+                        posted, receiver_id, parent_id, command_id, posted.occurred_at
                     ),
                     message_id=personal_message_id,
                     occurred_at=posted.occurred_at,
-                    reply_to=handoff.dashboard_request_id,
+                    reply_to=reply_to,
                     origin=None,
                 ),
             ),
@@ -795,73 +907,32 @@ class ContextConversationDispatcher:
             )
         return tuple(attachments)
 
-    async def _workspace_handoff(
-        self, workspace_id: ContextId, parent_id: ContextId, anchor: MessageId
-    ) -> WorkspaceHandoff | None:
-        thread = await self._contexts.get_message(workspace_id, anchor)
-        if thread is None or (handoff_id := thread[2].meta.caused_by) is None:
-            return None
-        if thread[2].meta.name != MESSAGE_POSTED:
-            return None
-        retained = await self._contexts.get_message(workspace_id, handoff_id)
-        if retained is None or not isinstance(
-            handoff := retained[2].data, WorkspaceHandoff
-        ):
-            return None
-        if (
-            handoff.personal_context_id,
-            handoff.workspace_context_id,
-            handoff.workspace_message_id,
-        ) != (parent_id, workspace_id, anchor):
-            raise ValueError("Workspace reply does not match its recorded handoff")
-        return handoff
-
-    async def work_handoff_held(
-        self, workspace: ContextState, work_item_id: WorkItemId, parent_id: ContextId
-    ) -> WorkspaceHandoff | None:
-        """The exact delegation this Workspace WorkItem cites for its parent."""
-        self._coordinator.require_held()
-        if workspace.record.parent_context_id != parent_id:
-            return None
-        item = workspace.work.require(work_item_id)
-        workspace_id = workspace.record.context_id
-        cited: WorkspaceHandoff | None = None
-        for anchor in dict.fromkeys(ref.message_id for ref in item.refs):
-            handoff = await self._workspace_handoff(workspace_id, parent_id, anchor)
-            if handoff is not None:
-                if cited is not None:
-                    return None
-                cited = handoff
-        if cited is not None or item.created_by_run_id is None:
-            return cited
-        anchor = self._workspace_work_origins(workspace, parent_id).get(
-            item.created_by_run_id
-        )
-        if anchor is None:
-            return None
-        return await self._workspace_handoff(workspace_id, parent_id, anchor)
-
-    async def workspace_work_handoffs(
+    async def personal_request_delegations(
         self,
         workspace_id: ContextId,
         parent_id: ContextId,
         request_ids: frozenset[MessageId],
-    ) -> tuple[tuple[WorkspaceHandoff, WorkItemRecord], ...]:
+    ) -> tuple[tuple[MessageId, WorkItemRecord], ...]:
+        """The WorkItems of one Workspace that answer the given Personal requests."""
+
         async with self._coordinator.hold():
             try:
                 await self._configurations.require_context_access_held(workspace_id)
+                await self._configurations.require_context_access_held(parent_id)
             except ContextAccessDenied:
                 return ()
+            personal = await self._contexts.current(parent_id)
             workspace = await self._contexts.current(workspace_id)
-            if workspace.record.layer is not AgentRole.WORKSPACE:
-                return ()
             found = []
-            for item in workspace.work.items:
-                handoff = await self.work_handoff_held(
-                    workspace, item.work_item_id, parent_id
-                )
-                if handoff is not None and handoff.dashboard_request_id in request_ids:
-                    found.append((handoff, item))
+            for record in personal.delegations:
+                if (
+                    record.receiver_context_id != workspace_id
+                    or record.anchor_message_id is None
+                    or record.anchor_message_id not in request_ids
+                    or (item := workspace.work.get(record.work_item_id)) is None
+                ):
+                    continue
+                found.append((record.anchor_message_id, item))
             return tuple(found)
 
     async def cancel_workspace_delegation(
@@ -873,26 +944,29 @@ class ContextConversationDispatcher:
         idempotency_key: IdempotencyKey,
         occurred_at: OccurredAt,
     ) -> None:
+        """Cancel, for the person, a WorkItem delegated under their request."""
+
         async with self._coordinator.hold():
             await self._configurations.require_context_access_held(workspace_id)
             workspace = await self._contexts.current(workspace_id)
             parent_id = workspace.record.parent_context_id
-            if workspace.record.layer is not AgentRole.WORKSPACE or parent_id is None:
+            if parent_id is None:
                 raise LookupError("Personal delegation is absent")
             await self._configurations.require_context_access_held(parent_id)
-            if (
-                await self._contexts.current(parent_id)
-            ).record.layer is not AgentRole.PERSONAL:
-                raise LookupError("Personal delegation is absent")
-            handoff = await self.work_handoff_held(workspace, work_id, parent_id)
-            if handoff is None or handoff.dashboard_request_id != request_id:
+            personal = await self._contexts.current(parent_id)
+            if personal.record.layer is not AgentRole.PERSONAL or not any(
+                record.receiver_context_id == workspace_id
+                and record.work_item_id == work_id
+                and record.anchor_message_id == request_id
+                for record in personal.delegations
+            ):
                 raise LookupError("WorkItem does not belong to the Personal request")
             item = workspace.work.require(work_id)
-            if item.phase is WorkPhase.CANCELLED:
+            if item.phase.is_terminal:
                 return
             command_id = CommandId(
                 derive_intent_digest(
-                    "workspace.handoff.cancel",
+                    "work.delegation.cancel",
                     str(idempotency_key),
                     str(request_id),
                     str(workspace_id),
@@ -913,145 +987,6 @@ class ContextConversationDispatcher:
                 ),
                 deadline=self._deadline(),
             )
-
-    @staticmethod
-    def _workspace_work_origins(
-        workspace: ContextState, parent_id: ContextId
-    ) -> dict[RunId, MessageId]:
-        channel = parent_context_channel_id(workspace.record.context_id, parent_id)
-        return {
-            run.invocation.run_id: origin.message_id
-            for run in workspace.runs
-            if (origin := run.invocation.communication_origin) is not None
-            and origin.channel_id == channel
-            and run.permission_goal_epoch == workspace.record.permission_goal_epoch
-        }
-
-    async def _forward_workspace_work_results(self, workspace: ContextState) -> None:
-        workspace_id = workspace.record.context_id
-        parent_id = workspace.record.parent_context_id
-        if workspace.record.layer is not AgentRole.WORKSPACE or parent_id is None:
-            return
-        origins = self._workspace_work_origins(workspace, parent_id)
-        request_ids = frozenset(origins.values())
-        anchors: dict[WorkItemId, MessageId] = {}
-        for item in workspace.work.items:
-            cited = {
-                ref.message_id for ref in item.refs if ref.message_id in request_ids
-            }
-            if len(cited) == 1:
-                anchors[item.work_item_id] = next(iter(cited))
-            elif (
-                not cited
-                and item.created_by_run_id is not None
-                and (origin_anchor := origins.get(item.created_by_run_id)) is not None
-            ):
-                anchors[item.work_item_id] = origin_anchor
-        if not anchors:
-            return
-        personal = await self._contexts.current(parent_id)
-        if (
-            personal.record.layer is not AgentRole.PERSONAL
-            or personal.record.lifecycle is not ContextLifecycle.OPEN
-        ):
-            return
-        try:
-            await self._configurations.require_context_access_held(workspace_id)
-            await self._configurations.require_context_access_held(parent_id)
-        except ContextAccessDenied:
-            return
-        after = self._work_completion_positions.get(workspace_id, LogPosition(0))
-        while page := await self._contexts.read_by_name(
-            workspace_id, WORK_COMPLETED, after=after, limit=64
-        ):
-            for position, _, message in page:
-                completed = message.data
-                if not isinstance(completed, WorkCompleted):
-                    raise ValueError("Expected a canonical WorkItem completion")
-                anchor = anchors.get(completed.work_item_id)
-                if anchor is not None:
-                    handoff = await self._workspace_handoff(
-                        workspace_id, parent_id, anchor
-                    )
-                    if handoff is not None:
-                        await self._post_workspace_work_result(
-                            workspace,
-                            personal,
-                            handoff,
-                            completed,
-                            message.meta.id,
-                            message.meta.at,
-                        )
-                self._work_completion_positions[workspace_id] = after = position
-
-    async def _post_workspace_work_result(
-        self,
-        workspace: ContextState,
-        personal: ContextState,
-        handoff: WorkspaceHandoff,
-        completion: WorkCompleted,
-        completion_id: MessageId,
-        occurred_at: OccurredAt,
-    ) -> None:
-        workspace_id = workspace.record.context_id
-        parent_id = personal.record.context_id
-        command_id = CommandId(
-            derive_intent_digest(
-                "workspace.handoff.work-result",
-                str(workspace_id),
-                str(completion_id),
-                str(parent_id),
-            )
-        )
-        message_id = derive_message_id(command_id, 0)
-        if message_by_id(personal.communication, message_id) is not None:
-            return
-        attachments = []
-        publication = completion.publication
-        item = workspace.work.require(completion.work_item_id)
-        title = item.goal
-        if publication is not None:
-            title = publication.title or title
-            source = self._resources(workspace_id)
-            target = self._resources(parent_id)
-            for ref in publication.refs:
-                resource = workspace.results.resolve(ref).file.resource
-                record = source.resolve_record(resource.resource_id)
-                resource_id = await target.register(
-                    idempotency_key=IdempotencyKey(
-                        derive_intent_digest(
-                            "workspace.handoff.result-file",
-                            str(command_id),
-                            str(ref.version_id),
-                        )
-                    ),
-                    data=source.read(resource.resource_id),
-                    media_type=record.media_type,
-                    occurred_at=occurred_at,
-                )
-                attachments.append(
-                    ResourceAttachment(resource_id=resource_id, name=resource.name)
-                )
-        await self._commands.submit_held(
-            parent_id,
-            Command(
-                command_id=command_id,
-                name=POST_MESSAGE,
-                data=PostCommunicationMessage(
-                    channel_id=operator_channel_id(parent_id),
-                    sender_endpoint_id=context_endpoint_id(parent_id),
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT, text=title
-                    ),
-                    attachments=tuple(attachments),
-                    message_id=message_id,
-                    occurred_at=occurred_at,
-                    reply_to=handoff.dashboard_request_id,
-                    origin=None,
-                ),
-            ),
-            deadline=self._deadline(),
-        )
 
     async def _forward_context_messages(self, state: ContextState) -> None:
         source_context_id = state.record.context_id
@@ -1094,16 +1029,11 @@ class ContextConversationDispatcher:
             if positioned is None or positioned[2].meta.name != MESSAGE_POSTED:
                 continue
             _, version, source_message = positioned
-            if source_message.meta.caused_by is not None and posted.reply_to is None:
-                origin = await self._contexts.get_message(
-                    source_context_id, source_message.meta.caused_by
-                )
-                if origin is not None and isinstance(
-                    handoff := origin[2].data, WorkspaceHandoff
-                ):
-                    if handoff.workspace_message_id == posted.message_id:
-                        continue
             for receiver_id in targets:
+                if posted.sender_endpoint_id == context_endpoint_id(receiver_id):
+                    # A delegated task or a sent message is posted into the
+                    # receiver's store by its sender, who already holds it.
+                    continue
                 receiver = await self._contexts.current(receiver_id)
                 if receiver.record.lifecycle is not ContextLifecycle.OPEN or any(
                     item.source_context_id == source_context_id
@@ -1112,7 +1042,7 @@ class ContextConversationDispatcher:
                 ):
                     continue
                 await self._configurations.require_context_access_held(receiver_id)
-                if await self._project_routed_workspace_reply(state, receiver, posted):
+                if await self._project_delegated_reply(state, receiver, posted):
                     continue
                 identity = derive_intent_digest(
                     "context.message_received",
@@ -1148,6 +1078,12 @@ class ContextConversationDispatcher:
                                 endpoints=endpoints,
                                 members=member_ids,
                                 attachments=attachments,
+                                routing=DeliveryRouting(
+                                    source_context_id=source_context_id,
+                                    source_message_id=posted.message_id,
+                                    target_context_id=receiver_id,
+                                    basis=DeliveryBasis.CHANNEL,
+                                ),
                             ),
                             message_id=derive_message_id(command_id, 0),
                             occurred_at=source_message.meta.at,

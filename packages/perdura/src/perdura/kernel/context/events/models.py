@@ -121,6 +121,10 @@ class EventFired(BaseModel):
     # The timer occurrence that used the subscription's last firing: nothing
     # fires after it, so its notice tells the owner the subscription ended.
     last_firing: bool = Field(default=False, exclude_if=lambda value: not value)
+    # The message input a message-source subscription claimed with this firing.
+    claimed_input: MessageId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class EventTimerMissed(BaseModel):

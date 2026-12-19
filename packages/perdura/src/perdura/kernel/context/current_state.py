@@ -27,6 +27,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_CURRENT_OPERATION,
     CONTEXT_CURRENT_STEP,
     CONTEXT_DEFINITION_PIN,
+    CONTEXT_DELEGATION,
     CONTEXT_DELIVERY,
     CONTEXT_DELIVERY_CIRCUIT,
     CONTEXT_EVENT_SUBSCRIPTION,
@@ -66,6 +67,7 @@ from perdura.kernel.context.current_state_records import (
     ContextReclaimArchive,
     ContextSecretDisabled,
 )
+from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.models import (
     ContextDeclarations,
@@ -374,6 +376,12 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_DELEGATION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_DELEGATION.segment(state.delegations),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RECLAIM_ARCHIVE.partition,
                 read_segments=lambda state: (
                     CONTEXT_RECLAIM_ARCHIVE.segment(
@@ -511,6 +519,7 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_INFERENCE_NOTE.partition,
         CONTEXT_NAMESPACE_VIEW.partition,
         CONTEXT_RECLAIM_ARCHIVE.partition,
+        CONTEXT_DELEGATION.partition,
     }
 )
 
@@ -662,6 +671,7 @@ class _CurrentFields(TypedDict):
     inbox: RunInboxState
     results: ResultStore
     work: WorkState
+    delegations: tuple[DelegationRecord, ...]
     schedules: ScheduleState
     communication: CommunicationState
     delivery: DeliveryState
@@ -766,6 +776,7 @@ def _current_fields(
             else ResultStore()
         ),
         "work": WorkState(items=CONTEXT_WORK_ITEM.payloads(materialization)),
+        "delegations": CONTEXT_DELEGATION.payloads(materialization),
         "schedules": ScheduleState(
             schedules=CONTEXT_SCHEDULE.payloads(materialization)
         ),

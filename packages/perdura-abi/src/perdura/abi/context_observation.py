@@ -14,6 +14,7 @@ from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     FileEventSource,
     FilesystemWatchSource,
+    MessageEventSource,
     RuntimeEventSourceSpec,
     SubscriptionId,
     SubscriptionName,
@@ -109,6 +110,16 @@ def subscription_line(
         line = "watch " + (file_location or "instructions")
     elif isinstance(source, WorkItemEventSource):
         line = f"WorkItem {source.work_item_id} ends"
+    elif isinstance(source, MessageEventSource):
+        line = "messages " + ", ".join(
+            f"{name}={value}"
+            for name, value in (
+                ("channel", source.channel),
+                ("sender", source.sender),
+                ("reply_to", source.reply_to),
+            )
+            if value is not None
+        )
     else:
         line = "webhook"
     if row.next_fire_at is not None:

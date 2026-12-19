@@ -34,6 +34,7 @@ class ContextHostOperation(StrEnum):
     CREATE = "agents.create"
     OPEN = "workspace.open"
     SEND = "agents.send"
+    DELEGATE = "agents.delegate"
     LIST = "workspace.list"
     SEARCH = "agents.search"
     SETTINGS_SCHEMA = "workspace.settings.schema"
@@ -223,6 +224,30 @@ class ContextSendRequest(ContextTargetRequest):
     files: tuple[str, ...] = ()
 
 
+class DelegationParent(BaseModel):
+    """The delegating Agent's own WorkItem a delegation is made for."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    work_item_id: WorkItemId
+
+
+class ContextDelegateRequest(ContextTargetRequest):
+    """Delegate one task to an Agent below the caller: a message plus its WorkItem.
+
+    ``returns`` is a JSON Schema the owner's result is checked against;
+    ``inputs`` is a JSON object handed to the owner with the task.
+    """
+
+    task: str = Field(min_length=1, max_length=4000)
+    done_when: tuple[str, ...] | None = None
+    returns: JsonObject | None = None
+    inputs: JsonObject | None = None
+    parent: DelegationParent | None = None
+    files: tuple[str, ...] = ()
+
+
 class ContextRenameRequest(ContextTargetRequest):
     title: str = Field(min_length=1)
 
@@ -272,6 +297,7 @@ _CONTEXT_REQUEST_TYPES: dict[ContextHostOperation, type[ContextRequest]] = {
     ContextHostOperation.CREATE: ContextCreateAdmission,
     ContextHostOperation.OPEN: ContextCreateAdmission,
     ContextHostOperation.SEND: ContextSendRequest,
+    ContextHostOperation.DELEGATE: ContextDelegateRequest,
     ContextHostOperation.LIST: ContextListRequest,
     ContextHostOperation.SEARCH: ContextSearchRequest,
     ContextHostOperation.SETTINGS_SCHEMA: ContextTargetRequest,

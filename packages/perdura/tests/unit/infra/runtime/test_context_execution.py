@@ -7,7 +7,6 @@ from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from time import time
-from unittest.mock import Mock
 
 import anyio
 import pytest
@@ -24,6 +23,7 @@ from helpers.native_run_execution import (
 from helpers.python_values import encoded_python_value, python_value_ref
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextControlAction, ContextLifecycle
+from perdura.abi.execution.context_operations import ContextDelegateRequest
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_phase import RunPhase
@@ -59,7 +59,6 @@ from perdura.abi.runtime_diagnostics import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.code_run_submission import record_inference_end, submit_model_code
 from perdura.app.context_actor_access import (
-    ContextAccessDenied,
     ContextLogAdvanceSubscription,
 )
 from perdura.app.context_export_reads import ContextExportReads
@@ -68,13 +67,7 @@ from perdura.contracts.public.context_creation import ContextCreated
 from perdura.infra.persistence.context.layout import context_filesystem_roots
 from perdura.infra.runtime.context_execution import ContextRunLoop
 from perdura.infra.runtime.context_observer_supervisor import (
-    OBSERVER_RESTART_POLICY,
-    ContextObserverSupervisor,
-    ConversationRunNaming,
-    EventSourceBindingRuntimePort,
-    ObserverQuarantine,
     ObserverRestartPolicy,
-    OperationRecoveryCatchUp,
 )
 from perdura.infra.runtime.context_reference_inputs import ContextReferenceInputs
 from perdura.infra.runtime.context_resources import ContextResourceServices
@@ -82,7 +75,6 @@ from perdura.infra.runtime.context_supervisor import (
     ContextActorArtifacts,
     ContextSupervisor,
 )
-from perdura.infra.runtime.delivery_observer import DeliveryCatchUp
 from perdura.infra.runtime.execution.step_runtime_preparation import (
     BoundStepRuntimePreparationResolver,
 )
@@ -91,13 +83,8 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     demoted_namespace_generation_dir,
     namespace_generation_dir,
 )
-from perdura.infra.runtime.schedule_service import (
-    ScheduleReconciler,
-    SystemScheduleClock,
-)
 from perdura.infra.telemetry.runtime_diagnostics import (
     BindableRuntimeDiagnosticSink,
-    RuntimeDiagnosticSink,
 )
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.communication.context_opening import (
@@ -159,6 +146,7 @@ from perdura.kernel.context.work.models import (
     StartWorkItem,
     WorkItemOrigin,
 )
+from perdura.kernel.context.work.records import WorkPhase, WorkReturn
 from perdura.kernel.execution.agent_projection import build_dashboard_work_items
 from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
@@ -249,7 +237,7 @@ from perdura.kernel.run.inbox_lane import (
     pending_lane_from,
 )
 from perdura.kernel.run.messages import STEP_EXIT_RECORDED
-from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.run.models import MUTATING_RUN_PHASES, RunInvocation, RunRecord
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_REQUEST,
@@ -3151,51 +3139,40 @@ async def test_code_queued_for_a_revised_goal_is_cancelled_before_python(
     assert settlement.outcome is CodeRunOutcome.CANCELLED
 
 
-async def _reply_on_parent_channel(
-    opened: NativeExternalRuns, workspace: ContextId, request: MessageId, text: str
+async def _complete_delegated(
+    opened: NativeExternalRuns,
+    workspace: ContextId,
+    work_item_id: WorkItemId,
+    value: str,
 ) -> None:
-    """Post the Workspace's answer to a handoff, as its code would."""
+    """Complete a delegated WorkItem with its result, as its owner's code would."""
 
-    message_id = MessageId(f"answer-{request}")
     await opened.commands.submit(
         workspace,
         Command(
-            command_id=CommandId(f"answer-{request}"),
-            name=POST_MESSAGE,
-            data=PostCommunicationMessage(
-                channel_id=parent_context_channel_id(workspace, _OWNER),
-                sender_endpoint_id=context_endpoint_id(workspace),
-                content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
-                attachments=(),
-                message_id=message_id,
+            command_id=CommandId(f"complete-{work_item_id}"),
+            name=COMPLETE_WORK,
+            data=CompleteWorkItem(
+                work_item_id=work_item_id,
+                returned=WorkReturn(value=value),
+                message_id=MessageId(f"completed-{work_item_id}"),
                 occurred_at=_now(),
-                reply_to=request,
-                origin=None,
             ),
         ),
         deadline=create_local_deadline(2),
     )
 
 
-@pytest.mark.parametrize("submit_code", [False, True])
-async def test_workspace_inference_keeps_its_origin_on_restart(
-    tmp_path: Path, submit_code: bool
-) -> None:
-    async def post(
-        opened: NativeExternalRuns,
-        *,
-        owner: ContextId,
-        command: PostCommunicationMessage,
-    ) -> None:
-        await opened.commands.submit(
-            owner,
-            Command(
-                command_id=CommandId(f"post-{command.message_id}"),
-                name=POST_MESSAGE,
-                data=command,
-            ),
-            deadline=create_local_deadline(2),
-        )
+_FIRST_ANCHOR, _SECOND_ANCHOR = (
+    MessageId("request-invoices"),
+    MessageId("request-receipts"),
+)
+
+
+async def _delegate_two_requests(
+    opened: NativeExternalRuns, tmp_path: Path
+) -> tuple[ContextId, ContextId, dict[MessageId, WorkItemId]]:
+    """Let Personal delegate two requests of the person to two Workspaces."""
 
     async def create_workspace(opened: NativeExternalRuns, key: str) -> ContextId:
         response = await opened.client.post(
@@ -3206,330 +3183,268 @@ async def test_workspace_inference_keeps_its_origin_on_restart(
         assert response.status_code == 200, response.text
         return ContextCreated.model_validate_json(response.content).context_id
 
-    first_anchor, second_anchor = (
-        MessageId("request-invoices"),
-        MessageId("request-receipts"),
-    )
-    async with native_external_runs(tmp_path) as opened:
-        first = await create_workspace(opened, "route-invoices")
-        second = await create_workspace(opened, "route-receipts")
+    first = await create_workspace(opened, "route-invoices")
+    second = await create_workspace(opened, "route-receipts")
+    routes = {
+        _FIRST_ANCHOR: (first, "Check invoices"),
+        _SECOND_ANCHOR: (second, "Check receipts"),
+    }
+    delegated: dict[MessageId, WorkItemId] = {}
 
-        async def post_request(anchor: MessageId) -> None:
-            await post(
-                opened,
-                owner=_OWNER,
-                command=PostCommunicationMessage(
-                    channel_id=operator_channel_id(_OWNER),
-                    sender_endpoint_id=dashboard_endpoint_id(_OWNER),
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT, text=str(anchor)
-                    ),
-                    attachments=(),
-                    message_id=anchor,
-                    occurred_at=_now(),
-                    reply_to=None,
-                    origin=None,
-                ),
-            )
-
-        async def route_inference(
-            state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
-        ) -> None:
-            if origin.input_message_id not in routes:
-                assert (
-                    state.inbox.frame(origin.input_message_id).meta.name
-                    == CODE_RUN_SETTLED
-                )
-                await record_inference_end(
-                    opened.commands,
-                    context_id=_OWNER,
-                    inference_id=origin.operation_id,
-                    goal_revision=state.code_runs.goal_revision.value,
-                    completion=ModelCompletion(
-                        finish_reason="stop", usage=UsageMetrics()
-                    ),
-                    occurred_at=_now(),
-                    admission_deadline=create_local_deadline(2),
-                    inference_origin=origin,
-                )
-                return
-            now = _now()
-            await submit_model_code(
+    async def route_inference(
+        state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
+    ) -> None:
+        if origin.input_message_id not in routes:
+            await record_inference_end(
                 opened.commands,
                 context_id=_OWNER,
-                inference_id=run.invocation.operation_id,
+                inference_id=origin.operation_id,
                 goal_revision=state.code_runs.goal_revision.value,
+                completion=ModelCompletion(finish_reason="stop", usage=UsageMetrics()),
+                occurred_at=_now(),
+                admission_deadline=create_local_deadline(2),
                 inference_origin=origin,
-                conversation_anchor=origin.input_message_id,
-                completion=ModelCompletion(
-                    finish_reason="tool_calls",
-                    usage=UsageMetrics(),
-                    tool_calls=(
-                        ModelToolCall(
-                            name="code",
-                            call_id=f"route-{origin.input_message_id}",
-                            arguments={"code": "return None"},
-                        ),
+            )
+            return
+        await submit_model_code(
+            opened.commands,
+            context_id=_OWNER,
+            inference_id=run.invocation.operation_id,
+            goal_revision=state.code_runs.goal_revision.value,
+            inference_origin=origin,
+            completion=ModelCompletion(
+                finish_reason="tool_calls",
+                usage=UsageMetrics(),
+                tool_calls=(
+                    ModelToolCall(
+                        name="code",
+                        call_id=f"route-{origin.input_message_id}",
+                        arguments={"code": "return None"},
                     ),
                 ),
-                occurred_at=now,
-                admission_deadline=create_local_deadline(2),
-            )
+            ),
+            occurred_at=_now(),
+            admission_deadline=create_local_deadline(2),
+        )
 
-        routes = {
-            first_anchor: (first, "Check invoices"),
-            second_anchor: (second, "Check receipts"),
-        }
-        routed: dict[MessageId, MessageId] = {}
+    async def route_code(
+        submission: CodeRunSubmission, claim: CodeRunClaim
+    ) -> CodeRunSettlement:
+        assert submission.inference_origin is not None
+        anchor = submission.inference_origin.input_message_id
+        workspace, task = routes[anchor]
+        item = await opened.conversation.delegate_for_claim(
+            claim,
+            OperationId(f"delegate-{anchor}"),
+            ContextDelegateRequest(context_id=workspace, task=task),
+            occurred_at=_now(),
+        )
+        delegated[anchor] = item.work_item_id
+        return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
 
-        async def route_code(
-            submission: CodeRunSubmission, claim: CodeRunClaim
-        ) -> CodeRunSettlement:
-            anchor = submission.conversation_reply_to
-            assert anchor is not None
-            workspace, instruction = routes[anchor]
-            routed[anchor] = await opened.conversation.handoff_from_code(
-                claim=claim,
-                operation_id=OperationId(f"handoff-{anchor}"),
-                workspace_context_id=workspace,
-                instruction=instruction,
-            )
-            return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)
-
-        worker = _Executor()
-        async with build_native_execution_supervisor(
-            opened.contexts,
-            tmp_path,
-            _ActorFactory(worker),
-            _Completions(worker),
-            owner=_OWNER,
-            execute_code=route_code,
-            execute_inference=route_inference,
-        ) as supervisor:
-            subscription = opened.contexts.subscribe(_OWNER)
-            try:
-                await supervisor.start(_OWNER)
-                with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    for count, anchor in enumerate(routes, start=1):
-                        await post_request(anchor)
-                        while (
-                            len(
-                                (
-                                    await opened.contexts.current(_OWNER)
-                                ).code_runs.settled
-                            )
-                            < count
-                        ):
-                            await opened.conversation.dispatch_pending_context_conversation(
-                                _OWNER
-                            )
-                            await subscription.receive()
-            finally:
-                await subscription.aclose()
-        first_request, second_request = routed[first_anchor], routed[second_anchor]
-        settled_route = (await opened.contexts.current(_OWNER)).code_runs.settled[0]
-        with pytest.raises(ContextAccessDenied, match="current CodeRun claim"):
-            await opened.conversation.handoff_from_code(
-                claim=settled_route.claim,
-                operation_id=OperationId("expired-handoff"),
-                workspace_context_id=second,
-                instruction="Use the expired claim",
-            )
-        for workspace, request, text in (
-            (second, second_request, "Receipts are ready"),
-            (first, first_request, "Invoices are ready"),
-        ):
-
-            async def infer(
-                state: ContextState,
-                run: RunRecord,
-                origin: ContextInferenceOrigin,
-                *,
-                request: str = request,
-                text: str = text,
-            ) -> None:
-                assert origin.input_message_id == request
-                if submit_code:
-                    now = _now()
-                    await submit_model_code(
-                        opened.commands,
-                        context_id=state.record.context_id,
-                        inference_id=run.invocation.operation_id,
-                        inference_origin=origin,
-                        goal_revision=state.code_runs.goal_revision.value,
-                        completion=ModelCompletion(
-                            finish_reason="tool_calls",
-                            usage=UsageMetrics(),
-                            tool_calls=(
-                                ModelToolCall(
-                                    name="code",
-                                    call_id="handle-handoff",
-                                    arguments={"code": "42"},
+    worker = _Executor()
+    async with build_native_execution_supervisor(
+        opened.contexts,
+        tmp_path,
+        _ActorFactory(worker),
+        _Completions(worker),
+        owner=_OWNER,
+        execute_code=route_code,
+        execute_inference=route_inference,
+    ) as supervisor:
+        subscription = opened.contexts.subscribe(_OWNER)
+        try:
+            await supervisor.start(_OWNER)
+            with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+                for count, anchor in enumerate(routes, start=1):
+                    await opened.commands.submit(
+                        _OWNER,
+                        Command(
+                            command_id=CommandId(f"post-{anchor}"),
+                            name=POST_MESSAGE,
+                            data=PostCommunicationMessage(
+                                channel_id=operator_channel_id(_OWNER),
+                                sender_endpoint_id=dashboard_endpoint_id(_OWNER),
+                                content=TextMessageContent(
+                                    kind=MessageContentKind.TEXT, text=str(anchor)
                                 ),
+                                attachments=(),
+                                message_id=anchor,
+                                occurred_at=_now(),
+                                reply_to=None,
+                                origin=None,
                             ),
                         ),
-                        occurred_at=now,
-                        admission_deadline=create_local_deadline(2),
-                        conversation_anchor=origin.input_message_id,
+                        deadline=create_local_deadline(2),
                     )
-                    return
-                # The workspace answers from code; its own text stays private.
-                await _reply_on_parent_channel(
-                    opened, state.record.context_id, origin.input_message_id, text
-                )
-                await record_inference_end(
-                    opened.commands,
-                    context_id=state.record.context_id,
-                    inference_id=run.invocation.operation_id,
-                    goal_revision=state.code_runs.goal_revision.value,
-                    completion=ModelCompletion(
-                        content="Answered.", finish_reason="stop", usage=UsageMetrics()
-                    ),
-                    occurred_at=_now(),
-                    admission_deadline=create_local_deadline(2),
-                    inference_origin=origin,
-                )
+                    while len(delegated) < count:
+                        await opened.conversation.dispatch_pending_context_conversation(
+                            _OWNER
+                        )
+                        await subscription.receive()
+                # Personal reads both outcomes and goes idle.
+                while True:
+                    await opened.conversation.dispatch_pending_context_conversation(
+                        _OWNER
+                    )
+                    current = await opened.contexts.current(_OWNER)
+                    if len(current.code_runs.settled) == len(routes) and not any(
+                        run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
+                        for run in current.runs
+                    ):
+                        break
+                    await subscription.receive()
+        finally:
+            await subscription.aclose()
+    return first, second, delegated
 
-            await opened.conversation.dispatch_pending_context_conversation(workspace)
-            queued = await opened.contexts.current(workspace)
-            (run,) = queued.runs
-            assert run.invocation.communication_origin is not None
-            assert run.invocation.communication_origin.message_id == request
-            executor = _Executor()
-            factory = _ActorFactory(executor)
-            async with build_native_execution_supervisor(
-                opened.contexts,
-                tmp_path,
-                factory,
-                _Completions(executor),
-                owner=workspace,
-                execute_inference=infer,
-            ) as execution:
-                await execution.start(workspace)
-                settled = await _wait_for_external_run_phase(
-                    opened.contexts,
-                    workspace,
-                    run.invocation.run_id,
-                    RunPhase.SUCCEEDED,
-                )
-                assert not settled.steps
-                assert not factory.activations
+
+async def test_two_delegations_reach_their_own_requests_across_restart(
+    tmp_path: Path,
+) -> None:
+    async with native_external_runs(tmp_path) as opened:
+        first, second, delegated = await _delegate_two_requests(opened, tmp_path)
+        for anchor, (workspace, task) in {
+            _FIRST_ANCHOR: (first, "Check invoices"),
+            _SECOND_ANCHOR: (second, "Check receipts"),
+        }.items():
+            received = await opened.contexts.current(workspace)
+            item = received.work.require(delegated[anchor])
+            assert (item.goal, item.phase) == (task, WorkPhase.ACTIVE)
+        # The later request finishes first; its result reaches its own request.
+        await _complete_delegated(
+            opened, second, delegated[_SECOND_ANCHOR], "Receipts are ready"
+        )
         await opened.conversation.dispatch_pending_context_conversation(second)
+        # The earlier one finishes while nothing forwards it, then the Host stops.
+        await _complete_delegated(
+            opened, first, delegated[_FIRST_ANCHOR], "Invoices are ready"
+        )
 
     async with native_external_runs(tmp_path, recover=True) as reopened:
-        if submit_code:
-
-            async def execute(
-                submission: CodeRunSubmission, claim: CodeRunClaim
-            ) -> CodeRunSettlement:
-                assert submission.inference_origin is not None
-                return CodeRunSettlement(
-                    claim=claim, outcome=CodeRunOutcome.SUCCEEDED, value_excerpt="42"
-                )
-
-            async def reply_to_outcome(
-                state: ContextState, run: RunRecord, origin: ContextInferenceOrigin
-            ) -> None:
-                (outcome,) = state.code_runs.settled
-                assert outcome.outcome is CodeRunOutcome.SUCCEEDED
-                assert outcome.value_excerpt == "42"
-                assert outcome.conversation_reply_to is not None
-                await _reply_on_parent_channel(
-                    reopened,
-                    state.record.context_id,
-                    outcome.conversation_reply_to,
-                    "Receipts are ready"
-                    if state.record.context_id == second
-                    else "Invoices are ready",
-                )
-                await record_inference_end(
-                    reopened.commands,
-                    context_id=state.record.context_id,
-                    inference_id=run.invocation.operation_id,
-                    goal_revision=state.code_runs.goal_revision.value,
-                    completion=ModelCompletion(
-                        content="Answered.", finish_reason="stop", usage=UsageMetrics()
-                    ),
-                    occurred_at=_now(),
-                    admission_deadline=create_local_deadline(2),
-                    inference_origin=origin,
-                )
-
-            for workspace, request, anchor in (
-                (second, second_request, second_anchor),
-                (first, first_request, first_anchor),
-            ):
-                current = await reopened.contexts.current(workspace)
-                (run,) = current.runs
-                (submission,) = current.code_runs.pending
-                assert submission.inference_origin == ContextInferenceOrigin(
-                    run_id=run.invocation.run_id,
-                    operation_id=run.invocation.operation_id,
-                    input_message_id=request,
-                )
-                assert submission.conversation_reply_to == request
-                worker = _Executor()
-                schedules = Mock(spec=ScheduleReconciler)
-                schedules.reconcile.return_value = None
-                naming = Mock(spec=ConversationRunNaming)
-                naming.in_flight.return_value = False
-                observer = ContextObserverSupervisor(
-                    subscription_factory=reopened.contexts.subscribe,
-                    schedule_reconciler=schedules,
-                    delivery_catch_up=Mock(spec=DeliveryCatchUp),
-                    schedule_clock=SystemScheduleClock(),
-                    operation_recovery=Mock(spec=OperationRecoveryCatchUp),
-                    source_bindings=Mock(spec=EventSourceBindingRuntimePort),
-                    conversations=reopened.conversation,
-                    naming=naming,
-                    diagnostics=Mock(spec=RuntimeDiagnosticSink),
-                    cleanup_timeout_seconds=2,
-                    restart_policy=OBSERVER_RESTART_POLICY,
-                    quarantine=ObserverQuarantine(),
-                )
-                async with (
-                    build_native_execution_supervisor(
-                        reopened.contexts,
-                        tmp_path,
-                        _ActorFactory(worker),
-                        _Completions(worker),
-                        owner=workspace,
-                        execute_code=execute,
-                        execute_inference=reply_to_outcome,
-                    ) as supervisor,
-                    observer,
-                ):
-                    await reopened.contexts.current(_OWNER)
-                    subscription = reopened.contexts.subscribe(_OWNER)
-                    try:
-                        await observer.start(workspace)
-                        await supervisor.start(workspace)
-                        with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                            while True:
-                                personal = await reopened.contexts.current(_OWNER)
-                                if any(
-                                    item.reply_to == anchor
-                                    and item.sender_endpoint_id
-                                    == context_endpoint_id(_OWNER)
-                                    for item in personal.communication.messages
-                                ):
-                                    break
-                                await subscription.receive()
-                    finally:
-                        await subscription.aclose()
-        else:
-            for workspace in (first, second, first):
-                await reopened.conversation.dispatch_pending_context_conversation(
-                    workspace
-                )
+        for workspace in (first, second, first, second):
+            await reopened.conversation.dispatch_pending_context_conversation(workspace)
         personal = await reopened.contexts.current(_OWNER)
-        replies = tuple(
-            (item.reply_to, item.content.text)
+        receipts = tuple(
+            item.reply_to
             for item in personal.communication.messages
             if item.sender_endpoint_id == context_endpoint_id(_OWNER)
-            and isinstance(item.content, TextMessageContent)
         )
-        assert replies == (
-            (second_anchor, "Receipts are ready"),
-            (first_anchor, "Invoices are ready"),
+        assert sorted(receipts) == sorted((_FIRST_ANCHOR, _SECOND_ANCHOR))
+        assert {
+            record.anchor_message_id: record.outcome is not None
+            and record.outcome.phase is WorkPhase.COMPLETED
+            for record in personal.delegations
+        } == {_FIRST_ANCHOR: True, _SECOND_ANCHOR: True}
+
+
+async def _post_from_person(
+    opened: NativeExternalRuns, message_id: MessageId, reply_to: MessageId | None
+) -> None:
+    await opened.commands.submit(
+        _OWNER,
+        Command(
+            command_id=CommandId(f"post-{message_id}"),
+            name=POST_MESSAGE,
+            data=PostCommunicationMessage(
+                channel_id=operator_channel_id(_OWNER),
+                sender_endpoint_id=dashboard_endpoint_id(_OWNER),
+                content=TextMessageContent(
+                    kind=MessageContentKind.TEXT, text=f"About {reply_to}"
+                ),
+                attachments=(),
+                message_id=message_id,
+                occurred_at=_now(),
+                reply_to=reply_to,
+                origin=None,
+            ),
+        ),
+        deadline=create_local_deadline(2),
+    )
+
+
+async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
+    tmp_path: Path,
+) -> None:
+    async with native_external_runs(tmp_path) as opened:
+        first, second, delegated = await _delegate_two_requests(opened, tmp_path)
+        runs_before = len((await opened.contexts.current(_OWNER)).runs)
+        follow_up = MessageId("follow-up-invoices")
+        await _post_from_person(opened, follow_up, _FIRST_ANCHOR)
+        await opened.conversation.dispatch_pending_context_conversation(_OWNER)
+
+        personal = await opened.contexts.current(_OWNER)
+        assert len(personal.runs) == runs_before
+        (pending,) = (
+            item
+            for item in personal.conversation_inputs
+            if item.source_message_id == follow_up
         )
+        assert pending.claimed and pending.assigned_run_id is None
+        workspace = await opened.contexts.current(first)
+        (routed,) = (
+            item
+            for item in workspace.conversation_inputs
+            if item.source_message_id == follow_up
+        )
+        copy = workspace.communication.posted_message(routed.source_message_id)
+        item = workspace.work.require(delegated[_FIRST_ANCHOR])
+        assert item.delegation is not None
+        assert copy.reply_to == item.delegation.request_message_id
+        assert not any(
+            received.source_message_id == follow_up
+            for received in (await opened.contexts.current(second)).conversation_inputs
+        )
+
+        # The Workspace's answer shows under the person's follow-up.
+        answer = MessageId("answer-follow-up")
+        await opened.commands.submit(
+            first,
+            Command(
+                command_id=CommandId("answer-follow-up"),
+                name=POST_MESSAGE,
+                data=PostCommunicationMessage(
+                    channel_id=parent_context_channel_id(first, _OWNER),
+                    sender_endpoint_id=context_endpoint_id(first),
+                    content=TextMessageContent(
+                        kind=MessageContentKind.TEXT, text="Found 3 invoices"
+                    ),
+                    attachments=(),
+                    message_id=answer,
+                    occurred_at=_now(),
+                    reply_to=follow_up,
+                    origin=None,
+                ),
+            ),
+            deadline=create_local_deadline(2),
+        )
+        await opened.conversation.dispatch_pending_context_conversation(first)
+        personal = await opened.contexts.current(_OWNER)
+        assert [
+            message.content.text
+            for message in personal.communication.messages
+            if message.reply_to == follow_up
+            and isinstance(message.content, TextMessageContent)
+        ] == ["Found 3 invoices"]
+        assert len(personal.runs) == runs_before
+
+
+async def test_a_follow_up_under_a_request_nobody_delegated_wakes_personal(
+    tmp_path: Path,
+) -> None:
+    async with native_external_runs(tmp_path) as opened:
+        await _delegate_two_requests(opened, tmp_path)
+        runs_before = len((await opened.contexts.current(_OWNER)).runs)
+        unrelated = MessageId("request-unrelated")
+        await _post_from_person(opened, unrelated, None)
+        follow_up = MessageId("follow-up-unrelated")
+        await _post_from_person(opened, follow_up, unrelated)
+        await opened.conversation.dispatch_pending_context_conversation(_OWNER)
+        personal = await opened.contexts.current(_OWNER)
+        (pending,) = (
+            item
+            for item in personal.conversation_inputs
+            if item.source_message_id == follow_up
+        )
+        assert not pending.claimed
+        assert len(personal.runs) > runs_before

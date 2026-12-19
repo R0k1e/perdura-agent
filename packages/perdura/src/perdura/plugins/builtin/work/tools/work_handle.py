@@ -34,9 +34,8 @@ from perdura.plugins.builtin.work.tools import work_handle_tools as _work_tools
 from perdura.plugins.builtin.work.tools.work_item_state import (
     WORK_ITEM_ALWAYS_PRESENT,
     WORK_ITEM_STATE_FIELD_DESCRIPTIONS,
-    work_item_state,
 )
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, PrivateAttr, TypeAdapter, field_validator
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +78,19 @@ def _method(
     )
 
 
+class WorkItemNotCompleted(RuntimeError):
+    """An awaited WorkItem ended failed or abandoned instead of completed."""
+
+    def __init__(self, *, work_item_id: str, outcome: str, note: object) -> None:
+        self.work_item_id = work_item_id
+        self.outcome = outcome
+        self.note = note if isinstance(note, str) else None
+        super().__init__(
+            f"WorkItem {work_item_id} ended {outcome}"
+            + (f": {self.note}" if self.note else "")
+        )
+
+
 @builtin_handle
 class WorkItemHandle(BaseHandle):
     """Non-authoritative capability over one WorkItemRecord."""
@@ -108,7 +120,10 @@ class WorkItemHandle(BaseHandle):
             _method(
                 "complete",
                 description=(
-                    "Complete this active WorkItem, not the Context goal; the returned phase confirms it. "
+                    "Complete this active WorkItem; the returned phase confirms it. "
+                    "result= is the value whoever delegated the item receives: a JSON value, a pydantic "
+                    "model or a dataclass, checked against the returns= the delegator declared; a "
+                    "placeholder or a mismatch raises and the item stays active. "
                     "files= delivers Work results, one history per path. Changed bytes make the next version. "
                     "To announce the delivery, pass the returned result['attachments'] to files= on the outgoing message. "
                     "title= names what the result is and defaults to the goal; Perdura numbers its versions, "
@@ -117,7 +132,7 @@ class WorkItemHandle(BaseHandle):
                     "block that did the work. If done_when cannot be met, cancel instead of producing "
                     "something only so completion can fire."
                 ),
-                signature="async def complete(*, files: list[str] = [], title: str | None = None) -> WorkItemTerminalResultDict",
+                signature="async def complete(*, result: object = <none>, files: list[str] = [], title: str | None = None) -> WorkItemTerminalResultDict",
                 kernel_operation="work.complete",
             ),
             _method(
@@ -128,15 +143,17 @@ class WorkItemHandle(BaseHandle):
                     "follows work.create's rule. waiting_for= declares what the item now waits "
                     "for: a card, a sent message, an Operation's Handle, another WorkItem or "
                     "its id; the wait shows on the item and clears when that thing ends. "
+                    "progress= is one line the delegator and the Dashboard show. "
                     "A change that drops a path or file-name token (such as ~/x, ./x, /x or name.ext) from the prior done_when while that token is still in the goal is refused. Start a completed item before updating it."
                 ),
-                signature="async def update(*, goal: str | None = None, done_when: str | list[str] | None = None, waiting_for: object | None = None) -> WorkItemHandleStateDict",
+                signature="async def update(*, goal: str | None = None, done_when: str | list[str] | None = None, waiting_for: object | None = None, progress: str | None = None) -> WorkItemHandleStateDict",
                 kernel_operation="work.update",
             ),
             _method(
                 "cancel",
                 description=(
-                    "Cancel this ready or active WorkItem. result='abandoned' means it is no longer wanted; result='failed' means every available route was tried without meeting the goal and requires note= describing what you tried and where you got stuck. A completed or cancelled item is returned unchanged. The returned phase confirms this item is terminal; cancellation does not complete your goal. Report to the person separately when needed."
+                    "On a WorkItem you delegated, cancel asks its owner to stop; the owner settles it. "
+                    "On your own ready or active WorkItem: result='abandoned' means it is no longer wanted; result='failed' means every available route was tried without meeting the goal and requires note= describing what you tried and where you got stuck. A completed or cancelled item is returned unchanged. The returned phase confirms this item is terminal; cancellation does not complete your goal. Report to the person separately when needed."
                 ),
                 signature=(
                     "async def cancel(result: Literal['abandoned', 'failed'] = 'abandoned', "
@@ -200,20 +217,41 @@ class WorkItemHandle(BaseHandle):
     ref_displays: tuple[str, ...] = ()
     result: JsonObject | None = None
     waiting_for: JsonObject | None = None
+    progress: str | None = None
+    _returns_type: object | None = PrivateAttr(default=None)
 
-    def __await__(self) -> Generator[object, None, JsonObject]:
+    def bind_returns(self, returns: object) -> None:
+        """Keep the Python type the delegator declared, to rebuild the result."""
+
+        self._returns_type = returns
+
+    def __await__(self) -> Generator[object, None, object]:
         return self._await_completion().__await__()
 
-    async def _await_completion(self) -> JsonObject:
+    async def _await_completion(self) -> object:
+        """Wait for this WorkItem to end and return its result.
+
+        A failed or abandoned item raises ``WorkItemNotCompleted`` with the
+        owner's note. A result declared with a Python type comes back as it.
+        """
+
         value = await get_sandbox_ctx().sys_call(
             "work.await_completion", self._command_payload()
         )
         self._apply_work_item(value, operation="work.await_completion")
-        result = work_item_state(self)
-        if isinstance(value, dict) and isinstance(
-            message_id := value.get("terminal_message_id"), str
-        ):
-            result["terminal_message_id"] = message_id
+        outcome = value.get("outcome") if isinstance(value, dict) else None
+        if outcome != "completed":
+            raise WorkItemNotCompleted(
+                work_item_id=self.work_item_id,
+                outcome=str(outcome),
+                note=value.get("note") if isinstance(value, dict) else None,
+            )
+        returned = value.get("returned") if isinstance(value, dict) else None
+        if not isinstance(returned, dict):
+            return None
+        result = returned.get("value")
+        if self._returns_type is not None:
+            return TypeAdapter(self._returns_type).validate_python(result)
         return result
 
     def tool_result_data(self) -> dict[str, object]:
@@ -286,6 +324,8 @@ class WorkItemHandle(BaseHandle):
             if isinstance(raw_wait, dict)
             else None
         )
+        raw_progress = item.get("progress")
+        self.progress = raw_progress if isinstance(raw_progress, str) else None
         raw_result = item.get("result")
         self.result = (
             validate_json_object_projection(raw_result, location="WorkItem result")
@@ -305,4 +345,4 @@ def _text_tuple(value: object) -> tuple[str, ...]:
     return tuple(item for item in value if isinstance(item, str))
 
 
-__all__ = ["UnlocatedWorkRef", "WorkItemHandle"]
+__all__ = ["UnlocatedWorkRef", "WorkItemHandle", "WorkItemNotCompleted"]

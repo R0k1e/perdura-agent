@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import cloudpickle
@@ -15,7 +14,6 @@ from helpers.builtin_plugins import register_standard_plugins
 from helpers.compound_context_facts import observations
 from helpers.context_definitions import context_commands
 from helpers.long_context_history import long_context
-from helpers.native_creation_scenario import native_creation_scenario
 from helpers.native_handle_result import bind_handle_runtime
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.prepared_shell_context import (
@@ -79,7 +77,6 @@ from perdura.abi.plugin.tool_result import (
     build_plugin_tool_result_definition,
     build_plugin_tool_result_presentation,
 )
-from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.handle_ready import (
     ContextGoalIdentity,
@@ -104,7 +101,6 @@ from perdura.abi.tool.specification import (
     ToolGist,
 )
 from perdura.abi.tool.visible_handles import ChannelHandle
-from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.recorded_operation import RecordedOperationRecovery
@@ -1227,85 +1223,6 @@ def test_tool_result_projection_never_becomes_a_second_fact_authority() -> None:
 
     state = _State()
     assert definition.reducer(state, message) is state
-
-
-def test_context_result_takes_no_argument_in_its_call_or_its_declaration() -> None:
-    """The value is read whole and indexed in Python."""
-
-    declared = next(
-        method for method in AgentHandle.contract.methods if method.name == "result"
-    )
-    get = inspect.getattr_static(AgentHandle, "result")
-
-    assert list(inspect.signature(get.__call__).parameters) == ["self"]
-    assert declared.kernel_ops == frozenset({OperationOperation.RESULT_READ.value})
-
-
-@pytest.mark.anyio
-async def test_context_result_reads_the_exact_goal_completion_and_refuses_keys(
-    tmp_path: Path,
-) -> None:
-    async with native_creation_scenario(tmp_path) as scenario:
-        caller, receipt, signature = await scenario.invoke(scenario.requested())
-        owner = await scenario.opened.contexts.snapshot(caller.context_id)
-        operation = owner.operations.require(caller.operation_id)
-        target = ContextGoalReturned(
-            message_id=MessageId("goal-returned"),
-            occurred_at=OccurredAt(12),
-            execution_id=RunId("child-execution"),
-            step_id=StepId("child-step"),
-            value=python_value_ref("child-result"),
-        )
-        command = plan_context_goal_completion(
-            receipt.context_id, signature, target, operation
-        )
-        await scenario.opened.commands.submit(
-            caller.context_id, command, deadline=actor_test_deadline()
-        )
-        boundary = NativeRunOperationBoundary(tmp_path)
-        boundary.state = await scenario.opened.contexts.snapshot(caller.context_id)
-        boundary.peers = scenario.opened.contexts
-        assert operation.run_id is not None
-        assert isinstance(operation.origin, StepOperationOrigin)
-
-        class ActualPermissionLineage:
-            async def lineage(self, context_id: ContextId):
-                async with scenario.opened.configurations.current_lineage(
-                    context_id
-                ) as lineage:
-                    return lineage
-
-        boundary.template = replace(
-            boundary.template,
-            context_id=operation.context_id,
-            run_id=operation.run_id,
-            step_id=operation.origin.step_id,
-            operation_origin=operation.origin,
-            services=replace(
-                boundary.template.services,
-                instance_state=lambda: scenario.opened.instance.state,
-                live_permissions=ContextLivePermissions(
-                    operation.context_id, ActualPermissionLineage()
-                ),
-            ),
-        )
-        bind_handle_runtime(boundary)
-        sandbox = _ShellSandbox(
-            _driver(_ExternalShellFactory()),
-            context_id=operation.context_id,
-            run_id=operation.run_id,
-            workdir=tmp_path,
-            boundary=boundary,
-        )
-        set_sandbox_ctx(sandbox)
-        handle = AgentHandle(**receipt.model_dump())
-
-        value = await handle.result()
-
-        assert value == target.value.model_dump(mode="json")
-        assert handle.result_state is ResultState.COMPLETED
-        with pytest.raises(TypeError):
-            await handle.result(key="answer")
 
 
 @pytest.mark.anyio

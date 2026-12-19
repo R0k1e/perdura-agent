@@ -23,6 +23,7 @@ from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
 )
+from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_definitions import inference_reply_input
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -31,6 +32,7 @@ from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
     NamespaceView,
 )
+from perdura.kernel.context.conversation import InputClaimKind
 from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ContextMetadataChanged,
@@ -114,9 +116,13 @@ _MAINTENANCE_PROTOCOL = (
 )
 
 _PERSONAL_PROTOCOL = (
-    " Delegate to an existing Workspace using its AgentHandle: message = await"
-    " workspace.send(instruction). Use a context_id from the workspace list."
-    " The Workspace answers on the original conversation."
+    " Hand a request to a Workspace from the Workspaces list: item = await"
+    " workspace.delegate(task, returns=...) gives the WorkItem it owns; its"
+    " result reaches the person under their request, and await item returns"
+    " it to you. The person's follow-ups under a delegated request reach that"
+    " Workspace without waking you. To handle a stream of messages without"
+    " waking, subscribe events.source.messages(channel=..., sender=...) with an"
+    " async action; raise NeedsDecision in it for a message you must see."
 )
 
 
@@ -186,20 +192,38 @@ def render_inference_prompt(
             if maintained is None or not first_visible
             else _maintained_prefix(state, channel)
         ),
-        current_state=_current_state(state, now),
+        current_state=_current_state(state, now, run, workspaces),
         retained_turns=(),
         definition_change_pending=False,
         current_mailbox_content=json.dumps(
             {
                 "goal": state.record.goal,
                 "conversation": list(conversation),
-                **({"workspaces": workspaces} if workspaces else {}),
                 "work_items": [
                     {
                         "context_id": str(item.context_id),
                         "work_item_id": str(item.work_item_id),
                         "goal": item.goal,
                         "phase": item.phase.value,
+                        **(
+                            {}
+                            if item.delegation is None
+                            else {
+                                "delegated_by": None
+                                if item.delegation.delegator_context_id is None
+                                else str(item.delegation.delegator_context_id),
+                                **(
+                                    {}
+                                    if item.delegation.returns is None
+                                    else {"returns": item.delegation.returns}
+                                ),
+                                **(
+                                    {}
+                                    if item.delegation.inputs is None
+                                    else {"inputs": item.delegation.inputs}
+                                ),
+                            }
+                        ),
                         **(
                             {}
                             if item.waiting_for is None
@@ -357,7 +381,22 @@ def _current_input(
         return {"input": _inbox_input(state, origin.input_message_id)}
     settlement = CodeRunSettlement.model_validate(frame.payload)
     if settlement.decision is not None:
-        return {"code_decision": settlement.decision.model_dump(mode="json")}
+        decision: dict[str, object] = {
+            "code_decision": settlement.decision.model_dump(mode="json")
+        }
+        claimed = (
+            None
+            if settlement.claimed_message_id is None
+            else message_by_id(state.communication, settlement.claimed_message_id)
+        )
+        if claimed is not None and isinstance(claimed.content, TextMessageContent):
+            # A subscription handed over the message it claimed.
+            decision["message"] = {
+                "message_id": str(claimed.message_id),
+                "channel_id": str(claimed.channel_id),
+                "text": claimed.content.text,
+            }
+        return decision
     current: dict[str, object] = {
         "code_outcome": settlement.model_dump(
             mode="json",
@@ -440,16 +479,117 @@ def _maintained_prefix(
     )
 
 
-def _current_state(state: ContextState, now: OccurredAt | None) -> CurrentState | None:
-    """The running CodeRuns and the resident namespace they share."""
+def _current_state(
+    state: ContextState,
+    now: OccurredAt | None,
+    run: RunRecord | None = None,
+    workspaces: tuple[dict[str, str], ...] = (),
+) -> CurrentState | None:
+    """The running CodeRuns, the resident namespace, and where input went.
 
-    sections = (*_running_code(state, now), *_namespace(state))
+    Personal also sees its Workspace directory and what was routed without
+    waking it since its last inference.
+    """
+
+    sections = (
+        *_running_code(state, now),
+        *_namespace(state),
+        *_workspace_directory(state, workspaces),
+        *_routed_since(state, run),
+    )
     if not sections:
         return None
     return CurrentState(
         sections=sections,
         form=StateSegmentForm.FULL,
         full_sections=sections,
+    )
+
+
+# How many routed messages the routed-since section quotes.
+_ROUTED_LATEST = 5
+
+
+def _workspace_directory(
+    state: ContextState, workspaces: tuple[dict[str, str], ...]
+) -> tuple[AgentDataPlaneSection, ...]:
+    """Each open Workspace with what it is for and the work delegated to it."""
+
+    if not workspaces:
+        return ()
+    open_delegations: dict[str, int] = {}
+    for record in state.delegations:
+        if record.outcome is None:
+            receiver = str(record.receiver_context_id)
+            open_delegations[receiver] = open_delegations.get(receiver, 0) + 1
+    rows = []
+    for workspace in workspaces:
+        context_id = workspace["context_id"]
+        about = " ".join(workspace.get("instructions", "").split())[:120]
+        row = f"{context_id}  {json.dumps(about, ensure_ascii=False)}"
+        delegated = open_delegations.get(context_id, 0)
+        if delegated:
+            row += f"  open delegations {delegated}"
+        rows.append(row)
+    return (
+        AgentDataPlaneSection(
+            kind="workspace_directory",
+            title="Workspaces",
+            body="\n".join(rows),
+            placement=SectionPlacement.STATE,
+        ),
+    )
+
+
+def _routed_since(
+    state: ContextState, run: RunRecord | None
+) -> tuple[AgentDataPlaneSection, ...]:
+    """Messages routed or claimed without waking this Agent since it last ran."""
+
+    previous = next(
+        (
+            item.transitioned_at
+            for item in reversed(state.runs)
+            if run is None or item.invocation.run_id != run.invocation.run_id
+            if item.transitioned_at is not None
+        ),
+        None,
+    )
+    routed = []
+    for item in state.conversation_inputs:
+        if item.claimed_by is None or item.claimed_by.kind is InputClaimKind.CODE:
+            continue
+        posted = message_by_id(state.communication, item.source_message_id)
+        if posted is None or (
+            previous is not None and float(posted.occurred_at) <= float(previous)
+        ):
+            continue
+        routed.append((item.claimed_by, posted))
+    if not routed:
+        return ()
+    counts: dict[tuple[str, str], int] = {}
+    for claim, _ in routed:
+        key = (claim.kind.value, claim.consumer_id)
+        counts[key] = counts.get(key, 0) + 1
+    rows = [f"{kind} {consumer}: {count}" for (kind, consumer), count in counts.items()]
+    for claim, posted in routed[-_ROUTED_LATEST:]:
+        text = (
+            posted.content.text
+            if isinstance(posted.content, TextMessageContent)
+            else ""
+        )
+        excerpt = " ".join(text.split())[:80]
+        rows.append(
+            f"  {posted.message_id} -> {claim.consumer_id} "
+            f"{json.dumps(excerpt, ensure_ascii=False)}"
+        )
+    return (
+        AgentDataPlaneSection(
+            kind="routed_since",
+            title="Routed since your last turn",
+            body="\n".join(rows),
+            placement=SectionPlacement.STATE,
+        ),
     )
 
 

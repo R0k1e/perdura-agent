@@ -642,6 +642,8 @@ class ContextHostOperations:
                 raise RuntimeError(
                     "Context sends require their prepared Channel targets"
                 )
+            case ContextHostOperation.DELEGATE:
+                raise PermissionError("delegate runs in CodeRuns only")
             case ContextHostOperation.CREATE | ContextHostOperation.OPEN:
                 raise RuntimeError(
                     "Context creation requires its prepared folder admission"

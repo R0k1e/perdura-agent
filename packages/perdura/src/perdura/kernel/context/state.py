@@ -38,6 +38,7 @@ from perdura.kernel.context.conversation import (
     RunCommunicationOrigin,
 )
 from perdura.kernel.context.conversation_lineage import ConversationLineage
+from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import (
     EventFired,
     EventState,
@@ -127,6 +128,8 @@ class ContextState(BaseModel):
     maintained_history: MaintainedContextHistory | None = None
     events: EventState = EventState()
     work: WorkState = WorkState()
+    # What this Agent delegated to others and how each delegation ended.
+    delegations: tuple[DelegationRecord, ...] = ()
     results: ResultStore = ResultStore()
     schedules: ScheduleState = ScheduleState()
     operations: NativeOperationState = NativeOperationState()
@@ -134,6 +137,16 @@ class ContextState(BaseModel):
     step_prompts: StepPromptState = StepPromptState()
     prompt_definitions: PromptDefinitionState = PromptDefinitionState()
     resources: ResourceState = ResourceState(scope=ResourceScope.CONTEXT)
+
+    def delegation(self, delegation_id: MessageId) -> DelegationRecord | None:
+        return next(
+            (
+                record
+                for record in self.delegations
+                if record.delegation_id == delegation_id
+            ),
+            None,
+        )
 
     def run_position(self, run_id: RunId) -> int | None:
         return _INDEXES.of(self, lambda: _index(self)).runs.get(run_id)
@@ -938,6 +951,11 @@ class ContextState(BaseModel):
                     raise ValueError(
                         "Missed timer input requires its owning Context's fact"
                     )
+            elif frame.meta.name in _DELEGATION_INPUT_NAMES:
+                # A delegation's result, recorded by the delegator, and a
+                # request to stop delegated work, recorded by its owner.
+                if not isinstance(frame.payload, dict):
+                    raise ValueError("Delegation input requires its own fact")
             elif frame.meta.name != parse_message_name("event.fired"):
                 raise ValueError(
                     "Non-channel input requires its canonical event firing"
@@ -1689,6 +1707,15 @@ def _maintenance_marker(
     return None
 
 
+# The delegation facts that are inputs of their own Context; named here, not
+# imported, because the delegation module reads this state.
+_DELEGATION_INPUT_NAMES = frozenset(
+    (
+        parse_message_name("work.delegation_settled"),
+        parse_message_name("work.cancel_requested"),
+        parse_message_name("work.idle_reminded"),
+    )
+)
 _MAINTENANCE_CADENCE = frozenset((StepMode.NORMAL, StepMode.MAINTENANCE))
 
 

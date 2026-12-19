@@ -756,6 +756,9 @@ def _settlement_fact(
     fact = data.settlement.model_copy(
         update={
             "conversation_reply_to": anchor,
+            "claimed_message_id": None
+            if submission is None
+            else submission.claimed_message_id,
             "maintenance_output": None,
             "operations": tuple(
                 CodeRunOperationSummary(

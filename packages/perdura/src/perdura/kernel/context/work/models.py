@@ -12,10 +12,12 @@ from perdura.kernel.context.work.origin import WorkItemOrigin
 from perdura.kernel.context.work.publications import PublicationFile, ResultPublication
 from perdura.kernel.context.work.records import (
     WorkCancellationReason,
+    WorkDelegation,
     WorkItemDefinition,
     WorkItemRecord,
     WorkPhase,
     WorkRef,
+    WorkReturn,
     WorkState,
     WorkWait,
 )
@@ -67,6 +69,7 @@ class CreateWorkItem(WorkExecutionTrace):
     done_when: tuple[str, ...] | None = None
     initial_refs: tuple[MessageId, ...]
     origin: WorkItemOrigin
+    delegation: WorkDelegation | None = None
     message_id: MessageId
     occurred_at: OccurredAt
 
@@ -89,6 +92,7 @@ class UpdateWorkItem(WorkExecutionTrace):
     goal: str | None = None
     done_when: tuple[str, ...] | None = None
     waiting_for: WorkWait | None = None
+    progress: str | None = Field(default=None, max_length=400)
     message_id: MessageId
     occurred_at: OccurredAt
 
@@ -99,7 +103,12 @@ class UpdateWorkItem(WorkExecutionTrace):
 
     @model_validator(mode="after")
     def _validate_update(self) -> UpdateWorkItem:
-        if self.goal is None and self.done_when is None and self.waiting_for is None:
+        if (
+            self.goal is None
+            and self.done_when is None
+            and self.waiting_for is None
+            and self.progress is None
+        ):
             raise ValueError("WorkItem update requires a changed field")
         if self.goal is not None and not self.goal.strip():
             raise ValueError("WorkItem update goal must not be blank")
@@ -126,6 +135,7 @@ class CompleteWorkItem(WorkExecutionTrace):
     result: WorkResultInput | None = None
     files: tuple[PublicationFile, ...] = ()
     title: str | None = None
+    returned: WorkReturn | None = None
     message_id: MessageId
     occurred_at: OccurredAt
 
@@ -170,6 +180,7 @@ class WorkUpdated(WorkExecutionTrace):
     waiting_for: WorkWait | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    progress: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("done_when")
     @classmethod
@@ -182,6 +193,9 @@ class WorkCompleted(WorkExecutionTrace):
     work_item_id: WorkItemId
     result: WorkResultVersion | None = None
     publication: ResultPublication | None = None
+    returned: WorkReturn | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     context_change: ContextChanged | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

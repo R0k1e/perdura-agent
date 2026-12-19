@@ -12,7 +12,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from perdura.abi.context import ContextGoalStatus
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.plugin.interaction_protocol import InteractionIntent
 from perdura.abi.plugin.ownership import ContributionOwnerChain
@@ -29,7 +28,6 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import message_by_id
-from perdura.kernel.context.goal_status import context_goal_status
 from perdura.kernel.context.observation import (
     ContextObservationMessages,
     context_read_observation,
@@ -267,11 +265,9 @@ class ContextAuthority:
                 if record.goal_signature.creator is None
                 else record.goal_signature.creator.operation_id,
             },
-            states=HandleStates(
-                result=ResultState.PENDING
-                if context_goal_status(state) is ContextGoalStatus.PENDING
-                else ResultState.COMPLETED
-            ),
+            # An Agent has no result of its own: work it was handed ends on
+            # its WorkItem.
+            states=HandleStates(),
         )
 
 

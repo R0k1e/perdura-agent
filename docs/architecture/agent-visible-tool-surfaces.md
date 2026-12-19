@@ -1079,7 +1079,7 @@ also has `workspace.list(*, include_archived=False)`, which lists open
 workspaces unless closing and closed ones are asked for; the Workspace
 directory in Personal's current-state section shows each one's instructions,
 status and open delegations.
-`AgentHandle` offers `send`, `history`, `cancel`, `result` and `reopen`;
+`AgentHandle` offers `send`, `delegate`, `history`, `cancel` and `reopen`;
 the Step executor also reads its own history through `me.context.search`.
 On a workspace's AgentHandle Personal also operates it as the person does:
 pause() and resume() hold and release its input, close() closes it,

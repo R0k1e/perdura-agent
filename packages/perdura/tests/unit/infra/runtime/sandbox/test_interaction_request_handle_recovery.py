@@ -312,13 +312,12 @@ async def test_replacement_retains_context_identity_and_unrelated_values(
     }
     restored = {handle.public_path: handle for handle in sandbox.restored.handles}
     assert set(restored) == {"child", "session"}
-    assert restored["child"].states == HandleStates(result=ResultState.PENDING)
+    assert restored["child"].states == HandleStates()
     assert dict(restored["child"].data)["context_id"] == str(_CONTEXT_ID)
     assert restored["session"].states == HandleStates(reference=ReferenceState.UNKNOWN)
     child = sandbox.namespace["child"]
     assert isinstance(child, AgentHandle)
     assert child.reference is ReferenceState.PRESENT
-    assert child.result_state is ResultState.PENDING
     session = sandbox.namespace["session"]
     assert isinstance(session, ShellSessionHandle)
     assert session.reference is ReferenceState.UNKNOWN
