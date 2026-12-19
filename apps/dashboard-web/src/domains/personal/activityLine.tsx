@@ -145,7 +145,7 @@ function codeRunLine(item: Extract<ActivityItem, { kind: "code_run" | "code_run_
     case "cancelled": return { lead: t("personal.activityLine.codeRunStopped", { number }) };
   }
   const ended = terminal === null ? undefined : terminal.waiting_for_approval ? t("personal.activityLine.codeRunWaitingForApproval") : t("personal.activityLine.codeRunTook", { duration: formatSpan(Math.max(0, terminal.recorded_at - item.recorded_at)) });
-  return { lead: t("personal.codeRunNumber", { number }), ...(item.title == null ? {} : { subject: t("failure.agentNote", { note: item.title }) }), ...(ended === undefined ? {} : { meta: ended }) };
+  return { lead: t("personal.codeRunNumber", { number }), ...(item.title == null ? {} : { subject: item.title }), ...(ended === undefined ? {} : { meta: ended }) };
 }
 
 /** What one recorded fact states, on every surface that lists facts. */

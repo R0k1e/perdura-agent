@@ -233,6 +233,6 @@ else:
                 steps = await run_steps(host, workspace, run_id)
 
     # The Agent's own code held the assertions; a failed one fails that Step.
-    assert steps[0]["error"] is None, steps[0]
+    assert steps[0].error is None, steps[0]
     assert value_reads == []
     assert received == []

@@ -35,11 +35,11 @@ const modelRequest = {
 } as const satisfies Record<ProviderErrorCodeOutput, string>;
 
 export const failure = {
-  agentNote: "Note from Perdura: {note}",
   codeRun: {
     inputValidation: "The code was given invalid input.",
     policyDenied: "Permission was denied.",
     executionFailed: "The code raised an error.",
+    raised: "The code raised {type}.",
     browserCrashed: "The browser crashed, so the code could not continue.",
     sandboxFailed: "The execution environment failed.",
     resourceExhausted: "The code reached a resource limit.",

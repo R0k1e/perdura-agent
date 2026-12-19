@@ -470,7 +470,7 @@ async def test_dashboard_create_retry_preserves_instructions_and_manual_title_af
             context = created.json()
             path = f"/ui-api/v1/contexts/{context['context_id']}"
             await _wait_for_opening_run(host, context["context_id"])
-            started = await host.http.get(f"{path}/runs")
+            started = await host.http.get(f"{path}/inferences")
             assert started.status_code == 200, started.text
             assert len(started.json()["items"]) >= 1
             retried = await host.http.post(

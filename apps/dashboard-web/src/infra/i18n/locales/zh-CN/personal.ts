@@ -90,7 +90,7 @@ export const zhCNPersonal = {
   historyEmpty: "暂无会话记录。",
   agentStatus: {idle: "可联系 · 空闲", processing: "处理中", waiting: "等待条件", decision: "需要决策", problem: "出现问题", unavailable: "暂时不可用"},
   activityDetails: "原始证据",
-  activityExecutionRecord: "一轮工作",
+  activityExecutionRecord: "推理",
   activityRelatedPlan: "查看关联计划",
   unknownWorkSource: "工作来源",
   resultWorkFilter: "按工作筛选",

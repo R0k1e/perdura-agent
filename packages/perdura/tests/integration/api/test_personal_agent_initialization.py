@@ -385,7 +385,7 @@ async def test_personal_role_and_user_metadata_survive_restart(
             role_instructions = initial.json()["instructions"]
             assert role_instructions.strip()
             assert initial.json()["responsible"]["driver"]["description"] == ""
-            runs = await host.http.get(f"{path}/runs")
+            runs = await host.http.get(f"{path}/inferences")
             assert runs.status_code == 200, runs.text
             assert runs.json()["items"] == []
             changed = await host.http.patch(
@@ -404,7 +404,7 @@ async def test_personal_role_and_user_metadata_survive_restart(
                 "My assistant",
                 role_instructions,
             )
-            runs = await restarted.http.get(f"{path}/runs")
+            runs = await restarted.http.get(f"{path}/inferences")
             assert runs.status_code == 200, runs.text
             assert runs.json()["items"] == []
 

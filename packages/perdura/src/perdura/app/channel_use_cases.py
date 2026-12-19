@@ -127,9 +127,14 @@ from perdura.kernel.communication.transform import (
     project_agent_interaction_request,
     projected_attachments,
 )
-from perdura.kernel.context.code_run_definitions import InferenceEnded
+from perdura.kernel.context.code_run_definitions import (
+    CodeRunSubmitted,
+    InferenceEnded,
+)
 from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.messages import ConversationInputAssigned, RunAdmitted
+from perdura.kernel.context.routing import InputRouted
 from perdura.kernel.context.state import (
     ContextState,
 )
@@ -156,6 +161,7 @@ from perdura.kernel.run.messages import (
     StepStarted,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.syscall.messages import SyscallSucceeded
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
@@ -200,6 +206,24 @@ def _failed_run(message: Message) -> RunId | None:
     return None
 
 
+def _claimed_inputs(state: ContextState, message: Message) -> set[MessageId]:
+    """The inputs this Message gave to awaiting code, a subscription or a route."""
+
+    payload = message.data
+    if isinstance(payload, EventFired):
+        return set() if payload.claimed_input is None else {payload.claimed_input}
+    if isinstance(payload, InputRouted):
+        return {payload.input_message_id}
+    if isinstance(payload, SyscallSucceeded):
+        return {
+            item.source_message_id
+            for item in state.conversation_inputs
+            if item.claimed_by is not None
+            and item.claimed_by.consumer_id == payload.operation_id
+        }
+    return set()
+
+
 def _channel_delivery_updates(
     state: ContextState,
     channel_id: ChannelId,
@@ -227,6 +251,11 @@ def _channel_delivery_updates(
         origin = payload.run.invocation.communication_origin
         if origin is not None:
             affected.add(origin.message_id)
+    if isinstance(payload, (CodeRunSubmitted, InferenceEnded)):
+        # Either can end an Inference, which takes its input in.
+        if payload.inference_origin is not None:
+            affected.add(payload.inference_origin.input_message_id)
+    affected.update(_claimed_inputs(state, message))
     index = communication_index(state.communication)
     positions = sorted(
         position

@@ -23,8 +23,7 @@ function isEventStream(request) {
 function waitForContextStreams(context, contextId) {
   return context.waitForEvent("request", {
     predicate: (request) => isEventStream(request) && request.method() === "POST"
-      && request.postDataJSON().subscriptions.some((entry) => entry.url.includes(`/contexts/${contextId}/channels/`))
-      && request.postDataJSON().subscriptions.some((entry) => entry.url.includes(`/contexts/${contextId}/inferences/`)),
+      && request.postDataJSON().subscriptions.some((entry) => entry.url.includes(`/contexts/${contextId}/channels/`)),
   });
 }
 

@@ -93,7 +93,7 @@ it("shows newest activity first while retaining execution and exact CodeRun attr
   const runs = [...container.querySelectorAll<HTMLButtonElement>(".records-run")];
   expect(runs.map((entry) => entry.querySelector("strong")?.textContent)).toEqual(["Survey", "Import pages"]);
   const lines = [...container.querySelectorAll(".records-row[data-kind]")];
-  expect(lines.flatMap((node) => [...node.querySelectorAll(".records-row-text strong")].map((subject) => subject.textContent))).toEqual(["notes.md", "Release notes", t("failure.agentNote", { note: "CodeRun s2 summary" }), t("failure.agentNote", { note: "CodeRun s1 summary" })]);
+  expect(lines.flatMap((node) => [...node.querySelectorAll(".records-row-text strong")].map((subject) => subject.textContent))).toEqual(["notes.md", "Release notes", "CodeRun s2 summary", "CodeRun s1 summary"]);
   expect(runs[1]?.querySelector(".recorded-failure")).toBeNull();
   expect(lines.at(-1)?.querySelector(".records-row-end")?.getAttribute("data-tone")).toBe("error");
   await act(async () => runs[0]?.click());
@@ -471,6 +471,22 @@ it("opens a cancellation note with its recorded time and retains the linked plan
   await act(async () => ordinary?.click());
   expect(navigate).toHaveBeenCalledTimes(2);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it("states the exception of a CodeRun whose failure names no category", async () => {
+  const failed = { ...codeRun("failure", "survey", 3, 100, "failed", null), terminal: { message_id: "end-failure", source_seq: 101, recorded_at: 101, status: "failed", error: { category: null, summary: "KeyError: 'south'", exception_type: "KeyError" } } } as Item;
+  hooks.activity.mockReturnValue(query([failed]));
+  hooks.runs.mockReturnValue({ data: { items: [] } });
+  await render();
+  expect(container.querySelector('[data-kind="code_run"] .records-row-note')?.textContent).toContain("KeyError");
+});
+
+it("lists an Inference that submitted nothing once", async () => {
+  const returned = { associations, kind: "inference_returned", category: "progress", context_id: "owner", message_id: "survey-end", source_seq: 60, recorded_at: 10 * DAY + 60, run_id: "survey", inference_title: "Survey", trigger: "message", produced: false, result_count: 0, detail: { kind: "inference", context_id: "owner", run_id: "survey", observation: "current" } } as Item;
+  hooks.activity.mockReturnValue(query([returned]));
+  hooks.runs.mockReturnValue({ data: { items: [run("survey", "Survey", 10 * DAY + 10, "succeeded")] } });
+  await render();
+  expect([...container.querySelectorAll(".records-row")].map(row => row.querySelector("strong")?.textContent)).toEqual(["Survey"]);
 });
 
 it.each([Locale.EN, Locale.ZH_CN])("presents failure evidence independently of the Agent note in %s", async (locale) => {

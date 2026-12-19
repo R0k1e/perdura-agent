@@ -63,7 +63,9 @@ type Entry =
 export function feedEntries(items: readonly Item[], runs: readonly DashboardInferenceSummaryViewOutput[] | null, loadedFrom: number | null, order: "oldest" | "newest" = "oldest", recordKey?: string): Entry[] {
   const codeRunIds = new Set(items.flatMap((item) => item.kind === "code_run" ? [item.code_run_id] : []));
   const outcomes = new Map(items.flatMap((item) => item.kind === "code_run_outcome" ? [[item.code_run_id, item.terminal] as const] : []));
-  const entries: Entry[] = items.filter((item) => item.kind !== "code_run_outcome" || !codeRunIds.has(item.code_run_id) || activityIdentity(item) === recordKey).map((item) => ({ kind: "item", at: item.recorded_at, key: activityIdentity(item), item: item.kind === "code_run" && outcomes.has(item.code_run_id) ? { ...item, terminal: outcomes.get(item.code_run_id)! } : item }));
+  // An Inference listed beside the facts already says how it ended.
+  const listed = new Set((runs ?? []).map((run) => run.run_id));
+  const entries: Entry[] = items.filter((item) => item.kind !== "inference_returned" || item.result_count > 0 || !listed.has(item.run_id) || activityIdentity(item) === recordKey).filter((item) => item.kind !== "code_run_outcome" || !codeRunIds.has(item.code_run_id) || activityIdentity(item) === recordKey).map((item) => ({ kind: "item", at: item.recorded_at, key: activityIdentity(item), item: item.kind === "code_run" && outcomes.has(item.code_run_id) ? { ...item, terminal: outcomes.get(item.code_run_id)! } : item }));
   for (const run of runs ?? []) {
     if (loadedFrom !== null && run.admitted_at < loadedFrom) continue;
     entries.push({ kind: "run", at: run.admitted_at, key: `run:${run.run_id}`, run });

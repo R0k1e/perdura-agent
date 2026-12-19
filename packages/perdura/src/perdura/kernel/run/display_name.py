@@ -5,7 +5,10 @@ person's rename, or the one the Run's naming inference proposed -- comes
 first; else the name the Run's caller gave it; else, for a conversation Run
 no caller named, an excerpt of the Message it answers.
 
-A Run with no text of its own -- Try again, a resume, a recovery or a wake
+An Inference the end of a CodeRun opened is shown by that CodeRun's title: one
+task's parallel CodeRuns open several, and each answers another result.
+
+Any other Run with no text of its own -- Try again, a resume, a recovery or a wake
 without an action text -- is shown by the request it serves: in a workspace,
 the workspace instructions; in the Personal Context, whose instructions
 direct its Agent rather than state a request, the nearest earlier Run that has its own text.
@@ -15,10 +18,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.queries import message_by_id
+from perdura.kernel.context.code_run_state import CodeRunId
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_projection import message_preview_text
 from perdura.kernel.run.models import RunNameRecord, RunRecord
@@ -63,6 +67,30 @@ def _own_text(state: ContextState, run: RunRecord) -> str | None:
             message_preview_text(trigger, communication=state.communication)
         )
     )
+
+
+def _answered_code_run_title(state: ContextState, run: RunRecord) -> str | None:
+    """The title of the CodeRun whose end opened this Inference."""
+
+    wake_id = run.invocation.wake_message_id
+    if wake_id is None or not state.inbox.has_frame(wake_id):
+        return None
+    payload = state.inbox.frame(wake_id).payload
+    claim = payload.get("claim") if isinstance(payload, dict) else None
+    code_run_id = claim.get("code_run_id") if isinstance(claim, dict) else None
+    if not isinstance(code_run_id, str):
+        return None
+    record = state.code_runs.record(CodeRunId(code_run_id))
+    return None if record is None else record.title
+
+
+def _named_by_its_code_run(
+    state: ContextState, run: RunRecord, display: RunDisplay
+) -> RunDisplay:
+    if display.recorded is not None:
+        return display
+    title = _answered_code_run_title(state, run)
+    return display if title is None else replace(display, name=title)
 
 
 def _follows_earlier_run(state: ContextState, run: RunRecord, own: str | None) -> bool:
@@ -123,11 +151,15 @@ def _single_display(
     followed_record = (
         None if followed is None else state.recorded_name(followed.invocation.run_id)
     )
-    return _display(
-        state.record.instructions,
-        recorded,
-        excerpt,
-        None if followed_record is None else followed_record.name,
+    return _named_by_its_code_run(
+        state,
+        run,
+        _display(
+            state.record.instructions,
+            recorded,
+            excerpt,
+            None if followed_record is None else followed_record.name,
+        ),
     )
 
 
@@ -160,7 +192,7 @@ def run_displays(state: ContextState) -> Iterator[tuple[RunRecord, RunDisplay]]:
         )
         if own is not None:
             earlier = display
-        yield run, display
+        yield run, _named_by_its_code_run(state, run, display)
 
 
 def run_trigger_excerpt(state: ContextState, run: RunRecord) -> str | None:

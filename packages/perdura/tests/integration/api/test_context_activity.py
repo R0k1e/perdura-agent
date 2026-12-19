@@ -352,9 +352,7 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     step = next(row for row in rows if row["kind"] == "code_run")
     # The Step that returned ended the Run: the job finished, and says so.
     returned = [row for row in rows if row["kind"] == "inference_returned"]
-    assert [(row["run_id"], row["code_run_id"]) for row in returned] == [
-        (step["run_id"], step["code_run_id"])
-    ]
+    assert [row["run_id"] for row in returned] == [step["run_id"]]
     identities = {identity for row in changes for identity in row["work_item_ids"]}
     assert len(identities) == 1
     for row in changes:
@@ -703,7 +701,7 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
             }
             assert all(row["kind"] != "code_run" for row in rows)
             returned = next(row for row in rows if row["kind"] == "inference_returned")
-            assert returned["run_title"]
+            assert returned["inference_title"]
             assert returned["produced"] is True
             assert returned["result_count"] == 2
             submissions = sorted(

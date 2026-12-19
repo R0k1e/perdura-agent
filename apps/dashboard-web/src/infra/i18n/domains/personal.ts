@@ -89,7 +89,7 @@ export const personal = {
 
   agentStatus: {idle: "Contactable · idle", processing: "Processing", waiting: "Waiting for a condition", decision: "Needs your decision", problem: "Has a problem", unavailable: "Unavailable"},
   activityDetails: "Original evidence",
-  activityExecutionRecord: "Work session",
+  activityExecutionRecord: "Inference",
   activityRelatedPlan: "View related plan",
   unknownWorkSource: "Work source",
   resultWorkFilter: "Filter by work",

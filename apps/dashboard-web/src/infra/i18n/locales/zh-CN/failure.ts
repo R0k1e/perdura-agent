@@ -1,9 +1,9 @@
 export const zhCNFailure = {
-  agentNote: "Perdura 备注：{note}",
   codeRun: {
     inputValidation: "代码收到的输入无效。",
     policyDenied: "所需权限未获允许。",
     executionFailed: "运行的代码报错了。",
+    raised: "代码抛出了 {type}。",
     browserCrashed: "浏览器崩溃了，代码无法继续。",
     sandboxFailed: "运行环境发生故障。",
     resourceExhausted: "代码超出了资源限制。",
