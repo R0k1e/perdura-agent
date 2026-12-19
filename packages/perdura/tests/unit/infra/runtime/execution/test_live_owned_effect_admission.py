@@ -511,7 +511,6 @@ class _Fixture:
             secrets=MagicMock(),
             plugins=MagicMock(),
             capabilities=MagicMock(),
-            references=MagicMock(),
             run_control=MagicMock(),
             lifecycle=MagicMock(),
             messages=MagicMock(),

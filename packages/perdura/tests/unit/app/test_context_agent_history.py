@@ -95,7 +95,6 @@ def _boundary(state: ContextState, monkeypatch: pytest.MonkeyPatch):
         secrets=MagicMock(),
         plugins=MagicMock(),
         capabilities=MagicMock(),
-        references=MagicMock(),
         run_control=MagicMock(),
         lifecycle=MagicMock(),
         messages=MagicMock(),

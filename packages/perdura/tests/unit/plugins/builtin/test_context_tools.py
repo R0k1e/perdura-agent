@@ -64,10 +64,7 @@ def test_builtin_package_registers_native_context_tools_and_handles() -> None:
     assert tuple(field.name for field in capabilities.fields) == tuple(
         ContextCapabilitiesView.model_fields
     )
-    reference = snapshot.shape_docs["ContextReferenceDict"]
-    execution_identity_fields = {"run_id", "origin_run_id", "owner_run_id"}
-    exposed_reference_fields = {field.name for field in reference.fields}
-    assert exposed_reference_fields & execution_identity_fields == set()
+    assert "ContextReferenceDict" not in snapshot.shape_docs
     assert {tool.qualified_name for tool in snapshot.tool_specs} == {
         "agents.create",
         "workspace.list",

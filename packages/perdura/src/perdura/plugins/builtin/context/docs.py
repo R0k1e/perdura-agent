@@ -7,7 +7,6 @@ from perdura.abi.context_observation import (
     ContextSubscriptionObservation,
     ContextWorkObservation,
 )
-from perdura.abi.context_reference import ContextReferenceView
 from perdura.abi.context_secrets import ContextSecretBindingView
 from perdura.abi.execution.context_operations import ContextDeliveryView
 from perdura.abi.execution.settings_fields import SettingReading
@@ -132,31 +131,6 @@ def get_module_shape_docs() -> tuple[ShapeDoc, ...]:
                 "media_type": "str",
                 "size": "int",
                 "delivered_at": "float",
-            },
-        ),
-        shape_doc_from_model(
-            ContextReferenceView,
-            name="ContextReferenceDict",
-            summary="Authorized resource reference and creation provenance.",
-            descriptions={
-                "reference_id": "Reference id.",
-                "owner_context_id": "Owner context id.",
-                "source_context_id": "Source context id.",
-                "export_id": "Export id.",
-                "mode": "Mode.",
-                "version": "Version.",
-                "label": "Label.",
-                "origin_context_id": "Origin context id.",
-            },
-            type_text={
-                "reference_id": "str",
-                "owner_context_id": "str",
-                "source_context_id": "str",
-                "export_id": "str",
-                "mode": "Literal['pinned', 'live']",
-                "version": "str | None",
-                "label": "str",
-                "origin_context_id": "str | None",
             },
         ),
         shape_doc_from_model(

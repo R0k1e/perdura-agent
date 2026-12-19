@@ -40,7 +40,6 @@ _LOCAL_OPERATIONS = frozenset(
     {
         ContextHostOperation.LIST,
         ContextHostOperation.SEARCH,
-        ContextHostOperation.REFERENCE,
         ContextHostOperation.SETTINGS_SCHEMA,
         ContextHostOperation.SETTINGS,
         ContextHostOperation.CONFIGURE,

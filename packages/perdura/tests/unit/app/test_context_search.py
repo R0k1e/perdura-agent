@@ -615,7 +615,6 @@ async def test_unknown_plane_is_refused_before_reading_history():
         secrets=MagicMock(),
         plugins=MagicMock(),
         capabilities=MagicMock(),
-        references=MagicMock(),
         run_control=MagicMock(),
         lifecycle=MagicMock(),
         messages=MagicMock(),

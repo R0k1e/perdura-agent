@@ -5,7 +5,6 @@ from __future__ import annotations
 from enum import StrEnum, unique
 from typing import TYPE_CHECKING, Protocol, Self, runtime_checkable
 
-from perdura.abi.context import ReferenceMode
 from perdura.abi.execution.context import ExecutionContextSettingsPatch
 from perdura.abi.execution.python_value import PythonValueRef, PythonValueTransfer
 from perdura.abi.json import JsonObject, JsonValue
@@ -16,7 +15,6 @@ from perdura.abi.plugin.security import OpaqueSecretRef, SecretArg
 from perdura.abi.tool.search_plane import SearchPlane
 from perdura.primitive.identities import (
     ContextId,
-    ExportId,
     MessageId,
     OperationId,
     PluginName,
@@ -38,7 +36,6 @@ class ContextHostOperation(StrEnum):
     SEND = "agents.send"
     LIST = "workspace.list"
     SEARCH = "agents.search"
-    REFERENCE = "agents.reference"
     SETTINGS_SCHEMA = "workspace.settings.schema"
     SETTINGS = "workspace.settings.read"
     CONFIGURE = "workspace.settings.configure"
@@ -181,13 +178,6 @@ class ContextStoreSecretRequest(ContextTargetRequest):
     secret_value: str = Field(repr=False)
 
 
-class ContextReferenceRequest(ContextTargetRequest):
-    source_context_id: ContextId
-    export_id: ExportId
-    mode: ReferenceMode
-    version: MessageId | None
-
-
 class ContextHistoryRequest(ContextTargetRequest):
     limit: int = Field(default=20, ge=1)
     step_seq: int | None = Field(default=None, ge=0)
@@ -284,7 +274,6 @@ _CONTEXT_REQUEST_TYPES: dict[ContextHostOperation, type[ContextRequest]] = {
     ContextHostOperation.SEND: ContextSendRequest,
     ContextHostOperation.LIST: ContextListRequest,
     ContextHostOperation.SEARCH: ContextSearchRequest,
-    ContextHostOperation.REFERENCE: ContextReferenceRequest,
     ContextHostOperation.SETTINGS_SCHEMA: ContextTargetRequest,
     ContextHostOperation.SETTINGS: ContextTargetRequest,
     ContextHostOperation.CONFIGURE: ContextConfigureRequest,
