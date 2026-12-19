@@ -143,7 +143,6 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
         "pause",
         "resume",
         "close",
-        "reopen",
         "rename",
         "revise",
         "delete",
@@ -151,7 +150,7 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
     assert methods & personal_operations == (
         personal_operations if depth == 1 else set()
     )
-    assert {"send", "history", "cancel", "result"} <= methods
+    assert {"send", "history", "cancel", "result", "reopen"} <= methods
     assert "submit" not in methods
 
 
