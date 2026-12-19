@@ -77,6 +77,7 @@ class EventExecutionKind(StrEnum):
 
 class EventSourceKind(StrEnum):
     FILE = "file"
+    MESSAGE = "message"
     TIMER = "timer"
     WEBHOOK = "webhook"
     WORK_ITEM = "work_item"
@@ -1128,6 +1129,76 @@ class McpTransport(StrEnum):
     SSE = "sse"
 
 
+class Channel1(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Channel")]
+
+
+class ReplyTo(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Reply To")]
+
+
+class Sender(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Sender")]
+
+
+class MessageEventSource(BaseModel):
+    """
+    Messages this Agent receives, matched by equality on the fields given.
+
+    ``channel`` is a channel id, ``sender`` the sending endpoint id and
+    ``reply_to`` the message the received one answers, such as a card. A
+    field left None matches anything; at least one is given.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    channel: Annotated[Channel1 | None, Field(title="Channel")] = None
+    kind: Annotated[Literal[EventSourceKind.MESSAGE], Field(title="Kind")] = (
+        EventSourceKind.MESSAGE
+    )
+    reply_to: Annotated[ReplyTo | None, Field(title="Reply To")] = None
+    sender: Annotated[Sender | None, Field(title="Sender")] = None
+
+
+class MessageEventValue(BaseModel):
+    """
+    One received message, as a message-source subscription's action gets it.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    attachments: Annotated[list[str], Field(title="Attachments")] = Field(
+        default_factory=list
+    )
+    channel: Annotated[str, Field(title="Channel")]
+    id: Annotated[str, Field(min_length=1, title="Id")]
+    kind: Annotated[Literal[EventSourceKind.MESSAGE], Field(title="Kind")] = (
+        EventSourceKind.MESSAGE
+    )
+    occurred_at: Annotated[float, Field(ge=0.0, title="Occurred At")]
+    reply_to: Annotated[ReplyTo | None, Field(title="Reply To")] = None
+    sender: Annotated[str, Field(title="Sender")]
+    text: Annotated[str, Field(title="Text")] = ""
+
+
 class MessageReceipt(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -1707,6 +1778,35 @@ class WebhookHeader(BaseModel):
     value: Annotated[str, Field(title="Value")]
 
 
+class WorkItemDelegateRequest(BaseModel):
+    """
+    One task for a Context: the message it receives and the WorkItem it owns.
+
+    ``returns`` is a JSON Schema the result must match when the Context
+    completes the WorkItem; ``inputs`` is a JSON object handed over with it.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    done_when: Annotated[list[str] | None, Field(title="Done When")] = None
+    inputs: Annotated[dict[str, Any] | None, Field(title="Inputs")] = None
+    returns: Annotated[dict[str, Any] | None, Field(title="Returns")] = None
+    task: Annotated[str, Field(max_length=4000, min_length=1, title="Task")]
+
+
+class WorkItemDelegated(BaseModel):
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
+    work_item_id: Annotated[str, Field(min_length=1, title="Work Item Id")]
+
+
 class WorkItemEventPhase(StrEnum):
     COMPLETED = "completed"
     CANCELLED = "cancelled"
@@ -1745,6 +1845,32 @@ class WorkItemEventValue(BaseModel):
     terminal_message_id: Annotated[
         str, Field(min_length=1, title="Terminal Message Id")
     ]
+    work_item_id: Annotated[str, Field(min_length=1, title="Work Item Id")]
+
+
+class WorkItemResultView(BaseModel):
+    """
+    Where one delegated WorkItem stands, and how it ended once it has.
+
+    ``outcome`` is ``completed``, ``failed`` or ``abandoned`` once the WorkItem
+    ended, and absent while it is open. ``result`` is the value the Context
+    returned; ``note`` is its account of a failed or abandoned item; ``files``
+    names the files it delivered.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
+    files: Annotated[list[str], Field(title="Files")] = Field(default_factory=list)
+    note: Annotated[str | None, Field(title="Note")] = None
+    outcome: Annotated[str | None, Field(title="Outcome")] = None
+    phase: Annotated[str, Field(title="Phase")]
+    progress: Annotated[str | None, Field(title="Progress")] = None
+    result: Any | None = None
+    task: Annotated[str, Field(title="Task")]
     work_item_id: Annotated[str, Field(min_length=1, title="Work Item Id")]
 
 
@@ -1973,7 +2099,8 @@ class ContextEvent(BaseModel):
         | TimerCronSource
         | WebhookEventSourceView
         | FileEventSource
-        | WorkItemEventSource,
+        | WorkItemEventSource
+        | MessageEventSource,
         Field(title="Source"),
     ]
     source_runtime: EventSourceRuntimeStatus
@@ -2518,7 +2645,11 @@ class EventFiredView(BaseModel):
     )
     occurred_at: Annotated[float, Field(title="Occurred At")]
     occurrence: Annotated[
-        TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
+        TimerEventValue
+        | FileEventValue
+        | WebhookEventValue
+        | WorkItemEventValue
+        | MessageEventValue,
         Field(discriminator="kind", title="Occurrence"),
     ]
     outcome: OperationOutcome | None = None
@@ -2537,7 +2668,11 @@ class EventSourceRejectedView(BaseModel):
     )
     occurred_at: Annotated[float, Field(title="Occurred At")]
     occurrence: Annotated[
-        TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
+        TimerEventValue
+        | FileEventValue
+        | WebhookEventValue
+        | WorkItemEventValue
+        | MessageEventValue,
         Field(discriminator="kind", title="Occurrence"),
     ]
     rejection: Annotated[str, Field(title="Rejection")]

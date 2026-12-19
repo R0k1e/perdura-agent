@@ -5552,6 +5552,9 @@
               },
               {
                 "$ref": "#/components/schemas/WorkItemEventSource"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventSource"
               }
             ],
             "title": "Source"
@@ -7282,6 +7285,7 @@
             "discriminator": {
               "mapping": {
                 "file": "#/components/schemas/FileEventValue",
+                "message": "#/components/schemas/MessageEventValue",
                 "timer": "#/components/schemas/TimerEventValue",
                 "webhook": "#/components/schemas/WebhookEventValue",
                 "work_item": "#/components/schemas/WorkItemEventValue"
@@ -7300,6 +7304,9 @@
               },
               {
                 "$ref": "#/components/schemas/WorkItemEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventValue"
               }
             ],
             "title": "Occurrence"
@@ -7411,6 +7418,7 @@
             "discriminator": {
               "mapping": {
                 "file": "#/components/schemas/FileEventValue",
+                "message": "#/components/schemas/MessageEventValue",
                 "timer": "#/components/schemas/TimerEventValue",
                 "webhook": "#/components/schemas/WebhookEventValue",
                 "work_item": "#/components/schemas/WorkItemEventValue"
@@ -7429,6 +7437,9 @@
               },
               {
                 "$ref": "#/components/schemas/WorkItemEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventValue"
               }
             ],
             "title": "Occurrence"
@@ -17448,7 +17459,8 @@
           "timer",
           "webhook",
           "file",
-          "work_item"
+          "work_item",
+          "message"
         ],
         "title": "EventSourceKind",
         "type": "string"
@@ -20125,6 +20137,119 @@
           "messages_operation"
         ],
         "title": "MessageEndpointProtocol",
+        "type": "object"
+      },
+      "MessageEventSource": {
+        "additionalProperties": false,
+        "description": "Messages this Agent receives, matched by equality on the fields given.\n\n``channel`` is a channel id, ``sender`` the sending endpoint id and\n``reply_to`` the message the received one answers, such as a card. A\nfield left None matches anything; at least one is given.",
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "kind": {
+            "const": "message",
+            "default": "message",
+            "title": "Kind",
+            "type": "string"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender"
+          }
+        },
+        "title": "MessageEventSource",
+        "type": "object"
+      },
+      "MessageEventValue": {
+        "additionalProperties": false,
+        "description": "One received message, as a message-source subscription's action gets it.",
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "message",
+            "default": "message",
+            "title": "Kind",
+            "type": "string"
+          },
+          "occurred_at": {
+            "minimum": 0.0,
+            "title": "Occurred At",
+            "type": "number"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To"
+          },
+          "sender": {
+            "title": "Sender",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "channel",
+          "sender",
+          "occurred_at"
+        ],
+        "title": "MessageEventValue",
         "type": "object"
       },
       "MessageHistoryPage": {

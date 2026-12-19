@@ -57,7 +57,8 @@ async def test_a_delegated_task_returns_its_result_to_the_operator(
                 idempotency_key=IdempotencyKey("invoice-counter"),
             )
             assert isinstance(created, Success), created
-            context = str(created.unwrap().context_id)
+            context_id = created.unwrap().context_id
+            context = str(context_id)
             await _requests_settle(inference)
 
             key = "count-march"
@@ -96,13 +97,12 @@ async def test_a_delegated_task_returns_its_result_to_the_operator(
             assert again.json() == delegated.json()
 
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                ended = await host.http.get(
-                    f"/api/v1/contexts/{context}/work-items/{work_item_id}",
-                    params={"wait": "true"},
+                ended = await host.sdk.contexts.work_item(
+                    context_id, work_item_id, wait=True
                 )
-            assert ended.status_code == 200, ended.text
-            view = ended.json()
-            assert (view["phase"], view["outcome"], view["result"]) == (
+            assert isinstance(ended, Success), ended
+            view = ended.unwrap()
+            assert (view.phase, view.outcome, view.result) == (
                 "completed",
                 "completed",
                 {"total": 12},

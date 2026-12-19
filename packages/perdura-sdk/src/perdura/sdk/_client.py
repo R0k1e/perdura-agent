@@ -56,6 +56,9 @@ from perdura.sdk._generated.models import (
     PublicWorkspaceRestoreRequest,
     RenameChannelRequest,
     ResourceUploadResponse,
+    WorkItemDelegated,
+    WorkItemDelegateRequest,
+    WorkItemResultView,
 )
 from perdura.sdk._generated.transport import GeneratedPublicTransport
 from perdura.sdk.channels import ChannelAPI
@@ -174,6 +177,29 @@ class _ContextCapability:
             context_id,
             request,
             call_options=_mutation_options(self._options, idempotency_key),
+        )
+
+    async def delegate(
+        self,
+        context_id: ContextId,
+        request: WorkItemDelegateRequest,
+        *,
+        idempotency_key: IdempotencyKey,
+    ) -> Result[WorkItemDelegated, RemoteFailure]:
+        return await self._backend.delegate_work_item(
+            context_id,
+            request,
+            call_options=_mutation_options(self._options, idempotency_key),
+        )
+
+    async def work_item(
+        self, context_id: ContextId, work_item_id: str, *, wait: bool = False
+    ) -> Result[WorkItemResultView, RemoteFailure]:
+        return await self._backend.get_work_item(
+            context_id,
+            work_item_id,
+            wait=wait,
+            call_options=_call_options(self._options),
         )
 
 

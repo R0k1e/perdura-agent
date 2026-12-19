@@ -1,8 +1,11 @@
-"""Public delegation of one task to a Context, and the read of its result."""
+"""Public delegation of one task to a Context, and the read of its result.
 
-from perdura.abi.json import JsonObject, JsonValue
+JSON fields use Pydantic's ``JsonValue`` so that request and response share
+the one ``JsonValue`` schema component the generated clients map.
+"""
+
 from perdura.primitive.identities import ContextId, WorkItemId
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 
 class WorkItemDelegateRequest(BaseModel):
@@ -16,8 +19,8 @@ class WorkItemDelegateRequest(BaseModel):
 
     task: str = Field(min_length=1, max_length=4000)
     done_when: tuple[str, ...] | None = None
-    returns: JsonObject | None = None
-    inputs: JsonObject | None = None
+    returns: dict[str, JsonValue] | None = None
+    inputs: dict[str, JsonValue] | None = None
 
 
 class WorkItemDelegated(BaseModel):

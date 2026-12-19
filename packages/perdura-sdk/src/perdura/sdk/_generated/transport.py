@@ -1,7 +1,7 @@
 """Generated Public HTTP transport. Do not edit by hand."""
 
 # Generated from schemas/openapi/public-v1.json.
-# Public OpenAPI SHA256: 43b638d8832192f7c2485da218c0ab397e30d068a6038c06a5be21eefde3d1fb
+# Public OpenAPI SHA256: 6dfcc9928043731b2404e0c10c238e2806ab4c452e1e8b40a2d93cbaeac40418
 from __future__ import annotations
 
 import re
@@ -61,6 +61,9 @@ from perdura.sdk._generated.models import (
     PublicWorkspaceRestoreRequest,
     RenameChannelRequest,
     ResourceUploadResponse,
+    WorkItemDelegated,
+    WorkItemDelegateRequest,
+    WorkItemResultView,
 )
 from perdura.sdk.errors import (
     ClientClosedTransportFailure,
@@ -379,6 +382,40 @@ class GeneratedPublicTransport:
             decode=TypeAdapter(PublicContextSchedulingView).validate_json,
             call_options=call_options,
             body=request.model_dump(mode="json"),
+        )
+
+    async def delegate_work_item(
+        self,
+        context_id: ContextId,
+        request: WorkItemDelegateRequest,
+        *,
+        call_options: ClientCallOptions,
+    ) -> Result[WorkItemDelegated, RemoteFailure]:
+        return await self._request(
+            operations.WORK_ITEMS_DELEGATE,
+            path_parameters=_context_path(context_id),
+            decode=TypeAdapter(WorkItemDelegated).validate_json,
+            call_options=call_options,
+            body=request.model_dump(mode="json", exclude_none=True),
+        )
+
+    async def get_work_item(
+        self,
+        context_id: ContextId,
+        work_item_id: str,
+        *,
+        wait: bool = False,
+        call_options: ClientCallOptions,
+    ) -> Result[WorkItemResultView, RemoteFailure]:
+        return await self._request(
+            operations.WORK_ITEMS_GET,
+            path_parameters={
+                **_context_path(context_id),
+                "work_item_id": quote(work_item_id, safe=""),
+            },
+            decode=TypeAdapter(WorkItemResultView).validate_json,
+            call_options=call_options,
+            params={"wait": str(wait).lower()},
         )
 
     async def resume_context(

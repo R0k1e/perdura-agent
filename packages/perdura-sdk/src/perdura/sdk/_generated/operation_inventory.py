@@ -187,6 +187,18 @@ UPLOAD_API_V1_CONTEXTS_CONTEXT_ID_UPLOAD_POST = PublicOperation(
     path="/api/v1/contexts/{context_id}/upload",
 )
 
+WORK_ITEMS_DELEGATE = PublicOperation(
+    operation_id="work_items.delegate",
+    method=HttpMethod.POST,
+    path="/api/v1/contexts/{context_id}/work-items",
+)
+
+WORK_ITEMS_GET = PublicOperation(
+    operation_id="work_items.get",
+    method=HttpMethod.GET,
+    path="/api/v1/contexts/{context_id}/work-items/{work_item_id}",
+)
+
 WORKSPACES_ARCHIVE = PublicOperation(
     operation_id="workspaces.archive",
     method=HttpMethod.POST,
@@ -223,4 +235,4 @@ WORKSPACES_RESTORE = PublicOperation(
     path="/api/v1/workspaces/{workspace_id}:restore",
 )
 
-PUBLIC_OPERATION_COUNT = 34
+PUBLIC_OPERATION_COUNT = 36

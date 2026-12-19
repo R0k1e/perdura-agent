@@ -14,6 +14,9 @@ from perdura.sdk._generated.models import (
     PublicContextControlRequest,
     PublicContextListView,
     PublicContextSchedulingView,
+    WorkItemDelegated,
+    WorkItemDelegateRequest,
+    WorkItemResultView,
 )
 from perdura.sdk.errors import RemoteFailure
 from returns.result import Result
@@ -59,3 +62,18 @@ class ContextAPI(Protocol):
         *,
         idempotency_key: IdempotencyKey,
     ) -> Result[ContextMetadataView, RemoteFailure]: ...
+    async def delegate(
+        self,
+        context_id: ContextId,
+        request: WorkItemDelegateRequest,
+        *,
+        idempotency_key: IdempotencyKey,
+    ) -> Result[WorkItemDelegated, RemoteFailure]:
+        """Hand one task to the Context; it receives it as a WorkItem it owns."""
+        ...
+
+    async def work_item(
+        self, context_id: ContextId, work_item_id: str, *, wait: bool = False
+    ) -> Result[WorkItemResultView, RemoteFailure]:
+        """Where the delegated WorkItem stands; ``wait`` returns once it ended."""
+        ...

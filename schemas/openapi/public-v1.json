@@ -2403,6 +2403,9 @@
               },
               {
                 "$ref": "#/components/schemas/WorkItemEventSource"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventSource"
               }
             ],
             "title": "Source"
@@ -2712,6 +2715,7 @@
             "discriminator": {
               "mapping": {
                 "file": "#/components/schemas/FileEventValue",
+                "message": "#/components/schemas/MessageEventValue",
                 "timer": "#/components/schemas/TimerEventValue",
                 "webhook": "#/components/schemas/WebhookEventValue",
                 "work_item": "#/components/schemas/WorkItemEventValue"
@@ -2730,6 +2734,9 @@
               },
               {
                 "$ref": "#/components/schemas/WorkItemEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventValue"
               }
             ],
             "title": "Occurrence"
@@ -2836,6 +2843,7 @@
             "discriminator": {
               "mapping": {
                 "file": "#/components/schemas/FileEventValue",
+                "message": "#/components/schemas/MessageEventValue",
                 "timer": "#/components/schemas/TimerEventValue",
                 "webhook": "#/components/schemas/WebhookEventValue",
                 "work_item": "#/components/schemas/WorkItemEventValue"
@@ -2854,6 +2862,9 @@
               },
               {
                 "$ref": "#/components/schemas/WorkItemEventValue"
+              },
+              {
+                "$ref": "#/components/schemas/MessageEventValue"
               }
             ],
             "title": "Occurrence"
@@ -3943,6 +3954,119 @@
           }
         },
         "title": "McpUrlUserinfo",
+        "type": "object"
+      },
+      "MessageEventSource": {
+        "additionalProperties": false,
+        "description": "Messages this Agent receives, matched by equality on the fields given.\n\n``channel`` is a channel id, ``sender`` the sending endpoint id and\n``reply_to`` the message the received one answers, such as a card. A\nfield left None matches anything; at least one is given.",
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "kind": {
+            "const": "message",
+            "default": "message",
+            "title": "Kind",
+            "type": "string"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender"
+          }
+        },
+        "title": "MessageEventSource",
+        "type": "object"
+      },
+      "MessageEventValue": {
+        "additionalProperties": false,
+        "description": "One received message, as a message-source subscription's action gets it.",
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "message",
+            "default": "message",
+            "title": "Kind",
+            "type": "string"
+          },
+          "occurred_at": {
+            "minimum": 0.0,
+            "title": "Occurred At",
+            "type": "number"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply To"
+          },
+          "sender": {
+            "title": "Sender",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "channel",
+          "sender",
+          "occurred_at"
+        ],
+        "title": "MessageEventValue",
         "type": "object"
       },
       "MessageReceipt": {
@@ -5644,6 +5768,86 @@
         "title": "WebhookHeader",
         "type": "object"
       },
+      "WorkItemDelegateRequest": {
+        "additionalProperties": false,
+        "description": "One task for a Context: the message it receives and the WorkItem it owns.\n\n``returns`` is a JSON Schema the result must match when the Context\ncompletes the WorkItem; ``inputs`` is a JSON object handed over with it.",
+        "properties": {
+          "done_when": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Done When"
+          },
+          "inputs": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inputs"
+          },
+          "returns": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/JsonValue"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Returns"
+          },
+          "task": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "title": "WorkItemDelegateRequest",
+        "type": "object"
+      },
+      "WorkItemDelegated": {
+        "additionalProperties": false,
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "work_item_id": {
+            "minLength": 1,
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_id",
+          "work_item_id"
+        ],
+        "title": "WorkItemDelegated",
+        "type": "object"
+      },
       "WorkItemEventPhase": {
         "enum": [
           "completed",
@@ -5717,6 +5921,82 @@
           "occurred_at"
         ],
         "title": "WorkItemEventValue",
+        "type": "object"
+      },
+      "WorkItemResultView": {
+        "additionalProperties": false,
+        "description": "Where one delegated WorkItem stands, and how it ended once it has.\n\n``outcome`` is ``completed``, ``failed`` or ``abandoned`` once the WorkItem\nended, and absent while it is open. ``result`` is the value the Context\nreturned; ``note`` is its account of a failed or abandoned item; ``files``\nnames the files it delivered.",
+        "properties": {
+          "context_id": {
+            "minLength": 1,
+            "title": "Context Id",
+            "type": "string"
+          },
+          "files": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress"
+          },
+          "result": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          },
+          "work_item_id": {
+            "minLength": 1,
+            "title": "Work Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "context_id",
+          "work_item_id",
+          "task",
+          "phase"
+        ],
+        "title": "WorkItemResultView",
         "type": "object"
       },
       "upload": {
@@ -9208,6 +9488,310 @@
         "summary": "Upload",
         "tags": [
           "files"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/work-items": {
+      "post": {
+        "operationId": "work_items.delegate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkItemDelegateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemDelegated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Delegate Work Item",
+        "tags": [
+          "work_items"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/work-items/{work_item_id}": {
+      "get": {
+        "operationId": "work_items.get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "title": "Context Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "work_item_id",
+            "required": true,
+            "schema": {
+              "title": "Work Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Wait",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemResultView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Canonical client problem; request validation uses HTTP 400."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProblemEnvelope"
+                }
+              }
+            },
+            "description": "Application boundary problem."
+          }
+        },
+        "summary": "Get Work Item",
+        "tags": [
+          "work_items"
         ]
       }
     },
