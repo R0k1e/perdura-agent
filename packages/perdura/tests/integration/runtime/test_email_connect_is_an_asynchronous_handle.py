@@ -161,13 +161,13 @@ def _connect_program(*, handles: int, wait: bool) -> ExecutePythonTurn:
 
     names = [f"connecting_{index}" for index in range(handles)]
     connects = "\n".join(
-        f'{name} = await comms.email.connect(name="default")' for name in names
+        f'{name} = comms.email.connect(name="default")' for name in names
     )
     parked = "await suspend()\n" if wait else ""
     return execute_python_turn(
         "Starting to connect the committed mailbox.",
         f"""{connects}
-submitted_types = [type(item).__name__ for item in [{", ".join(names)}]]
+submitted_types = [type(await item.handle()).__name__ for item in [{", ".join(names)}]]
 {parked}""",
     )
 
