@@ -1009,6 +1009,7 @@ class ContextSupervisor:
                 provisioning_message_id=entry.provisioning_message_id,
                 declarations=entry.intent.initial_declarations,
             ),
+            workspace_grants=entry.intent.initial_workspace_grants,
             resources=ResourceState(
                 scope=ResourceScope.CONTEXT, records=entry.intent.initial_resources
             ),

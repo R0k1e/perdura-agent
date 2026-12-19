@@ -4,7 +4,9 @@ A grant answered on a card is either once, for one Operation, or for the
 workspace. A workspace grant is durable state of the Context that asked: one
 `context.workspace_granted` fact records it, the Context's snapshot holds it,
 and it survives Host restarts. It ends when the authorization epoch advances
-or the Context closes.
+or the Context closes. A child Agent starts with its parent's workspace grants
+as they stand at its creation; a grant made later stays on the Context that
+received it.
 """
 
 from __future__ import annotations
@@ -19,7 +21,12 @@ from perdura.abi.notice.message import (
 )
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.abi.plugin.permission import (
+    ObjectPermissionRule,
+    PermissionRuleLifetime,
+)
 from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.models import INITIAL_PERMISSION_GOAL_EPOCH
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -28,6 +35,7 @@ from perdura.kernel.messaging.command import (
 )
 from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
+    derive_intent_digest,
     derive_message_id,
 )
 from perdura.primitive.identities import (
@@ -133,6 +141,36 @@ def workspace_grant_fact(
             data=payload,
         ),
     )
+
+
+def inherited_workspace_grants(
+    parent: ContextState, child_context_id: ContextId
+) -> tuple[tuple[AlwaysAllowEntry, ...], tuple[ObjectPermissionRule, ...]]:
+    """The workspace grants a child Agent starts with: its parent's, as they stand.
+
+    The sandbox leavings are copied as they are. A workspace-lifetime object
+    rule of the parent's current epoch is copied as the child's own rule of
+    its first epoch. Continuing rules are not copied: they reach the child
+    through its lineage.
+    """
+
+    record = parent.record
+    rules = tuple(
+        rule.model_copy(
+            update={
+                "id": derive_intent_digest(
+                    "inherited-workspace-grant", rule.id, str(child_context_id)
+                ),
+                "owner_context_id": child_context_id,
+                "goal_epoch": INITIAL_PERMISSION_GOAL_EPOCH,
+            }
+        )
+        for rule in record.declarations.permissions.rules
+        if rule.lifetime is PermissionRuleLifetime.TASK
+        and rule.owner_context_id == record.context_id
+        and rule.goal_epoch == record.permission_goal_epoch
+    )
+    return parent.workspace_grants, rules
 
 
 def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:

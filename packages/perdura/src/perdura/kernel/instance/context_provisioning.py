@@ -9,6 +9,7 @@ from typing import Annotated, Literal, Self
 
 from perdura.abi.context import ContextTitleSource
 from perdura.abi.execution.context_creation import ContextCreationPreparation
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.goal import ContextGoalSignature
@@ -71,6 +72,8 @@ class ContextProvisioningIntent(BaseModel):
     initial_resources: tuple[ResourceRecord, ...] = ()
     initial_responsible: ContextEndpointDescriptor
     initial_declarations: ContextDeclarations
+    # A child Agent's copy of its parent's workspace grants at its creation.
+    initial_workspace_grants: tuple[AlwaysAllowEntry, ...] = ()
     parent_endpoint: ContextEndpointDescriptor | None
     # An existing Host folder this workspace works in instead of its own
     # directory; recorded resolved, and never owned or removed by the Context.

@@ -11,6 +11,7 @@ from perdura.abi.execution.context_operations import (
     ContextHostOperation,
 )
 from perdura.abi.json import JsonObject
+from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_provisioning import ContextProvisioningService
@@ -28,6 +29,7 @@ from perdura.kernel.communication.models import ContextEndpointDescriptor
 from perdura.kernel.context.goal import ContextGoalCreator, ContextGoalSignature
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.context.resource_access import parent_context_control_grant
+from perdura.kernel.context.workspace_grants import inherited_workspace_grants
 from perdura.kernel.execution.python_value import (
     PythonValueProducer,
     PythonValueProducerId,
@@ -216,6 +218,13 @@ class ContextAgentCreation:
                     operation_id=caller.operation_id,
                 ),
             )
+            # A child Agent starts with its parent's workspace grants as they
+            # stand now; a workspace starts with none.
+            inherited, inherited_rules = (
+                ((), ())
+                if operation is ContextHostOperation.OPEN
+                else inherited_workspace_grants(source, context_id)
+            )
             await self._provisioning.create_held(
                 ContextProvisioningIntent(
                     context_id=context_id,
@@ -240,7 +249,9 @@ class ContextAgentCreation:
                         resource_grants=(
                             parent_context_control_grant(caller.context_id),
                         ),
+                        permissions=PermissionConfiguration(rules=inherited_rules),
                     ),
+                    initial_workspace_grants=inherited,
                     workspace_folder=folder,
                 )
             )

@@ -1,26 +1,42 @@
 """A workspace grant is durable state of the Context that received it.
 
-It survives a Host restart.
+It survives a Host restart. A child Agent starts with its parent's workspace
+grants as they stand at its creation; a grant made later stays on the
+Context that received it and reaches no parent, sibling or existing child.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+import anyio
 import pytest
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.counting_origin import CountingOrigin
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
-from helpers.queued_inference import execute_python_turn, scripted_inference
+from helpers.queued_inference import (
+    ProviderRequest,
+    QueuedInferenceServer,
+    ScriptedTurn,
+    configure_local_provider,
+    execute_python_turn,
+    scripted_inference,
+)
+from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry, EscalationKind
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
+from perdura.api.http.deps import HostServerState
+from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.context.state import ContextState
+from perdura.primitive.identities import ContextId
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -177,3 +193,162 @@ async def test_a_workspace_grant_holds_after_the_host_restarts(
                 )
                 assert len(_cards(after)) == 1
                 assert origin.paths == ["/before", "/after"]
+
+
+class _ByAgentServer(QueuedInferenceServer):
+    """Answers each Agent from its own script, told apart by a marker.
+
+    A parent and its children run at once, so their turns have no order one
+    queue could name. A parent's requests show its children's markers once
+    it created them, and a child's never show its parent's, so a parent is
+    tried before its children. The parent spells each marker in two pieces,
+    so its code alone does not carry it.
+    """
+
+    def __init__(self, scripts: Mapping[str, Sequence[ScriptedTurn]]) -> None:
+        super().__init__(())
+        self._scripts = {marker: deque(turns) for marker, turns in scripts.items()}
+
+    def _answer_outside_the_script(
+        self, request: ProviderRequest
+    ) -> ScriptedTurn | None:
+        asked = json.dumps(request.payload)
+        for marker, turns in self._scripts.items():
+            if marker in asked:
+                return turns.popleft() if turns else None
+        return None
+
+
+_PARENT = "COORDINATOR-5d1"
+_EARLY = "EARLY-READER-5d1"
+_LATE = "LATE-READER-5d1"
+_GRAND = "GRAND-READER-5d1"
+_IDLE = tuple(execute_python_turn("Waiting.", "await suspend()") for _ in range(6))
+
+
+def _create(marker: str, variable: str) -> str:
+    head, tail = marker.split("-", 1)
+    return f"{variable} = await agents.create({head!r} + '-' + {tail!r} + ': read.')\n"
+
+
+async def _child_of(state: HostServerState, parent_id: str) -> tuple[str, ...]:
+    return tuple(
+        str(entry.intent.context_id)
+        for entry in state.services.runtime.state.contexts.entries
+        if str(entry.intent.parent_context_id) == parent_id
+    )
+
+
+async def _children(
+    state: HostServerState, parent_id: str, count: int
+) -> tuple[str, ...]:
+    """The parent's children once each has opened."""
+
+    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
+        while True:
+            found = await _child_of(state, parent_id)
+            if len(found) >= count and all(_opened(state, child) for child in found):
+                return found
+            await anyio.sleep(0.01)
+
+
+def _opened(state: HostServerState, context_id: str) -> bool:
+    try:
+        current = state.services.runtime.resident_state(ContextId(context_id))
+    except ContextRuntimeUnavailableError:
+        return False
+    return current.record.opened_message_id is not None
+
+
+@pytest.mark.anyio
+async def test_a_child_starts_with_its_parents_workspace_grants_and_keeps_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "children"
+    with CountingOrigin() as first, CountingOrigin() as second:
+        scripts = {
+            _PARENT: (
+                execute_python_turn(
+                    "Starting a reader, reading the page, starting another.",
+                    _create(_EARLY, "early")
+                    + _fetch(first.base_url, "/parent")
+                    + _create(_LATE, "late")
+                    + "await suspend()",
+                ),
+                *_IDLE,
+            ),
+            _EARLY: _IDLE,
+            _LATE: (
+                execute_python_turn(
+                    "Reading both pages, then handing on.",
+                    _fetch(first.base_url, "/late")
+                    + _fetch(second.base_url, "/late")
+                    + _create(_GRAND, "grand")
+                    + "await suspend()",
+                ),
+                *_IDLE,
+            ),
+            _GRAND: (
+                execute_python_turn(
+                    "Reading both pages.",
+                    _fetch(second.base_url, "/grand")
+                    + _fetch(first.base_url, "/grand")
+                    + "await suspend()",
+                ),
+                *_IDLE,
+            ),
+        }
+        with _ByAgentServer(scripts) as server:
+            await configure_local_provider(root, server.port, monkeypatch)
+            async with open_lane_host(root) as host:
+                await _restrict_network(host)
+                await personal_context_id(host)
+                state = host_server_state(host.app)
+                parent_id = await _open_workspace(
+                    host, f"{_PARENT}: coordinate the readers.", "children-parent"
+                )
+                asked = await wait_for_context_state(
+                    state,
+                    context_id=parent_id,
+                    predicate=_unanswered,
+                    what="the parent asking for the first host",
+                )
+                (early_id,) = await _children(state, parent_id, 1)
+                await _answer_for_workspace(host, parent_id, asked)
+                late_id = next(
+                    child
+                    for child in await _children(state, parent_id, 2)
+                    if child != early_id
+                )
+                late_asked = await wait_for_context_state(
+                    state,
+                    context_id=late_id,
+                    predicate=_unanswered,
+                    what="the late reader asking for the second host only",
+                )
+                # The parent's grant reached the child created after it.
+                assert late_asked.workspace_grants == (_network(first),)
+                assert len(_cards(late_asked)) == 1
+                assert first.paths == ["/parent", "/late"]
+                await _answer_for_workspace(host, late_id, late_asked)
+                (grand_id,) = await _children(state, late_id, 1)
+                grand = await wait_for_context_state(
+                    state,
+                    context_id=grand_id,
+                    predicate=lambda current: _unanswered(current)
+                    or _waiting_after(1)(current),
+                    what="the grandchild reading both pages",
+                )
+                # Every level starts with what its parent held.
+                assert _cards(grand) == []
+                assert set(grand.workspace_grants) == {
+                    _network(first),
+                    _network(second),
+                }
+                assert second.paths == ["/late", "/grand"]
+                # A child's grant stays on it; a later grant of the parent
+                # never reached the child that already existed.
+                parent = state.services.runtime.resident_state(ContextId(parent_id))
+                early = state.services.runtime.resident_state(ContextId(early_id))
+                assert parent.workspace_grants == (_network(first),)
+                assert early.workspace_grants == ()
