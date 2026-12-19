@@ -7,7 +7,6 @@ from helpers.mock_provider import execute_python_completion
 from helpers.namespace_snapshots import resident_variable
 from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
-from perdura.abi.execution.canonical_code import ReturnNotTakenReason
 from perdura.abi.execution.context_operations import ContextCaller
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.long_text import LongTextMarker, LongTextMarkerBody
@@ -138,7 +137,6 @@ from perdura.kernel.execution.observation_render import (
     build_value_excerpt,
     trunc_repr,
 )
-from perdura.kernel.execution.return_not_taken import return_not_taken_summary
 from perdura.kernel.execution.step_interruption import StepFailureOrigin
 from perdura.kernel.execution.step_prompt_record import (
     definition_segment_digest,
@@ -1094,14 +1092,16 @@ async def test_step_detail_states_this_steps_own_executed_line_boundary() -> Non
     assert detail.terminal_error.executed_line_count == 2
 
 
+_RECORDED_NOT_TAKEN = "line 2: return not taken: unread output"
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("reason", tuple(ReturnNotTakenReason))
-async def test_a_step_whose_return_was_not_taken_reads_as_partial(
-    reason: ReturnNotTakenReason,
-) -> None:
+async def test_a_recorded_step_whose_return_was_not_taken_reads_as_partial() -> None:
+    """Steps recorded before every return was taken keep their partial status."""
+
     error = StepError(
         category=ErrorCategory.EXECUTION_FAILED,
-        developer=DeveloperDiagnostic(summary=return_not_taken_summary(2, reason)),
+        developer=DeveloperDiagnostic(summary=_RECORDED_NOT_TAKEN),
         location="agent_code:2",
         agent_sentence="Return not taken at line 2: read the output first.",
         expected=True,
@@ -1139,10 +1139,8 @@ async def test_a_step_whose_return_was_not_taken_reads_as_partial(
 async def test_an_unexpected_failure_naming_a_return_still_reads_as_failed() -> None:
     error = StepError(
         category=ErrorCategory.EXECUTION_FAILED,
-        developer=DeveloperDiagnostic(
-            summary=return_not_taken_summary(2, ReturnNotTakenReason.UNREAD_OUTPUT)
-        ),
-        agent_sentence=return_not_taken_summary(2, ReturnNotTakenReason.UNREAD_OUTPUT),
+        developer=DeveloperDiagnostic(summary=_RECORDED_NOT_TAKEN),
+        agent_sentence=_RECORDED_NOT_TAKEN,
         location="agent_code:2",
     )
     state = _state()

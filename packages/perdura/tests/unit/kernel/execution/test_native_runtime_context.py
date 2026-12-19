@@ -1,7 +1,6 @@
 """Recorded Step origins identify the actual Context, Run and Step."""
 
 import pytest
-from helpers.python_values import encoded_python_value
 from perdura.abi.context import ContextRevision
 from perdura.kernel.execution.namespace_state import StepRuntimePreparation
 from perdura.kernel.execution.runtime_context import (
@@ -34,7 +33,7 @@ def test_recorded_step_context_roundtrips_exact_native_origin(tmp_path):
         step=StepSeq(3),
         context=StepContextBinding(
             revision=ContextRevision(context_id=context_id, revision=7),
-            goal="Goal",
+            instructions="Goal",
         ),
         started_at=OccurredAt(1),
         dashboard=StepDashboardBinding(
@@ -58,8 +57,6 @@ def test_recorded_step_context_roundtrips_exact_native_origin(tmp_path):
         user_root=tmp_path,
         workdir=tmp_path,
         shared=tmp_path / "shared",
-        arguments=encoded_python_value({}),
-        return_contract=None,
     )
     assert prepared.portable_context() == decoded
     parent_binding = StepParentBinding(
@@ -78,8 +75,6 @@ def test_recorded_step_context_roundtrips_exact_native_origin(tmp_path):
         user_root=tmp_path,
         workdir=tmp_path,
         shared=tmp_path / "shared",
-        arguments=encoded_python_value({}),
-        return_contract=None,
     )
     assert prepared_child.parent == parent_binding
     assert prepared_child.portable_context() == child_context

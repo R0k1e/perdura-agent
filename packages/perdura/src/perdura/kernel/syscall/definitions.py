@@ -6,12 +6,11 @@ import weakref
 from dataclasses import dataclass
 from typing import Protocol
 
-from perdura.abi.execution.context_operations import CONTEXT_CREATION_OPERATIONS
 from perdura.abi.execution.syscall import OperationOutcome, OperationState
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.tool.handle_ready import ContextGoalIdentity, HandleReady
+from perdura.abi.tool.handle_ready import HandleReady
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -32,7 +31,6 @@ from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     RECORD_SYSCALL_SUCCESS,
     RECORD_SYSCALL_TIMED_OUT,
-    RESTATE_HANDLE_READY,
     RecordSyscallAuthorization,
     RecordSyscallCancelled,
     RecordSyscallExecutionStarted,
@@ -41,7 +39,6 @@ from perdura.kernel.syscall.commands import (
     RecordSyscallRequest,
     RecordSyscallSuccess,
     RecordSyscallTimedOut,
-    RestateHandleReady,
     decide_record_authorization,
     decide_record_cancelled,
     decide_record_execution_started,
@@ -50,7 +47,6 @@ from perdura.kernel.syscall.commands import (
     decide_record_request,
     decide_record_success,
     decide_record_timed_out,
-    decide_restate_handle_ready,
 )
 from perdura.kernel.syscall.messages import (
     SYSCALL_AUTHORIZATION_NOTED,
@@ -208,9 +204,6 @@ class _Decision:
                     dependencies=self.dependencies,
                 ),
             )
-        if isinstance(command, RestateHandleReady):
-            _require_restatable_readiness(command.ready, selected)
-            return decide_restate_handle_ready(command, selected)
         if isinstance(command, RecordSyscallFailure):
             return decide_record_failure(
                 command,
@@ -224,29 +217,6 @@ class _Decision:
         raise ValueError(
             "syscall.definitions.decision: unregistered command model; "
             f"model={type(command).__qualname__}"
-        )
-
-
-def _require_restatable_readiness(ready: HandleReady, state: OperationState) -> None:
-    """Only a creator's settled result Operation is restated, to its owner.
-
-    It settles once, at its child's first goal outcome; a later outcome of the
-    reopened child is the one readiness an Operation owes after its terminal.
-    """
-
-    operation = state.require(ready.operation_id)
-    if (
-        operation.request.name not in CONTEXT_CREATION_OPERATIONS
-        or not isinstance(ready.identity, ContextGoalIdentity)
-        or ready.context_id != operation.context_id
-        or ready.owner_run_id != operation.run_id
-        or ready.operation != operation.request.name
-    ):
-        raise ValueError(
-            "syscall.restate_handle_ready restates only a creator's result "
-            "Operation to its owner; "
-            f"operation_id={operation.operation_id!r} "
-            f"operation={operation.request.name!r}"
         )
 
 
@@ -389,14 +359,6 @@ def _decoded_visible_payload(
             else None
         )
         identity_matches = ready.identity.model_dump(mode="json") == expected_identity
-        if (
-            expected_identity is None
-            and operation.request.name in CONTEXT_CREATION_OPERATIONS
-        ):
-            # Context creation learns its target identity after provisioning.
-            # Context goal completion verifies the exact creator Operation
-            # before submitting this fact; other Handles match their request.
-            identity_matches = isinstance(ready.identity, ContextGoalIdentity)
         if not identity_matches:
             raise ValueError(
                 "handle.ready public identity mismatch; "
@@ -534,7 +496,6 @@ def syscall_command_definitions(
                 dependencies,
             ),
         ),
-        (RESTATE_HANDLE_READY, RestateHandleReady, (HANDLE_READY,), None),
         (
             RECORD_SYSCALL_SUCCESS,
             RecordSyscallSuccess,

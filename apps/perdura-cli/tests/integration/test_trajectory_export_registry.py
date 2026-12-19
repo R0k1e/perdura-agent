@@ -183,7 +183,7 @@ async def _persist_context_with_file_shown(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Evidence",
-        goal="Export evidence",
+        instructions="Export evidence",
         opened_message_id=MessageId("opened"),
         responsible_endpoint_id=context_endpoint_id(CTX),
         declarations=ContextDeclarations(
@@ -419,8 +419,9 @@ def test_trajectory_export_decodes_runtime_readable_plugin_messages(
     assert _export(instance, output) == 0
     with ZipFile(output) as archive:
         manifest = json.loads(archive.read("manifest.json"))
-    # The persisted fixture's goal never settled, so its trajectory is not complete.
-    assert manifest["complete"] is False
+    # Every Run of the persisted fixture settled, so its trajectory is complete.
+    assert manifest["complete"] is True
+    assert manifest["schema_version"] == 2
     assert manifest["context_id"] == CTX
 
 
@@ -465,9 +466,11 @@ def test_trajectory_export_succeeds_for_a_pending_context(tmp_path: Path) -> Non
     with ZipFile(output) as archive:
         manifest = json.loads(archive.read("manifest.json"))
     assert manifest["lifecycle"] == "open"
+    # A Run still waits, so the trajectory is not complete.
+    assert manifest["complete"] is False
+    assert manifest["schema_version"] == 2
     with ZipFile(output) as archive:
-        result = json.loads(archive.read("canonical/result.json"))
-    assert result["status"] == "pending"
+        assert "canonical/result.json" not in archive.namelist()
 
 
 def test_export_refuses_existing_output_without_changing_archive_or_store(

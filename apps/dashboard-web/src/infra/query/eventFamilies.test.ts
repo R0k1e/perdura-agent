@@ -5,7 +5,6 @@ import { queryKeys } from "./keys";
 
 const contextReads = {
   detail: queryKeys.contextDetail("c", "x"),
-  goalResult: queryKeys.contextGoalResult("c", "x"),
   state: queryKeys.contextState("c", "x"),
   lifecycle: queryKeys.contextLifecycle("c", "x"),
   memory: queryKeys.contextMemory("c", "x"),

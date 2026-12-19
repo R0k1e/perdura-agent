@@ -27,7 +27,7 @@ function unavailableWorkspaceFetch() {
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
     const path = new URL(String(input), "http://localhost").pathname;
     if (path === "/ui-api/v1/workspaces") {
-      return Response.json({ observed_at: 1, items: [{ context_id: "notes", layer: "workspace", parent_context_id: "personal", title: "Notes", goal: "Keep the notes", lifecycle: null, revision: null, availability: "unavailable", unavailable_reason: "Context current state is unavailable", unavailable_context_id: "notes", unavailable_cause: "owner_failed", unavailable_failure: "records_invalid", unavailable_plugins: [] }] });
+      return Response.json({ observed_at: 1, items: [{ context_id: "notes", layer: "workspace", parent_context_id: "personal", title: "Notes", instructions: "Keep the notes", lifecycle: null, revision: null, availability: "unavailable", unavailable_reason: "Context current state is unavailable", unavailable_context_id: "notes", unavailable_cause: "owner_failed", unavailable_failure: "records_invalid", unavailable_plugins: [] }] });
     }
     // Each request has its own id, as a Host gives it, fixed when the request
     // arrives: requests a poll sends together must not answer with one id.

@@ -769,13 +769,11 @@ source_modules = [
     "perdura.kernel.execution.code_history_entry",
     "perdura.kernel.execution.code_history_state",
     "perdura.kernel.execution.step_failure_guide",
-    "perdura.kernel.execution.return_not_taken",
     "perdura.kernel.run.boundary_refusal_guide",
     "perdura.abi.plugin.tool_result",
 ]
 forbidden_modules = [
     "perdura.abi.execution.developer_diagnostic",
-    "perdura.kernel.run.boundary_refusal_summary",
 ]
 [tool.vulture]
 min_confidence = 80

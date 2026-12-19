@@ -53,7 +53,7 @@ def _context_document():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
         revision=3,
         declarations=ContextDeclarations(
             settings=ExecutionSettings(user_timezone="Asia/Tokyo")
@@ -64,7 +64,7 @@ def _context_document():
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
         revision=7,
         declarations=ContextDeclarations(
             settings=ExecutionSettings(user_timezone="UTC")
@@ -197,7 +197,7 @@ def test_context_catalog_projects_instance_defaults_from_resolver_provenance() -
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(),
     )
     instance = InstanceSettingsState(

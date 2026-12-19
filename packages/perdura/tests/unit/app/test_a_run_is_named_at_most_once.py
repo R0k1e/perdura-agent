@@ -17,6 +17,7 @@ from perdura.abi.plugin.provider_usage import ProviderErrorCategory, ProviderErr
 from perdura.app.run_naming import RunNaming
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId, OccurredAt
 from returns.result import Failure, Result
@@ -94,6 +95,7 @@ def _naming(
 ) -> RunNaming:
     return RunNaming(
         contexts=_Contexts(state),  # type: ignore[arg-type]
+        directory=ContextDirectory,
         commands=commands,  # type: ignore[arg-type]
         coordinator=None,  # type: ignore[arg-type]
         inference=inference,

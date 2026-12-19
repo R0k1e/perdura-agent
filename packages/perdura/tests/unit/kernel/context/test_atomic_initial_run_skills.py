@@ -166,7 +166,7 @@ async def _actor(root: Path, *, current_only: bool = False):
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Atomic Skills",
-                goal="Read",
+                instructions="Read",
                 provisioning_message_id=MessageId("provisioned"),
                 declarations=ContextDeclarations(plugin_bindings=(BINDING,)),
             ),

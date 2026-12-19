@@ -14,7 +14,11 @@ from pathlib import Path
 import anyio
 import pytest
 import yaml
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
@@ -169,7 +173,7 @@ async def test_a_late_decision_wakes_an_agent_whose_step_ended_waiting(
         async with open_lane_host(instance) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Make an approved directory after a late decision",
+                    instructions="Make an approved directory after a late decision",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey(f"late-{decision}"),
@@ -210,10 +214,13 @@ async def test_a_late_decision_wakes_an_agent_whose_step_ended_waiting(
             final = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
+                predicate=lambda state: run_outcome(state).status
+                is not RunOutcomeStatus.PENDING,
                 what="the woken Agent to finish",
             )
-            result = await wait_for_context_result(host.sdk, ContextId(context_id))
+            result = await wait_for_store_completion(
+                host.store_root, ContextId(context_id)
+            )
             assert isinstance(result, Success), result
             assert len(_cards(final)) == 1
             assert len(final.steps) == 2
@@ -250,7 +257,7 @@ async def test_a_prompt_decision_continues_the_original_call_in_its_step(
         async with open_lane_host(instance) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Make an approved directory promptly",
+                    instructions="Make an approved directory promptly",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("prompt-approval"),
@@ -270,10 +277,13 @@ async def test_a_prompt_decision_continues_the_original_call_in_its_step(
             final = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
+                predicate=lambda state: run_outcome(state).status
+                is not RunOutcomeStatus.PENDING,
                 what="the original call to finish after approval",
             )
-            result = await wait_for_context_result(host.sdk, ContextId(context_id))
+            result = await wait_for_store_completion(
+                host.store_root, ContextId(context_id)
+            )
             assert isinstance(result, Success), result
             assert result.unwrap().output == "made"
             [only] = final.steps

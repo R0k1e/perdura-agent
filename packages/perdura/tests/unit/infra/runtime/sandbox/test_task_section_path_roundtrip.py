@@ -19,7 +19,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from helpers.python_values import encoded_python_value
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
 from perdura.abi.execution.run_phase import RunPhase
@@ -100,11 +99,10 @@ def _run_record(
     context_id: ContextId,
     run_id: RunId,
     context_title: str,
-    context_goal: str,
+    context_instructions: str,
     run_name: str,
     run_goal: str,
     run_description: str,
-    arguments_excerpt: str,
 ) -> RunRecord:
     endpoint_id = context_endpoint_id(str(context_id))
     context = ContextRecord(
@@ -112,7 +110,7 @@ def _run_record(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title=context_title,
-        goal=context_goal,
+        instructions=context_instructions,
         responsible_endpoint_id=endpoint_id,
     )
     return RunRecord(
@@ -151,11 +149,10 @@ def test_every_printed_me_section_path_resolves_on_the_runtime_binding(
     context_id = ContextId("context-roundtrip")
     run_id = RunId("run-roundtrip")
     context_title = "Roundtrip context"
-    context_goal = "Ship the roundtrip test"
+    context_instructions = "Ship the roundtrip test"
     run_name = "Roundtrip run"
     run_goal = "Prove every printed me.* path resolves."
     run_description = "Exercise the path roundtrip contract."
-    arguments_excerpt = "{'since': '2026-08-13'}"
     host_workdir = str(tmp_path)
     host_private = str(tmp_path / ".perdura")
     host_shared = str(tmp_path.parent / "shared")
@@ -165,17 +162,15 @@ def test_every_printed_me_section_path_resolves_on_the_runtime_binding(
         context_id=context_id,
         run_id=run_id,
         context_title=context_title,
-        context_goal=context_goal,
+        context_instructions=context_instructions,
         run_name=run_name,
         run_goal=run_goal,
         run_description=run_description,
-        arguments_excerpt=arguments_excerpt,
     )
     data_plane = AgentDataPlane(
         context=AgentDataPlaneContext(
             context_id=context_id,
-            goal=context_goal,
-            arguments_excerpt=arguments_excerpt,
+            instructions=context_instructions,
         ),
         filesystem=AgentDataPlaneFilesystem(
             user_root=host_workdir,
@@ -233,8 +228,7 @@ def test_every_printed_me_section_path_resolves_on_the_runtime_binding(
     # A sanity floor on the fixture, not the assertion under test: if this
     # slips to zero the path-resolution assertion below would pass vacuously.
     assert printed_paths >= {
-        "me.goal",
-        "me.context.args",
+        "me.instructions",
         "me.workspace",
         "me.agentdir",
         "me.settings.user_timezone",
@@ -262,11 +256,9 @@ def test_every_printed_me_section_path_resolves_on_the_runtime_binding(
         workdir=tmp_path,
         shared=tmp_path.parent / "shared",
         started_at=run_started_at,
-        arguments=encoded_python_value({"since": "2026-08-13"}),
-        return_contract=None,
         context=StepContextBinding(
             revision=ContextRevision(context_id=context_id, revision=0),
-            goal=context_goal,
+            instructions=context_instructions,
         ),
         settings=StepSettingsBinding(user_timezone="Asia/Shanghai"),
         mailbox=(),

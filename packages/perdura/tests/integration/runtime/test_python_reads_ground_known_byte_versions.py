@@ -141,7 +141,7 @@ async def test_python_read_grounds_a_later_execution_after_residency_is_restored
             host.sdk, SDKContextId(first.context_id)
         )
         assert isinstance(completed, Success), completed
-        assert completed.unwrap().execution_error is None
+        assert completed.unwrap().error is None
         report = await read_written_json_object(
             store_root, context_id, context="restored byte version report", step_index=1
         )

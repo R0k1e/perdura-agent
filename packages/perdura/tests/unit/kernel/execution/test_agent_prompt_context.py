@@ -126,7 +126,7 @@ def test_step_zero_merges_ordered_data_plane_and_exact_mailbox_into_one_user() -
         ),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=_run().invocation.context_id, goal="Ship"
+                context_id=_run().invocation.context_id, instructions="Ship"
             ),
             skills=(
                 AgentDataPlaneSkill(
@@ -336,7 +336,7 @@ def test_user_and_email_endpoint_messages_render_different_authority_in_one_step
         definition=AgentDefinition(base_instructions=("Act on the exact context.",)),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=_run().invocation.context_id, goal="Ship"
+                context_id=_run().invocation.context_id, instructions="Ship"
             ),
             skills=(),
             timezone_policy=TimezonePolicy(),
@@ -407,7 +407,7 @@ def _visible(message_id: str, text: str) -> AgentVisibleMessage:
 def _data_plane() -> AgentDataPlane:
     return AgentDataPlane(
         context=AgentDataPlaneContext(
-            context_id=_run().invocation.context_id, goal="Ship"
+            context_id=_run().invocation.context_id, instructions="Ship"
         ),
         skills=(),
         timezone_policy=TimezonePolicy(),

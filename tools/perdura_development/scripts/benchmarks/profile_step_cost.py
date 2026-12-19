@@ -29,13 +29,15 @@ from helpers.queued_inference import (
 )
 from loguru import logger
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
+    Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalResult,
-    ContextGoalStatus,
+    ContextExecutionStatus,
     IdempotencyKey,
+    WorkItemDelegateRequest,
 )
 from perdura.sdk import (
     ContextId as RemoteContextId,
@@ -45,8 +47,8 @@ from returns.result import Success
 
 @dataclass(frozen=True)
 class HostMeasurement:
-    result: ContextGoalResult
     state: ContextState
+    opening_steps: int
     wall_seconds: float
     inference_requests: int
 
@@ -90,12 +92,15 @@ async def execute_script(
     logger.remove()
     logger.add(sys.stderr, level="INFO")
     try:
-        async with scripted_inference(instance, monkeypatch, turns) as inference:
+        async with scripted_inference(
+            instance,
+            monkeypatch,
+            (execute_python_turn("Nothing to do yet.", "return"),),
+        ) as inference:
             async with open_test_http_client(instance) as client:
-                started = time.perf_counter()
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Execute the local scripted measurement.",
+                        instructions="Execute local scripted measurements.",
                         spec=spec
                         or ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
@@ -103,21 +108,47 @@ async def execute_script(
                 )
                 if not isinstance(created, Success):
                     raise RuntimeError(f"HTTP Context creation failed: {created}")
-                executed = await client.contexts.result(
-                    RemoteContextId(created.unwrap().context_id), wait_for_result=True
+                context_id = created.unwrap().context_id
+                # The opening Run only reads the instructions and ends.
+                opening = await _settled_state(client, instance, context_id)
+                for turn in turns:
+                    inference.enqueue_response(turn)
+                started = time.perf_counter()
+                delegated = await client.contexts.delegate(
+                    RemoteContextId(context_id),
+                    WorkItemDelegateRequest(task="Execute the scripted measurement."),
+                    idempotency_key=IdempotencyKey("local-measurement-task"),
+                )
+                if not isinstance(delegated, Success):
+                    raise RuntimeError(f"HTTP delegation failed: {delegated}")
+                # Step code has no Handle of a delegated WorkItem, so the
+                # measurement ends when the Run the task started settles.
+                state = await _settled_state(
+                    client, instance, context_id, after=len(opening.runs)
                 )
                 wall = time.perf_counter() - started
-                if not isinstance(executed, Success):
-                    raise RuntimeError(f"HTTP execution failed: {executed}")
-                result = executed.unwrap()
-                if result.status is not ContextGoalStatus.RETURNED:
-                    raise RuntimeError(f"Scripted Context failed: {result.error}")
-                state = await read_test_context_state(
-                    instance, ContextId(result.context_id)
+                return HostMeasurement(
+                    state, len(opening.steps), wall, inference.request_count
                 )
-                return HostMeasurement(result, state, wall, inference.request_count)
     finally:
         monkeypatch.undo()
+
+
+async def _settled_state(
+    client: Client, instance: Path, context_id: str, *, after: int = 0
+) -> ContextState:
+    while True:
+        observed = await client.contexts.state(RemoteContextId(context_id))
+        if not isinstance(observed, Success):
+            raise RuntimeError(f"HTTP state read failed: {observed}")
+        if observed.unwrap().status is ContextExecutionStatus.FAILED:
+            raise RuntimeError("Scripted Context failed")
+        state = await read_test_context_state(instance, ContextId(context_id))
+        if len(state.runs) > after and all(
+            run.phase in SETTLED_RUN_PHASES for run in state.runs
+        ):
+            return state
+        await anyio.sleep(0.05)
 
 
 def scripted_turns(steps: int) -> tuple[ScriptedTurn, ...]:
@@ -140,9 +171,7 @@ def scripted_turns(steps: int) -> tuple[ScriptedTurn, ...]:
     # A show/print Step cannot return before its output has been observed.
     # Keep this separate settlement turn outside both measured series.
     turns.append(
-        execute_python_turn(
-            "Settle the probe after reading its output.", "return {'probe': 'ok'}"
-        )
+        execute_python_turn("Settle the probe after reading its output.", "return")
     )
     return tuple(turns)
 
@@ -166,7 +195,9 @@ async def run_probe(steps: int) -> dict[str, object]:
     measured = await execute_script(measurement_instance(), scripted_turns(steps))
     non_inference = []
     syscall = []
-    for step in sorted(measured.state.steps, key=lambda item: item.seq)[:steps]:
+    for step in sorted(measured.state.steps, key=lambda item: item.seq)[
+        measured.opening_steps :
+    ][:steps]:
         operation = measured.state.operations.decision_of(step.step_id)
         if (
             operation is None

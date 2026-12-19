@@ -52,7 +52,7 @@ def materialize_context_attachments(
         context_resources_root(instance_root, context_id).resolve()
     )
     materialized: set[Path] = set()
-    declared = context_input_attachments(state.record.goal_signature.inputs)
+    declared = context_input_attachments(())
     attachments = (
         *declared,
         *(

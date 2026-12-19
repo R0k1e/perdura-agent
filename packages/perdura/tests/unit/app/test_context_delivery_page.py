@@ -122,7 +122,7 @@ def _state(
             parent_context_id=ContextId("personal"),
             layer=AgentRole.WORKSPACE,
             title=context_id,
-            goal="Deliver",
+            instructions="Deliver",
             opened_message_id=MessageId(f"{context_id}-opened"),
         ),
         communication=CommunicationState(

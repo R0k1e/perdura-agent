@@ -319,7 +319,7 @@ async def test_background_execution_detects_root_loss_and_releases_without_an_ht
                         "/api/v1/contexts",
                         headers={"Idempotency-Key": "root-loss:execution"},
                         json={
-                            "goal": "write marker",
+                            "instructions": "write marker",
                             "spec": {"model_id": "fake-model", "mcp_servers": []},
                         },
                     )
@@ -461,7 +461,7 @@ async def test_application_host_reopens_a_recovered_context_after_a_builtin_byte
         started = await first.context_creation.create(
             _mutation_context("builtin-restart-context"),
             ContextCreateRequest(
-                goal="Keep this Context present across a Builtin byte transition",
+                instructions="Keep this Context present across a Builtin byte transition",
                 spec=ContextCreateSpec(model_id="model-primary", mcp_servers=()),
             ),
         )

@@ -15,7 +15,10 @@ from itertools import groupby
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_contextdir_file
 from helpers.http_sdk_lane_app import open_lane_host
@@ -200,7 +203,7 @@ async def _run_to_return(
     async with open_lane_host(root) as host:
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal=_GOAL,
+                instructions=_GOAL,
                 spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
             ),
             idempotency_key=IdempotencyKey(key),
@@ -209,7 +212,7 @@ async def _run_to_return(
         context_id = str(created.unwrap().context_id)
         response = await wait_for_context_completion(host.sdk, SdkContextId(context_id))
         assert isinstance(response, Success), response
-        return response.unwrap().model_dump(mode="json")
+        return response.unwrap()
 
 
 def _instance(tmp_path: Path) -> Path:
@@ -235,7 +238,7 @@ async def _measured_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
             inference,
             key="baseline",
         )
-    assert report["status"] == "returned", report
+    assert report.status is RunOutcomeStatus.RETURNED, report
     assert inference.received_payloads
     return inference.input_tokens(inference.received_payloads[0])
 
@@ -262,7 +265,7 @@ async def test_a_window_compacts_and_falls_back_within_budget(
             inference.input_tokens(payload) for payload in inference.received_payloads
         ]
 
-    assert report["status"] == "returned", report
+    assert report.status is RunOutcomeStatus.RETURNED, report
     assert inference.exhausted_requests == 0
     assert sizes[0] == baseline, sizes
     assert inference.compression_requests, sizes
@@ -302,7 +305,7 @@ async def test_a_provider_overflow_shrinks_the_next_prompt(
             inference.input_tokens(payload) for payload in inference.received_payloads
         ]
 
-    assert report["status"] == "returned", report
+    assert report.status is RunOutcomeStatus.RETURNED, report
     assert inference.exhausted_requests == 0
     assert inference.overflow_refusals
     refused = inference.overflow_refusals[0]
@@ -326,7 +329,7 @@ async def test_a_failed_compression_retries_its_original_source(
             key="retry-compaction",
         )
 
-    assert report["status"] == "returned", report
+    assert report.status is RunOutcomeStatus.RETURNED, report
     assert inference.exhausted_requests == 0
     assert len(inference.compression_requests) >= 2
     first, retry = inference.compression_requests[:2]
@@ -345,7 +348,7 @@ async def test_compression_text_keeps_the_three_round_lane_retry(
             inference,
             key="compression-text",
         )
-    assert report["status"] == "returned"
+    assert report.status is RunOutcomeStatus.RETURNED
     rounds = [
         list(group)
         for _, group in groupby(
@@ -441,7 +444,7 @@ async def _run_secret(
     async with open_lane_host(root) as host:
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal=_GOAL,
+                instructions=_GOAL,
                 spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
             ),
             idempotency_key=IdempotencyKey(key),
@@ -450,8 +453,7 @@ async def _run_secret(
         context_id = str(created.unwrap().context_id)
         response = await wait_for_context_completion(host.sdk, SdkContextId(context_id))
         assert isinstance(response, Success), response
-        report = response.unwrap().model_dump(mode="json")
-        assert isinstance(report, dict)
+        report = response.unwrap()
         raw = await read_test_contextdir_file(root, ContextId(context_id), _HELD_FILE)
         state = host_server_state(host.app).services.runtime.resident_state(
             ContextId(context_id)
@@ -532,7 +534,7 @@ async def test_compaction_does_not_copy_an_unprinted_value(
             key="secret-window",
             context_window=window,
         )
-    assert report["status"] == "returned", report
+    assert report.status is RunOutcomeStatus.RETURNED, report
     assert inference.exhausted_requests == 0
     assert inference.compression_requests
     _assert_secret_survives_compaction(inference, token, state)

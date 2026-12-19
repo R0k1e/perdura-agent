@@ -8,7 +8,11 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import (
     describe_context_progress,
@@ -53,6 +57,12 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 )
 
 pytestmark = pytest.mark.contract_family("runtime.context")
+
+
+def _settled(state: ContextState) -> bool:
+    """The latest Run reached its outcome."""
+
+    return run_outcome(state).status is not RunOutcomeStatus.PENDING
 
 
 @pytest.fixture
@@ -104,7 +114,7 @@ async def test_denial_and_cancellation_settle_the_original_call_distinctly(
         async with open_lane_host(instance) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Respect the operator's negative authorization decision",
+                    instructions="Respect the operator's negative authorization decision",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("negative-authorization"),
@@ -421,7 +431,7 @@ async def test_python_file_approval_continues_the_original_call(
                 )
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Use approved external files",
+                    instructions="Use approved external files",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -458,7 +468,7 @@ async def test_python_file_approval_continues_the_original_call(
             [card] = _cards(observed)
             [blocked_step] = observed.steps
             assert blocked_step.terminal is None
-            assert observed.record.goal_outcome is None
+            assert not _settled(observed)
             assert observed.run(blocked_step.run_id).phase is not RunPhase.FAILED
             assert source.read_text() == "approved bytes"
             assert not destination.exists()
@@ -487,10 +497,10 @@ async def test_python_file_approval_continues_the_original_call(
             final = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
+                predicate=lambda state: _settled(state),
                 what="the original file call completing after approval",
             )
-            result = await wait_for_context_result(host.sdk, ContextId(context_id))
+            result = await wait_for_context_completion(host.sdk, ContextId(context_id))
             assert isinstance(result, Success), result
             assert result.unwrap().status.value == "returned", result.unwrap()
             assert result.unwrap().output == "approved bytes"
@@ -550,7 +560,7 @@ async def test_a_non_interactive_run_posts_no_card_for_an_outside_write(
         async with open_lane_host(instance) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="A run that cannot ask must not wait for approval",
+                    instructions="A run that cannot ask must not wait for approval",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -563,7 +573,7 @@ async def test_a_non_interactive_run_posts_no_card_for_an_outside_write(
             final = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=created.unwrap().context_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
+                predicate=lambda state: _settled(state),
                 what="the non-interactive Run to settle without a card",
             )
             assert not _cards(final)
@@ -604,7 +614,7 @@ async def test_a_pre_effect_file_approval_survives_restart_and_runs_once(
         async with open_lane_host(instance) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Use approved external files after a restart",
+                    instructions="Use approved external files after a restart",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("file-approval-restart"),
@@ -724,7 +734,7 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
         async with open_lane_host(instance) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Create an approved directory after a restart",
+                    instructions="Create an approved directory after a restart",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("directory-approval-restart"),
@@ -788,7 +798,7 @@ async def test_a_pre_effect_directory_creation_resumes_once_after_restart(
                 predicate=lambda state: (
                     state.operations.require(operation_id).phase
                     is OperationPhase.SETTLED
-                    and state.record.goal_outcome is not None
+                    and _settled(state)
                 ),
                 what="the original directory creation to finish once after approval",
             )
@@ -903,7 +913,7 @@ async def test_protected_python_reads_wait_before_reading_and_keep_the_original_
             reads.clear()
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Read the protected fixture once",
+                    instructions="Read the protected fixture once",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("protected-read"),
@@ -913,8 +923,7 @@ async def test_protected_python_reads_wait_before_reading_and_keep_the_original_
             waiting = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda current: bool(_cards(current))
-                or current.record.goal_outcome is not None,
+                predicate=lambda current: bool(_cards(current)) or _settled(current),
                 what="the protected read to await its actual approval",
             )
             assert len(_cards(waiting)) == 1, waiting.model_dump_json()
@@ -927,10 +936,10 @@ async def test_protected_python_reads_wait_before_reading_and_keep_the_original_
             finished = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda current: current.record.goal_outcome is not None,
+                predicate=lambda current: _settled(current),
                 what="the original protected read to complete after its answer",
             )
-            result = await wait_for_context_result(host.sdk, ContextId(context_id))
+            result = await wait_for_context_completion(host.sdk, ContextId(context_id))
             assert isinstance(result, Success), result
             assert result.unwrap().status.value == "returned", result.unwrap()
             assert result.unwrap().output == (

@@ -2218,7 +2218,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
             source = state.operations.get(caller.operation_id)
             assert source is not None
             command_id = CommandId("return-search-owning-goal")
-            # The native exit command, not a rewritten Run phase, ends task grants.
+            # The native exit command ends the Run; its Context keeps its grants.
             returned = exit_command(
                 transition=RunReturn(value=python_value_ref("native-search-return"))
             ).model_copy(
@@ -2242,7 +2242,7 @@ async def test_native_search_admission_materializes_only_its_current_executing_h
                     ),
                 )
             ended = runtime.states[caller.context_id]
-            assert ended.record.permission_goal_epoch > previous_epoch
+            assert ended.record.permission_goal_epoch == previous_epoch
             assert ended.operations.get(operation_id).phase is OperationPhase.EXECUTING
             before_retained = (
                 len(reads),

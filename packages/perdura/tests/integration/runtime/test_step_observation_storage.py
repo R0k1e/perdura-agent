@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.context_definitions import context_message_registry
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -48,7 +49,7 @@ value = "old" """,
         async with open_lane_host(root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Change one public value and finish.",
+                    instructions="Change one public value and finish.",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("observation-delta"),
@@ -58,7 +59,8 @@ value = "old" """,
             live = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda state: state.record.goal_outcome is not None,
+                predicate=lambda state: run_outcome(state).status
+                is not RunOutcomeStatus.PENDING,
                 what="the second Step to settle",
             )
             assert len(live.steps) == 2

@@ -26,7 +26,7 @@ from perdura.infra.runtime.execution.live_step_execution import (
     StepRuntimePreparationResolver,
 )
 from perdura.infra.runtime.execution.python_value_syscall import (
-    PythonValueSandboxSyscallArgumentNormalizer,
+    IdentitySandboxSyscallArgumentNormalizer,
 )
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     MailboxHandleBindingReceiver,
@@ -45,7 +45,7 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import (
     NativeExecutionContextBuilder,
 )
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
 from perdura.kernel.execution.directives import RunActivation
@@ -153,7 +153,7 @@ class RecordedLiveStepExecutionFactory:
     def __init__(
         self,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         access: ContextActorAccess,
         input_provider_factory: StepInputProviderFactory,
         process_factory: SandboxStepProcessFactory,
@@ -169,7 +169,7 @@ class RecordedLiveStepExecutionFactory:
             Callable[[CommittedStepExecution], bool] | None
         ) = None,
     ) -> None:
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._access = access
         self._input_provider_factory = input_provider_factory
         self._process_factory = process_factory
@@ -222,16 +222,12 @@ class RecordedLiveStepExecutionFactory:
         )
         process.bind_python_value_repository(value_repository)
         syscall_dispatcher = RecordedSandboxSyscallDispatcher(
-            goal_grants=self._goal_grants,
+            approval_grants=self._approval_grants,
             context_id=context_id,
             run_id=run_id,
             access=self._access,
             executor=syscall_executor,
-            argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
-                repository=value_repository,
-                transfer_reader=process,
-                clock=self._clock,
-            ),
+            argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
             visible_tool_owner=lambda tool_name: selected.registry.resolve_visible_tool_result_owner(
                 tool_name
             ),
@@ -244,7 +240,7 @@ class RecordedLiveStepExecutionFactory:
             value_repository=value_repository,
         )
         return LiveAgentStepExecution(
-            goal_grants=self._goal_grants,
+            approval_grants=self._approval_grants,
             run=run,
             handle_classes=selected.registry.handle_classes,
             input_resolver=input_resolver,

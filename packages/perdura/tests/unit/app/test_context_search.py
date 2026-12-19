@@ -117,7 +117,7 @@ def _state(
                 parent_context_id=None if parent is None else parent.context_id,
                 layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                 title="Research",
-                goal="Read",
+                instructions="Read",
                 opened_message_id=MessageId("opened"),
             ),
         )
@@ -152,7 +152,7 @@ def _state(
             step=StepSeq(index),
             context=StepContextBinding(
                 revision=ContextRevision(context_id=context_id, revision=0),
-                goal="Read",
+                instructions="Read",
             ),
             started_at=OccurredAt(1),
             dashboard=StepDashboardBinding(

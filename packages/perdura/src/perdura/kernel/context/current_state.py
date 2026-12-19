@@ -6,6 +6,7 @@ from functools import partial
 from typing import TypedDict
 
 from perdura.abi.context_reference import ReferenceRecord
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.kernel.communication.reducer import CommunicationState
@@ -28,6 +29,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_CURRENT_OPERATION,
     CONTEXT_CURRENT_STEP,
     CONTEXT_DEFINITION_PIN,
+    CONTEXT_DELEGATION,
     CONTEXT_DELIVERY,
     CONTEXT_DELIVERY_CIRCUIT,
     CONTEXT_EVENT_SUBSCRIPTION,
@@ -63,12 +65,15 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_STEP,
     CONTEXT_STEP_PROMPT,
     CONTEXT_WORK_ITEM,
+    CONTEXT_WORKSPACE_GRANTS,
 )
 from perdura.kernel.context.current_state_records import (
     ContextPluginDisabled,
     ContextReclaimArchive,
     ContextSecretDisabled,
+    ContextWorkspaceGrants,
 )
+from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import EventState
 from perdura.kernel.context.models import (
     ContextDeclarations,
@@ -377,11 +382,27 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_DELEGATION.partition,
+                read_segments=lambda state: (
+                    CONTEXT_DELEGATION.segment(state.delegations),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RECLAIM_ARCHIVE.partition,
                 read_segments=lambda state: (
                     CONTEXT_RECLAIM_ARCHIVE.segment(
                         (ContextReclaimArchive(),)
                         if state.reclaimed_close_archived
+                        else ()
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_WORKSPACE_GRANTS.partition,
+                read_segments=lambda state: (
+                    CONTEXT_WORKSPACE_GRANTS.segment(
+                        (ContextWorkspaceGrants(entries=state.workspace_grants),)
+                        if state.workspace_grants
                         else ()
                     ),
                 ),
@@ -532,6 +553,8 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_INFERENCE_NOTE.partition,
         CONTEXT_NAMESPACE_VIEW.partition,
         CONTEXT_RECLAIM_ARCHIVE.partition,
+        CONTEXT_DELEGATION.partition,
+        CONTEXT_WORKSPACE_GRANTS.partition,
         CONTEXT_SECTIONS_HEAD.partition,
         CONTEXT_SECTION_ENTRY.partition,
     }
@@ -621,13 +644,10 @@ def read_context_metadata(
     if root is None or root.scope is not MessageScope.CONTEXT:
         raise ValueError("Current-state root does not describe a Context")
     metadata = CONTEXT_METADATA.singleton(materialization)
-    if metadata.model_fields_set != set(ContextMetadata.model_fields):
+    # A Context whose refusals never ended records no such time.
+    absent = set(ContextMetadata.model_fields) - metadata.model_fields_set
+    if absent - {"refusals_ended_at"}:
         raise ValueError("Persisted Context metadata must have the exact current shape")
-    signature = metadata.goal_signature
-    if signature.model_fields_set != set(type(signature).model_fields):
-        raise ValueError(
-            "Persisted Context goal signature must have the exact current shape"
-        )
     if str(metadata.context_id) != root.owner_id:
         raise ValueError("Context metadata identity differs from its persisted owner")
     return metadata
@@ -674,6 +694,7 @@ class _CurrentFields(TypedDict):
     log_position: LogPosition
     record: ContextRecord
     reclaimed_close_archived: bool
+    workspace_grants: tuple[AlwaysAllowEntry, ...]
     conversation_inputs: tuple[ContextConversationInput, ...]
     runs: tuple[RunRecord, ...]
     namespace_head: NamespaceLineageEntry | None
@@ -686,6 +707,7 @@ class _CurrentFields(TypedDict):
     inbox: RunInboxState
     results: ResultStore
     work: WorkState
+    delegations: tuple[DelegationRecord, ...]
     schedules: ScheduleState
     communication: CommunicationState
     delivery: DeliveryState
@@ -745,6 +767,11 @@ def _current_fields(
         "reclaimed_close_archived": bool(
             CONTEXT_RECLAIM_ARCHIVE.payloads(materialization)
         ),
+        "workspace_grants": tuple(
+            entry
+            for grants in CONTEXT_WORKSPACE_GRANTS.payloads(materialization)
+            for entry in grants.entries
+        ),
         "conversation_inputs": CONTEXT_CONVERSATION_INPUT.payloads(materialization),
         "runs": tuple(
             run.hydrate(configurations[run.configuration_ref.sha256])
@@ -794,6 +821,7 @@ def _current_fields(
             else ResultStore()
         ),
         "work": WorkState(items=CONTEXT_WORK_ITEM.payloads(materialization)),
+        "delegations": CONTEXT_DELEGATION.payloads(materialization),
         "schedules": ScheduleState(
             schedules=CONTEXT_SCHEDULE.payloads(materialization)
         ),

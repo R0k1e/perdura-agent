@@ -13,7 +13,11 @@ import anyio
 import httpx
 import pytest
 from helpers.config_service import build_test_secret_backend
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -591,7 +595,8 @@ else:
         await wait_for_context_state(
             state,
             context_id=str(context_id),
-            predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+            predicate=lambda snapshot: run_outcome(snapshot).status
+            is not RunOutcomeStatus.PENDING,
             what="the explicit webhook replay refusal report",
         )
         report = await read_written_json_object(
@@ -741,7 +746,8 @@ if report["registered"]:
         await wait_for_context_state(
             state,
             context_id=str(context_id),
-            predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+            predicate=lambda snapshot: run_outcome(snapshot).status
+            is not RunOutcomeStatus.PENDING,
             what="the explicit webhook removal and spent-proposal report",
         )
         report = await read_written_json_object(
@@ -864,7 +870,9 @@ async def test_register_subscribe_and_a_verified_delivery_fires(
             if isinstance(item.subscription.source, WebhookEventSource)
         ]
         assert fires == [1]
-        result = await wait_for_context_result(client, SDKContextId(started.context_id))
+        result = await wait_for_store_completion(
+            store_root, SDKContextId(started.context_id)
+        )
         assert isinstance(result, Success), result
 
 

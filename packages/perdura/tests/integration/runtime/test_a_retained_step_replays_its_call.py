@@ -12,7 +12,10 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    wait_for_context_completion,
+)
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_step_context,
@@ -30,7 +33,6 @@ from perdura.contracts.dashboard.steps import (
 )
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
     ContextId,
@@ -70,10 +72,11 @@ class _RecordingInferenceServer(QueuedInferenceServer):
         return None
 
 
-async def _run(client: Client, task: str) -> ContextCompletionReport:
+async def _run(client: Client, task: str) -> RunOutcome:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task, spec=ContextCreateSpec(model_id="fake-model", mcp_servers=())
+            instructions=task,
+            spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(f"run:{task}"),
     )
@@ -86,7 +89,7 @@ async def _run(client: Client, task: str) -> ContextCompletionReport:
 
 
 async def _mailbox_names(
-    store_root: Path, run: ContextCompletionReport, step_index: int
+    store_root: Path, run: RunOutcome, step_index: int
 ) -> list[str]:
     steps = await read_test_context_steps(store_root, ContextId(run.context_id))
     step = next(step for step in steps if step.step_seq == step_index)
@@ -134,7 +137,7 @@ async def test_step_four_request_carries_step_two_code_before_its_result(
         await configure_local_provider(store_root, inference.port, monkeypatch)
         async with open_test_http_client(store_root) as client:
             run = await _run(client, "five steps whose code the model re-reads")
-            assert run.execution_error is None, run.error
+            assert run.error is None, run.error
             assert inference.request_count == len(_PROGRAMS)
             steps = await read_test_context_steps(store_root, ContextId(run.context_id))
             context = await read_test_context_step_context(

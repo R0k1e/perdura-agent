@@ -616,6 +616,7 @@ class RunInteractionOperations:
                 state.communication,
                 context_id=self.context.context_id,
                 goal_epoch=state.record.permission_goal_epoch,
+                ended_at=state.record.refusals_ended_at,
                 requirement=requirement,
             )
             if posted is None:
@@ -932,7 +933,7 @@ class RunInteractionOperations:
     def _operator_denial_sentence(
         self, requirements: tuple[PermissionRequirement, ...]
     ) -> str:
-        """A recorded denial for this goal. It is not asked again."""
+        """A recorded denial for the current work. It is not asked again."""
 
         state = self.context.snapshot()
         for requirement in requirements:
@@ -940,6 +941,7 @@ class RunInteractionOperations:
                 state.communication,
                 context_id=self.context.context_id,
                 goal_epoch=state.record.permission_goal_epoch,
+                ended_at=state.record.refusals_ended_at,
                 requirement=requirement,
             )
             if posted is None:

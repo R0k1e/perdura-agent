@@ -104,7 +104,7 @@ async def _open(root: Path, profile: bool) -> dict[str, float]:
                 context_id=owner,
                 parent_context_id=PERSONAL,
                 layer=AgentRole.WORKSPACE,
-                goal=str(owner),
+                instructions=str(owner),
             )
         )
     directory = await reads.directory(call_context())

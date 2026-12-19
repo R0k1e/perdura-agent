@@ -9,7 +9,7 @@ from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
     ContextCaller,
     ContextConfigureRequest,
-    ContextCreateAdmission,
+    ContextCreateOptions,
     ContextCreateReceipt,
     ContextEnableRequest,
     ContextFetchRequest,
@@ -112,14 +112,14 @@ class AgentRunAdmission(Protocol):
     async def __call__(
         self,
         caller: ContextCaller,
-        requested: ContextCreateAdmission,
+        requested: ContextCreateOptions,
         operation: ContextHostOperation,
         *,
         folder: str | None = None,
     ) -> ContextCreateReceipt: ...
 
     def admit_options(
-        self, requested: ContextCreateAdmission, operation: ContextHostOperation
+        self, requested: ContextCreateOptions, operation: ContextHostOperation
     ) -> str | None:
         """The resolved folder, or the refusal of the folder or the model."""
         ...
@@ -157,7 +157,7 @@ class AgentPluginCommands(Protocol):
 class PreparedContextCreation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     caller: ContextCaller
-    request: ContextCreateAdmission
+    request: ContextCreateOptions
     # The resolved folder the person approved, re-admitted before provisioning.
     folder: str | None
 
@@ -485,7 +485,7 @@ class ContextHostOperations:
                     ),
                 ),
             )
-        if isinstance(request, ContextCreateAdmission):
+        if isinstance(request, ContextCreateOptions):
             folder = self._runs.admit_options(request, operation)
             evidence: tuple[PermissionTargetEvidence, ...] = ()
             if folder is not None:
@@ -642,6 +642,8 @@ class ContextHostOperations:
                 raise RuntimeError(
                     "Context sends require their prepared Channel targets"
                 )
+            case ContextHostOperation.DELEGATE:
+                raise PermissionError("delegate runs in CodeRuns only")
             case ContextHostOperation.CREATE | ContextHostOperation.OPEN:
                 raise RuntimeError(
                     "Context creation requires its prepared folder admission"
@@ -778,7 +780,7 @@ class ContextHostOperations:
                     operation,
                     context_id=request.context_id,
                     arguments=arguments,
-                    goal=request.goal,
+                    instructions=request.instructions,
                 )
             case ContextHostOperation.DELETE:
                 raise RuntimeError("Workspace deletion requires its prepared card")

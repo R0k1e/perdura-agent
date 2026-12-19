@@ -12,7 +12,11 @@ from time import time
 import anyio
 import pytest
 from helpers.computing_step import release_computing_step
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -44,6 +48,7 @@ from perdura.infra.runtime.native_notification import (
     NativeNotifications,
 )
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId as RuntimeContextId
@@ -235,16 +240,16 @@ pytestmark = [
 ]
 
 
-async def _create_context(host: LaneHost, goal: str) -> ContextId:
+async def _create_context(host: LaneHost, instructions: str) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=instructions,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=[],
             ),
         ),
-        idempotency_key=IdempotencyKey(goal.replace(" ", "-")),
+        idempotency_key=IdempotencyKey(instructions.replace(" ", "-")),
     )
     assert isinstance(created, Success), created
     return ContextId(created.unwrap().context_id)
@@ -254,8 +259,8 @@ async def _finish_current_work(host: LaneHost, context_id: ContextId) -> None:
     completed = await wait_for_context_completion(host.sdk, context_id)
     assert isinstance(completed, Success), completed
     report = completed.unwrap()
-    assert report.execution_status.value == "idle", report
-    assert report.execution_error is None
+    assert context_execution_status(report.state).value == "idle", report
+    assert report.error is None
 
 
 async def _pause(host: LaneHost, context_id: ContextId) -> None:
@@ -586,7 +591,7 @@ async def test_pause_commits_the_control_revision_observed_before_a_timer_fire(
                 host, "pause after a timer fire advances work"
             )
             # The timer may fire before or after the subscribing execution
-            # suspends; its pending goal remains eligible at either boundary.
+            # suspends; its waiting Run remains eligible at either boundary.
             first = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id.root,
@@ -827,7 +832,7 @@ await suspend()""",
                 host_server_state(reopened.app),
                 context_id=context_id.root,
                 predicate=lambda state: _bounded_fires(state) == 3
-                and state.record.goal_outcome is not None,
+                and run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="the remaining two firings and the Run the last one starts",
             )
             await _finish_current_work(reopened, context_id)
@@ -970,7 +975,7 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
                 "event.source_unavailable",
             )
             assert await _dashboard_source_runtime(host, context_id) == "unavailable"
-            # The subscribing execution suspended with its goal still pending;
+            # The subscribing execution suspended with its Run still waiting;
             # the unread source fact admits the next execution.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while len(_admitted_wakes(root, context_id.root)) < 2:
@@ -989,8 +994,8 @@ async def test_a_refused_file_watcher_is_stated_retried_and_restored(
                 "event.source_restored",
             )
             assert await _dashboard_source_runtime(host, context_id) == "ready"
-            # The restored fact reached a suspended Context with a pending
-            # goal and therefore admitted an execution of its own.
+            # The restored fact reached a suspended Context with a waiting
+            # Run and therefore admitted an execution of its own.
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while len(_admitted_wakes(root, context_id.root)) < 3:
                     await anyio.sleep(0.05)
@@ -1006,13 +1011,10 @@ async def _wait_for_suspended_work(host: LaneHost, context_id: ContextId) -> Non
         context_id=context_id.root,
         predicate=lambda state: bool(state.runs)
         and state.runs[-1].phase.value in {"waiting", "failed"},
-        what="the pending goal to suspend after observing its source state",
+        what="the waiting Run to suspend after observing its source state",
     )
     assert suspended.runs[-1].phase.value == "waiting", suspended
     assert suspended.runs[-1].error is None
-    public = await host.http.get(f"/api/v1/contexts/{context_id.root}/result")
-    assert public.status_code == 200, public.text
-    assert public.json()["status"] == "pending"
 
 
 async def _dashboard_source_runtime(host: LaneHost, context_id: ContextId) -> str:

@@ -19,7 +19,10 @@ from pathlib import Path
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.grounded_work_prelude import (
     CLOSE_GROUNDED_WORK_PROGRAM,
     GROUNDED_WORK_PRELUDE_STEPS,
@@ -56,7 +59,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     OwnerScopeKind,
     PermissionLevel,
@@ -174,7 +176,7 @@ async def test_a_stalled_mcp_call_times_out_and_its_session_takes_the_next_call(
         try:
             result = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="call an MCP tool whose server does not answer in time",
+                    instructions="call an MCP tool whose server does not answer in time",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=[declaration],
@@ -209,12 +211,12 @@ async def test_a_stalled_mcp_call_times_out_and_its_session_takes_the_next_call(
         finally:
             inference.release_first_response()
         assert isinstance(result, Success), result
-        result = await wait_for_context_completion(
-            client, RemoteContextId(result.unwrap().context_id)
+        result = await wait_for_store_completion(
+            store_root, RemoteContextId(result.unwrap().context_id)
         )
         assert isinstance(result, Success), result
         run = result.unwrap()
-        assert run.status is ContextGoalStatus.RETURNED, run
+        assert run.status is RunOutcomeStatus.RETURNED, run
         steps = await read_test_context_steps(store_root, ContextId(run.context_id))
         woken = await read_test_run_step_context(
             store_root,

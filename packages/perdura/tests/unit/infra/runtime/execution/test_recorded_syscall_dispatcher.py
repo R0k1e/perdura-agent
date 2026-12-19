@@ -107,7 +107,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunState,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.context.work.state import (
@@ -167,7 +167,7 @@ class _Access:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Owner",
-                goal="",
+                instructions="",
             ),
         )
     )
@@ -295,7 +295,7 @@ def _context_create_request() -> SandboxSyscallRequest:
         deadline_at=OccurredAt(30.0),
         name=SyscallName(ContextHostOperation.CREATE.value),
         tool_name="create",
-        arguments={"goal": "return a value"},
+        arguments={"instructions": "return a value"},
     )
 
 
@@ -308,37 +308,6 @@ def _tool_outcome_request(report: ToolOutcomeReport) -> SandboxSyscallRequest:
         tool_name="answer",
         arguments={TOOL_OUTCOME_ARGUMENT: report.model_dump(mode="json")},
     )
-
-
-async def test_context_creation_returns_its_receipt_while_the_goal_operation_stays_pending() -> (
-    None
-):
-    access = _Access()
-    effect = _Effect(
-        outcome=RecordedSyscallSuccess(
-            result=SyscallResult(
-                value={
-                    "context_id": "child-context",
-                    "operation_id": "operation-2",
-                }
-            )
-        )
-    )
-    dispatch = _dispatcher(access, effect)
-
-    reply = await dispatch(_context_create_request())
-
-    assert isinstance(reply.outcome, RecordedSyscallSuccess)
-    receipt = ContextCreateReceipt.model_validate(reply.outcome.result.value)
-    assert receipt.context_id == ContextId("child-context")
-    assert receipt.operation_id == OperationId("operation-2")
-    operation = access.state.operations.require(OperationId("operation-2"))
-    assert operation.phase is OperationPhase.EXECUTING
-    assert operation.outcome is None
-    assert [command.name for command in access.commands] == [
-        RECORD_SYSCALL_REQUEST,
-        RECORD_SYSCALL_EXECUTION_STARTED,
-    ]
 
 
 @pytest.mark.anyio
@@ -357,7 +326,7 @@ async def test_an_unknown_outcome_names_its_call_with_masked_arguments() -> None
     assert "plain-secret" not in repr(reply)
 
 
-async def test_pending_context_goal_replays_the_same_creation_receipt(
+async def test_a_settled_creation_replays_the_same_creation_receipt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     access = _Access()
@@ -393,11 +362,12 @@ async def test_pending_context_goal_replays_the_same_creation_receipt(
     assert receipt.operation_id == OperationId("operation-2")
     assert len(effect.calls) == 1
     operation = access.state.operations.require(OperationId("operation-2"))
-    assert operation.phase is OperationPhase.EXECUTING
-    assert operation.outcome is None
+    assert operation.phase is OperationPhase.SETTLED
+    assert operation.outcome is OperationOutcome.SUCCEEDED
     assert [command.name for command in access.commands] == [
         RECORD_SYSCALL_REQUEST,
         RECORD_SYSCALL_EXECUTION_STARTED,
+        RECORD_SYSCALL_SUCCESS,
     ]
 
 
@@ -414,7 +384,7 @@ def _dispatcher(
     hook_registry: RuntimeHookRegistry | None = None,
 ) -> RecordedSandboxSyscallDispatcher:
     return RecordedSandboxSyscallDispatcher(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         context_id=ContextId("job-1"),
         run_id=run_id,
         access=access,
@@ -1643,9 +1613,10 @@ async def test_overlapping_dispatchers_enter_one_provider() -> None:
         if isinstance(reply, SandboxSyscallReply)
         and isinstance(reply.outcome, RecordedSyscallSuccess)
     ]
-    assert len(successes) == 1
+    assert successes
+    assert len({str(reply.outcome) for reply in successes}) == 1
     operation = access.state.operations.require(request.operation_id)
-    assert operation.phase is OperationPhase.EXECUTING
+    assert operation.phase is OperationPhase.SETTLED
 
 
 @pytest.mark.anyio
@@ -1663,18 +1634,19 @@ async def test_two_dispatchers_cannot_both_enter_one_provider() -> None:
 
     assert isinstance(original.outcome, RecordedSyscallSuccess)
     assert replay.outcome == original.outcome
-    assert isinstance(other.outcome, RecordedSyscallOutcomeUnknown)
+    assert other.outcome == original.outcome
     assert len(effect.calls) == 1
     operation = access.state.operations.require(request.operation_id)
-    assert operation.phase is OperationPhase.EXECUTING
+    assert operation.phase is OperationPhase.SETTLED
     assert [command.name for command in access.commands] == [
         RECORD_SYSCALL_REQUEST,
         RECORD_SYSCALL_EXECUTION_STARTED,
+        RECORD_SYSCALL_SUCCESS,
     ]
 
 
 @pytest.mark.anyio
-async def test_a_child_task_cannot_inherit_an_effect_claim() -> None:
+async def test_a_child_task_reads_the_receipt_without_entering_again() -> None:
     access = _Access()
     _install_creator_step(access)
     effect = _creation_effect()
@@ -1692,7 +1664,7 @@ async def test_a_child_task_cannot_inherit_an_effect_claim() -> None:
 
     assert isinstance(original.outcome, RecordedSyscallSuccess)
     assert child_reply is not None
-    assert isinstance(child_reply.outcome, RecordedSyscallOutcomeUnknown)
+    assert child_reply.outcome == original.outcome
     replay = await dispatch(request)
     assert replay.outcome == original.outcome
     assert len(effect.calls) == 1
@@ -1737,7 +1709,7 @@ async def test_a_creation_cancelled_before_use_has_not_started_and_runs_once_lat
     later = await gated(blocked)
     assert isinstance(later.outcome, RecordedSyscallSuccess)
     other = await plain(blocked)
-    assert isinstance(other.outcome, RecordedSyscallOutcomeUnknown)
+    assert other.outcome == later.outcome
     assert effect.calls == [OperationId("operation-2"), OperationId("operation-3")]
 
 
@@ -1823,11 +1795,12 @@ async def test_a_creation_waiting_for_permission_has_not_started() -> None:
     successes = [
         reply for reply in replies if isinstance(reply.outcome, RecordedSyscallSuccess)
     ]
-    assert len(successes) == 1
+    assert successes
+    assert len({str(reply.outcome) for reply in successes}) == 1
     assert len(replies) == 2
     assert (
         access.state.operations.require(request.operation_id).phase
-        is OperationPhase.EXECUTING
+        is OperationPhase.SETTLED
     )
 
 

@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import perdura.infra.runtime.sandbox.namespace_generation_store as namespace_store
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -42,14 +43,7 @@ from perdura.kernel.messaging.message_log import AppendReceipt
 from perdura.kernel.run.commands import RecordStepExit
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, MessageId, RunId
-from perdura.sdk import (
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
-from perdura.sdk import ContextId as SdkContextId
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from pydantic import BaseModel, ConfigDict
 from returns.result import Success
 
@@ -138,7 +132,7 @@ def _namespace_host_at_cut(root: Path, connection: Connection, cut: str) -> None
             ):
                 seeded = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="seed a namespace before writer death",
+                        instructions="seed a namespace before writer death",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             mcp_servers=(),
@@ -152,14 +146,14 @@ def _namespace_host_at_cut(root: Path, connection: Connection, cut: str) -> None
                 snapshot = await wait_for_context_state(
                     host_server_state(app),
                     context_id=str(context_id),
-                    predicate=lambda state: state.record.goal_outcome is not None
+                    predicate=lambda state: run_outcome(state).status
+                    is not RunOutcomeStatus.PENDING
                     and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
-                    what="the seeded Context goal and execution to settle",
+                    what="the seeded Context's Run to settle",
                 )
-                first = await client.contexts.completion(SdkContextId(str(context_id)))
-                assert isinstance(first, Success), first
-                assert first.unwrap().status is ContextGoalStatus.RETURNED
-                assert first.unwrap().output == {"seeded": True}
+                first = run_outcome(snapshot)
+                assert first.status is RunOutcomeStatus.RETURNED
+                assert first.output == {"seeded": True}
                 seed_run_id = snapshot.runs[0].invocation.run_id
                 active: _NamespaceCut | None = None
                 original_write = namespace_store.write_new_file
@@ -297,11 +291,6 @@ async def test_a_killed_namespace_writer_restores_only_committed_values(
         app = create_test_http_app(root)
         async with app.router.lifespan_context(app):
             async with (
-                Client.connect(
-                    "http://perdura.test",
-                    token=http_app_token(app),
-                    transport=httpx.ASGITransport(app=app),
-                ) as client,
                 httpx.AsyncClient(
                     headers={"Authorization": f"Bearer {http_app_token(app)}"},
                     base_url="http://perdura.test",
@@ -328,12 +317,9 @@ async def test_a_killed_namespace_writer_restores_only_committed_values(
                 # the same Run read the namespace in its next Step. A kill
                 # inside the Step's code failed the Run for a successor.
                 between_steps = cut == "after-terminal"
-                result = await client.contexts.completion(
-                    SdkContextId(str(evidence.context_id))
-                )
-                assert isinstance(result, Success), result
-                assert result.unwrap().status is ContextGoalStatus.RETURNED
-                assert result.unwrap().output is True
+                result = run_outcome(snapshot)
+                assert result.status is RunOutcomeStatus.RETURNED
+                assert result.output is True
                 report = await read_written_json_object(
                     root, evidence.context_id, context="the recovered namespace report"
                 )

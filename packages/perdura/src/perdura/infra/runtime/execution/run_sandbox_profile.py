@@ -70,7 +70,7 @@ def _granted_write_roots(
 ) -> tuple[Path, ...]:
     """The paths outside the writable roots a grant lets a scheduled command write.
 
-    Each is a path an Always-allow entry, a task grant or the subscription's
+    Each is a path an Always-allow entry, a workspace grant or the subscription's
     own Allow once names, that exists as itself and lies outside protected
     storage, and that the current policy admits a write of. A path that does
     not exist yet is written through a granted folder that holds it.

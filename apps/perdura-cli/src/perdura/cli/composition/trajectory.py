@@ -15,7 +15,7 @@ from pathlib import Path
 
 import anyio
 from anyio import to_thread
-from perdura.abi.context import ContextGoalStatus
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.syscall import OperationRecord, StepOperationOrigin
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.channel import (
@@ -29,7 +29,6 @@ from perdura.app.channel_use_cases import (
 from perdura.app.config.host_environment_defaults import (
     discover_host_environment_defaults,
 )
-from perdura.app.context_goal_projection import project_context_goal
 from perdura.cli.protocol_stdout import protocol_stdout
 from perdura.infra.config.paths import (
     PerduraPaths,
@@ -90,8 +89,8 @@ from perdura.kernel.communication.queries import (
     messages_for_channel,
 )
 from perdura.kernel.context.current_state import assemble_context_state
-from perdura.kernel.context.goal_status import context_goal_status
 from perdura.kernel.context.python_value_retention import retained_python_value_refs
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
@@ -127,7 +126,7 @@ from perdura.kernel.vfs.policy.access_policy import FileOperationDirection
 from perdura.primitive.identities import ContextId, LogPosition, MessageId, OccurredAt
 from pydantic import BaseModel, ConfigDict
 
-TRAJECTORY_SCHEMA_VERSION = 1
+TRAJECTORY_SCHEMA_VERSION = 2
 _AGENT_PROMPT_SNAPSHOT_KEY = "agent_prompt_snapshot"
 _STEP_PROMPTS_MEMBER = "canonical/step_prompts.jsonl"
 _PROMPT_DEFINITIONS_MEMBER = "canonical/prompt_definitions.jsonl"
@@ -486,21 +485,14 @@ def _merged_chat_entries(
         ],
     ]
     middle.sort(key=_chat_sort_key)
-    result = project_context_goal(state)
     return [
         {
-            "source": "context_goal",
+            "source": "context",
             "context_id": str(state.record.context_id),
-            "goal": state.record.goal,
+            "instructions": state.record.instructions,
             "title": state.record.title,
-            "arguments_excerpt": state.record.goal_signature.arguments_excerpt,
         },
         *middle,
-        *(
-            []
-            if result.status is ContextGoalStatus.PENDING
-            else [{"source": "context_result", **result.model_dump(mode="json")}]
-        ),
     ]
 
 
@@ -821,6 +813,17 @@ def _compaction_marker(step: StepProjection) -> dict[str, object] | None:
     }
 
 
+def _is_complete(state: ContextState) -> bool:
+    """Whether nothing this Context started still runs, waits or is paused."""
+
+    return (
+        all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
+        and not state.code_runs.pending
+        and context_execution_status(state)
+        in {ContextExecutionStatus.IDLE, ContextExecutionStatus.FAILED}
+    )
+
+
 def build_trajectory_files(
     *,
     state: ContextState,
@@ -910,7 +913,7 @@ def build_trajectory_files(
     exported_operations = [_operation_record(operation) for operation in operations]
     context_projection = {
         "context_id": context_id,
-        "goal": state.record.goal,
+        "instructions": state.record.instructions,
         "title": state.record.title,
         "lifecycle": state.record.lifecycle.value,
         "paused": state.record.paused,
@@ -930,9 +933,6 @@ def build_trajectory_files(
         ),
         "canonical/context.json": _json_line(context_projection),
         "canonical/usage.json": _json_line(usage),
-        "canonical/result.json": _json_line(
-            project_context_goal(state).model_dump(mode="json")
-        ),
         "canonical/chat.jsonl": _jsonl(
             _merged_chat_entries(
                 state,
@@ -956,9 +956,7 @@ def build_trajectory_files(
         "perdura_revision": os.environ.get("PERDURA_REVISION"),
         "exported_at": now,
         "lifecycle": state.record.lifecycle.value,
-        # Finished: the goal has its status and no execution is still under way.
-        "complete": context_goal_status(state) is not ContextGoalStatus.PENDING
-        and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+        "complete": _is_complete(state),
         "redacted": False,
         "run_manifests": _run_manifests_in_effect(state, run_manifests),
         "data_sources": [

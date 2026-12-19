@@ -74,21 +74,6 @@ class _BlockingTransport(httpx.AsyncBaseTransport):
 
 
 class _ExternalConsumerHandler(BaseHTTPRequestHandler):
-    def do_GET(self) -> None:
-        body = json.dumps(
-            {
-                "context_id": "context-1",
-                "status": "returned",
-                "output": {"answer": 4},
-                "usage": {},
-            }
-        ).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
     def do_POST(self) -> None:
         body = _result().model_dump_json().encode("utf-8")
         self.send_response(200)
@@ -170,7 +155,7 @@ async def test_connected_context_uses_canonical_route_and_propagates_call_option
         transport=transport,
     ) as client:
         result = await client.with_call_options(context).contexts.create(
-            ContextCreateRequest(goal="compute", spec=_run_spec()),
+            ContextCreateRequest(instructions="compute", spec=_run_spec()),
             idempotency_key=IdempotencyKey("run-compute"),
         )
 
@@ -180,7 +165,7 @@ async def test_connected_context_uses_canonical_route_and_propagates_call_option
     assert transport.requests[0].headers["X-Request-ID"] == "request-1"
     assert transport.closed
     closed_result = await client.contexts.create(
-        ContextCreateRequest(goal="after-close", spec=_run_spec()),
+        ContextCreateRequest(instructions="after-close", spec=_run_spec()),
         idempotency_key=IdempotencyKey("run-after-close"),
     )
     assert isinstance(closed_result, Failure)
@@ -205,11 +190,11 @@ async def test_connected_client_supports_concurrent_calls_on_one_transport() -> 
     ) as client:
         results = await asyncio.gather(
             client.contexts.create(
-                ContextCreateRequest(goal="first", spec=_run_spec()),
+                ContextCreateRequest(instructions="first", spec=_run_spec()),
                 idempotency_key=IdempotencyKey("run-first"),
             ),
             client.contexts.create(
-                ContextCreateRequest(goal="second", spec=_run_spec()),
+                ContextCreateRequest(instructions="second", spec=_run_spec()),
                 idempotency_key=IdempotencyKey("run-second"),
             ),
         )
@@ -227,7 +212,7 @@ async def test_connected_client_closes_transport_after_call_cancellation() -> No
     ) as client:
         pending_call = asyncio.create_task(
             client.contexts.create(
-                ContextCreateRequest(goal="compute", spec=_run_spec()),
+                ContextCreateRequest(instructions="compute", spec=_run_spec()),
                 idempotency_key=IdempotencyKey("run-cancelled"),
             )
         )
@@ -249,7 +234,7 @@ async def test_connected_client_normalizes_transport_and_protocol_failures() -> 
         transport=httpx.MockTransport(unavailable),
     ) as client:
         unavailable_result = await client.contexts.create(
-            ContextCreateRequest(goal="compute", spec=_run_spec()),
+            ContextCreateRequest(instructions="compute", spec=_run_spec()),
             idempotency_key=IdempotencyKey("run-unavailable"),
         )
 
@@ -261,7 +246,7 @@ async def test_connected_client_normalizes_transport_and_protocol_failures() -> 
         transport=httpx.MockTransport(malformed),
     ) as client:
         malformed_result = await client.contexts.create(
-            ContextCreateRequest(goal="compute", spec=_run_spec()),
+            ContextCreateRequest(instructions="compute", spec=_run_spec()),
             idempotency_key=IdempotencyKey("run-malformed"),
         )
 
@@ -280,7 +265,7 @@ async def test_connected_client_replaces_a_closed_idle_keep_alive() -> None:
     server = _KeepAliveCountServer(("127.0.0.1", 0), _RstOnReusedKeepAliveHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    request = ContextCreateRequest(goal="idle-keep-alive", spec=_run_spec())
+    request = ContextCreateRequest(instructions="idle-keep-alive", spec=_run_spec())
     try:
         async with Client.connect(f"http://127.0.0.1:{server.server_port}") as client:
             first = await client.contexts.create(
@@ -304,7 +289,7 @@ async def test_connected_client_reuses_an_open_keep_alive() -> None:
     server = _KeepAliveCountServer(("127.0.0.1", 0), _KeepOpenKeepAliveHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    request = ContextCreateRequest(goal="open-keep-alive", spec=_run_spec())
+    request = ContextCreateRequest(instructions="open-keep-alive", spec=_run_spec())
     try:
         async with Client.connect(f"http://127.0.0.1:{server.server_port}") as client:
             first = await client.contexts.create(
@@ -343,7 +328,7 @@ async def test_connected_client_preserves_validated_remote_problem() -> None:
         transport=httpx.MockTransport(forbidden),
     ) as client:
         result = await client.contexts.create(
-            ContextCreateRequest(goal="compute", spec=_run_spec()),
+            ContextCreateRequest(instructions="compute", spec=_run_spec()),
             idempotency_key=IdempotencyKey("run-forbidden"),
         )
 
@@ -354,7 +339,9 @@ async def test_connected_client_preserves_validated_remote_problem() -> None:
     assert failure.request_id == "request-remote"
 
 
-def test_external_benchmark_scorer_uses_only_public_sdk(tmp_path: Path) -> None:
+def test_an_external_consumer_creates_a_context_through_the_public_sdk_alone(
+    tmp_path: Path,
+) -> None:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _ExternalConsumerHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -364,23 +351,21 @@ import json
 import sys
 
 from returns.result import Success
-from perdura.sdk import Client, IdempotencyKey, ContextId, ContextCreateRequest, ContextCreateSpec
+from perdura.sdk import Client, IdempotencyKey, ContextCreateRequest, ContextCreateSpec
 
 
 async def main() -> None:
     async with Client.connect(sys.argv[1]) as client:
         result = await client.contexts.create(
             ContextCreateRequest(
-                goal="score this benchmark item",
+                instructions="score this benchmark item",
                 spec=ContextCreateSpec(model_id="test-model", mcp_servers=()),
             ),
             idempotency_key=IdempotencyKey("benchmark-run"),
         )
     if not isinstance(result, Success):
         raise SystemExit(str(result.failure()))
-    async with Client.connect(sys.argv[1]) as client:
-        goal = (await client.contexts.result(ContextId(result.unwrap().context_id), wait_for_result=True)).unwrap()
-    print(json.dumps({"score": goal.output["answer"], "outcome": goal.status.value}))
+    print(json.dumps({"context_id": result.unwrap().context_id}))
 
 
 asyncio.run(main())
@@ -406,7 +391,7 @@ asyncio.run(main())
         thread.join(timeout=5)
 
     assert completed.returncode == 0, completed.stderr
-    assert json.loads(completed.stdout) == {"score": 4, "outcome": "returned"}
+    assert json.loads(completed.stdout) == {"context_id": "context-1"}
 
 
 def test_package_root_has_no_run_api() -> None:

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import (
@@ -42,7 +42,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     MessageRequest,
 )
@@ -143,7 +142,7 @@ async def _non_interactive_run_across_a_restart(
                 # Run reports as waiting for its requester.
                 parked = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="wait for the go-ahead, then book the room",
+                        instructions="wait for the go-ahead, then book the room",
                         spec=_spec(RunInteractionMode.NON_INTERACTIVE),
                     ),
                     idempotency_key=IdempotencyKey("run:restart"),
@@ -158,7 +157,6 @@ async def _non_interactive_run_across_a_restart(
                         snapshot.runs[-1].phase is RunPhase.WAITING
                         or snapshot.runs[-1].phase
                         in {RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.SUCCEEDED}
-                        or snapshot.record.goal_outcome is not None
                     ),
                     what="Context execution to reach WAITING",
                 )
@@ -193,14 +191,13 @@ async def _non_interactive_run_across_a_restart(
                         snapshot.runs[-1].phase is RunPhase.SUCCEEDED
                         or snapshot.runs[-1].phase
                         in {RunPhase.FAILED, RunPhase.CANCELLED}
-                        or snapshot.record.goal_outcome is not None
                     ),
                     what="Context execution to reach SUCCEEDED",
                 )
                 assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, (
                     execution_state.runs[-1]
                 )
-                result = await wait_for_context_result(
+                result = await wait_for_context_completion(
                     client, RemoteContextId(str(context_id))
                 )
                 assert isinstance(result, Success), result
@@ -240,7 +237,7 @@ async def _non_interactive_run(
 def _assert_confirmed_at_mint_with_its_stated_mode(
     observation: JsonObject, report: dict[str, object]
 ) -> None:
-    assert observation["outcome"] == ContextGoalStatus.RETURNED.value, observation[
+    assert observation["outcome"] == RunOutcomeStatus.RETURNED.value, observation[
         "error"
     ]
     assert observation["committed_mode"] == RunInteractionMode.NON_INTERACTIVE.value
@@ -296,7 +293,7 @@ async def test_an_interactive_context_waits_for_a_person_to_confirm(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="book the room once a person agrees",
+                        instructions="book the room once a person agrees",
                         spec=_spec(RunInteractionMode.INTERACTIVE),
                     ),
                     idempotency_key=IdempotencyKey("run:interactive"),
@@ -312,7 +309,6 @@ async def test_an_interactive_context_waits_for_a_person_to_confirm(
                         snapshot.runs[-1].phase is RunPhase.WAITING
                         or snapshot.runs[-1].phase
                         in {RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.SUCCEEDED}
-                        or snapshot.record.goal_outcome is not None
                     ),
                     what="Context execution to reach WAITING",
                 )

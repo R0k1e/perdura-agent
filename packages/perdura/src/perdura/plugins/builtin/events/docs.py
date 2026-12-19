@@ -14,6 +14,7 @@ from __future__ import annotations
 from perdura.abi.plugin.events import (
     EventSourceKind,
     FileEventValue,
+    MessageEventValue,
     TimerEventValue,
     WebhookEventValue,
     WorkItemEventValue,
@@ -66,6 +67,7 @@ def _firing_facts_by_source_kind() -> str:
             (EventSourceKind.FILE, FileEventValue),
             (EventSourceKind.WEBHOOK, WebhookEventValue),
             (EventSourceKind.WORK_ITEM, WorkItemEventValue),
+            (EventSourceKind.MESSAGE, MessageEventValue),
         )
     )
 
@@ -131,11 +133,11 @@ def get_module_docs() -> ModuleDocs:
             "A subscription joins one source to one async def action and keeps "
             "firing until it is cancelled or its firings are used up. The "
             "events.source.* builders only describe; events.subscribe registers.",
-            "async def on_review_end(event):\n"
-            "    print(event['phase'])\n"
-            "sub = await events.subscribe(events.source.work_item(item), "
-            "on_review_end, name='Review follow-up')",
-            "Each firing runs `await on_review_end(event)` as a background run in this "
+            "async def on_message(event):\n"
+            "    print(event['text'])\n"
+            "sub = await events.subscribe(events.source.messages(), "
+            "on_message, name='Message filing')",
+            "Each firing runs `await on_message(event)` as a background run in this "
             "same Python process, so the action reads and changes the names "
             "you defined; event holds the firing's facts. The action is "
             "registered by name and definition: define it with async def at "

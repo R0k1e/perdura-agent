@@ -1,9 +1,8 @@
 """`perdura run` workspaces are reclaimed by Perdura once the run returned.
 
-The run is a real `perdura` process against a temporary Host. Its Agent ends
-with return; the run states the returned report and exits, and Perdura then
-archives the workspace the run created, the empty `--worker` container
-included. Nobody closes anything by hand.
+The run is a real `perdura` process against a temporary Host. It states the
+workspace it created and exits; the workspace's Agent ends with return, and
+Perdura then archives the workspace. Nobody closes anything by hand.
 """
 
 from __future__ import annotations
@@ -13,6 +12,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -26,7 +26,7 @@ from helpers.served_http_app import serve_http_app
 from helpers.subprocess_environment import host_subprocess_environment
 from perdura.abi.context import ContextLifecycle
 from perdura.primitive.identities import ContextId
-from perdura.sdk import ContextCompletionReport, ContextGoalStatus
+from perdura.sdk import ContextCreated
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -40,7 +40,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("cli.public")]
     LaunchEffect.PREPARED_RUNTIME,
     reason="Run the prepared perdura CLI against the scratch test Host with a synthetic credential; it issues Public API operations and installs nothing.",
 )
-async def _run(store_root: Path, base_url: str, token_file: Path, *layer: str) -> bytes:
+async def _run(store_root: Path, base_url: str, token_file: Path) -> bytes:
     completed = await anyio.run_process(
         [
             sys.executable,
@@ -48,7 +48,6 @@ async def _run(store_root: Path, base_url: str, token_file: Path, *layer: str) -
             "perdura",
             "run",
             "Answer once",
-            *layer,
             "--model",
             SCRIPTED_MODEL_ID,
             "--mcp-servers",
@@ -65,9 +64,8 @@ async def _run(store_root: Path, base_url: str, token_file: Path, *layer: str) -
     return completed.stdout
 
 
-@pytest.mark.parametrize("layer", ((), ("--worker",)), ids=("workspace", "worker"))
 async def test_a_returned_run_exits_and_its_workspace_is_reclaimed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layer: tuple[str, ...]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "instance"
     async with scripted_inference(
@@ -82,33 +80,22 @@ async def test_a_returned_run_exits_and_its_workspace_is_reclaimed(
             token_file.chmod(0o600)
             async with serve_http_app(app) as base_url:
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-                    stdout = await _run(store_root, base_url, token_file, *layer)
-                report = ContextCompletionReport.model_validate_json(stdout)
-                assert report.status is ContextGoalStatus.RETURNED, report
-                assert report.output == {"answer": 42}, report
+                    stdout = await _run(store_root, base_url, token_file)
+                created = ContextCreated.model_validate_json(stdout)
                 state = host_server_state(app)
-                run_state = state.services.runtime.resident_state(
-                    ContextId(str(report.context_id))
-                )
                 directory = state.services.runtime.state.contexts
-                workspace_id = (
-                    run_state.record.parent_context_id
-                    if layer
-                    else run_state.record.context_id
-                )
-                assert workspace_id is not None
+                workspace_id = ContextId(str(created.context_id))
                 assert (
                     directory.entry(workspace_id).intent.parent_context_id
                     == directory.personal_context_id
                 )
-                for context_id in {workspace_id, run_state.record.context_id}:
-                    closed = await wait_for_context_state(
-                        state,
-                        context_id=str(context_id),
-                        predicate=lambda current: current.record.lifecycle
-                        is ContextLifecycle.CLOSED,
-                        what="Perdura reclaimed the run's workspace",
-                    )
-                    outcome = closed.record.goal_outcome
-                    # The container has no goal; the run's own goal stays returned.
-                    assert outcome is None or outcome.kind.value == "returned"
+                closed = await wait_for_context_state(
+                    state,
+                    context_id=str(workspace_id),
+                    predicate=lambda current: current.record.lifecycle
+                    is ContextLifecycle.CLOSED,
+                    what="Perdura reclaimed the run's workspace",
+                )
+                outcome = run_outcome(closed)
+                assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
+                assert outcome.output == {"answer": 42}

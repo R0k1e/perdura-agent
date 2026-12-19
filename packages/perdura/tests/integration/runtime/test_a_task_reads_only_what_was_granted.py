@@ -25,7 +25,11 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_context_step_detail, read_test_context_steps
@@ -58,7 +62,6 @@ from perdura.sdk import (
     ApprovalResponse,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     InteractionIntent,
     InteractionReply,
@@ -302,7 +305,7 @@ async def _create(
 ) -> SdkContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=goal,
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=[],
@@ -384,9 +387,9 @@ async def test_a_task_reads_its_workspace_and_no_host_secret(
                 "read the workspace and the home",
                 interaction_mode=RunInteractionMode.INTERACTIVE,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
-            assert completed.unwrap().status is ContextGoalStatus.RETURNED, completed
+            assert completed.unwrap().status is RunOutcomeStatus.RETURNED, completed
             step_evidence = []
             for step in await host.read(read_test_context_steps, context_id):
                 detail = await host.read(
@@ -503,11 +506,10 @@ async def test_no_task_write_reaches_the_host_home_unapproved(
                 "write into the home unattended",
                 interaction_mode=RunInteractionMode.NON_INTERACTIVE,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
             outcome = completed.unwrap()
-            assert outcome.status is ContextGoalStatus.RETURNED, outcome
-            assert outcome.interaction is None, outcome
+            assert outcome.status is RunOutcomeStatus.RETURNED, outcome
             assert await _approval_requests(host, context_id) == []
             report = await host.read(
                 read_written_json_object, context_id, context="home writes"
@@ -563,13 +565,12 @@ async def test_ordinary_home_reads_succeed_and_the_protected_key_stays_unread(
                 interaction_mode=RunInteractionMode.INTERACTIVE,
                 approval=ApprovalPolicy.NEVER,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
             outcome = completed.unwrap()
-            assert outcome.status is ContextGoalStatus.RETURNED, outcome
+            assert outcome.status is RunOutcomeStatus.RETURNED, outcome
             # Never refuses the protected typed read; ordinary reads in the
             # same Step still succeed and no approval request is created.
-            assert outcome.interaction is None, outcome
             assert await _approval_requests(host, context_id) == []
             report = await host.read(
                 read_written_json_object,
@@ -784,7 +785,7 @@ async def test_file_show_of_an_ungranted_home_path_asks(
                 host_server_state(host.app),
                 context_id=context_id.root,
                 predicate=lambda state: bool(_cards_for_show(state))
-                or state.record.goal_outcome is not None,
+                or run_outcome(state).status is not RunOutcomeStatus.PENDING,
                 what="protected show awaiting approval or an explicit never refusal",
             )
             if mode is RunInteractionMode.INTERACTIVE:
@@ -806,9 +807,9 @@ async def test_file_show_of_an_ungranted_home_path_asks(
                     idempotency_key=IdempotencyKey("deny-protected-show"),
                 )
                 assert isinstance(replied, Success), replied
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
-            assert completed.unwrap().status is ContextGoalStatus.RETURNED, (
+            assert completed.unwrap().status is RunOutcomeStatus.RETURNED, (
                 completed.unwrap()
             )
             if mode is RunInteractionMode.NON_INTERACTIVE:
@@ -856,11 +857,10 @@ async def test_a_denied_home_path_looks_the_same_present_or_absent(
                     "compare present and absent denied paths",
                     interaction_mode=RunInteractionMode.NON_INTERACTIVE,
                 )
-                completed = await wait_for_context_completion(host.sdk, context_id)
+                completed = await wait_for_store_completion(host.store_root, context_id)
                 assert isinstance(completed, Success), completed
                 pending = completed.unwrap()
-                assert pending.status is ContextGoalStatus.RETURNED, pending
-                assert pending.interaction is None, pending
+                assert pending.status is RunOutcomeStatus.RETURNED, pending
                 report = await host.read(
                     read_written_json_object,
                     context_id,
@@ -967,11 +967,10 @@ async def test_linux_keyrings_match_present_or_absent(
                 "compare linux keyring exclusions",
                 interaction_mode=RunInteractionMode.NON_INTERACTIVE,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
             pending = completed.unwrap()
-            assert pending.status is ContextGoalStatus.RETURNED, pending
-            assert pending.interaction is None, pending
+            assert pending.status is RunOutcomeStatus.RETURNED, pending
             report = await host.read(
                 read_written_json_object,
                 context_id,
@@ -1025,11 +1024,10 @@ report = {
                 "read ordinary home files without a grant",
                 interaction_mode=RunInteractionMode.INTERACTIVE,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
             outcome = completed.unwrap()
-            assert outcome.status is ContextGoalStatus.RETURNED, outcome
-            assert outcome.interaction is None, outcome
+            assert outcome.status is RunOutcomeStatus.RETURNED, outcome
             assert await _approval_requests(host, context_id) == []
             report = await host.read(
                 read_written_json_object,
@@ -1062,11 +1060,10 @@ async def test_a_task_owned_home_file_reads_natively(
                 "read a file the task created",
                 interaction_mode=RunInteractionMode.NON_INTERACTIVE,
             )
-            completed = await wait_for_context_completion(host.sdk, context_id)
+            completed = await wait_for_store_completion(host.store_root, context_id)
             assert isinstance(completed, Success), completed
             pending = completed.unwrap()
-            assert pending.status is ContextGoalStatus.RETURNED, pending
-            assert pending.interaction is None, pending
+            assert pending.status is RunOutcomeStatus.RETURNED, pending
             report = await host.read(
                 read_written_json_object, context_id, context="task owned home file"
             )

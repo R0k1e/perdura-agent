@@ -147,7 +147,7 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Durable goal",
+            instructions="Durable goal",
             opened_message_id=MessageId("opened"),
         ),
     )
@@ -447,8 +447,8 @@ async def test_native_execution_return_and_wait_recover_the_exact_step(
             else RunPhase.RUNNING
         )
         assert actor.state.run(run_id).phase is expected_phase
-        assert actor.state.record.goal == initial.record.goal
-        assert actor.state.record.goal_signature == initial.record.goal_signature
+        assert actor.state.record.instructions == initial.record.instructions
+        assert actor.state.record.instructions == initial.record.instructions
         assert tuple(
             head for item in actor.state.work.items for head in item.results
         ) == tuple(item.results for item in initial.work.items)

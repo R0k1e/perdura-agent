@@ -27,7 +27,7 @@ def test_an_unnamed_workspace_execution_shows_the_immutable_workspace_goal() -> 
     run = state.runs[0]
 
     assert state.recorded_name(run.invocation.run_id) is None
-    assert run_display_name(state, run) == state.record.goal
+    assert run_display_name(state, run) == state.record.instructions
 
 
 def test_a_conversation_run_shows_its_trigger_message() -> None:

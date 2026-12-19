@@ -124,7 +124,7 @@ async def _fixture(tmp_path: Path, process_registry: ProcessRegistry):
             context_id=owner,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Package work",
+            instructions="Package work",
         )
     )
     context.live_permissions = ContextLivePermissions(owner, lineage)

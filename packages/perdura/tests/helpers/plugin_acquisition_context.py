@@ -164,7 +164,7 @@ async def context(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Personal",
-            goal="Assist the person",
+            instructions="Assist the person",
         )
         if workspace
         else None
@@ -188,7 +188,7 @@ async def context(
             parent_context_id=parent.context_id if parent is not None else None,
             layer=AgentRole.WORKSPACE if workspace else AgentRole.PERSONAL,
             title="Archive",
-            goal="Author a Plugin",
+            instructions="Author a Plugin",
         ),
         approval=approval,
         ancestors=() if parent is None else (parent,),

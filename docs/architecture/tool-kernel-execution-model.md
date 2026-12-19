@@ -157,7 +157,9 @@ records and read from its snapshot. A child Agent starts with its parent's
 workspace grants as they stand at its creation, at every level; a child's
 later answers stay on that child and reach no parent or sibling. Always allow updates the
 instance's revocable list of leaving grants and applies under either approval
-policy. Deny stores no grant. The scope is the item or one the Host offered on
+policy. Deny stores no grant: it answers later identical requests of the same
+work, and ends when a Run of the Context returns or finally fails, or when its
+instructions change; after that the same request posts a new card. The scope is the item or one the Host offered on
 the card: an existing containing folder that is not home, a filesystem root, or
 overlapping protected storage, matched by whole path components; the host of an
 endpoint, for every port; or a leading argv of at least two arguments in the

@@ -24,7 +24,7 @@ def _configuration(depth: int, *, leaf: AgentRole | None = None):
                 context_id=ContextId(f"agent-{index}"),
                 parent_context_id=None if not nodes else nodes[-1].context_id,
                 layer=layer,
-                goal="Work",
+                instructions="Work",
             )
         )
     return resolve_context(ContextLineage(nodes=tuple(nodes)))
@@ -94,15 +94,15 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
     }
     selected = registry.build_context_tool_docs_snapshot(_configuration(depth))
     available = {spec.qualified_name for spec in selected.tool_specs}
-    # Personal keeps its subscriptions and the end of its own WorkItems; timer,
-    # file and webhook sources belong to workspaces.
+    # Personal subscribes only to the messages it receives; timer, file,
+    # webhook and WorkItem sources belong to workspaces.
     events = (
         {name for name in full if name.startswith("events.")}
         - {
             "events.subscribe",
             "events.unsubscribe",
             "events.list_subscriptions",
-            "events.source.work_item",
+            "events.source.messages",
         }
         if depth == 1
         else set()
@@ -138,7 +138,7 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
         }
         & methods
     )
-    assert {"search", "history"} <= methods
+    assert {"delegate", "history"} <= methods
     personal_operations = {
         "pause",
         "resume",
@@ -150,7 +150,7 @@ def test_the_effective_catalog_omits_unavailable_tools(depth, masked):
     assert methods & personal_operations == (
         personal_operations if depth == 1 else set()
     )
-    assert {"send", "history", "cancel", "result", "reopen"} <= methods
+    assert {"send", "delegate", "history", "cancel", "reopen"} <= methods
     assert "submit" not in methods
 
 

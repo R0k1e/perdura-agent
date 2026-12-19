@@ -16,7 +16,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_store_completion
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.network_egress import configured_transport_egress
@@ -61,7 +61,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -313,7 +312,7 @@ async def test_empty_profile_request_reaches_weixin_qr_stage(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Connect my Weixin account",
+                        instructions="Connect my Weixin account",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -325,13 +324,13 @@ async def test_empty_profile_request_reaches_weixin_qr_stage(
                 assert isinstance(started_result, Success), started_result
                 started = started_result.unwrap()
 
-                result_page = await wait_for_context_completion(
-                    client, ContextId(started.context_id)
+                result_page = await wait_for_store_completion(
+                    store_root, ContextId(started.context_id)
                 )
                 assert isinstance(result_page, Success), result_page
-                assert (
-                    result_page.unwrap().execution_status is ContextExecutionStatus.IDLE
-                ), result_page
+                assert result_page.unwrap().status is RunOutcomeStatus.RETURNED, (
+                    result_page
+                )
 
             output = await read_written_json_object(
                 store_root,
@@ -431,7 +430,7 @@ async def test_weixin_qr_setup_uses_the_real_canonical_http_request(
                     started_result = await asyncio.wait_for(
                         client.contexts.create(
                             ContextCreateRequest(
-                                goal="Connect my Weixin account",
+                                instructions="Connect my Weixin account",
                                 spec=ContextCreateSpec(
                                     model_id="fake-model",
                                     mcp_servers=(),
@@ -458,18 +457,18 @@ async def test_weixin_qr_setup_uses_the_real_canonical_http_request(
                         origin.requests.get, timeout=RUNTIME_OBSERVATION_BUDGET_SECONDS
                     )
 
-                    result_page = await wait_for_context_completion(
-                        client, ContextId(started.context_id)
+                    result_page = await wait_for_store_completion(
+                        store_root, ContextId(started.context_id)
                     )
 
                 assert isinstance(result_page, Success), result_page
-                assert (
-                    result_page.unwrap().execution_status is ContextExecutionStatus.IDLE
-                ), result_page
+                assert result_page.unwrap().status is RunOutcomeStatus.RETURNED, (
+                    result_page
+                )
 
                 run_result = result_page.unwrap()
 
-                assert run_result.execution_error is None, run_result
+                assert run_result.error is None, run_result
 
                 output = await read_written_json_object(
                     store_root,
@@ -600,7 +599,7 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Configure my mailbox",
+                        instructions="Configure my mailbox",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -612,16 +611,14 @@ async def test_empty_profile_email_setup_accepts_direct_descriptor_fields(
                 assert isinstance(started_result, Success), started_result
                 started = started_result.unwrap()
 
-                result_page = await wait_for_context_completion(
-                    client, ContextId(started.context_id)
+                result_page = await wait_for_store_completion(
+                    store_root, ContextId(started.context_id)
                 )
                 assert isinstance(result_page, Success), result_page
-                assert (
-                    result_page.unwrap().execution_status is ContextExecutionStatus.IDLE
-                ), result_page
-                assert result_page.unwrap().execution_error is None, (
-                    result_page.unwrap()
+                assert result_page.unwrap().status is RunOutcomeStatus.RETURNED, (
+                    result_page
                 )
+                assert result_page.unwrap().error is None, result_page.unwrap()
                 output = await read_written_json_object(
                     store_root,
                     ContextId(started.context_id),
@@ -1156,7 +1153,7 @@ await suspend()""",
                 ) as client:
                     started = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="Configure my mailbox",
+                            instructions="Configure my mailbox",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -1167,11 +1164,11 @@ await suspend()""",
                     )
                     assert isinstance(started, Success), started
                     context_id = started.unwrap().context_id
-                    result = await wait_for_context_completion(
-                        client, ContextId(context_id)
+                    result = await wait_for_store_completion(
+                        store_root, ContextId(context_id)
                     )
                     assert isinstance(result, Success), result
-                    assert result.unwrap().execution_error is None, result
+                    assert result.unwrap().error is None, result
                 output = await read_written_json_object(
                     store_root, ContextId(context_id), context="Microsoft email sign-in"
                 )

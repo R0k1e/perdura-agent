@@ -1102,55 +1102,6 @@ async def test_a_malformed_workdir_delta_fails_the_step_closed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_return_that_was_not_taken_crosses_as_an_expected_failure_at_its_line() -> (
-    None
-):
-    """The sandbox ran the block and reports the failure at the return it could not take.
-
-    The sentence arrives in the field every expected failure uses; the developer
-    `summary` is value-free so a repeat with a different value keeps one
-    signature; and the call on the return line is not blamed, because it
-    succeeded.
-    """
-    outcome = await deserialize_result(
-        _Process(),
-        {
-            "exit": "failure",
-            "reason": "Return not taken at line 4: the block holding this return also did other work.",
-            "failed_line": 4,
-            "tool_calls": [
-                _tool_call(
-                    invocation_key="step-1:2",
-                    tool_name="web.request",
-                    source_line=4,
-                )
-            ],
-            "return_not_taken": {
-                "reason": "produced_value",
-                "constructs": [{"kind": "call", "name": "web.request"}],
-            },
-            "failure_sentence": "Return not taken at line 4: this block also did other work.",
-        },
-    )
-
-    assert isinstance(outcome, SandboxFailedOutcome)
-    error = outcome.step_error
-    assert error.category is ErrorCategory.EXECUTION_FAILED
-    assert error.location == "agent_code:4"
-    assert error.expected is True
-    assert error.stated_by_tool_result is False
-    assert error.boundary_refusal is None
-    assert error.invoked_name is None
-    assert error.referenced_call_targets == ()
-    assert error.agent_sentence == (
-        "Return not taken at line 4: this block also did other work."
-    )
-    assert error.developer.summary == (
-        "Return not taken at line 4: the block holding this return also did other work."
-    )
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "malformed",
     [

@@ -46,7 +46,7 @@ class Snapshots:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Root",
-            goal="",
+            instructions="",
             declarations=ContextDeclarations(
                 settings=ExecutionSettings(user_timezone="UTC")
             ),
@@ -56,7 +56,7 @@ class Snapshots:
             parent_context_id=root.context_id,
             layer=AgentRole.WORKSPACE,
             title="Child",
-            goal="",
+            instructions="",
         )
         initial = ContextState(
             record=child,

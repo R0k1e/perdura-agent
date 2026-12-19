@@ -205,7 +205,7 @@ async def test_runtime_refuses_invalid_pinned_bytes_before_registration(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Refuse invalid package",
-        goal="Refuse",
+        instructions="Refuse",
         declarations=ContextDeclarations(
             plugin_bindings=(
                 PluginBinding(
@@ -352,7 +352,7 @@ def register(ctx):
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=name,
-                goal="Count",
+                instructions="Count",
                 declarations=ContextDeclarations(
                     plugin_bindings=(
                         PluginBinding(
@@ -482,7 +482,7 @@ def register(ctx):
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title=version,
-            goal="Inspect",
+            instructions="Inspect",
             declarations=ContextDeclarations(
                 plugin_bindings=(
                     PluginBinding(
@@ -778,7 +778,7 @@ def register(ctx):
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Research",
-        goal="Read",
+        instructions="Read",
         declarations=ContextDeclarations(
             plugin_bindings=(binding,),
             plugin_configurations=(
@@ -971,7 +971,7 @@ def register(ctx):
             parent_context_id=root.context_id,
             layer=AgentRole.WORKSPACE,
             title="Child",
-            goal="Read",
+            instructions="Read",
             declarations=ContextDeclarations(
                 plugin_configurations=(
                     ContextPluginConfiguration(
@@ -1130,7 +1130,7 @@ async def test_a_closed_context_releases_the_package_roots_only_it_held(
                         parent_context_id=None,
                         layer=AgentRole.PERSONAL,
                         title=owner,
-                        goal="Hold",
+                        instructions="Hold",
                         declarations=ContextDeclarations(
                             plugin_bindings=tuple(
                                 PluginBinding(

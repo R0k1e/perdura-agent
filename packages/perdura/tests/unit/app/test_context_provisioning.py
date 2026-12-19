@@ -45,7 +45,7 @@ class ProvisionPort:
             parent_context_id=entry.intent.parent_context_id,
             layer=entry.intent.layer,
             title=entry.intent.title,
-            goal=entry.intent.goal,
+            instructions=entry.intent.instructions,
             lifecycle=self.lifecycles.get(context_id, ContextLifecycle.OPEN),
         )
 
@@ -105,7 +105,7 @@ def intent() -> ContextProvisioningIntent:
         layer=AgentRole.PERSONAL,
         operation_id=OperationId("root-op"),
         title="Personal",
-        goal="Coordinate",
+        instructions="Coordinate",
     )
 
 
@@ -159,8 +159,10 @@ async def test_reused_operation_with_changed_inputs_cannot_change_goal() -> None
     )
     await service.create(intent())
     with pytest.raises(ValueError):
-        await service.create(intent().model_copy(update={"goal": "Another goal"}))
-    assert port.current.entries[0].intent.goal == "Coordinate"
+        await service.create(
+            intent().model_copy(update={"instructions": "Another goal"})
+        )
+    assert port.current.entries[0].intent.instructions == "Coordinate"
 
 
 @pytest.mark.anyio
@@ -194,7 +196,7 @@ async def test_same_operation_text_from_distinct_context_callers_creates_distinc
         "source_run_id": "same-opaque-run",
         "initial_declarations": ContextDeclarations(),
         "title": "Child",
-        "goal": "Coordinate",
+        "instructions": "Coordinate",
     }
     first = ContextProvisioningIntent.model_validate(
         {
@@ -241,10 +243,46 @@ async def test_a_child_is_never_provisioned_under_a_parent_that_is_not_open(
         initial_declarations=ContextDeclarations(),
         operation_id=OperationId("child-op"),
         title="Child",
-        goal="Coordinate",
+        instructions="Coordinate",
     )
     with pytest.raises(ContextLifecycleRefused) as refused:
         await service.create(child)
     assert refused.value.reason is ContextLifecycleRefusalReason.CONTEXT_NOT_OPEN
     assert (refused.value.context_id, refused.value.lifecycle) == (root_id, parent)
     assert port.current == before
+
+
+def test_records_written_with_a_goal_read_as_their_instructions() -> None:
+    """Stores written while a Context had a goal open with that text as instructions."""
+
+    recorded_intent = intent().model_dump(mode="json")
+    recorded_intent["goal"] = recorded_intent.pop("instructions")
+    recorded_intent["goal_signature"] = {
+        "arguments": None,
+        "arguments_excerpt": None,
+        "creator": {"context_id": "parent", "operation_id": "op-1"},
+        "inputs": [],
+        "return_contract": None,
+        "return_contract_excerpt": "int",
+    }
+    assert ContextProvisioningIntent.model_validate(recorded_intent) == intent()
+
+    record = ContextRecord(
+        context_id=ContextId("personal"),
+        parent_context_id=None,
+        layer=AgentRole.PERSONAL,
+        title="Personal",
+        instructions="Coordinate",
+    )
+    recorded = record.model_dump(mode="json")
+    recorded["goal"] = recorded.pop("instructions")
+    recorded["goal_signature"] = recorded_intent["goal_signature"]
+    recorded["goal_outcome"] = {
+        "kind": "returned",
+        "message_id": "returned",
+        "occurred_at": 3.0,
+        "execution_id": "run",
+        "step_id": "step",
+        "value": {"answer": 4},
+    }
+    assert ContextRecord.model_validate(recorded) == record

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -13,7 +13,6 @@ from perdura.sdk import (
     ChannelId,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
     MessageRequest,
@@ -58,7 +57,7 @@ async def test_new_secret_is_usable_by_the_context_after_host_reopen(
         async with open_lane_host(store_root) as host:
             started_result = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Save and consume a new reference across restart",
+                    instructions="Save and consume a new reference across restart",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -84,11 +83,11 @@ async def test_new_secret_is_usable_by_the_context_after_host_reopen(
                 idempotency_key=IdempotencyKey("same-run-secret-restart-wake"),
             )
             assert isinstance(sent, Success), sent
-            result = await wait_for_context_result(
+            result = await wait_for_context_completion(
                 reopened.sdk, ContextId(started.context_id)
             )
             assert isinstance(result, Success), result
             run = result.unwrap()
-            assert run.status is ContextGoalStatus.RETURNED, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
             assert run.output == {"exit_code": 0, "stdout": "[redacted-secret]"}
         assert inference.request_count == 3

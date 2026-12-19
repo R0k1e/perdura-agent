@@ -80,7 +80,7 @@ def _lifecycle_writer(root: Path, connection: Connection, cut: str) -> None:
                 ):
                     started = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="Provision a subtree for interrupted lifecycle recovery.",
+                            instructions="Provision a subtree for interrupted lifecycle recovery.",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),

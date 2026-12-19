@@ -37,7 +37,7 @@ def test_check_undefined_names_recurses_into_function_body() -> None:
     [
         pytest.param(
             "runtime",
-            "msg = me.mailbox[1][0]\nvalue = me.args.get('vendor_id')\n",
+            "msg = me.mailbox[1][0]\nvalue = me.instructions\n",
             "me",
             id="handle_check_code_accepts_agent_definition_names",
         ),

@@ -17,6 +17,7 @@ from perdura.kernel.context.work.models import (
     WorkUpdated,
 )
 from perdura.kernel.context.work.refusal_sentences import phase_refusal_sentence
+from perdura.kernel.context.work.returns import WorkReturnRefused, check_work_return
 from perdura.kernel.context.work.state import (
     WorkRefusal,
     WorkTransitionError,
@@ -49,6 +50,7 @@ def decide_create_work_item(
             goal=command.goal,
             done_when=command.done_when,
             origin=command.origin,
+            delegation=command.delegation,
         ),
         initial_refs=command.initial_refs,
     )
@@ -101,6 +103,7 @@ def decide_update_work_item(command: UpdateWorkItem, state: WorkState) -> WorkUp
         goal=command.goal,
         done_when=command.done_when,
         waiting_for=command.waiting_for,
+        progress=command.progress,
     )
 
 
@@ -112,7 +115,8 @@ def decide_complete_work_item(
 
     Completing a WorkItem runs no model judgement, so this decision
     resolves nothing, reads no configuration and does no I/O. It admits the
-    transition unless the FSM refuses the phase.
+    transition unless the FSM refuses the phase or the returned value is a
+    placeholder or misses the shape the delegator declared in ``returns``.
 
     The persisted ``done_when`` clauses are untouched here as everywhere: they
     are the results the Agent wrote, not a condition the runtime evaluates.
@@ -120,10 +124,32 @@ def decide_complete_work_item(
 
     item = state.require(command.work_item_id)
     _require_phase(item, "complete", call="complete")
+    returns = None if item.delegation is None else item.delegation.returns
+    if returns is not None and command.returned is None:
+        raise WorkRefusal(
+            "completion lacks the declared result",
+            agent_sentence=(
+                "This WorkItem was delegated with returns=; pass result= to "
+                "complete it. It stays active."
+            ),
+            phase=item.phase,
+            trigger="complete",
+        )
+    if command.returned is not None:
+        try:
+            check_work_return(command.returned.value, returns)
+        except WorkReturnRefused as refusal:
+            raise WorkRefusal(
+                str(refusal),
+                agent_sentence=f"{refusal} The WorkItem stays active.",
+                phase=item.phase,
+                trigger="complete",
+            ) from None
     return WorkCompleted(
         run_id=command.run_id,
         step_id=command.step_id,
         work_item_id=command.work_item_id,
+        returned=command.returned,
         result=WorkResultVersion(
             **command.result.model_dump(),
             version=len(item.results) + 1,

@@ -13,7 +13,7 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.sqlite_transaction import sqlite_transaction
 from loguru import logger
-from perdura.abi.execution.syscall import OperationPhase
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.bootstrap import application_host
 from perdura.infra.persistence.context.layout import context_store_path
@@ -61,7 +61,7 @@ def _pins(state: ContextState) -> dict[str, str]:
 
 
 async def _personal_with_open_workspace(host: LaneHost, inference) -> tuple[str, str]:
-    """Personal opens a continuing workspace whose creator Operation never settles."""
+    """Personal opens a continuing workspace, which waits for its next request."""
 
     personal_id = await permitted_personal_context(host)
     inference.enqueue_response(
@@ -77,13 +77,10 @@ async def _personal_with_open_workspace(host: LaneHost, inference) -> tuple[str,
     (workspace_id,) = _children(host, personal_id)
     await wait_for_context_state(
         host_server_state(host.app),
-        context_id=personal_id,
-        predicate=lambda state: any(
-            item.request.name == "workspace.open"
-            and item.phase is OperationPhase.EXECUTING
-            for item in state.operations.operations
-        ),
-        what="the workspace.open Operation stays executing",
+        context_id=workspace_id,
+        predicate=lambda state: bool(state.runs)
+        and state.runs[-1].phase is RunPhase.WAITING,
+        what="the workspace to wait for its next request",
     )
     return personal_id, workspace_id
 
@@ -134,7 +131,7 @@ async def test_a_builtin_source_change_repins_at_start_and_every_context_opens(
         assert after.record.revision == before.record.revision + 1
         assert after.log_position == before.log_position + 1
         assert after.operations.operations == before.operations.operations
-        assert after.record.goal == before.record.goal
+        assert after.record.instructions == before.record.instructions
         assert (
             after.record.declarations.permissions
             == before.record.declarations.permissions

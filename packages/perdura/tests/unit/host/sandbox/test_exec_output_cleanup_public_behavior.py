@@ -143,20 +143,10 @@ def test_artifact_and_inline_validation_public_contract(tmp_path: Path) -> None:
         runtime_identity="runtime-1",
     )
     valid_errors, valid_payload = validate_inline(
-        {"_artifact": "result.txt", "answer": 3},
-        {"_return_contract": None},
-        ctx,
+        {"_artifact": "result.txt", "answer": 3}, ctx
     )
     assert valid_errors == []
     assert valid_payload["_artifact"] == [str(artifact)]
-
-    schema_errors, _ = validate_inline(
-        {"answer": "wrong"},
-        {"_return_contract": int},
-        ctx,
-    )
-    assert len(schema_errors) == 1
-    assert "did not match its return contract" in schema_errors[0]
 
 
 async def test_cleanup_failure_exec_result_preserves_collected_tool_calls(

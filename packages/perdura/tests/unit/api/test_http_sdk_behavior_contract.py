@@ -33,7 +33,7 @@ from returns.result import Failure, Success
 
 def _context_request() -> ContextCreateRequest:
     return ContextCreateRequest(
-        goal="wire parity",
+        instructions="wire parity",
         spec=ContextCreateSpec(
             model_id="test-model",
             mcp_servers=[],

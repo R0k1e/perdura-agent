@@ -82,11 +82,12 @@ from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.authorization import is_domain_authorization
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
+    HostApprovalGrants,
     escalation_item,
     record_answer_grants,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.workspace_grants import GRANT_WORKSPACE, GrantWorkspace
 from perdura.kernel.delivery.models import DeliveryPhase, DeliveryRecord, DeliveryState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import (
@@ -419,13 +420,13 @@ class InteractionUseCases:
         self,
         runtime: ContextCommunicationRuntime,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         reopen_reclaimed: OperatorWorkspaceSenders | None = None,
         remember_always: Callable[[tuple[AlwaysAllowEntry, ...], str], Awaitable[None]]
         | None = None,
     ) -> None:
         self._runtime = runtime
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._reopen_reclaimed = reopen_reclaimed
         self._remember_always = remember_always
 
@@ -517,7 +518,7 @@ class InteractionUseCases:
                 and isinstance(reply.response, ApprovalResponse)
             ):
                 record_answer_grants(
-                    self._goal_grants,
+                    self._approval_grants,
                     str(context_id),
                     content.request.goal_epoch,
                     message_id=str(reply.reply_to_message_id),
@@ -718,7 +719,29 @@ class InteractionUseCases:
                     )
                 await self._remember_always((entry,), str(review.request_message_id))
             else:
-                self._goal_grants.grant(str(context_id), request.goal_epoch, (entry,))
+                command_id = derive_ingress_command_id(
+                    call_context.idempotency_key, GRANT_WORKSPACE
+                )
+                await self._runtime.submit(
+                    call_context,
+                    context_id,
+                    Command(
+                        command_id=command_id,
+                        name=GRANT_WORKSPACE,
+                        data=GrantWorkspace(
+                            context_id=context_id,
+                            goal_epoch=request.goal_epoch,
+                            entries=(entry,),
+                            request_message_id=review.request_message_id,
+                            message_id=derive_message_id(command_id, 0),
+                            occurred_at=self._runtime.command_time(),
+                            source=source,
+                        ),
+                    ),
+                )
+                self._approval_grants.grant(
+                    str(context_id), request.goal_epoch, (entry,)
+                )
             return AuthorizationReviewReceipt(
                 writer_context_id=context_id,
                 rule_id=derive_intent_digest(

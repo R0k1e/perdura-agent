@@ -120,7 +120,7 @@ def test_a_failed_steps_reason_survives_eviction_from_the_retained_window() -> N
             data_plane=AgentDataPlane(
                 context=AgentDataPlaneContext(
                     context_id=record.context_id,
-                    goal=record.goal,
+                    instructions=record.instructions,
                 ),
                 skills=(),
                 code_history=rendered,

@@ -41,7 +41,7 @@ def test_context_consumer_uses_selected_owner_revision_and_rejects_wrong_caller(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             secret_bindings=(
                 InstanceSecretBinding(
@@ -60,7 +60,7 @@ def test_context_consumer_uses_selected_owner_revision_and_rejects_wrong_caller(
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
     )
     configuration = resolve_context(ContextLineage(nodes=(parent, child)))
     states = {
@@ -108,7 +108,7 @@ def test_context_consumer_never_uses_instance_binding_for_missing_context_secret
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
     )
     factory = ConfiguredContextSecretResolvers(
         resolve_context(ContextLineage(nodes=(root,))), backend

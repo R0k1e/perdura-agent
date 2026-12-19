@@ -73,7 +73,7 @@ _PARK = execute_python_turn("Wait for the next tick.", "await suspend()")
 async def _create(host: LaneHost, goal: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=goal,
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(goal.replace(" ", "-")),
@@ -171,14 +171,12 @@ async def _assert_step_reads_interrupted(
 async def _assert_nothing_failed(host: LaneHost, context_id: str) -> None:
     progress = await _progress(host, context_id)
     assert progress["attention_run_id"] is None
-    assert progress["firings_held_until"] is None
     runs = progress["runs"]
     assert isinstance(runs, list)
     assert all(run["phase"] != RunPhase.FAILED.value for run in runs)
     assert all(run.get("failure_cause") is None for run in runs)
     listed = await _listed(host, context_id)
     assert listed["failed_run_count"] == 0
-    assert listed["firings_held_until"] is None
     attention = await _read(host, "/ui-api/v1/attention")
     assert attention["failed_runs"] == []
 

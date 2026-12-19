@@ -8,7 +8,9 @@ from threading import Event
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
@@ -192,7 +194,7 @@ async def test_run_route_reuses_persisted_rows_after_restart_and_refuses_deleted
             async with open_lane_host(tmp_path) as host:
                 started = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Record and return one value.",
+                        instructions="Record and return one value.",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("incremental-run"),
@@ -227,15 +229,14 @@ async def test_run_route_reuses_persisted_rows_after_restart_and_refuses_deleted
                         snapshot.runs[-1].phase is RunPhase.SUCCEEDED
                         or snapshot.runs[-1].phase
                         in {RunPhase.FAILED, RunPhase.CANCELLED}
-                        or snapshot.record.goal_outcome is not None
                     ),
                     what="Context execution to reach SUCCEEDED",
                 )
                 assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, (
                     execution_state.runs[-1]
                 )
-                settled = await wait_for_context_result(
-                    host.sdk, ContextId(run.context_id)
+                settled = await wait_for_store_completion(
+                    host.store_root, ContextId(run.context_id)
                 )
                 assert isinstance(settled, Success), settled
                 final = await host.http.get(path)

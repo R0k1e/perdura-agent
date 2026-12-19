@@ -89,7 +89,7 @@ def _child_of(parent: ContextRecord) -> ContextRecord:
         context_id=ContextId("approval-child"),
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
-        goal="Continue supplier work",
+        instructions="Continue supplier work",
     )
 
 
@@ -133,7 +133,7 @@ def test_continuing_approval_does_not_change_a_descendant_or_another_context():
         context_id=ContextId("another-root"),
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Other work",
+        instructions="Other work",
     )
     other = _decide(ContextLineage(nodes=(unrelated,)))
     assert descendant.allowed == other.allowed == (_FILE, _NETWORK)
@@ -507,7 +507,7 @@ def test_an_always_account_approval_is_a_continuing_rule():
         context_id=ContextId("another-root"),
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Other work",
+        instructions="Other work",
     )
     other = _decide(ContextLineage(nodes=(unrelated,)), (account,))
     assert other.missing == (account,)

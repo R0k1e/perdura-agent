@@ -26,24 +26,14 @@ import pytest
 from helpers.builtin_plugins import builtin_plugin_package_snapshot
 from helpers.python_values import encoded_python_value
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from perdura.abi.execution.canonical_code import (
-    ReturnConstruct,
-    ReturnConstructKind,
-    ReturnNotTaken,
-    ReturnNotTakenReason,
-)
 from perdura.abi.execution.current_context import get_sandbox_ctx, set_sandbox_ctx
 from perdura.abi.execution.expected_failure import expected_syscall_error
-from perdura.abi.execution.return_contract_excerpt import return_contract_excerpt
 from perdura.abi.execution.sandbox import ISandboxCtx, SandboxProfile
 from perdura.abi.execution.sandbox_submission import SandboxSubmissionKind
 from perdura.abi.execution.syscall import (
     OperationFailed,
     SyscallErrorCategory,
     SyscallErrorCode,
-)
-from perdura.abi.execution.value_preview import (
-    python_value_text,
 )
 from perdura.abi.execution.verification import (
     VerifyPassReceipt,
@@ -650,22 +640,6 @@ async def test_a_step_restores_the_outer_interval_timer(
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous_handler)
         signal.setitimer(signal.ITIMER_REAL, *previous_timer)
-
-
-def _return_not_taken(exec_result: StepMessage) -> ReturnNotTaken:
-    """Why the sandbox says a return was not taken, as it crossed the boundary."""
-
-    return ReturnNotTaken.model_validate(exec_result["return_not_taken"])
-
-
-def _name_from_this_step(name: str) -> ReturnNotTaken:
-    return ReturnNotTaken(
-        reason=ReturnNotTakenReason.NAME_FROM_THIS_STEP,
-        constructs=(ReturnConstruct(kind=ReturnConstructKind.NAME, name=name),),
-    )
-
-
-_UNREAD_OUTPUT = ReturnNotTaken(reason=ReturnNotTakenReason.UNREAD_OUTPUT)
 
 
 def _read_finish_payload(exec_result: StepMessage) -> object:
@@ -2109,11 +2083,11 @@ async def test_a_task_failed_raised_as_the_last_top_level_statement_is_taken(
         "if-before-a-last-raise",
     ],
 )
-async def test_a_task_failed_that_leaves_the_step_fails_the_goal_wherever_raised(
+async def test_a_task_failed_that_leaves_the_step_fails_the_run_wherever_raised(
     tmp_path: Path,
     code: str,
 ) -> None:
-    """An uncaught raise fails the goal from any position, with its own reason."""
+    """An uncaught raise fails the Run from any position, with its own reason."""
 
     context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
 
@@ -2146,30 +2120,15 @@ async def test_a_task_failed_the_step_catches_fails_nothing(tmp_path: Path) -> N
     assert exec_result["exit"] == "normal"
 
 
-def _goal_namespace(
-    workdir: Path, *, return_contract: object
-) -> tuple[SandboxProcessContext, _HostChannel, TaskExecutionNamespace]:
-    context, channel, namespace = _sandbox_runtime(workdir)
-    namespace.update_kernel("_goal_return", True)
-    namespace.update_kernel("_return_contract", return_contract)
-    namespace.update_kernel(
-        "_return_contract_excerpt",
-        None if return_contract is None else return_contract_excerpt(return_contract),
-    )
-    return context, channel, namespace
-
-
 @pytest.mark.parametrize(
     "code",
     ["kept = 1\nreturn None\n", "rows = [1]\nrows.append(2)\nreturn\n", "return\n"],
     ids=["after-a-binding", "after-a-call", "alone"],
 )
-async def test_a_valueless_return_after_other_work_ends_a_goal_without_a_shape(
+async def test_a_valueless_return_after_other_work_ends_the_run(
     tmp_path: Path, code: str
 ) -> None:
-    context, channel, namespace = _goal_namespace(
-        tmp_path / "workdir", return_contract=None
-    )
+    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
 
     await _submit(
         context, namespace, ToolMaps(), code=code, step_id="step-valueless-return"
@@ -2178,58 +2137,6 @@ async def test_a_valueless_return_after_other_work_ends_a_goal_without_a_shape(
     exec_result = channel.exec_result()
     assert exec_result["exit"] == "finish"
     assert _read_finish_payload(exec_result) is None
-
-
-async def test_a_valueless_return_waits_for_its_steps_unread_output(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _goal_namespace(
-        tmp_path / "workdir", return_contract=None
-    )
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="print('looked')\nreturn None\n",
-        step_id="step-valueless-after-print",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert _return_not_taken(exec_result) == _UNREAD_OUTPUT
-
-
-@pytest.mark.parametrize(
-    ("code", "return_contract"),
-    [
-        ("return None\n", int),
-        ("kept = 1\nreturn\n", dict),
-        ("return 7\n", None),
-    ],
-    ids=[
-        "none-under-a-contract",
-        "bare-after-work-under-a-contract",
-        "value-without-a-shape",
-    ],
-)
-async def test_a_return_its_shape_refuses_fails_the_step_with_its_own_refusal(
-    tmp_path: Path, code: str, return_contract: object
-) -> None:
-    context, channel, namespace = _goal_namespace(
-        tmp_path / "workdir", return_contract=return_contract
-    )
-
-    await _submit(
-        context, namespace, ToolMaps(), code=code, step_id="step-shape-refused"
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert exec_result["run_failure"] is False
-    assert exec_result["return_contract_refused"] is True
-    assert exec_result["failure_sentence"]
-    assert exec_result["reason"]
 
 
 async def test_turn_end_no_longer_exists_as_a_sandbox_name(
@@ -2433,94 +2340,6 @@ async def test_a_write_and_a_constant_return_share_a_block_and_finish(
     assert artifact_path.read_text(encoding="utf-8") == "hello from Perdura"
 
 
-async def test_a_deciding_and_returning_block_runs_and_fails_at_the_return(
-    tmp_path: Path,
-) -> None:
-    """The failing trajectory's Step 3 in its shortest form.
-
-    It checked what its own generator had necessarily produced and returned in
-    the same forward pass. The check runs and its output is recorded, the name
-    is bound for the next Step, and the return is not taken: the Agent gets the
-    value back as an observation instead of a finished Task.
-    """
-
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code=(
-            "x = 'generated report'\n"
-            "print('report' in x)\n"
-            "assert 'report' in x\n"
-            "return x\n"
-        ),
-        step_id="step-decide-and-return",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert exec_result["text_output"] == "True\n"
-    assert namespace["x"] == "generated report"
-    assert exec_result["failed_line"] == 4
-
-    error = await _host_step_error(exec_result)
-    assert _return_not_taken(exec_result) == _UNREAD_OUTPUT
-    assert error.expected is True
-    assert error.location == "agent_code:4"
-
-
-@pytest.mark.parametrize(
-    ("hidden_work", "expected_calls"),
-    [
-        ("return build_report(paths)\n", [2]),
-        ("return [calls.append(1) or path for path in paths]\n", [1, 1]),
-        ("return await gather_all()\n", [2]),
-    ],
-)
-async def test_a_return_that_hides_the_work_inside_its_expression_does_the_work_once(
-    tmp_path: Path,
-    hidden_work: str,
-    expected_calls: list[int],
-) -> None:
-    """The expression is evaluated exactly once, so its effect exists and its value is shown.
-
-    The value is what an Agent needs in order to check it; without evaluating
-    the expression there would be nothing to show. The failure names no tool
-    call, because the call on the return line succeeded.
-    """
-
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code=(
-            "calls = []\n"
-            "paths = ['a.txt', 'b.txt']\n"
-            "def build_report(items):\n"
-            "    calls.append(len(items))\n"
-            "    return {'files': len(items)}\n"
-            "async def gather_all():\n"
-            "    calls.append(2)\n"
-            "    return {'files': 2}\n" + hidden_work
-        ),
-        step_id="step-hidden-work",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert exec_result["failed_line"] == 9
-    assert namespace["calls"] == expected_calls
-
-    error = await _host_step_error(exec_result)
-    assert error.expected is True
-    assert error.invoked_name is None
-    assert error.boundary_refusal is None
-
-
 @pytest.mark.parametrize(
     "code",
     [
@@ -2529,7 +2348,7 @@ async def test_a_return_that_hides_the_work_inside_its_expression_does_the_work_
         "x = 1\ntry:\n    return x\nexcept KeyError:\n    return None\ny = 2\n",
     ],
 )
-async def test_an_early_return_fails_where_it_returns_and_nothing_after_it_runs(
+async def test_an_early_return_finishes_where_it_returns_and_nothing_after_it_runs(
     tmp_path: Path,
     code: str,
 ) -> None:
@@ -2546,11 +2365,10 @@ async def test_an_early_return_fails_where_it_returns_and_nothing_after_it_runs(
     )
 
     exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert _return_not_taken(exec_result) == ReturnNotTaken(
-        reason=ReturnNotTakenReason.NOT_LAST_STATEMENT
-    )
+    assert exec_result["exit"] == "finish"
+    assert _read_finish_payload(exec_result) == 1
     assert namespace["x"] == 1
+    assert "y" not in namespace
 
 
 @pytest.mark.parametrize("take_early_return", [False, True])
@@ -2575,7 +2393,6 @@ async def test_mixed_returns_follow_the_reached_canonical_verdict(
             "    effects.append('finally')\n"
             "return 7\n"
         )
-        early_line = 8
         expected_effects = (
             ["handler", "finally"] if take_early_return else ["body", "finally"]
         )
@@ -2588,7 +2405,6 @@ async def test_mixed_returns_follow_the_reached_canonical_verdict(
             "effects.append('after')\n"
             "return 7\n"
         )
-        early_line = 4
         expected_effects = ["early"] if take_early_return else ["after"]
 
     await _submit(
@@ -2597,57 +2413,8 @@ async def test_mixed_returns_follow_the_reached_canonical_verdict(
 
     exec_result = channel.exec_result()
     assert namespace["effects"] == expected_effects
-    if take_early_return:
-        assert exec_result["exit"] == "failure"
-        assert exec_result["failed_line"] == early_line
-        assert _return_not_taken(exec_result) == ReturnNotTaken(
-            reason=ReturnNotTakenReason.NOT_LAST_STATEMENT
-        )
-        error = await _host_step_error(exec_result)
-        assert error.expected is True
-        assert error.location == f"agent_code:{early_line}"
-    else:
-        assert exec_result["exit"] == "finish"
-        assert _read_finish_payload(exec_result) == 7
-
-
-async def test_a_valid_final_return_still_waits_for_output_after_an_unreached_return(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="if False:\n    return 3\nprint('review me')\nreturn 7\n",
-        step_id="step-mixed-return-output",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert exec_result["failed_line"] == 4
-    assert exec_result["text_output"] == "review me\n"
-    assert _return_not_taken(exec_result) == _UNREAD_OUTPUT
-
-
-async def test_a_later_valid_return_replaces_a_caught_early_return_verdict(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="try:\n    return 3\nexcept BaseException:\n    caught = True\nreturn 7\n",
-        step_id="step-mixed-return-replacement",
-    )
-
-    exec_result = channel.exec_result()
-    assert namespace["caught"] is True
     assert exec_result["exit"] == "finish"
-    assert _read_finish_payload(exec_result) == 7
+    assert _read_finish_payload(exec_result) == (3 if take_early_return else 7)
 
 
 async def test_a_return_that_is_never_reached_fails_nothing(tmp_path: Path) -> None:
@@ -2664,231 +2431,6 @@ async def test_a_return_that_is_never_reached_fails_nothing(tmp_path: Path) -> N
     exec_result = channel.exec_result()
     assert exec_result["exit"] == "normal"
     assert namespace["y"] == 2
-
-
-async def test_a_swallowed_not_taken_return_still_fails_the_step(
-    tmp_path: Path,
-) -> None:
-    """The verdict is recorded before the signal is raised, so a handler cannot erase it."""
-
-    workdir = tmp_path / "workdir"
-    context, channel, namespace = _sandbox_runtime(workdir)
-    marker = workdir / "before.txt"
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code=(
-            f"open({str(marker)!r}, 'w', encoding='utf-8').close()\n"
-            "value = {'k': 1}\n"
-            "handled = False\n"
-            "try:\n"
-            "    return value\n"
-            "except BaseException:\n"
-            "    handled = True\n"
-        ),
-        step_id="step-swallowed-not-taken",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert exec_result["failed_line"] == 5
-    assert namespace["handled"] is True
-    assert marker.exists()
-
-
-async def test_a_not_taken_return_states_its_value_and_the_way_forward(
-    tmp_path: Path,
-) -> None:
-    """The sentence read back from a real failed Step: line, work, value, next block."""
-
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="report = {'flight': 'AA1', 'seats': 3}\nreturn {**report}\n",
-        step_id="step-not-taken-sentence",
-    )
-
-    error = await _host_step_error(channel.exec_result())
-
-    assert error.expected is True
-    assert error.location == "agent_code:2"
-    assert _return_not_taken(channel.exec_result()) == _name_from_this_step("report")
-
-
-async def test_a_long_value_is_cut_at_the_show_bound_and_the_sentence_says_so(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="rows = ['row-%d' % index for index in range(120)]\nreturn rows[:]\n",
-        step_id="step-not-taken-long",
-    )
-
-    error = await _host_step_error(channel.exec_result())
-    assert error.expected is True
-    expected = python_value_text(namespace["rows"])
-
-    (request,) = _syscall_requests(channel, "observation.show")
-    observed = request["arguments"]["text"]
-    assert isinstance(observed, str)
-    assert observed.partition("\n")[2] == expected
-    assert _return_not_taken(channel.exec_result()) == _name_from_this_step("rows")
-
-
-def _syscall_requests(channel: _HostChannel, name: str) -> list[StepMessage]:
-    return [
-        message
-        for message in channel.messages
-        if message.get("type") == "syscall_request" and message.get("name") == name
-    ]
-
-
-class _RefusingShowChannel(_HostChannel):
-    """A host that refuses the one operation a value row is minted through."""
-
-    def send_multipart(self, parts: list[bytes]) -> None:
-        message = json.loads(parts[1].decode("utf-8"))
-        if (
-            message.get("type") != "syscall_request"
-            or message.get("name") != "observation.show"
-        ):
-            super().send_multipart(parts)
-            return
-        self.messages.append(message)
-        context = self.context
-        if context is None:
-            raise RuntimeError("_RefusingShowChannel: context is not bound")
-        pending = context.pending_syscalls.get(str(message["operation_id"]))
-        if pending is None or pending.done():
-            return
-        pending.set_result(
-            {
-                "operation_id": message["operation_id"],
-                "outcome": {
-                    "kind": "failed",
-                    "error": {
-                        "category": "policy",
-                        "code": "tool_denied",
-                        "developer": {"summary": "show is not permitted for this Task"},
-                        "agent_sentence": "show is not permitted for this Task",
-                        "details": {},
-                    },
-                },
-            }
-        )
-
-
-async def test_a_not_taken_return_mints_its_value_as_a_show_observation(
-    tmp_path: Path,
-) -> None:
-    """The value is its own Mailbox item, minted through the show mechanism.
-
-    The runtime is a second caller of the syscall `show(value)` makes: the full
-    text rides as labelled `text`, with the host applying ordinary character paging,
-    and the failure sentence names the row by that label.
-    """
-
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="rows = ['row-%d' % index for index in range(120)]\nreturn rows[:]\n",
-        step_id="step-value-row",
-    )
-
-    (request,) = _syscall_requests(channel, "observation.show")
-    text = python_value_text(namespace["rows"])
-    arguments = request["arguments"]
-    observed = arguments["text"]
-    assert isinstance(observed, str)
-    assert observed.partition("\n")[2] == text
-    exec_result = channel.exec_result()
-    assert channel.messages.index(request) < channel.messages.index(exec_result)
-
-    error = await _host_step_error(exec_result)
-    assert error.expected is True
-    assert error.location == "agent_code:2"
-
-
-async def test_a_swallowed_not_taken_return_still_mints_its_value(
-    tmp_path: Path,
-) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="try:\n    return {'k': 1}\nexcept BaseException:\n    pass\n",
-        step_id="step-swallowed-value-row",
-    )
-
-    (request,) = _syscall_requests(channel, "observation.show")
-    observed = request["arguments"]["text"]
-    assert isinstance(observed, str)
-    assert observed.partition("\n")[2] == '{"k": 1}'
-
-
-async def test_a_refused_value_row_never_costs_the_failure(tmp_path: Path) -> None:
-    """A denied `show` degrades to no row and no row clause; the Step fails the same."""
-
-    channel = _RefusingShowChannel()
-    context = _sandbox_context(tmp_path / "workdir", channel)
-    set_sandbox_ctx(SandboxCtxBus(context))
-    namespace = TaskExecutionNamespace(
-        context,
-        kernel_ns=build_system_namespace(context, [], {}),
-    )
-    context.namespace_ref = namespace
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="report = {'flight': 'AA1'}\nreturn {**report}\n",
-        step_id="step-refused-value-row",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert exec_result["failed_line"] == 2
-    error = await _host_step_error(exec_result)
-    assert error.expected is True
-    assert error.location == "agent_code:2"
-    assert _return_not_taken(exec_result) == _name_from_this_step("report")
-
-
-async def test_only_a_not_taken_return_mints_a_value_row(tmp_path: Path) -> None:
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="report = {'checked': 3}\n",
-        step_id="step-bind",
-    )
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="return report\n",
-        step_id="step-conforming-return",
-        seq=2,
-    )
-
-    assert _syscall_requests(channel, "observation.show") == []
 
 
 _ADMITTED_RETURN_PRELUDE = (
@@ -2955,49 +2497,23 @@ async def test_every_lone_return_of_a_pure_expression_over_held_names_finishes(
 
 
 @pytest.mark.parametrize(
-    ("code", "reason", "constructs"),
+    ("code", "payload"),
     [
-        (
-            "return {'n': len(paths), 'p': str(first)}\n",
-            ReturnNotTakenReason.PRODUCED_VALUE,
-            [(ReturnConstructKind.CALL, "len"), (ReturnConstructKind.CALL, "str")],
-        ),
-        (
-            "return [path.upper() for path in paths]\n",
-            ReturnNotTakenReason.PRODUCED_VALUE,
-            [
-                (ReturnConstructKind.COMPREHENSION, None),
-                (ReturnConstructKind.CALL, "path.upper"),
-            ],
-        ),
-        (
-            "return (lambda: total)()\n",
-            ReturnNotTakenReason.PRODUCED_VALUE,
-            [(ReturnConstructKind.CALL, None), (ReturnConstructKind.LAMBDA, None)],
-        ),
-        (
-            "paths.sort()\nreturn paths[0]\n",
-            ReturnNotTakenReason.NAME_FROM_THIS_STEP,
-            [(ReturnConstructKind.NAME, "paths")],
-        ),
-        (
-            "total = total + 1\nreturn {'total': total}\n",
-            ReturnNotTakenReason.NAME_FROM_THIS_STEP,
-            [(ReturnConstructKind.NAME, "total")],
-        ),
-        (
-            "import json\nreturn json.decoder.__name__\n",
-            ReturnNotTakenReason.NAME_FROM_THIS_STEP,
-            [(ReturnConstructKind.NAME, "json")],
-        ),
+        ("return {'n': len(paths), 'p': str(first)}\n", {"n": 2, "p": "first"}),
+        ("return [path.upper() for path in paths]\n", ["A.TXT", "B.TXT"]),
+        ("return (lambda: total)()\n", 7),
+        ("paths.sort()\nreturn paths[0]\n", "a.txt"),
+        ("total = total + 1\nreturn {'total': total}\n", {"total": 8}),
+        ("import json\nreturn json.decoder.__name__\n", "json.decoder"),
     ],
 )
-async def test_a_return_that_calls_or_reads_a_name_this_step_bound_is_not_taken(
+async def test_a_return_that_calls_or_reads_a_name_this_step_bound_finishes(
     tmp_path: Path,
     code: str,
-    reason: ReturnNotTakenReason,
-    constructs: list[tuple[ReturnConstructKind, str | None]],
+    payload: object,
 ) -> None:
+    """A return ends the Run with its value, however the Step produced it."""
+
     context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
 
     await _submit(
@@ -3014,15 +2530,13 @@ async def test_a_return_that_calls_or_reads_a_name_this_step_bound_is_not_taken(
         namespace,
         ToolMaps(),
         code=code,
-        step_id="step-not-taken-return",
+        step_id="step-computed-return",
         seq=2,
     )
 
     exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    not_taken = _return_not_taken(exec_result)
-    assert not_taken.reason is reason
-    assert [(c.kind, c.name) for c in not_taken.constructs] == constructs
+    assert exec_result["exit"] == "finish"
+    assert _read_finish_payload(exec_result) == payload
 
 
 async def test_a_block_that_calls_suspend_is_not_constrained(tmp_path: Path) -> None:
@@ -3058,7 +2572,7 @@ async def test_a_block_that_calls_suspend_is_not_constrained(tmp_path: Path) -> 
     "submission_kind",
     [SandboxSubmissionKind.CODE_RESOURCE],
 )
-async def test_only_an_agent_step_body_is_judged_for_its_return_shape(
+async def test_a_code_resource_runs_its_body_and_returns_its_value(
     tmp_path: Path,
     submission_kind: SandboxSubmissionKind,
 ) -> None:
@@ -3124,10 +2638,9 @@ async def test_a_return_reached_after_the_step_printed_is_not_taken(
 
     exec_result = channel.exec_result()
     assert exec_result["exit"] == "failure"
-    assert _return_not_taken(exec_result) == _UNREAD_OUTPUT
+    assert exec_result["return_not_taken"] is True
     assert exec_result["failed_line"] == return_line
     assert exec_result["text_output"] == printed
-    assert len(_syscall_requests(channel, "observation.show")) == 1
     error = await _host_step_error(exec_result)
     assert error.expected is True
     assert error.location == f"agent_code:{return_line}"
@@ -3153,7 +2666,7 @@ async def test_a_return_reached_after_the_step_showed_something_is_not_taken(
 
     exec_result = channel.exec_result()
     assert exec_result["exit"] == "failure"
-    assert _return_not_taken(exec_result) == _UNREAD_OUTPUT
+    assert exec_result["return_not_taken"] is True
     assert exec_result["failed_line"] == 2
     assert exec_result["text_output"] == ""
 
@@ -3187,37 +2700,6 @@ async def test_a_return_reached_with_no_step_output_finishes(
     assert _read_finish_payload(exec_result) == payload
 
 
-async def test_output_of_an_earlier_step_does_not_hold_a_later_return(
-    tmp_path: Path,
-) -> None:
-    """The next Step has read what this one printed; its lone return is taken."""
-
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="print('looked')\nreturn 'done'\n",
-        step_id="step-held-return",
-    )
-    assert channel.exec_result()["exit"] == "failure"
-    channel.messages.clear()
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="return 'done'\n",
-        step_id="step-return-alone",
-        seq=2,
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "finish"
-    assert _read_finish_payload(exec_result) == "done"
-
-
 async def test_a_lone_return_whose_own_source_warns_still_finishes(
     tmp_path: Path,
 ) -> None:
@@ -3242,27 +2724,6 @@ async def test_a_lone_return_whose_own_source_warns_still_finishes(
     assert exec_result["exit"] == "finish"
     assert str(exec_result["text_output"]).startswith("SyntaxWarning at line 1: ")
     assert _read_finish_payload(exec_result) == "C:\\dir"
-
-
-async def test_a_block_that_prints_under_a_source_warning_is_still_held(
-    tmp_path: Path,
-) -> None:
-    """The warning excuses nothing the block itself wrote after it."""
-
-    context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code='print("looked")\nreturn "C:\\dir"\n',
-        step_id="step-warned-printing-return",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert _return_not_taken(exec_result) == _UNREAD_OUTPUT
-    assert exec_result["failed_line"] == 2
 
 
 async def test_a_lone_return_of_a_name_bound_under_a_warning_emits_nothing(
@@ -3303,7 +2764,7 @@ async def test_a_lone_return_of_a_name_bound_under_a_warning_emits_nothing(
     "submission_kind",
     [SandboxSubmissionKind.CODE_RESOURCE],
 )
-async def test_only_an_agent_step_return_waits_for_its_output(
+async def test_a_code_resource_prints_and_finishes_with_its_value(
     tmp_path: Path,
     submission_kind: SandboxSubmissionKind,
 ) -> None:
@@ -3700,7 +3161,7 @@ async def test_a_failure_the_report_cannot_describe_still_fails_the_step_at_once
     assert channel.messages[-1]["exit"] == "normal"
 
 
-async def test_a_name_taken_from_an_awaited_call_is_returned_in_a_later_step(
+async def test_a_name_taken_from_an_awaited_call_is_returned_in_the_same_step(
     tmp_path: Path,
 ) -> None:
     context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
@@ -3711,20 +3172,6 @@ async def test_a_name_taken_from_an_awaited_call_is_returned_in_a_later_step(
         ToolMaps(),
         code="async def two():\n    return 2\n\ncount = await two()\nreturn count\n",
         step_id="step-unseen-value",
-    )
-
-    exec_result = channel.exec_result()
-    assert exec_result["exit"] == "failure"
-    assert _return_not_taken(exec_result).reason is ReturnNotTakenReason.UNSEEN_VALUE
-    channel.messages.clear()
-
-    await _submit(
-        context,
-        namespace,
-        ToolMaps(),
-        code="return count\n",
-        step_id="step-seen-value",
-        seq=2,
     )
 
     exec_result = channel.exec_result()

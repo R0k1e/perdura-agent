@@ -79,7 +79,9 @@ class EmailInboundService:
             event,
             occurred_at=self._runtime.command_time(),
         )
-        await CommunicationIngressService(self._runtime, goal_grants=None).ingest_bound(
+        await CommunicationIngressService(
+            self._runtime, approval_grants=None
+        ).ingest_bound(
             envelope,
             context_id=context_id,
             channel_id=channel_id,

@@ -175,7 +175,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
                     "/api/v1/contexts",
                     headers={"Idempotency-Key": "run:delayed-observer"},
                     json={
-                        "goal": "park",
+                        "instructions": "park",
                         "spec": {"model_id": "fake-model", "mcp_servers": []},
                     },
                 )
@@ -218,7 +218,7 @@ async def test_close_joins_delayed_fanout_before_releasing_its_plugin_view(
                     headers={"Idempotency-Key": "create:after-delayed-observer"},
                     json={
                         "name": "sibling",
-                        "goal": "Advance residency after release",
+                        "instructions": "Advance residency after release",
                     },
                 )
                 assert sibling.status_code == 200, sibling.text
@@ -281,7 +281,7 @@ async def test_observer_joins_plugin_preparation_with_context_owned_failure_and_
                         "/api/v1/contexts",
                         headers={"Idempotency-Key": "run:observer-preparation"},
                         json={
-                            "goal": "park",
+                            "instructions": "park",
                             "spec": {"model_id": "fake-model", "mcp_servers": []},
                         },
                     )

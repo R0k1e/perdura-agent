@@ -90,7 +90,7 @@ def _source(*rules: ObjectPermissionRule) -> _Source:
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Workspace",
-                    goal="",
+                    instructions="",
                     declarations=ContextDeclarations(
                         permissions=PermissionConfiguration(rules=rules)
                     ),
@@ -222,7 +222,7 @@ async def test_a_parent_none_does_not_deny_a_read_and_always_allow_is_exact(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
     )
     child = source.current.nodes[-1].model_copy(
         update={"parent_context_id": parent.context_id}

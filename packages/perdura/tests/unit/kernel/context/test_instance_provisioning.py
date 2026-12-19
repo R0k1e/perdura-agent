@@ -59,7 +59,7 @@ def root_intent() -> ContextProvisioningIntent:
         layer=AgentRole.PERSONAL,
         operation_id=OperationId("provision-root"),
         title="Personal",
-        goal="Coordinate work",
+        instructions="Coordinate work",
     )
 
 
@@ -107,7 +107,7 @@ def test_provision_retry_keeps_identity_but_changed_input_conflicts() -> None:
     with pytest.raises(ValueError):
         admit_context_intent(
             directory,
-            intent.model_copy(update={"goal": "Changed"}),
+            intent.model_copy(update={"instructions": "Changed"}),
             MessageId("another"),
         )
 
@@ -124,7 +124,7 @@ def test_child_requires_an_acknowledged_parent_and_never_name_merges() -> None:
         layer=AgentRole.WORKSPACE,
         operation_id=OperationId("child-op"),
         title="Same name",
-        goal="First",
+        instructions="First",
     )
     with pytest.raises(ValueError):
         admit_context_intent(directory, child, MessageId("child-intent"))
@@ -164,7 +164,7 @@ def test_only_a_workspace_of_personal_records_an_existing_folder() -> None:
         parent_context_id=root.context_id,
         layer=AgentRole.WORKSPACE,
         operation_id=OperationId("workspace-op"),
-        goal="Work in place",
+        instructions="Work in place",
         workspace_folder=folder,
     )
     directory = acknowledge_context_ready(
@@ -385,7 +385,7 @@ def test_acknowledgement_preserves_every_entry_and_changes_only_readiness_eviden
             layer=AgentRole.WORKSPACE,
             operation_id=OperationId(f"provision:{owner}"),
             title="Work",
-            goal="Retain metadata",
+            instructions="Retain metadata",
             initial_responsible=responsible_descriptor(owner),
             initial_declarations=ContextDeclarations(),
             parent_endpoint=root.initial_responsible,
@@ -426,7 +426,7 @@ def test_recovered_directory_refuses_cycles_without_a_path_to_its_root() -> None
                 layer=AgentRole.WORKSPACE,
                 operation_id=OperationId(owner),
                 title=owner,
-                goal="",
+                instructions="",
             ),
             provisioning_message_id=MessageId(owner),
         )
@@ -450,7 +450,7 @@ def _child(
         layer=layer,
         operation_id=OperationId(f"{context_id}-op"),
         title=f"Child {context_id}",
-        goal=f"Goal of {context_id}",
+        instructions=f"Goal of {context_id}",
     )
 
 
@@ -568,7 +568,7 @@ def _workspace_intent(
         layer=AgentRole.WORKSPACE,
         operation_id=operation_id,
         title="Workspace",
-        goal="Work",
+        instructions="Work",
     )
 
 

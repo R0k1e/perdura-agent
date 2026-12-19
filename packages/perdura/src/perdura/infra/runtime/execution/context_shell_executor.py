@@ -76,8 +76,8 @@ from perdura.infra.runtime.sandbox.process_env import build_task_process_environ
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
-    bind_allow_once_goal,
+    HostApprovalGrants,
+    bind_approval_grants,
 )
 from perdura.kernel.context.resolution import ContextLineage, ResolvedContext
 from perdura.kernel.messaging.command import Command
@@ -114,7 +114,7 @@ class ContextShellExecutor:
         filesystems: CurrentRunFilesystem,
         launch: SubscriptionShellLaunchFactory,
         secret_backend: SecretOperationPort,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         host_environment: HostExecutionSnapshot,
         host_execution: HostExecutionPolicy,
         upstream_proxy: TaskEgressUpstreamProxy | None,
@@ -125,7 +125,7 @@ class ContextShellExecutor:
         self._filesystems = filesystems
         self._launch = launch
         self._secret_backend = secret_backend
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._host_environment = host_environment
         self._host_execution = host_execution
         self._upstream_proxy = upstream_proxy
@@ -195,10 +195,14 @@ class ContextShellExecutor:
                         "The shell's Context authority changed before launch."
                     )
                 leaf = lineage.nodes[-1]
-                with bind_allow_once_goal(
-                    self._goal_grants,
+                held = self._runtime.resident_state(context_id)
+                with bind_approval_grants(
+                    self._approval_grants,
                     str(context_id),
                     leaf.permission_goal_epoch,
+                    workspace=held.workspace_grants
+                    if held.record.permission_goal_epoch == leaf.permission_goal_epoch
+                    else (),
                 ):
                     yield CurrentFilePolicy(
                         instance_id=LOCAL_INSTANCE_ID,
@@ -228,7 +232,7 @@ class ContextShellExecutor:
         egress = TaskEgressAuthority(
             admission=ContextNetworkAdmission(
                 context_id,
-                self._goal_grants,
+                self._approval_grants,
                 self._runtime,
                 ContextOwnedPermissions(
                     ContextLivePermissions(

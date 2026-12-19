@@ -100,7 +100,7 @@ def _active_started_state() -> tuple[ContextState, StepId]:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Capture",
-        goal="Record file effects",
+        instructions="Record file effects",
     )
     state = bind_responsible(
         ContextState(

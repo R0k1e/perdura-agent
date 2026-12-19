@@ -49,7 +49,7 @@ async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
         ):
             started_result = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal=task,
+                    instructions=task,
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -69,7 +69,6 @@ async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
                     snapshot.runs[-1].phase is RunPhase.WAITING
                     or snapshot.runs[-1].phase
                     in {RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.SUCCEEDED}
-                    or snapshot.record.goal_outcome is not None
                 ),
                 what="Context execution to reach WAITING",
             )

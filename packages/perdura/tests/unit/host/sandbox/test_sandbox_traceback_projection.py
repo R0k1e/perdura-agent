@@ -89,7 +89,6 @@ async def _agent_failure_reason(
     assert result["failed_code"] == agent_code
     assert result["failed_line"] == 1
     assert result["run_failure"] is False
-    assert result["return_contract_refused"] is False
     reason = result["reason"]
     return reason
 

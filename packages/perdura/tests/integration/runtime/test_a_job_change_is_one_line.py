@@ -409,8 +409,7 @@ async def test_a_title_change_is_recorded_without_agent_delivery_or_waking(
     )
     assert definitions.has_presentation(CONTEXT_METADATA_CHANGED) is True
     assert state.record.title == "Renamed Context"
-    assert state.record.goal == current.goal
-    assert state.record.goal_signature == current.goal_signature
+    assert state.record.instructions == current.instructions
     assert state.record.revision == current.revision + 1
 
 

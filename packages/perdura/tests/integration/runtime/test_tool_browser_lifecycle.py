@@ -27,7 +27,12 @@ import anyio
 import httpx
 import pytest
 import yaml
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
 from helpers.grounded_work_prelude import (
     GROUNDED_WORK_PRELUDE_STEPS,
     grounded_programs,
@@ -81,6 +86,7 @@ from perdura.infra.config.paths import instance_config_path
 from perdura.infra.runtime.execution.run_network_admission import RunNetworkAdmission
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.communication.models import InteractionRequestContent
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.plugins.builtin.browser.browser_results import BROWSER_READ_CHAR_BUDGET
 from perdura.plugins.builtin.browser.locator_surface_generated import (
     PLAYWRIGHT_DEFAULT_TIMEOUT_MS,
@@ -94,7 +100,6 @@ from perdura.primitive.text import (
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
     ContextLifecycle,
@@ -114,13 +119,11 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.browser")
 
 
-async def _run_steps(store_root: Path, run: ContextCompletionReport):
+async def _run_steps(store_root: Path, run: RunOutcome):
     return await read_test_context_steps(store_root, ContextId(run.context_id))
 
 
-async def _step_context_at_index(
-    store_root: Path, run: ContextCompletionReport, step_index: int
-):
+async def _step_context_at_index(store_root: Path, run: RunOutcome, step_index: int):
     steps = await _run_steps(store_root, run)
     step = steps[step_index]
     return await read_test_run_step_context(
@@ -924,8 +927,8 @@ async def _delivered_waits_facet(
         waits_settled.set()
     assert isinstance(completed, Success), completed
     run = completed.unwrap()
-    assert run.execution_status.value in {"idle", "waiting"}, run
-    assert run.execution_error is None, run
+    assert context_execution_status(run.state).value in {"idle", "waiting"}, run
+    assert run.error is None, run
 
     report = await read_written_json_object(
         store_root,
@@ -2898,7 +2901,7 @@ report = {"title": page_title, "value": condition_value["value"]}
                 ) as client:
                     created = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="retain a browser through later conversation work",
+                            instructions="retain a browser through later conversation work",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -2915,10 +2918,9 @@ report = {"title": page_title, "value": condition_value["value"]}
                     before = state.services.runtime.resident_state(
                         ContextId(context.context_id)
                     )
-                    # A later goal keeps this same page without a stored
+                    # A later Run keeps this same page without a stored
                     # endpoint rule while the instance allows network access.
-                    assert before.record.goal_outcome is not None
-                    assert before.record.permission_goal_epoch == 1
+                    assert first.unwrap().status is RunOutcomeStatus.RETURNED
                     assert before.record.declarations.permissions.rules == ()
                     assert state.services.runtime.state.settings.network
                     for key, text in (
@@ -2954,9 +2956,9 @@ report = {"title": page_title, "value": condition_value["value"]}
                     completed = await wait_for_context_state(
                         state,
                         context_id=context.context_id,
-                        predicate=lambda current: current.record.goal_outcome
-                        is not None
-                        and current.record.goal_outcome != before.record.goal_outcome,
+                        predicate=lambda current: current.runs[-1].invocation.run_id
+                        != before.runs[-1].invocation.run_id
+                        and run_outcome(current).status is not RunOutcomeStatus.PENDING,
                         what="the resumed browser wait result to be read",
                     )
                     assert len(completed.steps) == 5, completed.steps
@@ -3039,7 +3041,7 @@ except OperationFailed as error:
                 ):
                     created = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="keep a page while its next execution loses network access",
+                            instructions="keep a page while its next execution loses network access",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),
@@ -3082,8 +3084,11 @@ except OperationFailed as error:
                         what="the successor execution to report its network refusal",
                     )
                     assert after.steps[2].run_id != before.steps[-1].run_id
-                    assert after.record.goal_outcome is not None
-                    assert after.record.goal_outcome != before.record.goal_outcome
+                    assert (
+                        after.runs[-1].invocation.run_id
+                        != before.runs[-1].invocation.run_id
+                    )
+                    assert run_outcome(after).status is not RunOutcomeStatus.PENDING
                     assert after.runs[0] == before.runs[0]
                     assert after.steps[2].terminal is not None
                     assert after.steps[2].terminal.error is None, after.steps[
@@ -3314,7 +3319,7 @@ await page.goto("http://0.0.0.0:{origin.port}/")
                 ):
                     created = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="Observe one retained browser connection.",
+                            instructions="Observe one retained browser connection.",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=(),

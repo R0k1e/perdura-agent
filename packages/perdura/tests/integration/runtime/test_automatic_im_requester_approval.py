@@ -5,6 +5,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import headers, open_lane_host
@@ -181,7 +182,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         )
                     created = await host.sdk.contexts.create(
                         ContextCreateRequest(
-                            goal="Bind the synthetic requester conversation",
+                            instructions="Bind the synthetic requester conversation",
                             spec=ContextCreateSpec(
                                 model_id=SCRIPTED_MODEL_ID,
                                 mcp_servers=(),
@@ -198,8 +199,8 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                     initialized = await wait_for_context_state(
                         state,
                         context_id=owner,
-                        predicate=lambda current: current.record.goal_outcome
-                        is not None
+                        predicate=lambda current: run_outcome(current).status
+                        is not RunOutcomeStatus.PENDING
                         or any(run.phase is RunPhase.FAILED for run in current.runs)
                         or any(
                             step.terminal is not None
@@ -320,7 +321,7 @@ async def test_a_file_miss_reaches_its_im_requester_and_only_the_answer_writes_r
                         ).outcome
                         is not None
                         and (
-                            current.record.goal_outcome is not None
+                            run_outcome(current).status is not RunOutcomeStatus.PENDING
                             or any(
                                 step.terminal is not None
                                 and step.terminal.error is not None

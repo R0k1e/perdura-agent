@@ -46,7 +46,7 @@ CORE = ("primitives", "tool-context", "tool-file", "plugin")
 async def _open_parked_context(host: LaneHost, key: str) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Open a Context for plugin disablement.",
+            instructions="Open a Context for plugin disablement.",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(key),

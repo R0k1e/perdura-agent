@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from helpers.context_completion import RunOutcomeStatus
 from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
 from helpers.tool_sandbox_lane_support import owned_context_permissions
@@ -27,9 +28,6 @@ from perdura.kernel.execution.sandbox_errors import (
     EXEC_DEADLINE_STOP_STEP_ERROR_LOCATION,
     is_dead_residency_error,
     is_exec_deadline_stop_error,
-)
-from perdura.sdk import (
-    ContextExecutionStatus,
 )
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
@@ -152,9 +150,7 @@ async def test_a_stopped_step_fails_in_place_and_keeps_its_bindings(
 ) -> None:
     run = await _run(tmp_path, monkeypatch)
 
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
-    )
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
     _first, *stopped_steps, after = run.steps()
     assert len(stopped_steps) == len(_TAILS), [step.seq for step in run.steps()]
     for tail, stopped in zip(_TAILS, stopped_steps, strict=True):

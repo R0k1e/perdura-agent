@@ -199,7 +199,7 @@ def _state(*schedules: ScheduleRecord) -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Context",
-            goal="",
+            instructions="",
         ),
         schedules=ScheduleState(schedules=schedules),
         events=EventState().register(subscription, MessageId("registered")),

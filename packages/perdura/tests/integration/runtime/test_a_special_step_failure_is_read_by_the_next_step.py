@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus
 from helpers.queued_inference import ScriptedTurn, SeveralCallsTurn, execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
 from perdura.abi.execution.step_mode import StepMode
@@ -23,7 +24,6 @@ from perdura.kernel.execution.models import (
 from perdura.kernel.execution.step_decision import COMPLETION_PARSE_ERROR_LOCATION
 from perdura.kernel.run.answered_call import answered_call_for_step
 from perdura.kernel.run.projections import StepProjection
-from perdura.sdk import ContextExecutionStatus
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -60,9 +60,7 @@ async def _run_with_a_maintenance_step(
         task="take two Steps, be maintained, and return",
         settings=_ONE_TURN_WINDOW,
     )
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
-    )
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
     steps = run.steps()
     (maintenance,) = (step for step in steps if step.mode is StepMode.MAINTENANCE)
     following = steps[int(maintenance.seq) + 1]
@@ -147,9 +145,7 @@ async def test_maintenance_keeps_its_namespace_without_finishing_the_task(
         task="keep a maintenance namespace",
         settings=_ONE_TURN_WINDOW,
     )
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
-    )
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
     assert run.result.output == 42
     (maintenance,) = (step for step in run.steps() if step.mode is StepMode.MAINTENANCE)
     assert maintenance.terminal is not None

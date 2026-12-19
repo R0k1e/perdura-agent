@@ -106,7 +106,7 @@ it("dismisses management menus on outside press and Escape while keeping archive
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   } finally { await view.close(); }
 });
-const detail = (contextId: string, revision: number, lifecycle = "open") => ({ context_id: contextId, layer: "workspace", parent_context_id: null, title: contextId, goal: "Keep the material", lifecycle, revision, cursor: String(revision), observed_at: 1, application_count: 0, responsible: null });
+const detail = (contextId: string, revision: number, lifecycle = "open") => ({ context_id: contextId, layer: "workspace", parent_context_id: null, title: contextId, instructions: "Keep the material", lifecycle, revision, cursor: String(revision), observed_at: 1, application_count: 0, responsible: null });
 async function observe(check: () => void) { await act(async () => { await vi.waitFor(check, untilObserved); }); }
 async function mount(onAction?: () => void, workspaceTitle: string | null = "Research notes", menu = false) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -214,7 +214,7 @@ it("keeps the receipt mounted when canonical directory refetch removes the delet
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     if (init?.method === "POST") { deleted = true; return Response.json({ workspace_id: "owner", deleted_context_ids: ["owner"], phase: "deleted", backup_location: "/private/exact-selected-attempt" }); }
-    if (path === "/ui-api/v1/workspaces") { directoryReads++; return Response.json({ observed_at: 1, items: deleted ? [] : [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", title: null, goal: null, lifecycle: null, revision: null, availability: "unavailable", unavailable_reason: "writer quarantined" }] }); }
+    if (path === "/ui-api/v1/workspaces") { directoryReads++; return Response.json({ observed_at: 1, items: deleted ? [] : [{ context_id: "owner", layer: "workspace", parent_context_id: "personal", title: null, instructions: null, lifecycle: null, revision: null, availability: "unavailable", unavailable_reason: "writer quarantined" }] }); }
     return Response.json({ detail: { code: "unavailable", detail: { context_id: "owner" }, message: "Context owner unavailable", request_id: "directory-delete" } }, { status: 503 });
   })));
   const api = createApiClient("https://workspace.example");

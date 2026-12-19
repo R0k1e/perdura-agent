@@ -32,7 +32,7 @@ async def test_a_step_that_searches_and_suspends_stays_waiting(
     state = host_server_state(host.app)
     started_result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="search once then suspend with nothing declared",
+            instructions="search once then suspend with nothing declared",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=[],

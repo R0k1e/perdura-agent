@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -17,7 +20,6 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -137,7 +139,7 @@ async def test_a_package_install_lands_in_this_interpreter_and_uninstall_leaves_
     lane_inference.load((_INSTALL_RELOAD_UNINSTALL,))
     started = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="install into this interpreter",
+            instructions="install into this interpreter",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -147,10 +149,12 @@ async def test_a_package_install_lands_in_this_interpreter_and_uninstall_leaves_
     )
     assert isinstance(started, Success), started
     receipt = started.unwrap()
-    result = await wait_for_context_completion(host.sdk, ContextId(receipt.context_id))
+    result = await wait_for_store_completion(
+        host.store_root, ContextId(receipt.context_id)
+    )
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.execution_error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     report = await host.read(
         read_written_json_object,
         ContextId(run.context_id),

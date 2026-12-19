@@ -28,7 +28,7 @@ from perdura.infra.runtime.execution.step_runtime_preparation import (
 from perdura.infra.runtime.execution.task_environment import TaskEnvironmentProvision
 from perdura.infra.runtime.instance_cache import CacheArea
 from perdura.kernel.context.filesystem import ContextFilesystemRoots
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.namespace_generation import (
@@ -58,7 +58,7 @@ class RunMemoryPreparation(Protocol):
 
 @dataclass(frozen=True)
 class ProductionPythonRuntimeFactoryBuilder:
-    goal_grants: GoalApprovalGrants
+    approval_grants: HostApprovalGrants
     instance_root: Path
     access: ContextActorAccess
     configurations: ContextRuntimeQueries
@@ -100,7 +100,7 @@ class ProductionPythonRuntimeFactoryBuilder:
             )
 
         live = RecordedLiveStepExecutionFactory(
-            goal_grants=self.goal_grants,
+            approval_grants=self.approval_grants,
             settlement_timeout_seconds=execution.step_settlement_timeout_seconds,
             access=self.access,
             configurations=self.configurations,

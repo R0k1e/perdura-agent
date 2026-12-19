@@ -65,7 +65,7 @@ async function render(contextId: string, lifecycle: "open" | "closed") {
           layer: "workspace", parent_context_id: "personal",
           availability: "available",
           title: contextId,
-          goal: "",
+          instructions: "",
           lifecycle,
           revision: 3,
         }],

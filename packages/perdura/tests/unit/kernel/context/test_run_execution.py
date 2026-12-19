@@ -56,11 +56,6 @@ from perdura.kernel.context.skill.commands import (
     skill_message_definitions,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.work.models import (
-    CreateWorkItem,
-    WorkItemOrigin,
-    WorkPhase,
-)
 from perdura.kernel.execution.code_history_compaction import (
     CodeHistoryCompactionPlan,
     CodeHistorySourceRange,
@@ -103,7 +98,6 @@ from perdura.kernel.messaging.definition_installation import (
 )
 from perdura.kernel.messaging.definition_registry import MessageDefinitionRegistry
 from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
-from perdura.kernel.run.boundary_refusal import RunBoundaryKind
 from perdura.kernel.run.budget_crossing import ContextBudgetCrossing
 from perdura.kernel.run.commands import (
     CancelRun,
@@ -156,7 +150,6 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     StepId,
     StepSeq,
-    WorkItemId,
 )
 from perdura.primitive.operation_identity import (
     DECISION_OPERATION_ORDINAL,
@@ -187,7 +180,7 @@ def _state(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Durable goal",
+            instructions="Durable goal",
             declarations=ContextDeclarations(
                 settings=settings, plugin_bindings=plugin_bindings
             ),
@@ -468,63 +461,6 @@ def test_step_read_capture_commits_to_the_same_context_operation_authority() -> 
     assert operation.phase is OperationPhase.SETTLED
     assert operation.outcome is OperationOutcome.SUCCEEDED
     assert settled.step(StepId("step")).terminal is not None
-
-
-def test_return_is_refused_while_context_work_remains_open() -> None:
-    opened = _step(_running())
-    planned = _apply(
-        opened,
-        "work.create",
-        CreateWorkItem(
-            context_id=ContextId("research"),
-            work_item_id=WorkItemId("ongoing-plan"),
-            goal="Long-lived responsibility",
-            done_when=("Its result is accepted",),
-            initial_refs=(),
-            origin=WorkItemOrigin.AGENT,
-            message_id=MessageId("plan-created"),
-            occurred_at=OccurredAt(2),
-        ),
-    )
-    value = python_value_ref("answer")
-    settled = _apply(
-        planned,
-        "run.record_step_exit",
-        RecordStepExit(
-            context_id=ContextId("research"),
-            run_id=RunId("first"),
-            step_id=StepId("step"),
-            attempt=1,
-            terminal=StepTerminal(
-                kind=StepTerminalKind.COMPLETED,
-                output=StepOutput(value=value),
-                error=None,
-            ),
-            transition=RunReturn(value=value),
-            message_id=MessageId("returned"),
-            occurred_at=OccurredAt(3),
-            source=SOURCE,
-        ),
-    )
-    assert settled.run(RunId("first")).phase is RunPhase.RUNNING
-    terminal = settled.step(StepId("step")).terminal
-    assert terminal is not None
-    assert terminal.kind is StepTerminalKind.FAILED
-    assert terminal.error is not None
-    refusal = terminal.error.boundary_refusal
-    assert refusal is not None
-    assert refusal.boundary is RunBoundaryKind.SUCCEED
-    assert [held.work_item_id for held in refusal.held_by] == [
-        WorkItemId("ongoing-plan")
-    ]
-    assert settled.record.goal_outcome is None
-    assert settled.work.require(WorkItemId("ongoing-plan")).phase is WorkPhase.READY
-    assert settled.record.goal == opened.record.goal
-    assert settled.record.goal_signature == opened.record.goal_signature
-    assert settled.record.control_revision == opened.record.control_revision
-    assert tuple(head for item in settled.work.items for head in item.results) == tuple(
-        item.results for item in opened.work.items
-    )
 
 
 def test_carrying_pending_input_does_not_advance_control_revision() -> None:
@@ -2000,7 +1936,7 @@ def test_special_return_or_agent_claim_continues_with_its_namespace_generation(
     settled = _apply(opened, "run.record_step_exit", command)
     run = settled.run(RunId("first"))
     assert run.phase is RunPhase.RUNNING
-    assert settled.record.goal_outcome is None and run.error is None
+    assert run.error is None
     head = settled.namespace_head
     assert head is not None
     assert (head.run_id, head.step_id) == (RunId("first"), active.step_id)

@@ -4,7 +4,6 @@ import { t } from "@/infra/i18n/t";
 import type { TranslationKey } from "@/infra/i18n/t";
 import { ApiError, planeSaturationDetail } from "@/infra/platform/apiError";
 import type { ApiFailure, ApiProblemCode } from "@/infra/platform/apiError";
-import { ContextGoalError } from "@/generated/ui/schemas";
 import type { DashboardModelFailureViewOutput, DashboardStepTerminalErrorViewOutput } from "@/generated/ui/schemas";
 import { CodeBlock } from "@/primitives/CodeBlock";
 import { DisclosurePanel } from "@/primitives/DisclosurePanel";
@@ -94,8 +93,6 @@ export function failureDiagnosticText(failure: unknown): string {
   if (failure instanceof Error) {
     return failure.message;
   }
-  const goal = ContextGoalError.safeParse(failure);
-  if (goal.success) return goal.data.message;
   return String(failure);
 }
 
@@ -119,8 +116,7 @@ function connectionKindText(failure: ConnectionFailure): string {
 export function failureStatement(failure: unknown, aggregate = false): string {
   if (failure instanceof DashboardContractError) return t("failure.dashboardContractMismatch");
   const presentation = failure instanceof ApiError ? presentApiError(failure, aggregate) : null;
-  const goal = ContextGoalError.safeParse(failure);
-  const unexpected = presentation === null && !goal.success && !(failure instanceof ConnectionError) && typeof failure !== "string" && !(failure instanceof DashboardContractError);
+  const unexpected = presentation === null && !(failure instanceof ConnectionError) && typeof failure !== "string" && !(failure instanceof DashboardContractError);
   return presentation?.statement ?? (failure instanceof ConnectionError ? connectionStatement(failure) : unexpected ? t("failure.unexpected") : failureDiagnosticText(failure));
 }
 
@@ -147,7 +143,6 @@ export function FailureRequestId({ failure }: { failure: unknown }) {
 export function FailureEvidence({ failure }: { failure: unknown }) {
   const presentation = failure instanceof ApiError ? presentApiError(failure, false) : null;
   const requestId = failure instanceof ApiError ? failureRequestId(failure) : null;
-  const goal = ContextGoalError.safeParse(failure);
   if (failure instanceof ApiError) return <>
     {presentation?.kind === "problem" ? <Row as="p" align="baseline" gap="tight" wrap="wrap" className="failure-note__origin"><span>{t("failure.originLabel")}</span><code className="failure-note__origin-text">{presentation.originText}</code></Row> : null}
     {failure.transport !== null ? <>
@@ -159,12 +154,11 @@ export function FailureEvidence({ failure }: { failure: unknown }) {
     {requestId === null ? null : <RequestIdLine requestId={requestId} />}
   </>;
   if (failure instanceof ConnectionError) return <><code className="failure-note__origin-text">{failure.endpoint}</code><Row as="p" align="baseline" gap="tight" wrap="wrap" className="failure-note__origin">{connectionKindText(failure.failure)}</Row></>;
-  return <CodeBlock code={goal.success ? JSON.stringify(goal.data, null, 2) : failureDiagnosticText(failure)} language={goal.success ? "json" : undefined} />;
+  return <CodeBlock code={failureDiagnosticText(failure)} />;
 }
 
 export function FailureNote({ className, context, aggregate = false, failure, children }: { className?: string; context?: string; aggregate?: boolean; failure: unknown; children?: ReactNode }) {
   if (failure === null || failure === undefined) return null;
-  const goal = ContextGoalError.safeParse(failure);
   const hasEvidence = failure instanceof ApiError ? failure.failure.kind === "problem" || failure.transport !== null : typeof failure !== "string" && !(failure instanceof DashboardContractError);
   return <Grid columns="implicit" gap="tight" className={className === undefined ? "failure-note" : `failure-note ${className}`} role="alert">
     {context === undefined ? null : <p className="failure-note__context">{context}</p>}
@@ -172,7 +166,7 @@ export function FailureNote({ className, context, aggregate = false, failure, ch
     {failureScope(failure)?.startsWith("context:") ? <p className="failure-note__context">{t(aggregate ? "failure.sourceRecovery" : "failure.contextRecovery")}</p> : null}
     {failure instanceof ConnectionError ? <p className="failure-note__context">{t("failure.connectionRecovery")}</p> : null}
     {children}
-    {hasEvidence ? <DisclosurePanel className="failure-note__details" summary={t(goal.success ? "failure.goalDetails" : failure instanceof ConnectionError ? "failure.connectionDetails" : "failure.diagnosticDetails")}><FailureEvidence failure={failure} /></DisclosurePanel> : null}
+    {hasEvidence ? <DisclosurePanel className="failure-note__details" summary={t(failure instanceof ConnectionError ? "failure.connectionDetails" : "failure.diagnosticDetails")}><FailureEvidence failure={failure} /></DisclosurePanel> : null}
   </Grid>;
 }
 

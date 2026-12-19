@@ -3564,15 +3564,6 @@ class SandboxProcess:
             purpose=BlobPurpose(purpose),
         )
 
-    async def consume_python_value_transfer(self, uid: str) -> PythonValueGraph:
-        consume = partial(
-            self._namespace_ipc_store.consume_python_value,
-            uid,
-            expected_purpose=BlobPurpose.PYTHON_VALUE_TRANSFER,
-            runtime_identity=self._runtime_identity,
-        )
-        return await to_thread.run_sync(consume)
-
     def bind_python_value_repository(
         self,
         repository: PythonValueRepository,

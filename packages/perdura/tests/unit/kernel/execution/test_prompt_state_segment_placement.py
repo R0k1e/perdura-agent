@@ -153,7 +153,7 @@ def _data_plane(
 ) -> AgentDataPlane:
     return AgentDataPlane(
         context=AgentDataPlaneContext(
-            context_id=_run().invocation.context_id, goal=goal
+            context_id=_run().invocation.context_id, instructions=goal
         ),
         skills=(AgentDataPlaneSkill(name="review", content="review skill"),),
         contributions=(

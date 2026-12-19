@@ -75,7 +75,7 @@ from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.models import AttemptOrdinal
@@ -170,7 +170,7 @@ class _ContextAccess:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Typed syscall failures",
-                goal="Expose the actual recorded outcome to Agent code",
+                instructions="Expose the actual recorded outcome to Agent code",
             ),
         ).model_copy(
             update={
@@ -298,7 +298,7 @@ class _HostBoundary:
         self.context: SandboxProcessContext | None = None
         self.access = _ContextAccess()
         self._dispatcher = RecordedSandboxSyscallDispatcher(
-            goal_grants=GoalApprovalGrants(),
+            approval_grants=HostApprovalGrants(),
             context_id=_CONTEXT_ID,
             run_id=_RUN_ID,
             access=self.access,

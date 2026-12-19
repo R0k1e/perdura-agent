@@ -309,7 +309,7 @@ async def prepare_step(
         )
     return ExecuteCommittedStep(
         run=run,
-        goal_signature=state.record.goal_signature,
+        layer=state.record.layer,
         attempt=step.attempt,
         step_id=step.step_id,
         step_index=step.seq,

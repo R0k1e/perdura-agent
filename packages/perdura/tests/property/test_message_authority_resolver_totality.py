@@ -130,7 +130,7 @@ def _assert_endpoint_identity_agrees(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Authority property",
-            goal="",
+            instructions="",
         ),
         communication=CommunicationState(endpoints=(projection,)),
     )

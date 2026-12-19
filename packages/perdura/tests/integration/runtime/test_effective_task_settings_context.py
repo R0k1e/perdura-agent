@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_steps,
@@ -14,7 +14,6 @@ from perdura.app.config.host_environment_defaults import HostEnvironmentDefaults
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -43,7 +42,7 @@ async def test_context_prompt_uses_the_host_timezone_without_a_local_declaration
         async with open_test_http_client(store_root) as client:
             result = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="exercise effective task settings",
+                    instructions="exercise effective task settings",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -58,7 +57,7 @@ async def test_context_prompt_uses_the_host_timezone_without_a_local_declaration
 
             assert isinstance(result, Success), result
             run = result.unwrap()
-            assert run.status is ContextGoalStatus.RETURNED, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
             context_id = ContextId(run.context_id)
             steps = await read_test_context_steps(store_root, context_id)
             context = await read_test_run_step_context(

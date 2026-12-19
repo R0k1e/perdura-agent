@@ -34,8 +34,11 @@ from helpers.queued_inference import (
     write_scripted_models,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from helpers.served_run_phases import (
+    served_dashboard_get,
+    wait_for_served_run_success,
+)
 from helpers.subprocess_environment import host_subprocess_environment
-from perdura.abi.context import ContextGoalStatus
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.infra.runtime.host_restart import (
@@ -73,7 +76,7 @@ _SPIN_TURN = execute_python_turn(
     "while True:\n"
     "    spins += 1\n",
 )
-_FINISH_TURN = execute_python_turn("Finishing the goal.", "return True\n")
+_FINISH_TURN = execute_python_turn("Finishing the Run.", "return True\n")
 
 
 def _environment(instance_dir: Path, home: Path, temporary: Path) -> dict[str, str]:
@@ -151,49 +154,12 @@ async def _only_context_id(port: int, instance_dir: Path) -> str:
     return context_id
 
 
-async def _until_goal_settles(port: int, instance_dir: Path, context_id: str) -> str:
-    unsettled = {ContextGoalStatus.PENDING.value}
-    with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
-        while True:
-            result = await _get(
-                port,
-                instance_dir,
-                f"/api/v1/contexts/{context_id}/result",
-                wait_for_result=False,
-            )
-            assert isinstance(result, dict)
-            status = result["status"]
-            assert isinstance(status, str)
-            if status not in unsettled:
-                return status
-            await anyio.sleep(0.5)
-
-
 async def _dashboard_health(port: int, instance_dir: Path) -> dict[str, object]:
     """Sign in the way the Dashboard does and read its health report."""
 
-    token = InstanceApiToken(instance_dir).read()
-    async with httpx.AsyncClient(
-        base_url=f"http://127.0.0.1:{port}",
-        timeout=httpx.Timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS),
-        trust_env=False,
-    ) as client:
-        issued = await client.post(
-            "/ui-api/v1/auth/sign-in-codes",
-            headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "code"},
-        )
-        assert issued.status_code == 200, issued.text
-        session = await client.post(
-            "/ui-api/v1/auth/session",
-            json={"code": issued.json()["code"]},
-            headers={"Idempotency-Key": "session"},
-        )
-        assert session.status_code == 204, session.text
-        health = await client.get("/ui-api/v1/health")
-    assert health.status_code == 200, health.text
-    report = health.json()
-    assert isinstance(report, dict)
-    return report
+    return await served_dashboard_get(
+        f"http://127.0.0.1:{port}", instance_dir, "/ui-api/v1/health"
+    )
 
 
 async def _status(instance_dir: Path, environment: dict[str, str]) -> dict[str, object]:
@@ -321,8 +287,9 @@ async def test_a_host_that_loses_its_broker_restarts_and_finishes_the_run(
                 ]
                 assert restart_item["status"] == "ok"
 
-                settled = await _until_goal_settles(port, instance_dir, context_id)
-                assert settled == ContextGoalStatus.RETURNED.value
+                await wait_for_served_run_success(
+                    f"http://127.0.0.1:{port}", instance_dir, context_id
+                )
 
                 os.kill(supervisor.pid, signal.SIGTERM)
                 with anyio.fail_after(HOST_STOP_DEADLINE_SECONDS):

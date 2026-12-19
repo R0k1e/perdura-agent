@@ -171,6 +171,7 @@ class EventSourceKind(StrEnum):
     WEBHOOK = "webhook"
     FILE = "file"
     WORK_ITEM = "work_item"
+    MESSAGE = "message"
 
 
 class TimerScheduleKind(StrEnum):
@@ -446,11 +447,43 @@ class WorkItemEventSource(InertEventSpec, DeferredBoundaryModel, frozen=True):
     work_item_id: WorkItemId = Field(min_length=1)
 
 
+class MessageEventSource(InertEventSpec, DeferredBoundaryModel, frozen=True):
+    """Messages this Agent receives, matched by equality on the fields given.
+
+    ``channel`` is a channel id, ``sender`` the sending endpoint id and
+    ``reply_to`` the message the received one answers, such as a card. A
+    field left None matches anything; at least one is given.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[EventSourceKind.MESSAGE] = EventSourceKind.MESSAGE
+    channel: str | None = Field(default=None, min_length=1)
+    sender: str | None = Field(default=None, min_length=1)
+    reply_to: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _require_a_field(self) -> MessageEventSource:
+        if self.channel is None and self.sender is None and self.reply_to is None:
+            raise ValueError(
+                "messages() needs channel=, sender= or reply_to= to match on"
+            )
+        return self
+
+    def matches(self, *, channel: str, sender: str, reply_to: str | None) -> bool:
+        return (
+            (self.channel is None or self.channel == channel)
+            and (self.sender is None or self.sender == sender)
+            and (self.reply_to is None or self.reply_to == reply_to)
+        )
+
+
 RuntimeEventSourceSpec = Annotated[
     Annotated[TimerEventSource, Field(discriminator="schedule")]
     | WebhookEventSource
     | FileEventSource
-    | WorkItemEventSource,
+    | WorkItemEventSource
+    | MessageEventSource,
     Field(discriminator="kind"),
 ]
 
@@ -588,8 +621,27 @@ class WorkItemEventValue(DeferredBoundaryModel):
     occurred_at: OccurredAt
 
 
+class MessageEventValue(DeferredBoundaryModel):
+    """One received message, as a message-source subscription's action gets it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal[EventSourceKind.MESSAGE] = EventSourceKind.MESSAGE
+    id: MessageId
+    channel: str
+    sender: str
+    reply_to: MessageId | None = None
+    text: str = ""
+    attachments: tuple[str, ...] = ()
+    occurred_at: OccurredAt
+
+
 EventSourceValue = Annotated[
-    TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
+    TimerEventValue
+    | FileEventValue
+    | WebhookEventValue
+    | WorkItemEventValue
+    | MessageEventValue,
     Field(discriminator="kind"),
 ]
 
@@ -714,6 +766,8 @@ __all__ = [
     "FileWatchDirectoryMissing",
     "FireEventTimer",
     "FireOrdinal",
+    "MessageEventSource",
+    "MessageEventValue",
     "RecordExternalEventFire",
     "RecurringTimerEventSource",
     "RegisterEventSubscription",

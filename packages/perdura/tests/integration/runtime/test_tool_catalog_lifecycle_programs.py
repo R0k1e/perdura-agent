@@ -16,7 +16,7 @@ from zipfile import ZipFile
 import httpx
 import pytest
 from helpers.codex_marketplace import _codex_repository, codex_marketplace_transport
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -69,7 +69,6 @@ from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
     FilesystemPermissionObject,
@@ -352,7 +351,7 @@ async def _catalog_host(*, store_root, monkeypatch, responses):
 
 async def _agent_report(
     store_root: Path,
-    completed: ContextCompletionReport,
+    completed: RunOutcome,
     *,
     context: str,
     name: str = "report.json",
@@ -1256,9 +1255,6 @@ async def test_bare_skill_directory_reaches_subsequent_step_activation(
                     "skill_state": "active",
                     "activation_state": "active",
                 }
-                final = await client.contexts.result(SdkContextId(str(owner)))
-                assert isinstance(final, Success), final
-                assert final.unwrap().output == completed.output
 
 
 async def _suspend_then_message(
@@ -1277,7 +1273,7 @@ async def _suspend_then_message(
             ) as client:
                 result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="wait for the external Context wake-up",
+                        instructions="wait for the external Context wake-up",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=[],

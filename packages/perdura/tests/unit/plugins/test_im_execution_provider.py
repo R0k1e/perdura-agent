@@ -135,7 +135,7 @@ class _Ctx:
                 context_id=self.context_id,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="IM provider boundary",
+                instructions="IM provider boundary",
             )
         )
         self.permission_operations = CurrentPermissionOperations(
@@ -541,7 +541,7 @@ async def test_builtin_configured_profiles_use_only_adapter_configuration(
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
                     title="Personal",
-                    goal="",
+                    instructions="",
                     opened_message_id=MessageId("opened"),
                     declarations=ContextDeclarations(
                         plugin_bindings=tuple(

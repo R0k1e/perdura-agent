@@ -84,8 +84,6 @@ from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.results import strip_implementation_traceback
 from perdura.infra.runtime.sandbox.blob_store import (
     read_shm,
-    shared_blob_journal_directory,
-    write_python_value_shm,
 )
 from perdura.infra.runtime.sandbox.step_verdict import (
     RecordedStepVerdict,
@@ -487,27 +485,6 @@ class SandboxCtxBus:
         self, op: str, args: dict[str, Any] | None = None
     ) -> SyscallBoundaryValue:
         return await sys_call(self._inner, op, args)
-
-    def export_python_value(self, value: object) -> PythonValueTransfer:
-        shared_memory_uid = write_python_value_shm(
-            value,
-            namespace=self._inner.blob_namespace,
-            journal_directory=shared_blob_journal_directory(self._inner.patch),
-        )
-        write_msg(
-            self._inner,
-            {
-                "type": "shm_created",
-                "uid": shared_memory_uid,
-                "purpose": "python_value_transfer",
-                "context_id": str(self._inner.context_id),
-                "run_id": self._inner.run_id,
-                "request_id": None,
-            },
-        )
-        return PythonValueTransfer(
-            shared_memory_uid=shared_memory_uid,
-        )
 
     def value_excerpt(self, value: object) -> str:
         return build_value_excerpt(value, VALUE_EXCERPT_CHARS)

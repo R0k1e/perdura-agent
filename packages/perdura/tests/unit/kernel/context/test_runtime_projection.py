@@ -82,7 +82,7 @@ def _state() -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Durable goal",
+            instructions="Durable goal",
         ),
     )
     initial = bind_responsible(initial)
@@ -223,7 +223,7 @@ def test_projection_rejects_foreign_context_even_with_same_run_id() -> None:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Foreign",
-                goal="Goal",
+                instructions="Goal",
             ),
         )
     )
@@ -362,7 +362,7 @@ def test_parent_current_none_replaces_binding_without_denying_a_sandbox_read() -
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="Goal",
+        instructions="Goal",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(
                 rules=(_rule(parent_id, PermissionLevel.READ),)

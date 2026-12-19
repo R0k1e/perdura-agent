@@ -1,6 +1,5 @@
 """Bind each Run's inference to its selected Plugin provider registrations."""
 
-import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,9 +32,10 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     ContextInferenceOrigin,
 )
-from perdura.kernel.context.context_sections import BUDGET_REASON_PREFIX, ContextEntry
+from perdura.kernel.context.context_sections import BUDGET_REASON_PREFIX
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.context_state_elements import WorkspaceReading
 from perdura.kernel.execution.directives import RunActivation
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
 from perdura.kernel.execution.profile_config import SystemRuntimeConfig
@@ -161,22 +161,6 @@ def _budget_chars(configured: SystemRuntimeConfig, model_id: str) -> int:
     return int(window * factor * _CHARS_PER_TOKEN)
 
 
-def workspace_directory(
-    workspaces: tuple[dict[str, str], ...],
-) -> tuple[ContextEntry, ...]:
-    """Personal's workspaces, one current-state entry."""
-
-    if not workspaces:
-        return ()
-    return (
-        ContextEntry(
-            id="workspaces",
-            kind="workspace_directory",
-            text=json.dumps(list(workspaces), ensure_ascii=False),
-        ),
-    )
-
-
 @dataclass(frozen=True)
 class ContextCodeInferenceExecutor:
     """Resolve the configured Provider and complete an admitted native inference."""
@@ -191,7 +175,7 @@ class ContextCodeInferenceExecutor:
     clock: Callable[[], OccurredAt]
     admission_deadline: Callable[[], LocalDeadline]
     execution: StepExecutionConfig
-    workspace_routes: Callable[[ContextId], Awaitable[tuple[dict[str, str], ...]]]
+    workspace_routes: Callable[[ContextId], Awaitable[tuple[WorkspaceReading, ...]]]
     state_access: CodeRunStateAccess | None = None
 
     async def __call__(
@@ -257,7 +241,7 @@ class ContextCodeInferenceExecutor:
             origin,
             conversation_anchor=anchor,
             maintenance=maintenance,
-            extra_state=workspace_directory(workspaces),
+            workspaces=workspaces,
             now=self.clock(),
             budget_chars=_budget_chars(configured, model_id),
         )

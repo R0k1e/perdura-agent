@@ -71,7 +71,7 @@ async def close_context(
             layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
             operation_id=OperationId(f"create:{owner}"),
             title=f"{owner} requested",
-            goal="Original goal",
+            instructions="Original goal",
             initial_declarations=ContextDeclarations(),
             initial_responsible=responsible_descriptor(owner),
             parent_endpoint=responsible_descriptor(parent),
@@ -211,7 +211,7 @@ async def test_directory_reads_current_closed_metadata_after_restart_without_dom
         indexed = {item.context_id: item for item in first.items}
         for owner in owners:
             assert indexed[owner].title == retained[owner].record.title
-            assert indexed[owner].goal == retained[owner].record.goal
+            assert indexed[owner].instructions == retained[owner].record.instructions
             assert indexed[owner].lifecycle is ContextLifecycle.CLOSED
             assert indexed[owner].latest_run is None
         assert (

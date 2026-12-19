@@ -1,10 +1,10 @@
-"""Versioned title and goal edits on the sole Context command authority.
+"""Versioned title and instructions edits on the sole Context command authority.
 
 A title is display metadata: a title-only change reaches no Agent, and an
 automatic title -- the one a Context's first Run's naming inference
-proposes -- is refused once the Context has a title of any source. A goal
-revision is an appended fact that names the previous text, reopens a
-settled outcome, and wakes the Agent once.
+proposes -- is refused once the Context has a title of any source. An
+instructions revision is an appended fact that names the previous text and
+wakes the Agent once.
 """
 
 from typing import Self
@@ -28,7 +28,6 @@ from perdura.kernel.messaging.command import (
     CommandDefinition,
     default_fingerprint_projector,
 )
-from perdura.kernel.run.task_grants import end_task_rules
 from perdura.primitive.identities import (
     CommandName,
     ContextId,
@@ -40,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CHANGE_CONTEXT_METADATA = CommandName("context.change_metadata")
 CONTEXT_METADATA_CHANGED = parse_message_name("context.metadata_changed")
+_RETIRED_KEYS = {"goal": "instructions", "previous_goal": "previous_instructions"}
 
 
 class ContextMetadataChanged(BaseModel):
@@ -48,10 +48,20 @@ class ContextMetadataChanged(BaseModel):
     expected_revision: int = Field(ge=0)
     title: str | None = Field(default=None, min_length=1)
     title_source: ContextTitleSource = ContextTitleSource.UNKNOWN
-    # Title-only facts capture the current goal, which can be empty before
-    # a named workspace receives work. Revision requests stay nonblank.
-    goal: str | None = None
-    previous_goal: str | None = None
+    # Title-only facts capture the current instructions, which can be empty
+    # before a named workspace receives any. Revision requests stay nonblank.
+    instructions: str | None = None
+    previous_instructions: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_retired_goal(cls, data: object) -> object:
+        # Facts recorded while a Context had a goal name the text `goal` and
+        # the revised text `previous_goal`.
+        if not isinstance(data, dict) or not _RETIRED_KEYS.keys() & data.keys():
+            return data
+        recorded = dict(data)
+        return {_RETIRED_KEYS.get(key, key): value for key, value in recorded.items()}
 
 
 class ChangeContextMetadata(BaseModel):
@@ -62,23 +72,23 @@ class ChangeContextMetadata(BaseModel):
     # Who proposes the title: a person (MANUAL) or the naming inference
     # (AUTO). Read only when a title is supplied.
     title_source: ContextTitleSource = ContextTitleSource.MANUAL
-    goal: str | None = Field(default=None, min_length=1)
+    instructions: str | None = Field(default=None, min_length=1)
     message_id: MessageId
     occurred_at: OccurredAt
     source: MessageSource
 
     @model_validator(mode="after")
     def _require_metadata_intent(self) -> Self:
-        if self.title is None and self.goal is None:
-            raise ValueError("Metadata change requires a title or a goal")
+        if self.title is None and self.instructions is None:
+            raise ValueError("Metadata change requires a title or instructions")
         if self.title is not None and not self.title.strip():
             raise ValueError("Context title must not be blank")
-        if self.goal is not None and not self.goal.strip():
-            raise ValueError("Context goal must not be blank")
+        if self.instructions is not None and not self.instructions.strip():
+            raise ValueError("Context instructions must not be blank")
         if self.title is not None and self.title_source is ContextTitleSource.UNKNOWN:
             raise ValueError("A supplied title is either manual or automatic")
         if self.title_source is ContextTitleSource.AUTO and (
-            self.title is None or self.goal is not None
+            self.title is None or self.instructions is not None
         ):
             raise ValueError("An automatic change proposes a title and nothing else")
         return self
@@ -105,7 +115,9 @@ def _authorize(data: BaseModel, state: BaseModel) -> bool:
     )
 
 
-def _apply(state: ContextState, fact: ContextMetadataChanged) -> ContextState:
+def _apply(
+    state: ContextState, fact: ContextMetadataChanged, at: OccurredAt
+) -> ContextState:
     record = state.record
     if fact.context_id != record.context_id:
         raise ContextCommandRefused("Metadata edit targets another Context")
@@ -118,8 +130,10 @@ def _apply(state: ContextState, fact: ContextMetadataChanged) -> ContextState:
         raise ContextCommandRefused("Only an open Context may change metadata")
     if fact.title is not None and not fact.title.strip():
         raise ContextCommandRefused("Context title must not be blank")
-    if fact.previous_goal is not None and (fact.goal is None or not fact.goal.strip()):
-        raise ContextCommandRefused("Context goal must not be blank")
+    if fact.previous_instructions is not None and (
+        fact.instructions is None or not fact.instructions.strip()
+    ):
+        raise ContextCommandRefused("Context instructions must not be blank")
     if fact.title_source is ContextTitleSource.AUTO and record.title is not None:
         raise ContextCommandRefused("The Context already has a recorded title")
     updates: dict[str, object] = {
@@ -129,10 +143,10 @@ def _apply(state: ContextState, fact: ContextMetadataChanged) -> ContextState:
         else fact.title_source,
         "revision": record.revision + 1,
     }
-    if fact.previous_goal is not None:
-        updates["goal"] = fact.goal
-        # A revised goal ends the task authority belonging to its predecessor.
-        state = end_task_rules(state)
+    if fact.previous_instructions is not None:
+        updates["instructions"] = fact.instructions
+        # A refusal answered work under the previous instructions.
+        updates["refusals_ended_at"] = at
         code_runs = state.code_runs
         state = state.model_copy(
             update={
@@ -145,7 +159,7 @@ def _apply(state: ContextState, fact: ContextMetadataChanged) -> ContextState:
                 )
             }
         )
-        record = state.record.model_copy(update={"goal_outcome": None})
+        record = state.record
     return state.model_copy(
         update={
             "record": revalidate_replaced_nodes(
@@ -160,11 +174,14 @@ def _apply(state: ContextState, fact: ContextMetadataChanged) -> ContextState:
 
 def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     request, owner = _request(data), _state(state)
-    goal_changed = request.goal is not None and request.goal != owner.record.goal
-    if request.title is None and not goal_changed:
-        if request.goal is not None:
-            raise ContextCommandRefused("Context goal is unchanged")
-        raise ContextCommandRefused("Metadata change requires a title or a goal")
+    revised = (
+        request.instructions is not None
+        and request.instructions != owner.record.instructions
+    )
+    if request.title is None and not revised:
+        if request.instructions is not None:
+            raise ContextCommandRefused("Context instructions are unchanged")
+        raise ContextCommandRefused("Metadata change requires a title or instructions")
     fact = ContextMetadataChanged(
         context_id=request.context_id,
         expected_revision=request.expected_revision,
@@ -172,12 +189,15 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         title_source=owner.record.title_source
         if request.title is None
         else request.title_source,
-        goal=request.goal if goal_changed else None,
-        previous_goal=owner.record.goal if goal_changed else None,
+        instructions=request.instructions if revised else None,
+        previous_instructions=owner.record.instructions if revised else None,
     )
-    applied = _apply(owner, fact)
+    applied = _apply(owner, fact, request.occurred_at)
     fact = fact.model_copy(
-        update={"title": applied.record.title, "goal": applied.record.goal}
+        update={
+            "title": applied.record.title,
+            "instructions": applied.record.instructions,
+        }
     )
     messages = (
         Message(
@@ -201,7 +221,7 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
         model_type=ContextMetadataChanged,
         location="context.metadata.fact",
     )
-    return _apply(_state(state), fact)
+    return _apply(_state(state), fact, message.meta.at)
 
 
 def metadata_command_definitions() -> tuple[CommandDefinition, ...]:

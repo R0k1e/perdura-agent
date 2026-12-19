@@ -80,7 +80,7 @@ async def list_workspaces(
             PublicWorkspaceListItem(
                 workspace_id=item.workspace_id,
                 title=item.title,
-                goal=item.goal,
+                instructions=item.instructions,
                 revision=item.revision,
                 lifecycle=item.lifecycle,
                 cursor=item.cursor,

@@ -162,7 +162,7 @@ async def test_a_committed_decision_resumes_without_a_second_operator_request(
                 f"/ui-api/v1/contexts/{owner}",
                 json={
                     "expected_revision": detail.json()["revision"],
-                    "goal": "Send one message after authorization application recovers",
+                    "instructions": "Send one message after authorization application recovers",
                 },
                 headers=headers("recovery-goal", "recovery-goal"),
             )
@@ -331,7 +331,7 @@ async def test_never_explains_without_waiting_and_explicit_review_does_not_resta
             async with open_lane_host(instance) as host:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Attempt the directory under never approval.",
+                        instructions="Attempt the directory under never approval.",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),

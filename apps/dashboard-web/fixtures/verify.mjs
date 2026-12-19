@@ -355,7 +355,7 @@ async function verifyWorkspaceHeader(width, height, locale) {
         await checkCostCarriesUsage(name + " overview", head.locator(".work-figures"));
         await checkWorkRows(page.locator(".workspace-overview"), "Overview");
         await disclosure.click();
-        check(name + " discloses the complete workspace goal", await disclosure.getAttribute("aria-expanded") === "true"
+        check(name + " discloses the complete workspace instructions", await disclosure.getAttribute("aria-expanded") === "true"
           && await goal.evaluate(node => node.scrollHeight === node.clientHeight));
         await disclosure.click();
         const panel = page.locator(".agent-panel");
@@ -1503,7 +1503,7 @@ try {
  check(width+" See details previews the failed Step of that workspace's Run",failurePreview.target.contextId==="reports" && failurePreview.target.runId==="reports-run" && failurePreview.focus.stepId==="reports-step-1");
  await page.keyboard.press("Escape");await page.getByRole("dialog").waitFor({state:"hidden"});
  // A fresh install has no drafts kept from the populated scenarios above.
- // A workspace the person archived refuses messages; one Perdura reclaimed after its goal returned reopens on a message.
+ // A workspace the person archived refuses messages; one Perdura reclaimed after its Run returned reopens on a message.
  await go("?center=work&connection=local&context=archive&page=progress");await showAgent();
  check(width+" the person's archived workspace keeps its composer disabled",await page.locator(".agent-panel .task-chat-textarea").isDisabled());await closeAgent();
  await go("?center=work&connection=local&context=reclaimed&page=progress");await center();

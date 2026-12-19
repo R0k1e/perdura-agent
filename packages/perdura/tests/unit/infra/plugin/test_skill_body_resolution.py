@@ -77,7 +77,7 @@ def test_resolved_skill_body_comes_from_the_catalog_package(tmp_path: Path) -> N
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Research",
-        goal="Review",
+        instructions="Review",
         declarations=ContextDeclarations(plugin_bindings=(binding,)),
     )
     catalog_package = PluginCatalogPackage(

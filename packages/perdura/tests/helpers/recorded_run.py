@@ -1,6 +1,7 @@
 """Create scripted Context work and retain its committed native evidence.
 
-The real Public creation and completion boundaries drive the work. Canonical
+The real Public creation boundary drives the work; committed state shows
+when it stopped. Canonical
 Context snapshots retain every execution and Step; recorded prompts are read
 through Dashboard evidence before the owning Host closes.
 """
@@ -17,26 +18,25 @@ from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
-from perdura.app.context_completion import goal_family
 from perdura.contracts.dashboard.steps import DashboardStepFullContextView
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import ContextProvisioningPhase
 from perdura.kernel.run.projections import StepProjection
 from perdura.primitive.identities import ContextId, RunId, StepId
 from perdura.sdk import (
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
     IdempotencyKey,
 )
-from perdura.sdk import (
-    ContextId as SdkContextId,
-)
 from returns.result import Success
 
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    context_family,
+    wait_for_outcome,
+)
 from helpers.host_state import host_server_state
-from helpers.http_app import read_test_run_step_context
+from helpers.http_app import read_test_context_state, read_test_run_step_context
 from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
@@ -54,7 +54,7 @@ from helpers.tool_sandbox_lane_support import (
 @dataclass(frozen=True)
 class RecordedRun:
     store_root: Path
-    result: ContextCompletionReport
+    result: RunOutcome
     state: ContextState
     execution: tuple[ContextState, ...]
     inference: QueuedInferenceServer
@@ -75,7 +75,7 @@ class RecordedRun:
         return self.state.steps
 
     def operations(self) -> tuple[OperationRecord, ...]:
-        """Operations of Contexts in the canonical goal-creator family."""
+        """Operations of the Context and every Context below it."""
         return tuple(
             operation
             for member in self.execution
@@ -168,7 +168,7 @@ async def _record(
     runtime = host_server_state(host.app).services.runtime
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -186,11 +186,10 @@ async def _record(
             permissions,
             idempotency_key=f"permissions:{task}",
         )
-    completed = await wait_for_context_completion(
-        host.sdk, SdkContextId(created_context.context_id)
+    context_id = ContextId(created_context.context_id)
+    result = await wait_for_outcome(
+        lambda: host.read(read_test_context_state, context_id)
     )
-    assert isinstance(completed, Success), completed
-    result = completed.unwrap()
     states = tuple(
         [
             await host.on_loop(runtime.snapshot, entry.intent.context_id)
@@ -198,7 +197,7 @@ async def _record(
             if entry.phase is ContextProvisioningPhase.READY
         ]
     )
-    execution = goal_family(states, ContextId(result.context_id))
+    execution = context_family(states, context_id)
     state = execution[0]
     step_contexts = tuple(
         [

@@ -44,14 +44,23 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
     original_send = ContextAgentMessages.send
 
     def initialize_loop(loop, *, opening_facts, **arguments):
-        async def start_after_request(*, run, goal_signature, filesystem):
+        async def start_after_request(*, run, filesystem):
             nonlocal held_reply, parent_context_id
-            if goal_signature.creator is not None:
+            creator = (
+                await runtime.context_snapshot(run.invocation.context_id)
+            ).record.parent_context_id
+            creator_parent = (
+                None
+                if creator is None
+                else (await runtime.context_snapshot(creator)).record.parent_context_id
+            )
+            # Only the child's creator has a parent of its own: Personal has none.
+            if creator_parent is not None:
                 await request_posted.wait()
                 # The child answers a parent that is already waiting. A reply
                 # that lands while the parent's Step still runs wakes it by a
                 # different path, and the paused-reply window never opens.
-                parent_id = goal_signature.creator.context_id
+                parent_id = creator
                 parent_context_id = ContextId(parent_id)
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     while not any(
@@ -61,10 +70,8 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
                         ).runs
                     ):
                         await anyio.sleep(0.02)
-            # The parent's next execution reads the reply. The child's reply and
-            # its returned result reach the parent close together, so that
-            # execution is admitted for whichever the parent schedules first:
-            # it is held by being the parent's first one after the child ran.
+            # The parent's next execution reads the reply. It is held by being
+            # the parent's first one after the child ran.
             if (
                 pause_before_reply
                 and parent_context_id is not None
@@ -74,9 +81,7 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
                 held_reply = True
                 reply_starting.set()
                 await release_reply.wait()
-            return await opening_facts(
-                run=run, goal_signature=goal_signature, filesystem=filesystem
-            )
+            return await opening_facts(run=run, filesystem=filesystem)
 
         initialize(loop, opening_facts=start_after_request, **arguments)
 
@@ -140,7 +145,7 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
         "Create a child and wait for an ordinary reply to the sent Message.",
         "from pathlib import Path\n"
         'Path("question.txt").write_text("request bytes")\n'
-        'child = await agents.create("Reply to the parent message with pong.", returns=int)\n'
+        'child = await agents.create("Reply to the parent message with pong.")\n'
         'sent = await child.send(text="ping", files=["question.txt"])\n'
         "sent_id = sent.message_id\n"
         'waiting = await work.create(goal="Read the child reply", refs=[me.context], done_when=["pong received"])\n'
@@ -161,7 +166,6 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
         'reply_text = response.gist["content"]["text"]\n'
         'assert Path(response.gist["attachments"][0]["path"]).read_text() == "reply bytes"\n'
         'assert response.meta["reply_to"] == sent_id\n'
-        "assert await child.result() == 7\n"
         'Path("ack.txt").write_text("ack bytes")\n'
         'await response.reply("ack", files=["ack.txt"])\n'
         "await waiting.complete()\nreturn reply_text",
@@ -181,7 +185,7 @@ async def test_a_parent_wait_reads_the_child_reply_from_the_child_channel(
             created = await host.http.post(
                 "/api/v1/contexts",
                 json={
-                    "goal": "Wait for a child text reply",
+                    "instructions": "Wait for a child text reply",
                     "spec": ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),

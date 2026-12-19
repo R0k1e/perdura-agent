@@ -310,7 +310,7 @@ def _creation_request(
     # A permission-rule draft is not a creation field. A stored rule does not grant or deny.
     del permissions
     return ContextCreateRequest(
-        goal=goal,
+        instructions=goal,
         spec=ContextCreateSpec(
             model_id="fake-model",
             mcp_servers=[],

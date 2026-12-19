@@ -10,7 +10,6 @@ from loguru import logger
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.file_write_capture import GroundedWriteGrant
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.notice.message_transform import (
     AgentVisibleMessage,
     MailboxItemKind,
@@ -80,7 +79,6 @@ class BoundStepRuntimePreparationResolver:
         if invocation.context_id != self.context_id:
             raise ValueError("Step preparation belongs to another Context")
         state = self.access.resident_state(self.context_id)
-        signature = state.record.goal_signature
         run = state.run(invocation.run_id)
         step = state.step(execution.step_id)
         if (
@@ -108,17 +106,6 @@ class BoundStepRuntimePreparationResolver:
         repository = FilesystemPythonValueRepository(
             context_store_root(self.instance_root, self.context_id)
         )
-        arguments = (
-            None
-            if signature.arguments is None
-            else repository.read(signature.arguments)
-        )
-        signature_contract = (
-            None
-            if signature.return_contract is None
-            else repository.read(signature.return_contract)
-        )
-
         filesystem = self.filesystem
         if (filesystem.context_id, filesystem.run_id) != (
             self.context_id,
@@ -161,20 +148,11 @@ class BoundStepRuntimePreparationResolver:
             shared=filesystem.shared_root,
             user_root=filesystem.user_root,
             started_at=run.started_at,
-            arguments=arguments,
-            return_contract=signature_contract
-            if state.record.goal_outcome is None
-            else None,
-            signature_return_contract=signature_contract,
-            goal_return=execution.mode is StepMode.NORMAL,
             context=StepContextBinding(
                 revision=ContextRevision(
                     context_id=self.context_id, revision=state.record.revision
                 ),
-                goal=state.record.goal,
-                arguments_ref=signature.arguments,
-                return_contract_ref=signature.return_contract,
-                return_contract_excerpt=signature.return_contract_excerpt,
+                instructions=state.record.instructions,
                 opened_message_id=state.record.opened_message_id,
                 reference_inputs=step.reference_inputs,
             ),

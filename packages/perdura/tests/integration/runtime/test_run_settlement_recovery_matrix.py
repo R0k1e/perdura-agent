@@ -10,6 +10,7 @@ import anyio
 import httpx
 import pytest
 import yaml
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -41,14 +42,13 @@ from perdura.kernel.execution.models import (
     ErrorCategory,
     StepTerminalKind,
 )
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
     ChannelId,
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalErrorCode,
-    ContextGoalStatus,
     IdempotencyKey,
     MessageRequest,
     PublicContextControlRequest,
@@ -174,7 +174,7 @@ async def test_public_graceful_cancel_escalates_for_an_unresponsive_live_step(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="escalate graceful cancellation against a live Run sandbox",
+                        instructions="escalate graceful cancellation against a live Run sandbox",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -305,7 +305,7 @@ async def test_graceful_cancel_prevents_recovery_after_sandbox_death(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="cancel a Run before its sandbox dies",
+                        instructions="cancel a Run before its sandbox dies",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -435,8 +435,8 @@ async def test_public_run_uses_its_configured_no_progress_limit(
     )
 
     steps = run.steps()
-    assert run.result.execution_error is not None
-    assert run.result.execution_error.code is ContextGoalErrorCode.LIMIT_KILLED, (
+    assert run.result.error is not None
+    assert run.result.failure_origin is RunFailureClaimOrigin.SYSTEM_LIMIT, (
         run.result.error
     )
     assert len(steps) == 3, steps
@@ -461,7 +461,7 @@ async def test_agent_code_failure_continues_without_system_recovery(
 
     steps = run.steps()
     failed = steps[0].terminal
-    assert run.result.status is ContextGoalStatus.RETURNED, run.result.error
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
     assert len(steps) == 2, steps
     assert failed is not None
     assert failed.kind is StepTerminalKind.FAILED
@@ -505,7 +505,7 @@ return True""",
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="restore an anchored reply Handle after sandbox death",
+                        instructions="restore an anchored reply Handle after sandbox death",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -564,14 +564,12 @@ return True""",
                 state = await wait_for_context_state(
                     host,
                     context_id=started.context_id,
-                    predicate=lambda current: current.record.goal_outcome is not None,
+                    predicate=lambda current: run_outcome(current).status
+                    is not RunOutcomeStatus.PENDING,
                     what="the Run to reply after its sandbox is recovered",
                     run_id=run_id,
                 )
-                result = await client.contexts.completion(
-                    PublicContextId(started.context_id)
-                )
-                assert isinstance(result, Success), result
+                result = run_outcome(state)
                 messages_result = await client.channels.list_messages(
                     PublicContextId(started.context_id),
                     ChannelId(started.channel_id),
@@ -580,7 +578,7 @@ return True""",
 
     run = state.runs[-1]
     steps = state.steps
-    assert result.unwrap().status is ContextGoalStatus.RETURNED
+    assert result.status is RunOutcomeStatus.RETURNED
     assert run.phase is RunPhase.SUCCEEDED
     assert run.system_recovery_restarts == 0
     assert len(steps) == 4, steps

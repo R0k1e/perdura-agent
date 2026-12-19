@@ -28,7 +28,7 @@ from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_recovery import (
     context_state_durable_control_authorities,
@@ -240,7 +240,7 @@ async def _restore_into(
 ) -> LiveAgentStepExecution:
     reader = CanonicalStateReader(state)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=state.run(_RUN_ID),
         handle_classes=HandleClassRegistry(),
         input_resolver=_UnusedInputResolver(),

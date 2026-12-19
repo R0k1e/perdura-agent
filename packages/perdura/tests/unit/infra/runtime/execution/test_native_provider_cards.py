@@ -101,7 +101,7 @@ from perdura.kernel.communication.models import (
     TextMessageContent,
 )
 from perdura.kernel.communication.queries import interaction_response_for
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.security_commands import ChangeContextPermissions
 from perdura.kernel.delivery.models import DeliveryPhase
 from perdura.kernel.messaging.command import Command
@@ -381,12 +381,12 @@ class _ObservedIngress(CommunicationIngressService):
         self,
         runtime: NativeIMRuntime,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         expected: int,
     ) -> None:
         super().__init__(
             runtime,
-            goal_grants=goal_grants,
+            approval_grants=approval_grants,
             sessions=runtime.sessions,
             owner_context_id=runtime.context_id,
         )
@@ -515,7 +515,7 @@ async def _click(
     failures = _ProfileFailures()
     committed_before = {command.command_id for _, command in runtime.context_commands}
     ingress = _ObservedIngress(
-        runtime, goal_grants=GoalApprovalGrants(), expected=len(clicks)
+        runtime, approval_grants=HostApprovalGrants(), expected=len(clicks)
     )
     gateway = IMAdapterRuntime(
         builder=_OneAdapter(adapter), ingress=ingress, failure_reporter=failures
@@ -715,7 +715,7 @@ async def test_a_refused_answer_is_dropped_and_the_connection_stays_up(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "sibling-after-refusal"},
             json={
-                "goal": "Sibling owner remains writable",
+                "instructions": "Sibling owner remains writable",
                 "spec": {"model_id": "model", "mcp_servers": []},
             },
         )
@@ -939,7 +939,7 @@ async def _telegram_connection(
     )
     failures = _ProfileFailures()
     ingress = _ObservedIngress(
-        runtime, goal_grants=GoalApprovalGrants(), expected=expected_events
+        runtime, approval_grants=HostApprovalGrants(), expected=expected_events
     )
     gateway = IMAdapterRuntime(
         builder=_OneTelegramAdapter(adapter), ingress=ingress, failure_reporter=failures

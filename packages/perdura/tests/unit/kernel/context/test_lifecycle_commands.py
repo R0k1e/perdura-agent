@@ -46,7 +46,7 @@ def _state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("opened"),
             ),
         )
@@ -234,7 +234,7 @@ def _child_under(parent: ContextLifecycle) -> tuple[ContextRecord, ContextState]
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         lifecycle=parent,
     )
     original = _state()

@@ -2,34 +2,12 @@
 
 from __future__ import annotations
 
-from perdura.abi.execution.context_operations import (
-    CONTEXT_CREATION_OPERATIONS,
-    ContextCreateAdmission,
-)
 from perdura.abi.execution.python_value import PythonValueRef
-from perdura.abi.execution.syscall import OperationOutcome, SyscallRequest
-from perdura.abi.tool.handle_ready import CodeHandleIdentity, ContextGoalIdentity
-from perdura.kernel.context.goal import ContextGoalReturned
+from perdura.abi.execution.syscall import OperationOutcome
+from perdura.abi.tool.handle_ready import CodeHandleIdentity
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.long_text import collect_long_text_refs
 from perdura.kernel.operation.handle_terminal_command import handle_public_identity
-
-
-def invocation_request_value_refs(
-    request: SyscallRequest,
-) -> tuple[PythonValueRef, ...]:
-    """Retain admitted transfers even before the target invocation can commit."""
-    if request.name not in CONTEXT_CREATION_OPERATIONS:
-        return ()
-    invocation = ContextCreateAdmission.model_validate(request.arguments)
-    return tuple(
-        reference
-        for reference in (
-            invocation.arguments_ref,
-            invocation.return_contract_ref,
-        )
-        if reference is not None
-    )
 
 
 def code_run_result_refs(state: ContextState) -> frozenset[PythonValueRef]:
@@ -46,16 +24,6 @@ def retained_python_value_refs(
     """Collect typed refs reachable from one recovered canonical Context state."""
 
     retained: set[PythonValueRef] = set(code_run_result_refs(state))
-    signature = state.record.goal_signature
-    if signature.arguments is not None:
-        retained.add(signature.arguments)
-    if signature.return_contract is not None:
-        retained.add(signature.return_contract)
-    outcome = state.record.goal_outcome
-    if isinstance(outcome, ContextGoalReturned) and isinstance(
-        outcome.value, PythonValueRef
-    ):
-        retained.add(outcome.value)
     for step in state.steps:
         execution = step.execution
         if (
@@ -78,18 +46,14 @@ def retained_python_value_refs(
         ):
             retained.add(terminal.output.value)
     for operation in state.operations.operations:
-        retained.update(invocation_request_value_refs(operation.request))
         retained.update(collect_long_text_refs(operation.request.arguments))
         if operation.result is not None:
             retained.update(collect_long_text_refs(operation.result.value))
         if operation.outcome is not OperationOutcome.SUCCEEDED:
             continue
-        # A created Context settles its creator operation with its returned
-        # value, which the creator reads back through `operation.result.read`.
-        identity = handle_public_identity(operation)
-        if operation.request.name not in CONTEXT_CREATION_OPERATIONS and not isinstance(
-            identity, CodeHandleIdentity | ContextGoalIdentity
-        ):
+        # A code Handle settles with its value, which its owner reads back
+        # through `operation.result.read`.
+        if not isinstance(handle_public_identity(operation), CodeHandleIdentity):
             continue
         raw_result = operation.succeeded_result.value
         if isinstance(raw_result, dict) and frozenset(raw_result) == frozenset(

@@ -28,7 +28,7 @@ def _context(
         parent_context_id=None if parent is None else parent.context_id,
         layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
         title=name,
-        goal="",
+        instructions="",
         declarations=(ContextDeclarations() if declarations is None else declarations),
     )
 

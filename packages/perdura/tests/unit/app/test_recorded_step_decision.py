@@ -33,6 +33,7 @@ from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindowMode,
 )
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.recorded_step_decision import (
     RecordedStepInputFailed,
     RecordedStepInputResolver,
@@ -112,7 +113,7 @@ def _execution(access: _ContextActorAccess) -> CommittedStepExecution:
     step = state.steps[-1]
     assert run.attempt is not None
     return CommittedStepExecution(
-        goal_signature=state.record.goal_signature,
+        layer=AgentRole.WORKSPACE,
         run=run,
         attempt=run.attempt,
         step_id=step.step_id,
@@ -125,7 +126,7 @@ def _execution(access: _ContextActorAccess) -> CommittedStepExecution:
             data_plane=AgentDataPlane(
                 context=AgentDataPlaneContext(
                     context_id=state.record.context_id,
-                    goal=state.record.goal,
+                    instructions=state.record.instructions,
                 ),
                 skills=(),
                 timezone_policy=TimezonePolicy(),

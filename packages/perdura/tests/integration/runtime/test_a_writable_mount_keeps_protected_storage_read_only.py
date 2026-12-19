@@ -264,7 +264,7 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Read",
-                goal="",
+                instructions="",
             )
         )
     )
@@ -336,7 +336,6 @@ def _private_read_profile(layout: _Layout) -> SandboxProfile:
     return resolver(
         activation=RunActivation(
             run=state.run(run_id),
-            goal_signature=state.record.goal_signature,
             attempt=AttemptOrdinal(1),
             # full-access releases the filesystem boundary. The protected-read
             # denial is proved under workspace-write.

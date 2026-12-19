@@ -65,7 +65,7 @@ def _lineage(parent_rules=(), child_rules=()):
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(rules=parent_rules)
         ),
@@ -75,7 +75,7 @@ def _lineage(parent_rules=(), child_rules=()):
         parent_context_id=_PARENT,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(rules=child_rules)
         ),

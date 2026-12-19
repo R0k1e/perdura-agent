@@ -37,7 +37,7 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
 )
 from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.execution.handle_recovery import (
@@ -254,7 +254,7 @@ async def test_replacement_restores_the_intents_handle_without_dropping_values(
 def _runtime(state: ContextState, sandbox: _Sandbox) -> LiveAgentStepExecution:
     reader = CanonicalStateReader(state)
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=state.run(_RUN_ID),
         handle_classes=HANDLE_CLASS_REGISTRY,
         input_resolver=_UnusedResolver(),
@@ -312,13 +312,12 @@ async def test_replacement_retains_context_identity_and_unrelated_values(
     }
     restored = {handle.public_path: handle for handle in sandbox.restored.handles}
     assert set(restored) == {"child", "session"}
-    assert restored["child"].states == HandleStates(result=ResultState.PENDING)
+    assert restored["child"].states == HandleStates()
     assert dict(restored["child"].data)["context_id"] == str(_CONTEXT_ID)
     assert restored["session"].states == HandleStates(reference=ReferenceState.UNKNOWN)
     child = sandbox.namespace["child"]
     assert isinstance(child, AgentHandle)
     assert child.reference is ReferenceState.PRESENT
-    assert child.result_state is ResultState.PENDING
     session = sandbox.namespace["session"]
     assert isinstance(session, ShellSessionHandle)
     assert session.reference is ReferenceState.UNKNOWN

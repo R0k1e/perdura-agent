@@ -52,7 +52,7 @@ def _host_at_committed_send(root: Path, connection: Connection, cut: str) -> Non
             async with open_served_lane_host(root) as host:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Send the inspection notes.",
+                        instructions="Send the inspection notes.",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("attachment-crash-create"),

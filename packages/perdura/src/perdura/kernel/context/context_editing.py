@@ -35,7 +35,9 @@ from perdura.kernel.execution.agent_prompt_mailbox_protection import (
     context_entry_protection,
 )
 from perdura.kernel.execution.context_state_elements import (
+    WORKSPACE_ENTRY_PREFIX,
     StateReading,
+    WorkspaceReading,
     current_state_entries,
     overridden,
 )
@@ -70,7 +72,7 @@ OUTSIDE_MAINTENANCE_NOTE = (
 def context_instructions(state: ContextState) -> str:
     """The Context's instructions, the read-only head of its standing context."""
 
-    return state.record.goal or ""
+    return state.record.instructions
 
 
 def instructions_entry(state: ContextState) -> ContextEntry:
@@ -135,7 +137,7 @@ def context_view(
     *,
     maintenance_run: RunId | None = None,
     now: OccurredAt | None = None,
-    extra_state: tuple[ContextEntry, ...] = (),
+    workspaces: tuple[WorkspaceReading, ...] = (),
 ) -> ContextView:
     """The lists ``me.context`` holds: staged ones inside Maintenance."""
 
@@ -145,7 +147,7 @@ def context_view(
         if maintenance_run_of(state, maintenance_run) is not None
         else None
     )
-    facts = current_state_entries(StateReading(state, now=now), extra_state)
+    facts = current_state_entries(StateReading(state, now=now, workspaces=workspaces))
     shown = overridden(facts, sections.head.state_overrides)
     by_id = {entry.id: entry.digest() for entry in facts}
     return ContextView(
@@ -321,12 +323,18 @@ def _apply_state(
         if item is not None and item.text is None:
             continue
         fact = facts.get(read.id)
-        if fact is None:
+        if fact is None and not read.id.startswith(WORKSPACE_ENTRY_PREFIX):
             continue
-        if context_entry_protection(fact.kind) is MailboxRowProtection.CONTROL:
+        # A Workspace row comes from that Workspace's snapshot, which this
+        # state does not hold: the override carries the digest the code read,
+        # and shows only while the live row still has it.
+        if (
+            fact is not None
+            and context_entry_protection(fact.kind) is MailboxRowProtection.CONTROL
+        ):
             notes.append(f"Restored {read.id}: a {fact.kind} entry always shows.")
             continue
-        if fact.digest() != read.digest:
+        if fact is not None and fact.digest() != read.digest:
             notes.append(
                 f"{read.id} changed after you read it, so your edit of it did not apply."
             )
@@ -349,7 +357,10 @@ def _apply_state(
             "head": sections.head.model_copy(
                 update={
                     "state_overrides": tuple(
-                        item for item in overrides.values() if item.id in facts
+                        item
+                        for item in overrides.values()
+                        if item.id in facts
+                        or item.id.startswith(WORKSPACE_ENTRY_PREFIX)
                     )
                 }
             )

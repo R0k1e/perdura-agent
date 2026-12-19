@@ -184,7 +184,7 @@ def _active_state(registry: PluginRegistry, started_at: float) -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Recall",
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("memory-open"),
                 declarations=ContextDeclarations(plugin_bindings=bindings),
             ),

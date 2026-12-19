@@ -56,7 +56,7 @@ async def _owner(root: Path, *, run_id: RunId = _RUN):
         context_id=_CONTEXT,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Read the retained file",
+        instructions="Read the retained file",
     )
     # The files lie in the Context's workspace, which workspace-write writes.
     policy = CurrentFilePolicy(

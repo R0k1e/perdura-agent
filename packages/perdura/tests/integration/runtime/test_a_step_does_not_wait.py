@@ -15,7 +15,11 @@ from uuid import uuid4
 
 import pytest
 import yaml
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.http_app import (
     create_test_http_app,
     open_test_http_client,
@@ -37,10 +41,8 @@ from perdura.kernel.execution.sandbox_errors import (
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
 )
 from perdura.sdk import (
@@ -51,10 +53,10 @@ from returns.result import Success
 _OWNED_CONTEXT_PERMISSIONS = PermissionRulesDraft()
 
 
-async def _run(client: Client, task: str) -> ContextCompletionReport:
+async def _run(client: Client, task: str) -> RunOutcome:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -151,9 +153,7 @@ async def test_a_workdir_project_environment_survives_a_new_residency(
         async with open_test_http_client(store_root) as client:
             run = await _run(client, "keep a project environment in the workdir")
 
-            assert run.execution_status is ContextExecutionStatus.IDLE, (
-                run.execution_error
-            )
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
 
             context_id = ContextId(run.context_id)
 
@@ -230,9 +230,7 @@ async def test_uv_resolves_in_a_shell_that_inherits_no_host_path(
         )
         async with open_test_http_client(store_root) as client:
             run = await _run(client, "run uv from a shell")
-            assert run.execution_status is ContextExecutionStatus.IDLE, (
-                run.execution_error
-            )
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
 
             version = json.loads(
                 await read_test_contextdir_file(
@@ -334,9 +332,7 @@ async def test_uv_installs_with_its_task_cache_while_home_stays_unwritable(
                         store_root, ContextId(run.context_id), "install.json"
                     )
                 )
-            assert run.execution_status is ContextExecutionStatus.IDLE, (
-                run.execution_error
-            )
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
         written = [path for path in probe_paths if path.exists()]
     finally:
         for path in probe_paths:

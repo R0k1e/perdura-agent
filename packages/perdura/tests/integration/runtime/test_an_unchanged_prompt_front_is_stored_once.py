@@ -15,7 +15,10 @@ from pathlib import Path
 
 import pytest
 from helpers.actor_deadline import actor_test_deadline
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.http_app import (
     read_test_context_state,
     read_test_run_step_context,
@@ -46,6 +49,7 @@ from perdura.abi.notice.retained_turn_window import (
     RetainedTurnWindowMode,
 )
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.recorded_step_decision import RecordedStepInputResolver
 from perdura.contracts.dashboard.steps import (
     DashboardPromptRole,
@@ -82,12 +86,7 @@ from perdura.primitive.identities import (
     StepId,
     StepSeq,
 )
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Result, Success
 
@@ -285,7 +284,7 @@ def _execution(
     assert run.attempt is not None
     return CommittedStepExecution(
         run=run,
-        goal_signature=state.record.goal_signature,
+        layer=AgentRole.WORKSPACE,
         attempt=run.attempt,
         step_id=step_id,
         step_index=step.seq,
@@ -295,7 +294,7 @@ def _execution(
             data_plane=AgentDataPlane(
                 context=AgentDataPlaneContext(
                     context_id=state.record.context_id,
-                    goal=state.record.goal,
+                    instructions=state.record.instructions,
                 ),
                 skills=(),
                 timezone_policy=TimezonePolicy(),
@@ -385,7 +384,7 @@ async def test_an_unchanged_prompt_front_is_stored_once(
     lane_inference.load((_BIND_PROGRAM, _RETURN_PROGRAM))
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="bind a value and return it",
+            instructions="bind a value and return it",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -394,15 +393,15 @@ async def test_an_unchanged_prompt_front_is_stored_once(
         idempotency_key=IdempotencyKey("unchanged-prompt-front"),
     )
     assert isinstance(created, Success), created
-    result = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    result = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
 
     assert isinstance(result, Success), result
 
     run = result.unwrap()
 
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
 
     context_id = ContextId(run.context_id)
 

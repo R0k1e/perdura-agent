@@ -28,17 +28,18 @@ from helpers.queued_inference import (
     written_report_return,
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
+from perdura.abi.context import ContextExecutionStatus
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
     collect_diagnostic_bundle_sandbox,
 )
 from perdura.kernel.config import SecurityConfig
+from perdura.kernel.context.scheduling.status import context_execution_status
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
-    ContextGoalErrorCode,
     ContextId,
     IdempotencyKey,
 )
@@ -128,7 +129,7 @@ def _write_security_overlay(store_root: Path, **security: object) -> None:
 async def _run(client: Client, task: str):
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -194,9 +195,9 @@ async def test_address_space_ceiling_names_itself_and_the_task_keeps_running(
 
             # The Task survived the exhausted Step: its next Steps ran in a sandbox that
             # still holds the address-space ceiling and no CPU ceiling at all.
-            assert result.execution_status is ContextExecutionStatus.IDLE, (
-                result.execution_error
-            )
+            assert (
+                context_execution_status(result.state) is ContextExecutionStatus.IDLE
+            ), result.error
             assert await read_written_json_object(
                 store_root,
                 ContextId(result.context_id),
@@ -249,16 +250,13 @@ async def test_cpu_ceiling_is_the_reported_cause_and_the_instance_keeps_serving(
             recovered = await _run(client, "work normally after a ceiling failure")
 
             # The CPU ceiling was reached first; the Step never reached step_timeout.
-            assert exhausted.execution_error is not None
-            assert (
-                exhausted.execution_error.code is ContextGoalErrorCode.LIMIT_KILLED
-            ), exhausted.output
-            assert exhausted.execution_error is not None
-            assert "rlimit_cpu_seconds" in exhausted.execution_error.message
-            assert (
-                f"configured_value={_CPU_CEILING_SECONDS}"
-                in exhausted.execution_error.message
+            assert exhausted.error is not None
+            assert exhausted.failure_origin is RunFailureClaimOrigin.SYSTEM_LIMIT, (
+                exhausted.output
             )
+            assert exhausted.error is not None
+            assert "rlimit_cpu_seconds" in exhausted.error
+            assert f"configured_value={_CPU_CEILING_SECONDS}" in exhausted.error
 
             steps = await read_test_context_steps(
                 store_root, ContextId(exhausted.context_id)
@@ -281,9 +279,9 @@ async def test_cpu_ceiling_is_the_reported_cause_and_the_instance_keeps_serving(
             # Only the offending Task's own sandbox died. The next Task runs normally in
             # a sandbox that boots fresh with the same ceilings in force, and reserves
             # more address space than the opted-out ceiling would have allowed.
-            assert recovered.execution_status is ContextExecutionStatus.IDLE, (
-                recovered.execution_error
-            )
+            assert (
+                context_execution_status(recovered.state) is ContextExecutionStatus.IDLE
+            ), recovered.error
             assert await read_written_json_object(
                 store_root,
                 ContextId(recovered.context_id),
@@ -310,9 +308,9 @@ async def test_shipped_defaults_install_no_address_space_ceiling_and_keep_the_cp
         async with open_test_http_client(store_root) as client:
             result = await _run(client, "run one ordinary Step at shipped defaults")
 
-            assert result.execution_status is ContextExecutionStatus.IDLE, (
-                result.execution_error
-            )
+            assert (
+                context_execution_status(result.state) is ContextExecutionStatus.IDLE
+            ), result.error
             assert await read_written_json_object(
                 store_root,
                 ContextId(result.context_id),

@@ -81,6 +81,10 @@ from perdura.kernel.context.security_commands import (
     ContextSecretChanged,
 )
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.workspace_grants import (
+    CONTEXT_WORKSPACE_GRANTED,
+    workspace_grant_fact,
+)
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.messaging.command import (
     ActorScope,
@@ -313,9 +317,10 @@ def approval_permission_facts(
     if request.goal_epoch != state.record.permission_goal_epoch:
         raise ContextCommandRefused("Approval belongs to an expired task goal")
     _require_explicit_block_edits(request, response)
-    # Sandbox Allow once and task grants stay on the Host. Sandbox Always
-    # allow stays on the instance. A domain object becomes a rule on the
-    # requesting Context.
+    # Sandbox Allow once stays on the Host for its one Operation. A sandbox
+    # workspace answer is recorded on the requesting Context by
+    # `_workspace_grants`. Sandbox Always allow stays on the instance. A
+    # domain object becomes a rule on the requesting Context.
     try:
         request.sandbox_entries_for(response)
         edited = replace_rules(
@@ -355,6 +360,34 @@ def approval_permission_facts(
                     *(change.rule_id for change in response.rule_changes),
                 ),
             ),
+        ),
+    )
+
+
+def _workspace_grants(
+    command: ResolveInteraction, content: InteractionRequestContent, state: ContextState
+) -> tuple[Message, ...]:
+    """A workspace answer to a sandbox leaving, recorded on the asking Context."""
+
+    request, response = content.request, command.response
+    if (
+        not isinstance(request, ApprovalRequest)
+        or not isinstance(response, ApprovalResponse)
+        or response.decision is not ApprovalDecision.TASK
+    ):
+        return ()
+    entries = request.sandbox_entries_for(response)
+    if not entries:
+        return ()
+    return workspace_grant_fact(
+        state=state,
+        entries=entries,
+        goal_epoch=request.goal_epoch,
+        request_message_id=command.request_message_id,
+        response_message_id=command.response_message_id,
+        occurred_at=command.occurred_at,
+        source=EndpointMessageSource(
+            kind=MessageSourceKind.ENDPOINT, endpoint_id=command.sender_endpoint_id
         ),
     )
 
@@ -451,7 +484,8 @@ def decide_resolve_interaction(
         resource_validator=validate_registered_context_resources,
         delivery_planner=plan_provider_deliveries,
     )
-    return (*messages, *policies)
+    workspace = _workspace_grants(command, content, current)
+    return (*messages, *policies, *workspace)
 
 
 class AdmitPermissionApproval(BaseModel):
@@ -621,7 +655,7 @@ def _approval_source_refusal(
         ):
             return "Approval belongs to a subscription that is no longer active"
         return None
-    if record.lifecycle is not ContextLifecycle.OPEN or record.goal_outcome is not None:
+    if record.lifecycle is not ContextLifecycle.OPEN:
         return "Approval belongs to a task that is no longer current"
     if not lasting_only and record.paused:
         return "Approval belongs to a task that is no longer current"
@@ -841,6 +875,7 @@ def interaction_command_definitions(
                 DELIVERY_REQUESTED,
                 PERMISSIONS_CHANGED,
                 SECRET_CHANGED,
+                CONTEXT_WORKSPACE_GRANTED,
             ),
         ),
     )

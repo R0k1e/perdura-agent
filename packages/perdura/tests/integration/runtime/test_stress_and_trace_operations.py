@@ -192,7 +192,7 @@ async def seed_context_root(store_root: Path, context_id: ContextId) -> Path:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Diagnostic probe",
-            goal="Probe Context storage health",
+            instructions="Probe Context storage health",
         ),
     )
     message_log = await SQLiteMessageLog.create_exclusive(
@@ -235,7 +235,7 @@ async def _provision_context(
         layer=AgentRole.PERSONAL if parent_id is None else AgentRole.WORKSPACE,
         operation_id=OperationId(f"stress:{label}"),
         title=f"Stress {label}",
-        goal="Exercise Context channel delivery and resumable events",
+        instructions="Exercise Context channel delivery and resumable events",
         initial_declarations=ContextDeclarations(),
         initial_responsible=responsible_descriptor(context_id),
         parent_endpoint=responsible_descriptor(parent_id),

@@ -17,15 +17,6 @@ class ContextLifecycle(StrEnum):
 
 
 @unique
-class ContextGoalStatus(StrEnum):
-    PENDING = "pending"
-    RETURNED = "returned"
-    FAILED = "failed"
-    # Read, never recorded: the Context closed before its goal had an outcome.
-    CLOSED = "closed"
-
-
-@unique
 class ContextControlAction(StrEnum):
     PAUSE = "pause"
     RESUME = "resume"
@@ -73,11 +64,13 @@ class ReferenceMode(StrEnum):
     LIVE = "live"
 
 
-def validate_context_goal(value: str) -> str:
-    """Preserve empty and authored goals; refuse a nonempty whitespace goal."""
+def validate_context_instructions(value: str) -> str:
+    """Preserve empty and authored instructions; refuse nonempty whitespace."""
     if value and not value.strip():
-        raise ValueError("Context goal must be empty or contain non-whitespace text")
+        raise ValueError(
+            "Context instructions must be empty or contain non-whitespace text"
+        )
     return value
 
 
-ContextGoal = Annotated[str, AfterValidator(validate_context_goal)]
+ContextInstructions = Annotated[str, AfterValidator(validate_context_instructions)]

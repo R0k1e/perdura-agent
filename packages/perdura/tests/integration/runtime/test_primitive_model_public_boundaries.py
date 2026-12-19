@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_step_detail,
@@ -15,13 +15,7 @@ from helpers.queued_inference import (
     written_report_turn,
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
-from perdura.sdk import (
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
@@ -125,7 +119,8 @@ report = {
 async def _run(client: Client, task: str):
     created_result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task, spec=ContextCreateSpec(model_id="fake-model", mcp_servers=())
+            instructions=task,
+            spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(f"run:{task}"),
     )
@@ -155,8 +150,8 @@ async def test_public_primitive_boundaries(
             primitive_steps = await read_test_context_steps(
                 store_root, primitives.context_id
             )
-            assert primitives.status is ContextGoalStatus.RETURNED, (
-                primitives.execution_error,
+            assert primitives.status is RunOutcomeStatus.RETURNED, (
+                primitives.error,
                 primitive_steps,
                 [
                     await read_test_context_step_detail(

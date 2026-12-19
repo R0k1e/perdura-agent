@@ -99,7 +99,7 @@ def _context() -> AgentContext:
             ),
         ),
         data_plane=AgentDataPlane(
-            context=AgentDataPlaneContext(context_id="context-1", goal="Run"),
+            context=AgentDataPlaneContext(context_id="context-1", instructions="Run"),
             skills=(),
             timezone_policy=TimezonePolicy(),
         ),

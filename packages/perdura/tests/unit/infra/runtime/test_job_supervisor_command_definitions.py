@@ -92,7 +92,7 @@ def _intent(
         layer=AgentRole.PERSONAL if parent_context_id is None else AgentRole.WORKSPACE,
         operation_id=OperationId(f"create-{context_id}"),
         title=str(context_id),
-        goal="Use this Context",
+        instructions="Use this Context",
     )
 
 

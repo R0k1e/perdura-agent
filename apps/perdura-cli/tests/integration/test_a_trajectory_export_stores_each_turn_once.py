@@ -16,7 +16,7 @@ from zipfile import ZipFile
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import open_test_http_client, read_test_context_state
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.trajectory_prompt_members import (
@@ -33,7 +33,6 @@ from perdura.primitive.identities import StepId
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -69,21 +68,22 @@ async def test_every_step_snapshot_is_rebuilt_from_the_archive_alone(
         async with open_test_http_client(store_root) as client:
             created = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="add two batches of numbers",
+                    instructions="add two batches of numbers",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("context:each-turn-once"),
             )
             assert isinstance(created, Success), created
             context = created.unwrap()
-            result = await wait_for_context_result(
+            result = await wait_for_context_completion(
                 client, ContextId(context.context_id)
             )
             state = await read_test_context_state(store_root, context.context_id)
         assert isinstance(result, Success), result
         assert inference.request_count == len(_TURNS)
-    goal = result.unwrap()
-    assert goal.status is ContextGoalStatus.RETURNED, goal.error
+    outcome = result.unwrap()
+    assert outcome.status is RunOutcomeStatus.RETURNED, outcome.error
+    assert outcome.output == {"total": 190}
 
     output = tmp_path / "trajectory.zip"
     # The export is a synchronous CLI composition that runs its own event loop.
@@ -102,9 +102,7 @@ async def test_every_step_snapshot_is_rebuilt_from_the_archive_alone(
     with ZipFile(output) as archive:
         files = {name: archive.read(name) for name in archive.namelist()}
 
-    exported_result = json.loads(files["canonical/result.json"])
-    assert exported_result["status"] == goal.status.value
-    assert exported_result["output"] == {"total": 190}
+    assert "canonical/result.json" not in files
 
     own_steps = state.steps
     assert len(own_steps) == len(_TURNS)

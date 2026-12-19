@@ -15,7 +15,7 @@ from helpers.declared_waker_fixtures import (
     project_context_batch,
     state_with_active_step,
 )
-from helpers.python_values import encoded_python_value, python_value_ref
+from helpers.python_values import python_value_ref
 from helpers.recorded_prompt_histories import capture_definition
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextRevision
@@ -64,6 +64,11 @@ from perdura.abi.plugin.provider import (
     ProviderErrorCode,
     UsageMetrics,
 )
+from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderStop,
+    bind_provider_stop,
+)
+from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_status import (
     HandleStates,
     ResultState,
@@ -76,7 +81,6 @@ from perdura.app.recorded_step_decision import (
     RecordedStepInputResolver,
 )
 from perdura.infra.runtime.execution.live_step_execution import (
-    PYTHON_VALUE_PREPARE_ERROR_LOCATION,
     LiveAgentStepExecution,
 )
 from perdura.infra.runtime.execution.step_decision_provider import (
@@ -84,7 +88,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
     AgentGenerationTurn,
@@ -143,6 +147,7 @@ from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
     SandboxExecDeadlineExceeded,
 )
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.execution.step_report_transform import StepReportPresentation
 from perdura.kernel.messaging.command import Command
@@ -257,9 +262,7 @@ def _execution() -> CommittedStepExecution:
         }
     )
     return CommittedStepExecution(
-        goal_signature=state.record.goal_signature.model_copy(
-            update={"arguments": python_value_ref("task-fixture")}
-        ),
+        layer=AgentRole.WORKSPACE,
         run=run,
         attempt=AttemptOrdinal(1),
         step_id=state.steps[0].step_id,
@@ -268,7 +271,9 @@ def _execution() -> CommittedStepExecution:
         agent_context=AgentContext(
             definition=AgentDefinition(base_instructions=("Do the task.",)),
             data_plane=AgentDataPlane(
-                context=AgentDataPlaneContext(context_id=CONTEXT_ID, goal="Run"),
+                context=AgentDataPlaneContext(
+                    context_id=CONTEXT_ID, instructions="Run"
+                ),
                 skills=(),
                 timezone_policy=TimezonePolicy(),
             ),
@@ -338,10 +343,8 @@ class _PreparationResolver:
             workdir=Path("/job/task"),
             shared=Path("/job/shared"),
             started_at=OccurredAt(9.5),
-            arguments=encoded_python_value({}),
-            return_contract=None,
             context=StepContextBinding(
-                goal="Run",
+                instructions="Run",
                 revision=ContextRevision(context_id=CONTEXT_ID, revision=0),
             ),
             mailbox=execution.agent_context.visible_messages,
@@ -401,7 +404,7 @@ async def _run(
 
 def _live_sandbox_runtime(sandbox: _Sandbox) -> LiveAgentStepExecution:
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), sandbox.events),
@@ -828,7 +831,7 @@ async def test_decision_and_compute_phases_mint_independent_deadlines() -> None:
     decision_operation_timeout_seconds = 11.0
     compute_operation_timeout_seconds = 4321.0
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -875,7 +878,7 @@ async def test_streaming_decision_mints_an_idle_only_local_deadline() -> None:
     resolver = _InputResolver(_completion(), events)
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -908,7 +911,7 @@ async def test_runtime_commits_completion_before_parsing_and_sandbox_execution()
     resolver = _InputResolver(_completion(), events)
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -955,7 +958,7 @@ async def test_recorded_execution_states_the_completions_reasoning_content() -> 
     # the intent_summary/reasoning_content model_copy is attached on top of.
     sandbox = _CompactionSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1002,7 +1005,7 @@ async def test_recorded_execution_states_the_completions_reasoning_continuity() 
     )
     sandbox = _CompactionSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1032,7 +1035,7 @@ async def test_completion_without_reasoning_content_records_none() -> None:
     resolver = _InputResolver(_completion(), events)
     sandbox = _CompactionSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1067,7 +1070,7 @@ async def test_code_only_normal_completion_executes_without_agent_summary() -> N
     )
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1093,7 +1096,7 @@ async def test_recorded_provider_failure_becomes_a_terminal_step_report() -> Non
     events: list[str] = []
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_FailedInputResolver(),
@@ -1127,7 +1130,7 @@ async def test_context_overflow_is_agent_correctable_not_a_task_failure() -> Non
     events: list[str] = []
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_ContextOverflowInputResolver(),
@@ -1210,7 +1213,7 @@ def _live_decision_runtime(
 
     selected = _DecisionContext() if access is None else access
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=RecordedStepInputResolver(
@@ -1498,7 +1501,7 @@ async def test_exec_deadline_crash_is_agent_correctable_not_a_task_failure() -> 
     events: list[str] = []
     sandbox = _ExecDeadlineCrashSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -1539,7 +1542,7 @@ async def test_exec_deadline_crash_signature_is_stable_across_distinct_crashes()
     events: list[str] = []
     sandbox = _ExecDeadlineCrashSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -1571,7 +1574,7 @@ async def test_exec_deadline_crash_recovers_on_the_next_attempt() -> None:
     events: list[str] = []
     sandbox = _RecoversAfterOneDeadlineCrashSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -1604,7 +1607,7 @@ async def test_exec_deadline_next_run_reaches_the_decision_provider() -> None:
     events: list[str] = []
     sandbox = _DeadlineKillsThenRestartsSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -1760,107 +1763,6 @@ async def test_prepare_and_execute_sandbox_deaths_share_one_signature() -> None:
     assert prepare_sandbox.closed >= 1
 
 
-def _python_value_fail_runtime(
-    error: PythonValueUnavailable | PythonValueCorrupt,
-) -> tuple[LiveAgentStepExecution, _PrepareRecordingSandbox]:
-    events: list[str] = []
-    sandbox = _PrepareRecordingSandbox(events)
-    runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
-        run=_execution().run,
-        handle_classes=_handle_classes(),
-        input_resolver=_InputResolver(_completion(), events),
-        sandbox=sandbox,
-        syscall_handler=_syscall_handler,
-        step_runtime_preparation=_RaisingPreparationResolver(error),
-        context_state=_DecisionContext(),
-        handle_authorities={},
-        resource_authority_index=RuntimeDriverRegistry(None, browser_driver=None),
-        clock=lambda: OccurredAt(1.0),
-        decision_operation_timeout_seconds=60.0,
-        compute_operation_timeout_seconds=60.0,
-    )
-    return runtime, sandbox
-
-
-def _assert_python_value_task_fail(
-    report: StepExecutionReport,
-    *,
-    python_value_id: object,
-    slot: str,
-    kind: str,
-) -> None:
-    assert isinstance(report.exit, StepErroredExit)
-    assert report.exit.kind is StepExitKind.ERROR
-    assert report.exit.error.category is ErrorCategory.EXECUTION_FAILED
-    assert report.exit.error.location == PYTHON_VALUE_PREPARE_ERROR_LOCATION
-    assert str(python_value_id) in report.exit.error.developer.summary
-    assert slot in report.exit.error.developer.summary
-    assert kind in report.exit.error.developer.summary
-    assert isinstance(report.transition, RunFail)
-    assert report.transition.kind is RunTransitionKind.FAIL
-    assert report.transition.origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
-    assert report.transition.error.category is ErrorCategory.EXECUTION_FAILED
-    assert (
-        report.transition.error.developer.summary == report.exit.error.developer.summary
-    )
-
-
-@pytest.mark.anyio
-async def test_a_missing_task_arguments_blob_fails_the_task() -> None:
-    """PVB-001: a missing arguments graph is Host integrity, not CONTINUE."""
-
-    execution = _execution()
-    python_value_id = execution.goal_signature.arguments.python_value_id
-    runtime, sandbox = _python_value_fail_runtime(
-        PythonValueUnavailable(
-            "referenced Python value is unavailable",
-            python_value_id=python_value_id,
-        )
-    )
-
-    report = await _run(runtime, execution)
-
-    _assert_python_value_task_fail(
-        report,
-        python_value_id=python_value_id,
-        slot="arguments",
-        kind="unavailable",
-    )
-    assert sandbox.events == ["start"]
-
-
-@pytest.mark.anyio
-async def test_a_corrupt_return_contract_blob_fails_the_task() -> None:
-    """PVB-001: a corrupt return-contract graph uses the same typed fail."""
-
-    execution = _execution()
-    contract_ref = python_value_ref("task-fixture", "contract")
-    execution = execution.model_copy(
-        update={
-            "goal_signature": execution.goal_signature.model_copy(
-                update={"return_contract": contract_ref}
-            )
-        }
-    )
-    runtime, sandbox = _python_value_fail_runtime(
-        PythonValueCorrupt(
-            "referenced Python value is corrupt",
-            python_value_id=contract_ref.python_value_id,
-        )
-    )
-
-    report = await _run(runtime, execution)
-
-    _assert_python_value_task_fail(
-        report,
-        python_value_id=contract_ref.python_value_id,
-        slot="return-contract",
-        kind="corrupt",
-    )
-    assert sandbox.events == ["start"]
-
-
 @pytest.mark.anyio
 async def test_a_compute_ceiling_crash_still_reaches_the_actor_crash_path() -> None:
     """SANDBOX-DEATH negative: a compute-ceiling crash is not a dead
@@ -1891,7 +1793,7 @@ async def test_a_recorded_reply_without_python_fails_without_execution() -> None
     )
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1936,7 +1838,7 @@ async def test_runtime_renders_the_exact_live_namespace_observation() -> None:
         ),
     )
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -1964,7 +1866,7 @@ async def test_runtime_owns_namespace_restore_dump_and_close() -> None:
     events: list[str] = []
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(_completion(), events),
@@ -2027,7 +1929,7 @@ async def test_compression_uses_the_ordinary_prompt_and_continues_task() -> None
         events,
     )
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -2086,7 +1988,7 @@ async def test_invalid_compression_output_is_one_corrective_failure() -> None:
     events: list[str] = []
     sandbox = _CompactionSandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=_InputResolver(
@@ -2167,7 +2069,7 @@ async def test_the_renderer_retains_turns_by_the_steps_own_recorded_window() -> 
     resolver = _InputResolver(_completion(), events)
     sandbox = _Sandbox(events)
     runtime = LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -2291,7 +2193,7 @@ def _handle_resolving_runtime(
     resolver: _InputResolver,
 ) -> LiveAgentStepExecution:
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -2381,7 +2283,7 @@ def _runtime_for(
     state: ContextState, resolver: _InputResolver, sandbox: _Sandbox
 ) -> LiveAgentStepExecution:
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_execution().run,
         handle_classes=_handle_classes(),
         input_resolver=resolver,
@@ -2518,3 +2420,93 @@ async def test_an_exact_restore_without_a_replacement_adds_no_recovery() -> None
     await _run(runtime, _execution())
 
     assert _namespace_recovery_body(resolver.snapshots[0]) is None
+
+
+@dataclass
+class _StoppedSandbox(_Sandbox):
+    """Dies in one stage, optionally because the Host stop arrived during it."""
+
+    dies_in: str = "start"
+    stop: ProviderStop | None = None
+
+    def _die(self, stage: str) -> None:
+        if stage != self.dies_in:
+            return
+        if self.stop is not None:
+            self.stop.set()
+        raise SandboxCrashError(f"sandbox stopped in {stage}")
+
+    async def start(self) -> None:
+        await super().start()
+        self._die("start")
+
+    async def prepare_step(
+        self, preparation: StepRuntimePreparation
+    ) -> AgentDataPlaneNamespaceObservation:
+        self._die("prepare")
+        return await super().prepare_step(preparation)
+
+
+async def _restore(runtime: LiveAgentStepExecution) -> None:
+    await runtime.restore_namespace(
+        _published_generation(),
+        MessageId("step-terminal"),
+        expected_step_terminal_message_id=MessageId("step-terminal"),
+        environment_replaced=False,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_marked_host_stop_leaves_the_step_open_instead_of_failing_it() -> None:
+    """A Step that reaches its sandbox start after the stop has no outcome.
+
+    Any other error would settle the Run as failed and spend one of its
+    recovery attempts on an ordinary Host restart.
+    """
+
+    sandbox = _Sandbox([])
+    runtime = _live_sandbox_runtime(sandbox)
+    stop = ProviderStop()
+    stop.set()
+    with bind_provider_stop(stop):
+        with pytest.raises(StepInterruptedByHostStop):
+            await _run(runtime, _execution())
+        with pytest.raises(StepInterruptedByHostStop):
+            await _restore(runtime)
+
+    assert sandbox.start_calls == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stage", ["start", "prepare"])
+async def test_a_host_stop_during_sandbox_preparation_leaves_the_step_open(
+    stage: str,
+) -> None:
+    stop = ProviderStop()
+    sandbox = _StoppedSandbox([], dies_in=stage, stop=stop)
+    with bind_provider_stop(stop):
+        with pytest.raises(StepInterruptedByHostStop):
+            await _run(_live_sandbox_runtime(sandbox), _execution())
+
+    assert sandbox.closed == 1
+
+
+@pytest.mark.anyio
+async def test_a_host_stop_during_the_restoring_start_leaves_the_step_open() -> None:
+    stop = ProviderStop()
+    sandbox = _StoppedSandbox([], dies_in="start", stop=stop)
+    with bind_provider_stop(stop):
+        with pytest.raises(StepInterruptedByHostStop):
+            await _restore(_live_sandbox_runtime(sandbox))
+
+    assert sandbox.restored == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stage", ["start", "prepare"])
+async def test_a_sandbox_that_dies_without_a_host_stop_is_reported(stage: str) -> None:
+    sandbox = _StoppedSandbox([], dies_in=stage)
+    with bind_provider_stop(ProviderStop()):
+        report = await _run(_live_sandbox_runtime(sandbox), _execution())
+
+    assert isinstance(report.exit, StepFailedExit)

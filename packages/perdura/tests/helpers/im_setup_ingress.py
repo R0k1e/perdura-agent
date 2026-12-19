@@ -28,7 +28,7 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
     RuntimeGatewaySessionProjection,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID, InstanceState
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from perdura.kernel.messaging.command import Command
@@ -182,7 +182,7 @@ async def waiting_setup(tmp_path: Path):
     )
     ingress = CommunicationIngressService(
         SetupIngressRuntime(boundary),
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         sessions=sessions,
         owner_context_id=executor.context_id,
     )

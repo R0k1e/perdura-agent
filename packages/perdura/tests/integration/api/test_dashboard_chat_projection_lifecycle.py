@@ -7,7 +7,7 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import wait_for_store_completion
 from helpers.host_context_observation import wait_for_context_state
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -174,7 +174,7 @@ async def test_context_chat_clears_working_across_executions_without_reload(
                     assert setup_completion.status_code == 200, setup_completion.text
                     started_result = await sdk.contexts.create(
                         ContextCreateRequest(
-                            goal="Wait for Chat input, then finish with Completed.",
+                            instructions="Wait for Chat input, then finish with Completed.",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],
@@ -201,8 +201,8 @@ async def test_context_chat_clears_working_across_executions_without_reload(
                     run_id=initial_execution_id,
                 )
                 async with Client.connect(base_url, token=http_app_token(app)) as sdk:
-                    completion = await wait_for_context_completion(
-                        sdk, ContextId(started.context_id)
+                    completion = await wait_for_store_completion(
+                        store_root, ContextId(started.context_id)
                     )
                     assert isinstance(completion, Success), completion
                     assert completion.unwrap().status.value == "returned"

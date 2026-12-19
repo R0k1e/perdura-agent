@@ -240,8 +240,8 @@ change on the person's card, is Personal's too. An Agent never closes,
 cancels or pauses itself; those controls act on descendants.
 workspace.settings, workspace.plugins and workspace.secrets expose
 role-filtered management of the caller space. `AgentHandle` has `send`,
-`history`, `search`, `result`, `cancel` and `reopen` (any Agent may reopen
-an Agent below its own), plus Personal's management operations; an Agent
+`delegate`, `history`, `cancel` and `reopen` (any Agent may reopen an Agent
+below its own), plus Personal's management operations; an Agent
 reads its own capabilities with `me.capabilities()` and resolves any short
 id with `me.get(id)`. Inferences and CodeRuns have no Agent Python, Public HTTP or SDK
 creation or control surface.
@@ -355,7 +355,7 @@ The prompt has five sections, rendered from their snapshots:
 | Standing context | The instructions (read-only, revised by the creator), then lasting facts, decisions and conventions | The Agent, in Maintenance | When Maintenance publishes |
 | Work history | History the Agent wrote | The Agent, in Maintenance | When Maintenance publishes |
 | Tail | Raw messages, code and settlements since the last Maintenance, in arrival order | The Agent, at any time | Next inference |
-| Current state | Inbox, WorkItems, running code (id, title, running time, what it awaits, names it writes), the namespace observation, Personal's workspace directory | The Agent, at any time | Next inference |
+| Current state | Inbox, WorkItems, running code (id, title, running time, what it awaits, names it writes), the namespace observation, Personal's Workspace directory (name, status, delegations with their progress) | The Agent, at any time | Next inference |
 
 `me.context` exposes `standing`, `history`, `tail` and `state` as plain
 lists of `{"id", "kind", "text", "sources"}` entries, a per-CodeRun copy that

@@ -211,7 +211,7 @@ def _state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Durable goal",
+                instructions="Durable goal",
             ),
         )
     )
@@ -264,7 +264,7 @@ async def test_a_busy_context_queues_and_keeps_its_durable_goal(tmp_path: Path) 
             RunPhase.RUNNING,
             RunPhase.QUEUED,
         )
-        assert unchanged.record.goal == initial.record.goal
+        assert unchanged.record.instructions == initial.record.instructions
         assert (
             await opened.contexts.read_command_receipt(OWNER, CommandId("second:start"))
             is None
@@ -288,8 +288,8 @@ async def test_cancel_of_queued_run_leaves_context_and_other_run_addressable(
             RunPhase.CANCELLED,
         )
         assert cancelled.record.context_id == state.record.context_id
-        assert cancelled.record.goal == state.record.goal
-        assert cancelled.record.goal_signature == state.record.goal_signature
+        assert cancelled.record.instructions == state.record.instructions
+        assert cancelled.record.instructions == state.record.instructions
         assert cancelled.record.lifecycle == state.record.lifecycle
         assert tuple(
             head for item in cancelled.work.items for head in item.results

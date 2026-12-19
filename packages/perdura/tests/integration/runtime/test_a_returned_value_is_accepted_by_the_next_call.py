@@ -21,7 +21,9 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.host_state import host_server_state
 from helpers.http_app import (
     read_test_context_steps,
@@ -240,8 +242,8 @@ async def test_each_returned_value_is_accepted_by_the_call_that_takes_it(
                 assert granted.status_code == 200, granted.text
             finally:
                 inference.binding_granted.set()
-            completed = await wait_for_context_completion(
-                host.sdk, ContextId(created.context_id)
+            completed = await wait_for_store_completion(
+                host.store_root, ContextId(created.context_id)
             )
             assert isinstance(completed, Success), completed
             run = completed.unwrap()

@@ -158,8 +158,7 @@ async def _admit(opened):
         "/api/v1/contexts",
         headers={"Idempotency-Key": "refused-continuation"},
         json={
-            "goal": "Test a continuation refusal",
-            "args": {},
+            "instructions": "Test a continuation refusal",
             "spec": {"model_id": "model", "mcp_servers": []},
         },
     )
@@ -169,7 +168,7 @@ async def _admit(opened):
     state = await opened.contexts.snapshot(owner)
     (execution,) = state.runs
     assert execution.phase is RunPhase.QUEUED
-    assert state.record.goal == "Test a continuation refusal"
+    assert state.record.instructions == "Test a continuation refusal"
     return owner, execution.invocation.run_id
 
 

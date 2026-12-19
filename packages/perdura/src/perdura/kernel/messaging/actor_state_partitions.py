@@ -56,6 +56,8 @@ class ActorStatePartition(StrEnum):
     CONTEXT_INFERENCE_NOTE = "context.inference_note"
     CONTEXT_NAMESPACE_VIEW = "context.namespace_view"
     CONTEXT_RECLAIM_ARCHIVE = "context.reclaim_archive"
+    CONTEXT_DELEGATION = "context.delegation"
+    CONTEXT_WORKSPACE_GRANTS = "context.workspace_grants"
     CONTEXT_SECTIONS_HEAD = "context.sections_head"
     CONTEXT_SECTION_ENTRY = "context.section_entry"
     CONTEXT_WORK_ITEM = "context.work_item"
@@ -119,6 +121,8 @@ def accepts_partition_catalog(
         ActorStatePartition.CONTEXT_INFERENCE_NOTE,
         ActorStatePartition.CONTEXT_NAMESPACE_VIEW,
         ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE,
+        ActorStatePartition.CONTEXT_DELEGATION,
+        ActorStatePartition.CONTEXT_WORKSPACE_GRANTS,
         ActorStatePartition.CONTEXT_SECTIONS_HEAD,
         ActorStatePartition.CONTEXT_SECTION_ENTRY,
     }

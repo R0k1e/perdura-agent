@@ -11,6 +11,7 @@ from typing import Self
 from perdura.abi.context_reference import ReferenceRecord
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     AppPortOperationOrigin,
@@ -39,16 +40,13 @@ from perdura.kernel.context.conversation import (
     RunCommunicationOrigin,
 )
 from perdura.kernel.context.conversation_lineage import ConversationLineage
+from perdura.kernel.context.delegation_records import DelegationRecord
 from perdura.kernel.context.events.models import (
     EventFired,
     EventState,
     EventSubscriptionRecord,
 )
 from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
-from perdura.kernel.context.goal import (
-    ContextGoalFailed,
-    ContextGoalReturned,
-)
 from perdura.kernel.context.models import ContextDefinitionPin, ContextRecord
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.scheduling.models import ScheduleState
@@ -109,6 +107,10 @@ class ContextState(BaseModel):
     log_position: LogPosition = LogPosition(0)
     record: ContextRecord
     reclaimed_close_archived: bool = False
+    # Sandbox leavings a person granted this Context for the workspace; they
+    # hold across Host restarts until the authorization epoch advances or the
+    # Context closes.
+    workspace_grants: tuple[AlwaysAllowEntry, ...] = ()
     communication: CommunicationState = CommunicationState()
     delivery: DeliveryState = DeliveryState()
     conversation_inputs: tuple[ContextConversationInput, ...] = ()
@@ -130,6 +132,8 @@ class ContextState(BaseModel):
     context_sections: ContextSections = ContextSections()
     events: EventState = EventState()
     work: WorkState = WorkState()
+    # What this Agent delegated to others and how each delegation ended.
+    delegations: tuple[DelegationRecord, ...] = ()
     results: ResultStore = ResultStore()
     schedules: ScheduleState = ScheduleState()
     operations: NativeOperationState = NativeOperationState()
@@ -138,14 +142,24 @@ class ContextState(BaseModel):
     prompt_definitions: PromptDefinitionState = PromptDefinitionState()
     resources: ResourceState = ResourceState(scope=ResourceScope.CONTEXT)
 
+    def delegation(self, delegation_id: MessageId) -> DelegationRecord | None:
+        return next(
+            (
+                record
+                for record in self.delegations
+                if record.delegation_id == delegation_id
+            ),
+            None,
+        )
+
     def run_position(self, run_id: RunId) -> int | None:
         return _INDEXES.of(self, lambda: _index(self)).runs.get(run_id)
 
     def is_opening_input(self, message_id: MessageId) -> bool:
         """Whether this message opened the Context: its first Run's input.
 
-        The opening has no Inbox frame; the Context's goal is what the first
-        inference answers.
+        The opening has no Inbox frame; the Context's instructions are what
+        the first inference answers.
         """
 
         return not self.inbox.has_frame(message_id) and message_id in {
@@ -459,9 +473,9 @@ class ContextState(BaseModel):
             getattr(admitted.record, name) is not getattr(previous.record, name)
             for name in ContextRecord.model_fields.keys()
             - {
-                "goal_outcome",
                 "paused",
                 "permission_goal_epoch",
+                "refusals_ended_at",
                 "revision",
                 "declarations",
             }
@@ -626,8 +640,6 @@ class ContextState(BaseModel):
             registrar = record.subscription.registered_by_run_id
             if registrar is not None and registrar not in index.runs:
                 raise ValueError("Event registrar must name an actual Context Run")
-        if admitted.record.goal_outcome is not previous.record.goal_outcome:
-            admitted._require_goal_outcome(admitted.find_step)
         if (
             admitted.namespace_head is not previous.namespace_head
             and admitted.namespace_head is not None
@@ -836,7 +848,6 @@ class ContextState(BaseModel):
         indexed_steps = {step.step_id: step for step in self.steps}
         if len(indexed_steps) != len(self.steps):
             raise ValueError("Context Step identities must be unique")
-        self._require_goal_outcome(indexed_steps.get)
         referenced = tuple(step_id for run in self.runs for step_id in run.step_ids)
         if len(set(referenced)) != len(referenced) or set(referenced) != set(
             indexed_steps
@@ -941,6 +952,11 @@ class ContextState(BaseModel):
                     raise ValueError(
                         "Missed timer input requires its owning Context's fact"
                     )
+            elif frame.meta.name in _DELEGATION_INPUT_NAMES:
+                # A delegation's result, recorded by the delegator, and a
+                # request to stop delegated work, recorded by its owner.
+                if not isinstance(frame.payload, dict):
+                    raise ValueError("Delegation input requires its own fact")
             elif frame.meta.name != parse_message_name("event.fired"):
                 raise ValueError(
                     "Non-channel input requires its canonical event firing"
@@ -964,49 +980,6 @@ class ContextState(BaseModel):
             )
         if item.assigned_run_id is not None and item.assigned_run_id not in known_runs:
             raise ValueError("Conversation input names an absent Run")
-
-    def _require_goal_outcome(
-        self, find_step: Callable[[StepId], StepProjection | None]
-    ) -> None:
-        outcome = self.record.goal_outcome
-        if isinstance(outcome, ContextGoalFailed) and outcome.step_id is None:
-            position = self.run_position(outcome.execution_id)
-            failed_run = None if position is None else self.runs[position]
-            if (
-                failed_run is None
-                or failed_run.phase is not RunPhase.FAILED
-                or failed_run.transition_message_id != outcome.message_id
-            ):
-                raise ValueError(
-                    "A failed goal outside a Step requires its failed execution"
-                )
-        elif outcome is not None:
-            step_id = outcome.step_id
-            goal_step = None if step_id is None else find_step(step_id)
-            if (
-                goal_step is None
-                or goal_step.run_id != outcome.execution_id
-                or goal_step.terminal is None
-                or goal_step.terminal_message_id != outcome.message_id
-                or goal_step.terminal_at != outcome.occurred_at
-            ):
-                raise ValueError(
-                    "Context goal outcome requires its exact committed Step"
-                )
-            if isinstance(outcome, ContextGoalReturned):
-                typed = self.record.goal_signature.return_contract is not None
-                if goal_step.terminal.kind is not StepTerminalKind.COMPLETED:
-                    raise ValueError("Context goal return requires a completed Step")
-                if typed and (
-                    outcome.value is None
-                    or goal_step.terminal.output is None
-                    or goal_step.terminal.output.value != outcome.value
-                ):
-                    raise ValueError(
-                        "Context goal return requires its typed Step value"
-                    )
-                if not typed and outcome.value is not None:
-                    raise ValueError("An untyped Context return carries no value")
 
     def _require_definition_pins(self) -> None:
         pins = set(self.definition_pins)
@@ -1692,6 +1665,15 @@ def _maintenance_marker(
     return None
 
 
+# The delegation facts that are inputs of their own Context; named here, not
+# imported, because the delegation module reads this state.
+_DELEGATION_INPUT_NAMES = frozenset(
+    (
+        parse_message_name("work.delegation_settled"),
+        parse_message_name("work.cancel_requested"),
+        parse_message_name("work.idle_reminded"),
+    )
+)
 _MAINTENANCE_CADENCE = frozenset((StepMode.NORMAL, StepMode.MAINTENANCE))
 
 

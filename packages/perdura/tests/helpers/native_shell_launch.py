@@ -104,7 +104,7 @@ def native_shell_launch(
         context_id=context_id,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Native Shell fixture",
+        instructions="Native Shell fixture",
     )
     lineage = ContextLineage(nodes=(record,))
     settings = ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE)
@@ -155,7 +155,6 @@ def native_shell_launch(
     )(
         activation=RunActivation(
             run=run,
-            goal_signature=record.goal_signature,
             attempt=AttemptOrdinal(1),
             settings=settings,
             file_policy=policy,

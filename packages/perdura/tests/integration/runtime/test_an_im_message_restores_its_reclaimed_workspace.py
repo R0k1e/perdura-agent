@@ -166,7 +166,7 @@ async def test_an_im_message_restores_the_workspace_perdura_reclaimed(
                     await transport.message("discover-chat", "Discover this chat")
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Bind the requester conversation, then finish",
+                        instructions="Bind the requester conversation, then finish",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             mcp_servers=(),

@@ -37,11 +37,8 @@ from helpers.tool_sandbox_lane_support import execute_agent_program
 from perdura.contracts.dashboard.steps import (
     DashboardStepFullContextView,
 )
-from perdura.sdk import (
-    Client,
-    ContextGoalErrorCode,
-    ContextId,
-)
+from perdura.kernel.run.failure import RunFailureClaimOrigin
+from perdura.sdk import Client, ContextId
 
 _RETURN = execute_python_turn("Returning the continued value.", 'return "continued"')
 _CUT_ARGUMENTS = '{"code": "kept = 1\\nshown = kept +'
@@ -231,7 +228,7 @@ async def test_three_output_limit_summaries_fail_the_task(
             await execute_agent_program(client, "repeat the output limit")
         assert inference.request_count == 4
 
-    assert ContextGoalErrorCode.LIMIT_KILLED.value in str(raised.value)
+    assert RunFailureClaimOrigin.SYSTEM_LIMIT.value in str(raised.value)
 
 
 @pytest.mark.anyio

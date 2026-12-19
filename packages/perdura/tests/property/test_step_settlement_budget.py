@@ -113,7 +113,7 @@ async def test_settlement_deadline_is_positive_whatever_execution_left_behind(
                 "/api/v1/contexts",
                 headers={"Idempotency-Key": "native-budget-settlement"},
                 json={
-                    "goal": "Settle one step",
+                    "instructions": "Settle one step",
                     "spec": {
                         "model_id": "model",
                         "mcp_servers": [],

@@ -100,7 +100,7 @@ from perdura.kernel.communication.queries import (
     interaction_response_for,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants, bind_allow_once_goal
+from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -821,8 +821,8 @@ async def test_unrelated_advance_reuses_the_card_and_a_task_answer_authorizes_a_
     executor = boundary.executor(
         "deployment.start", {}, operation_id=OperationId("waiting-operation")
     )
-    grants = GoalApprovalGrants()
-    with bind_allow_once_goal(
+    grants = HostApprovalGrants()
+    with bind_approval_grants(
         grants, str(executor.context_id), boundary.state.record.permission_goal_epoch
     ):
         waiter = asyncio.create_task(
@@ -886,7 +886,7 @@ async def test_unrelated_advance_reuses_the_card_and_a_task_answer_authorizes_a_
     )
     await waiter
     assert boundary.state.record.declarations.permissions.rules == ()
-    with bind_allow_once_goal(
+    with bind_approval_grants(
         grants, str(executor.context_id), boundary.state.record.permission_goal_epoch
     ):
         await executor.require_permissions((OUT_A,), reason="Release")

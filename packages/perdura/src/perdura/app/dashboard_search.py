@@ -245,16 +245,16 @@ class DashboardSearchUseCases:
         for context_id, owner in owners.items():
             if owner.state.record.layer is not AgentRole.WORKSPACE:
                 continue
-            goal = rendered_text(owner.state.record.goal)
-            if not (_contains(owner.title, needle) or _contains(goal, needle)):
+            instructions = rendered_text(owner.state.record.instructions)
+            if not (_contains(owner.title, needle) or _contains(instructions, needle)):
                 continue
             yield DashboardWorkspaceSearchHit(
                 context_id=context_id,
                 at=None if context_id not in latest else OccurredAt(latest[context_id]),
                 title=owner.title,
-                goal=None
+                instructions=None
                 if owner.state.record.title is None and _contains(owner.title, needle)
-                else excerpt(goal, needle),
+                else excerpt(instructions, needle),
                 work_item_count=sum(
                     len(other.state.work.items)
                     for other in owners.values()

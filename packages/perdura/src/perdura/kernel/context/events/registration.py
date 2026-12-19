@@ -15,20 +15,20 @@ from perdura.abi.plugin.events import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.events.models import EventSubscriptionRecord
 
-# Sources only a Workspace or a child watches: continuing work belongs there.
-WORKER_EVENT_SOURCES = frozenset(
-    {EventSourceKind.TIMER, EventSourceKind.FILE, EventSourceKind.WEBHOOK}
-)
+# The one source Personal watches: the messages it receives. Timer, file,
+# webhook and WorkItem sources are continuing work, which belongs to a
+# Workspace.
+PERSONAL_EVENT_SOURCES = frozenset({EventSourceKind.MESSAGE})
 
 
 def refuse_personal_source(role: AgentRole, source: RuntimeEventSourceSpec) -> None:
-    """Refuse a timer, file or webhook subscription from Personal."""
+    """Refuse any subscription from Personal but one to its own messages."""
 
-    if role is AgentRole.PERSONAL and source.kind in WORKER_EVENT_SOURCES:
+    if role is AgentRole.PERSONAL and source.kind not in PERSONAL_EVENT_SOURCES:
         raise OperationRefused(
-            "Personal does not subscribe to timer, file or webhook sources, so "
-            "nothing was subscribed. Continuing work like this belongs to a "
-            "Workspace.",
+            "Personal subscribes only to the messages it receives, so nothing "
+            "was subscribed. Timers, files, webhooks and WorkItems are "
+            "continuing work that belongs to a Workspace.",
             details={"source": source.kind.value},
         )
 
@@ -74,7 +74,7 @@ def action_program(action: EventFunctionAction) -> str:
 
 
 __all__ = [
-    "WORKER_EVENT_SOURCES",
+    "PERSONAL_EVENT_SOURCES",
     "action_program",
     "refuse_personal_source",
     "subscription_list_row",

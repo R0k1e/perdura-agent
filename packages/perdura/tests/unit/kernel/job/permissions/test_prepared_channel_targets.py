@@ -118,7 +118,7 @@ async def test_a_referenced_channel_uses_its_actual_bound_account_and_every_reci
                 context_id=ContextId("caller"),
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="",
+                instructions="",
                 declarations=ContextDeclarations(
                     permissions=PermissionConfiguration(rules=(rule,))
                 ),

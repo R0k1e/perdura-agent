@@ -31,7 +31,7 @@ class Reads:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal="Inspect",
+                instructions="Inspect",
             ),
         )
 

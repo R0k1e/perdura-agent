@@ -14,22 +14,17 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.conversation_runs import converse, permitted_workspace_context
-from helpers.host_context_observation import wait_for_context_state
+from helpers.host_context_observation import PARK_PROGRAM, wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.http_sdk_lane_app import headers, open_lane_host
 from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
-    written_report_return,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
-from helpers.tool_sandbox_lane_support import (
-    execute_agent_program,
-    owned_context_permissions,
-    scripted_agent_host,
-)
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.persistence.context.layout import (
     context_environment_root,
     context_store_root,
@@ -50,7 +45,6 @@ from perdura.kernel.execution.python_value import (
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.primitive.identities import ContextId, OccurredAt, RunId
-from perdura.sdk import ContextExecutionStatus
 
 pytestmark = pytest.mark.contract_family("runtime.namespace")
 
@@ -62,9 +56,10 @@ spawned = session.spawn(
 )
 completed = await spawned
 await session.close()
-report = {"stdout_len": len(completed["stdout"])}
 """
-    + written_report_return(),
+    # Parked, the workspace stays open: Perdura closes one that returned, at a
+    # time this test does not decide.
+    + PARK_PROGRAM,
 )
 
 
@@ -100,18 +95,14 @@ async def test_an_unreferenced_value_is_pruned_and_referenced_ones_survive_resta
 ) -> None:
     store_root = tmp_path / "instance"
     store_root.mkdir()
-    async with scripted_agent_host(
-        store_root=store_root,
-        monkeypatch=monkeypatch,
-        responses=(_RUN_LONG_STDOUT,),
-    ) as (client, _inference):
-        run = await execute_agent_program(
-            client,
-            "keep one long value",
-            permissions=owned_context_permissions(),
-        )
-        assert run.execution_status is ContextExecutionStatus.IDLE, run.error
-    context_id = ContextId(run.context_id)
+    async with (
+        scripted_inference(store_root, monkeypatch, (_RUN_LONG_STDOUT,)),
+        open_lane_host(store_root) as host,
+    ):
+        context_id = ContextId(await permitted_workspace_context(host))
+        run_id = await converse(host, str(context_id), "Keep one long value.")
+        kept = host_server_state(host.app).services.runtime.resident_state(context_id)
+        assert kept.run(RunId(run_id)).phase is RunPhase.WAITING
     referenced = _manifest_checksums(store_root, context_id)
     assert referenced
 
@@ -130,8 +121,17 @@ async def test_an_unreferenced_value_is_pruned_and_referenced_ones_survive_resta
     )
     assert str(orphan.python_value_id) in _value_names(store_root, context_id)
 
-    app = create_test_http_app(store_root)
-    async with app.router.lifespan_context(app):
+    # An idle Context resumes from its current state and prunes when it next
+    # works, because that is what loads the history pruning reads.
+    async with (
+        scripted_inference(
+            store_root,
+            monkeypatch,
+            (execute_python_turn("Keep waiting.", PARK_PROGRAM),),
+        ),
+        open_lane_host(store_root) as host,
+    ):
+        await converse(host, str(context_id), "Go on.")
         await _until(
             lambda: str(orphan.python_value_id)
             not in _value_names(store_root, context_id),

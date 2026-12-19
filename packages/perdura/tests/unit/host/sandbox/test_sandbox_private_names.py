@@ -6,7 +6,6 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
-from helpers.python_values import encoded_python_value
 from hypothesis import given
 from hypothesis import strategies as st
 from perdura.abi.context import ContextRevision
@@ -60,10 +59,8 @@ def _preparation(tmp_path: Path, *, step: int) -> StepRuntimePreparation:
         workdir=tmp_path,
         shared=tmp_path.parent / "shared",
         started_at=OccurredAt(9.5),
-        arguments=encoded_python_value({}),
-        return_contract=None,
         context=StepContextBinding(
-            goal="Ship",
+            instructions="Ship",
             revision=ContextRevision(context_id=ContextId("context-1"), revision=0),
         ),
         mailbox=(),

@@ -48,6 +48,7 @@ from perdura.app.dashboard_search import DashboardSearchUseCases
 from perdura.app.dashboard_search_sources import DashboardSearchSources
 from perdura.app.event_use_cases import EventUseCases
 from perdura.app.file_use_cases import FileApplicationService, FileUseCases
+from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.interaction_use_cases import (
     InteractionApplicationService,
     SecretInteractionApplicationService,
@@ -117,7 +118,7 @@ from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.messages import ProviderTarget
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
 from perdura.kernel.operation.stop_clock import SharedStopClock
@@ -438,6 +439,15 @@ def compose_context_file_services(
             configurations=context_configurations,
             coordinator=context_admission,
             deadline=context_deadline,
+            reopening=InboundWorkspaces(
+                coordinator=context_admission,
+                contexts=contexts,
+                commands=context_commands,
+                lineage_for_held=context_configurations.lineage_for_held,
+                directory=lambda: runtime.state.contexts,
+                clock=runtime.command_time,
+                deadline=context_deadline,
+            ),
         ),
     )
     export_reads = ContextExportReads(port=library, coordinator=context_admission)
@@ -494,7 +504,7 @@ def compose_context_execution_services(
     sandbox_profile: RunSandboxProfileResolver,
     bootstrap: FinalBootstrapConfig,
     dashboard_url: str,
-    goal_grants: GoalApprovalGrants,
+    approval_grants: HostApprovalGrants,
     backend_changed: Callable[[], None],
     step_diagnostic: Callable[
         [ContextId, RunId, StepId], RuntimeDiagnosticRecord | None
@@ -524,7 +534,7 @@ def compose_context_execution_services(
             context_reads,
             clock=lambda: OccurredAt(time()),
             result_queries=context_results,
-            work_handoffs=conversations.workspace_work_handoffs,
+            work_handoffs=conversations.personal_request_delegations,
             activity_queries=ContextActivityQueries(
                 LocalContextActivityReads(
                     contexts=contexts,
@@ -603,7 +613,7 @@ def compose_context_execution_services(
         folders=workspace_folder_policy(config.instance_dir),
         clock=lambda: OccurredAt(time()),
         deadline=context_deadline,
-        goal_grants=goal_grants,
+        approval_grants=approval_grants,
     )
     return (provisioner, context_service, context_plugins, execution_authorities)
 

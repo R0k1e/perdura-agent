@@ -5,7 +5,10 @@ from collections import deque
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.im_activation import (
@@ -29,12 +32,7 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.plugin.resource import MediaType
 from perdura.kernel.communication.models import TextMessageContent
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
@@ -147,7 +145,7 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
             try:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Connect the replacement IM account",
+                        instructions="Connect the replacement IM account",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             mcp_servers=[],
@@ -233,13 +231,11 @@ async def test_replacement_account_cannot_replay_the_previous_accounts_discovery
                 )
                 assert granted.status_code == 200, granted.text
                 inference.activate_released.set()
-                completed = await wait_for_context_result(
-                    host.sdk, SdkContextId(str(context_id))
+                completed = await wait_for_store_completion(
+                    host.store_root, SdkContextId(str(context_id))
                 )
                 assert isinstance(completed, Success), completed
-                assert completed.unwrap().status is ContextGoalStatus.RETURNED, (
-                    completed
-                )
+                assert completed.unwrap().status is RunOutcomeStatus.RETURNED, completed
                 state = runtime.resident_state(context_id)
                 assert not any(
                     isinstance(message.content, TextMessageContent)

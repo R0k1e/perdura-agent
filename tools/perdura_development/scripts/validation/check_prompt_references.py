@@ -304,9 +304,9 @@ class SampleProvider(QueuedInferenceServer):
         )
         role = (
             "root"
-            if f"me.goal = {json.dumps(ROOT_GOAL)}" in user_text
+            if f"me.instructions = {json.dumps(ROOT_GOAL)}" in user_text
             else "child"
-            if f"me.goal = {json.dumps(CHILD_GOAL)}" in user_text
+            if f"me.instructions = {json.dumps(CHILD_GOAL)}" in user_text
             else "Personal"
         )
         phases = self.remaining.get(role)

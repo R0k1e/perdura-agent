@@ -1,4 +1,4 @@
-"""Personal operates a workspace as the person does: title, goal, subscriptions, deletion.
+"""Personal operates a workspace as the person does: title, instructions, subscriptions, deletion.
 
 Each operation reaches a direct child of Personal through Personal's own
 AgentHandle and submits the same Context command the person's surfaces submit.
@@ -63,7 +63,11 @@ def _command_id(kind: str, caller: ContextCaller, context_id: ContextId) -> Comm
 def _title(state: ContextState) -> str:
     record = state.record
     return project_context_title(
-        record.context_id, record.layer, record.title, record.title_source, record.goal
+        record.context_id,
+        record.layer,
+        record.title,
+        record.title_source,
+        record.instructions,
     )
 
 
@@ -71,7 +75,7 @@ def _reading(state: ContextState) -> JsonObject:
     return {
         "context_id": state.record.context_id,
         "title": _title(state),
-        "goal": state.record.goal,
+        "instructions": state.record.instructions,
         "lifecycle": state.record.lifecycle.value,
         "revision": state.record.revision,
     }
@@ -124,9 +128,9 @@ class ContextAgentWorkspaces:
         context_id: ContextId,
         arguments: JsonObject,
         title: str | None = None,
-        goal: str | None = None,
+        instructions: str | None = None,
     ) -> JsonObject:
-        """Rename a workspace or revise its goal, as the person's rename does.
+        """Rename a workspace or revise its instructions, as the person's rename does.
 
         A workspace Perdura reclaimed reopens first, as for a message; one the
         person archived stays closed and the change is refused.
@@ -157,7 +161,7 @@ class ContextAgentWorkspaces:
                             expected_revision=state.record.revision,
                             title=title,
                             title_source=ContextTitleSource.MANUAL,
-                            goal=goal,
+                            instructions=instructions,
                             message_id=derive_message_id(command_id, 0),
                             occurred_at=self._clock(),
                             source=EndpointMessageSource(

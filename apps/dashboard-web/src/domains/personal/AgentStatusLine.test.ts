@@ -94,12 +94,7 @@ it("states the newest Run's failure, not an older Run still recorded as parked",
   const failed = { ...run("failed"), admitted_at: 20, failure_cause: "model_request_failed" };
   const status = presentedAgentStatus(progress({ runs: [failed, parked], attention_run_id: "failed", waits_only_for_reply: true }));
   expect(status?.state).toBe("failed");
-  // Its timer's firings are held until Try again, which the line says instead of a firing time.
-  const held = presentedAgentStatus(progress({ runs: [failed, parked], attention_run_id: "failed", firings_held_until: "retry", continuation_conditions: [{ event_id: "tick", source: { kind: "timer", schedule: "every", seconds: 45 }, next_fire_at: 300 }] }));
-  expect(held?.state).toBe("failed");
-  expect(held?.label).toContain(t("personal.agentLine.firingsHeldRetry"));
-  expect(held?.label).not.toContain(formatAbsoluteInstant(300));
-  expect(presentedDirectoryStatus(listed({ latest_run: failed, failed_run_count: 1, firings_held_until: "retry" })).label).toBe(held?.label);
+  expect(presentedDirectoryStatus(listed({ latest_run: failed, failed_run_count: 1 })).label).toBe(status?.label);
 });
 
 it("states a missing workspace folder as the failure's cause and a provider being retried instead of working", () => {

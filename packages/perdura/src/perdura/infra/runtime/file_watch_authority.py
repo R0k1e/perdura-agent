@@ -77,7 +77,7 @@ from perdura.kernel.context.filesystem_sources import (
     FilesystemSourceRegistry,
     source_binding,
 )
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
@@ -724,7 +724,7 @@ class FileWatchAuthority:
     instance: Callable[[], InstanceState]
     views: NativeFilesystemViews
     profile: RunSandboxProfileResolver
-    goal_grants: GoalApprovalGrants
+    approval_grants: HostApprovalGrants
     _resources: dict[tuple[ContextId, SubscriptionId], _WatchResource] = field(
         default_factory=dict, init=False
     )
@@ -1173,7 +1173,9 @@ class FileWatchAuthority:
                             current,
                             record,
                             prepared[0],
-                            self._subscription_policy(policy, record.subscription),
+                            self._subscription_policy(
+                                current, policy, record.subscription
+                            ),
                             prepared[1],
                         )
                         if source is not None:
@@ -1186,20 +1188,35 @@ class FileWatchAuthority:
                     source.active = False
 
     def _subscription_policy(
-        self, policy: CurrentFilePolicy, subscription: EventSubscription
+        self,
+        state: ContextState,
+        policy: CurrentFilePolicy,
+        subscription: EventSubscription,
     ) -> CurrentFilePolicy:
         """The policy one subscription observes with.
 
-        Its observations read the goal's task grants and the Allow once its
-        registration took, which hold while the subscription is active in
-        this goal; a newer goal holds neither. The person allowed watching the
+        Its observations read the Context's workspace grants and the Allow
+        once its registration took, which holds while the subscription is
+        active in this authorization epoch. The person allowed watching the
         folder, so the grant of that folder covers the entries the watch
         reads below it.
         """
-        granted = self.goal_grants.subscription_entries(
-            str(policy.context_id),
-            policy.goal_epoch,
-            str(subscription.subscription_id),
+        recorded = (
+            state.workspace_grants
+            if state.record.permission_goal_epoch == policy.goal_epoch
+            else ()
+        )
+        granted = tuple(
+            dict.fromkeys(
+                (
+                    *recorded,
+                    *self.approval_grants.subscription_entries(
+                        str(policy.context_id),
+                        policy.goal_epoch,
+                        str(subscription.subscription_id),
+                    ),
+                )
+            )
         )
         if not granted:
             return policy

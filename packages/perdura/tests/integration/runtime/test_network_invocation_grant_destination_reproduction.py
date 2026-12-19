@@ -1,8 +1,9 @@
-"""A real pending network approval covers its target only for the current goal."""
+"""A workspace network approval covers its one target until the Context closes."""
 
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import post_directed_message
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
@@ -65,7 +66,7 @@ async def _answer(host, context_id, state, *, decision, origin):
     LaunchEffect.PREPARED_RUNTIME,
     reason="Execute controlled endpoint programs in the prepared Task runtime.",
 )
-async def test_an_approved_network_grant_holds_its_destination_while_its_goal_lives(
+async def test_an_approved_network_grant_holds_its_destination_for_later_work(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -93,13 +94,8 @@ async def test_an_approved_network_grant_holds_its_destination_while_its_goal_li
                 "await scenario_work.complete()\nreturn True",
             ),
             execute_python_turn(
-                "The completed goal cannot grant its successor network access.",
-                "try:\n"
-                f"    await web.request('GET', {origin.url('/new-goal')!r})\n"
-                "except OperationFailed as error:\n"
-                "    assert error.error.code == 'object_permission_denied'\n"
-                "else:\n    raise AssertionError('A completed goal retained its approval')\n"
-                "return True",
+                "Later work in this workspace uses the same grant.",
+                f"await web.request('GET', {origin.url('/later')!r})\nreturn True",
             ),
         )
         async with scripted_inference(root, monkeypatch, turns):
@@ -146,33 +142,22 @@ async def test_an_approved_network_grant_holds_its_destination_while_its_goal_li
                 ended = await wait_for_context_state(
                     state,
                     context_id=created.context_id,
-                    predicate=lambda current: current.record.goal_outcome is not None,
-                    what="the approved goal to finish",
+                    predicate=lambda current: run_outcome(current).status
+                    is not RunOutcomeStatus.PENDING,
+                    what="the approved work to finish",
                 )
                 assert ended.record.declarations.permissions.rules == ()
                 assert all(run.error is None for run in ended.runs)
                 await post_directed_message(
-                    host, created.context_id, "Read the same target in a new goal."
-                )
-                successor = await wait_for_context_state(
-                    state,
-                    context_id=created.context_id,
-                    predicate=lambda current: bool(_pending(current)),
-                    what="the successor goal to request its own network approval",
-                )
-                assert (
-                    successor.record.permission_goal_epoch
-                    > first.record.permission_goal_epoch
-                )
-                assert origin.requests_for("/new-goal") == ()
-                await _answer(
-                    host, created.context_id, successor, decision="deny", origin=origin
+                    host, created.context_id, "Read the same target again."
                 )
                 finished = await wait_for_context_state(
                     state,
                     context_id=created.context_id,
-                    predicate=lambda current: current.record.goal_outcome is not None,
-                    what="the successor goal to report its refusal",
+                    predicate=lambda current: run_outcome(current).status
+                    is RunOutcomeStatus.RETURNED
+                    and len(origin.requests_for("/later")) == 1,
+                    what="the later work to use the workspace grant",
                 )
+                assert _pending(finished) == ()
                 assert all(run.error is None for run in finished.runs)
-                assert origin.requests_for("/new-goal") == ()

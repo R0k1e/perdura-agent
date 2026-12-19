@@ -41,10 +41,10 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityEventFired,
     DashboardWorkActivityEventSourceRejected,
     DashboardWorkActivityFilter,
-    DashboardWorkActivityGoalReturned,
     DashboardWorkActivityItem,
     DashboardWorkActivityKind,
     DashboardWorkActivityPage,
+    DashboardWorkActivityRunReturned,
     DashboardWorkActivityStepOutcome,
     DashboardWorkActivityTrigger,
     DashboardWorkActivityWorkChange,
@@ -763,6 +763,7 @@ class _ScopedFacts:
                     EventSourceKind.FILE: DashboardWorkActivityTrigger.FILE,
                     EventSourceKind.WEBHOOK: DashboardWorkActivityTrigger.WEBHOOK,
                     EventSourceKind.WORK_ITEM: DashboardWorkActivityTrigger.WORK_ITEM,
+                    EventSourceKind.MESSAGE: DashboardWorkActivityTrigger.MESSAGE,
                 }[wake[2].data.source.kind]
 
         result_ids: set[MessageId] = set()
@@ -931,7 +932,7 @@ def _candidate_names(filter: DashboardWorkActivityFilter) -> tuple[MessageName, 
 
 def _is_message_reply(item: DashboardWorkActivityItem) -> bool:
     return (
-        isinstance(item, DashboardWorkActivityGoalReturned)
+        isinstance(item, DashboardWorkActivityRunReturned)
         and item.trigger is DashboardWorkActivityTrigger.MESSAGE
         and not item.produced
     )
@@ -953,7 +954,7 @@ def _matches(
             DashboardWorkActivityKind.INTERACTION_RESPONSE,
         }
         or (
-            isinstance(item, DashboardWorkActivityGoalReturned)
+            isinstance(item, DashboardWorkActivityRunReturned)
             and not _is_message_reply(item)
         )
         or (

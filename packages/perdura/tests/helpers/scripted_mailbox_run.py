@@ -38,14 +38,13 @@ from perdura.primitive.identities import (
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextCompletionReport,
     ContextId,
     IdempotencyKey,
     MessageRequest,
 )
 from returns.result import Success
 
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_outcome
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.queued_inference import (
@@ -114,7 +113,7 @@ await setup""",
 class Observed:
     """What one run left behind, read after it settled."""
 
-    result: ContextCompletionReport
+    result: RunOutcome
     snapshot: ContextState
     report: dict[str, object]
 
@@ -167,10 +166,10 @@ async def a_started_run(
                 ) as operator:
                     # A Run freezes the Context's permission basis when it is
                     # admitted, and mailbox setup refuses a basis that changed
-                    # during its Run. A workspace with no goal admits no Run, so
-                    # the grants commit before the first instruction admits one.
-                    # Such a workspace declares no return shape: the scripted
-                    # Steps end with a bare return.
+                    # during its Run. A workspace created with no instructions
+                    # admits no Run, so the grants commit before the first
+                    # message admits one. The scripted Steps end with a bare
+                    # return.
                     created = await operator.post(
                         "/ui-api/v1/contexts",
                         json={"name": task},
@@ -194,19 +193,18 @@ async def a_started_run(
                 assert isinstance(sent, Success), sent
 
                 async def observe() -> Observed:
-                    completed = await wait_for_context_completion(
-                        client, ContextId(started.context_id)
+                    completed = await wait_for_outcome(
+                        lambda: state.services.runtime.snapshot(
+                            RuntimeContextId(started.context_id)
+                        )
                     )
-                    assert isinstance(completed, Success), completed
                     settled = snapshot_of(state, started)
                     report = await read_written_json_object(
                         store_root,
                         RuntimeContextId(started.context_id),
                         context="scripted mailbox result",
                     )
-                    return Observed(
-                        result=completed.unwrap(), snapshot=settled, report=report
-                    )
+                    return Observed(result=completed, snapshot=settled, report=report)
 
                 yield state, started, observe, client
 

@@ -12,13 +12,17 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from enum import StrEnum, unique
 
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.kernel.communication.interaction_commands import approval_still_applies
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
+    PostedCommunicationMessage,
 )
+from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
     CodeRunOutcome,
@@ -27,7 +31,9 @@ from perdura.kernel.context.context_sections import (
     ContextEntry,
     StateOverride,
 )
+from perdura.kernel.context.conversation import InputClaimKind
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (
     render_functions_section,
     render_handles_section,
@@ -37,8 +43,17 @@ from perdura.kernel.messaging.idempotency import (
     derive_downstream_command_id,
     derive_message_id,
 )
-from perdura.primitive.identities import CommandName, OccurredAt, RunId
+from perdura.kernel.run.maintenance_round import is_idle_maintenance
+from perdura.kernel.run.models import MUTATING_RUN_PHASES, SETTLED_RUN_PHASES
+from perdura.primitive.identities import (
+    CommandName,
+    ContextId,
+    OccurredAt,
+    RunId,
+    WorkItemId,
+)
 from perdura.primitive.text import omission_comment, whole_at
+from pydantic import BaseModel, ConfigDict
 
 INBOX_KIND = "inbox"
 WORK_ITEM_KIND = "work_item"
@@ -48,6 +63,14 @@ NEEDS_DECISION_KIND = "needs_decision"
 VARIABLE_KIND = "variable"
 FUNCTION_KIND = "function"
 HANDLE_KIND = "handle"
+WORKSPACE_KIND = "workspace"
+ROUTED_KIND = "routed"
+WORKSPACE_ENTRY_PREFIX = "workspace:"
+_WORKSPACE_ABOUT_CHARS = 120
+_PROGRESS_CHARS = 160
+_WORKING_RUN_PHASES = MUTATING_RUN_PHASES | {RunPhase.QUEUED}
+# How many routed messages the routed entry names.
+_ROUTED_LATEST = 5
 # How many recent settlements are checked for an unanswered NeedsDecision.
 _DECISION_LOOKBACK = 32
 _PAYLOAD_EXCERPT_CHARS = 1500
@@ -59,8 +82,102 @@ _SETTLE_CODE_RUN = CommandName("code_run.settle")
 StateElement = Callable[["StateReading"], tuple[ContextEntry, ...]]
 
 
+@unique
+class WorkspaceStatus(StrEnum):
+    """What one Workspace is doing, as its directory row says it."""
+
+    IDLE = "idle"
+    INFERRING = "inferring"
+    RUNNING_CODE = "running code"
+    WAITING_FOR_USER = "waiting for the user"
+    PAUSED = "paused"
+
+
+class DelegatedWork(BaseModel):
+    """How far a Workspace is with one WorkItem its delegator gave it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    work_item_id: WorkItemId
+    phase: WorkPhase
+    progress: str | None = None
+
+
+class WorkspaceReading(BaseModel):
+    """One open Workspace, as its own snapshot states it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: ContextId
+    name: str | None = None
+    instructions: str
+    status: WorkspaceStatus
+    delegated: tuple[DelegatedWork, ...] = ()
+
+
+def workspace_reading(state: ContextState) -> WorkspaceReading:
+    """Read one Workspace's directory row from its own current state."""
+
+    record = state.record
+    return WorkspaceReading(
+        context_id=record.context_id,
+        name=record.title,
+        instructions=record.instructions,
+        status=_workspace_status(state),
+        delegated=tuple(
+            DelegatedWork(
+                work_item_id=item.work_item_id,
+                phase=item.phase,
+                progress=item.progress,
+            )
+            for item in state.work.items
+            if item.delegation is not None
+            and item.delegation.delegator_context_id == record.parent_context_id
+        ),
+    )
+
+
+def _workspace_status(state: ContextState) -> WorkspaceStatus:
+    """The one status shown when several hold: what needs a person goes first."""
+
+    if state.record.paused:
+        return WorkspaceStatus.PAUSED
+    if unanswered_cards(state):
+        return WorkspaceStatus.WAITING_FOR_USER
+    if state.code_runs.running:
+        return WorkspaceStatus.RUNNING_CODE
+    if any(run.phase in _WORKING_RUN_PHASES for run in state.runs):
+        return WorkspaceStatus.INFERRING
+    return WorkspaceStatus.IDLE
+
+
+def unanswered_cards(
+    state: ContextState,
+) -> tuple[PostedCommunicationMessage, ...]:
+    """The cards and questions this Context posted that a person can still answer."""
+
+    messages = state.communication.messages
+    answered = {
+        message.reply_to
+        for message in messages
+        if isinstance(message.content, InteractionResponseContent)
+    }
+    return tuple(
+        message
+        for message in messages
+        if isinstance(message.content, InteractionRequestContent)
+        and message.content.context_id == state.record.context_id
+        and message.message_id not in answered
+        and approval_still_applies(state, message.content)
+    )
+
+
 class StateReading:
-    """What one rendering of current state reads: the state, the time, the input."""
+    """What one rendering of current state reads.
+
+    ``workspaces`` is Personal's directory, read from the Workspaces' own
+    snapshots: the one kind of current fact this Context's state cannot hold.
+    """
 
     def __init__(
         self,
@@ -68,16 +185,22 @@ class StateReading:
         *,
         now: OccurredAt | None = None,
         current_run: RunId | None = None,
+        workspaces: tuple[WorkspaceReading, ...] = (),
     ) -> None:
         self.state = state
         self.now = now
         self.current_run = current_run
+        self.workspaces = workspaces
 
 
 def _entry(
     entry_id: str, kind: str, text: str, sources: tuple[str, ...] = ()
 ) -> ContextEntry:
     return ContextEntry(id=entry_id, kind=kind, text=text, sources=sources)
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
@@ -147,6 +270,15 @@ def work_item_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         text = f"{item.work_item_id} [{item.phase.value}] {item.goal}"
         if item.done_when:
             text += f"\n  done when: {'; '.join(item.done_when)}"
+        if item.delegation is not None:
+            delegator = item.delegation.delegator_context_id
+            text += (
+                f"\n  delegated by {'the operator' if delegator is None else delegator}"
+            )
+            if item.delegation.returns is not None:
+                text += f"\n  returns: {_json(item.delegation.returns)}"
+            if item.delegation.inputs is not None:
+                text += f"\n  inputs: {_json(item.delegation.inputs)}"
         if item.waiting_for is not None:
             text += f"\n  waiting for: {item.waiting_for.model_dump_json()}"
         entries.append(
@@ -194,21 +326,10 @@ def running_code_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
 def card_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     """Cards and questions this Agent posted that nobody answered yet."""
 
-    state = reading.state
-    communication = state.communication
-    answered = {
-        message.reply_to
-        for message in communication.messages
-        if isinstance(message.content, InteractionResponseContent)
-    }
     entries = []
-    for message in communication.messages:
+    for message in unanswered_cards(reading.state):
         content = message.content
-        if (
-            not isinstance(content, InteractionRequestContent)
-            or content.context_id != state.record.context_id
-            or message.message_id in answered
-        ):
+        if not isinstance(content, InteractionRequestContent):
             continue
         request = json.dumps(
             content.request.model_dump(mode="json"), ensure_ascii=False
@@ -300,8 +421,103 @@ def namespace_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
     return tuple(entries)
 
 
+def _one_line(text: str, limit: int) -> str:
+    return " ".join(text.split())[:limit]
+
+
+def workspace_entry_id(context_id: ContextId) -> str:
+    return f"{WORKSPACE_ENTRY_PREFIX}{context_id}"
+
+
+def workspace_directory_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """Each open Workspace of Personal: its name, what it does, what it is for,
+    and one line per delegation in progress there.
+
+    Personal's own delegation record says which delegations are open; how far
+    each one is comes from the WorkItem in the Workspace's snapshot.
+    """
+
+    open_delegations: dict[ContextId, list[WorkItemId]] = {}
+    for record in reading.state.delegations:
+        if record.outcome is None:
+            open_delegations.setdefault(record.receiver_context_id, []).append(
+                record.work_item_id
+            )
+    entries = []
+    for workspace in reading.workspaces:
+        text = str(workspace.context_id)
+        if workspace.name is not None:
+            text += f"  {_json(workspace.name)}"
+        about = _one_line(workspace.instructions, _WORKSPACE_ABOUT_CHARS)
+        text += f"  {workspace.status.value}  {_json(about)}"
+        received = {item.work_item_id: item for item in workspace.delegated}
+        for work_item_id in open_delegations.get(workspace.context_id, ()):
+            item = received.get(work_item_id)
+            text += f"\n  delegated {work_item_id}"
+            if item is None:
+                text += " [not received yet]"
+                continue
+            text += f" [{item.phase.value}]"
+            if item.progress is not None:
+                text += f" {_one_line(item.progress, _PROGRESS_CHARS)}"
+        entries.append(
+            _entry(
+                workspace_entry_id(workspace.context_id),
+                WORKSPACE_KIND,
+                text,
+                (str(workspace.context_id),),
+            )
+        )
+    return tuple(entries)
+
+
+def routed_since_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """Messages routed or claimed without waking this Agent since it last ran."""
+
+    state = reading.state
+    previous = next(
+        (
+            run.transitioned_at
+            for run in reversed(state.runs)
+            if run.invocation.run_id != reading.current_run
+            and run.phase in SETTLED_RUN_PHASES
+            and not is_idle_maintenance(run.invocation)
+        ),
+        None,
+    )
+    routed = []
+    for item in state.conversation_inputs:
+        if item.claimed_by is None or item.claimed_by.kind is InputClaimKind.CODE:
+            continue
+        posted = message_by_id(state.communication, item.source_message_id)
+        if posted is None or (
+            previous is not None and float(posted.occurred_at) <= float(previous)
+        ):
+            continue
+        routed.append((item.claimed_by, posted))
+    if not routed:
+        return ()
+    counts: dict[tuple[str, str], int] = {}
+    for claim, _ in routed:
+        key = (claim.kind.value, claim.consumer_id)
+        counts[key] = counts.get(key, 0) + 1
+    rows = [f"{kind} {consumer}: {count}" for (kind, consumer), count in counts.items()]
+    latest = routed[-_ROUTED_LATEST:]
+    # The messages themselves are in the tail; this says who took them.
+    rows.extend(
+        f"  {posted.message_id} -> {claim.consumer_id}" for claim, posted in latest
+    )
+    return (
+        _entry(
+            "routed",
+            ROUTED_KIND,
+            "Routed since your last turn:\n" + "\n".join(rows),
+            tuple(str(posted.message_id) for _, posted in latest),
+        ),
+    )
+
+
 # The current-state elements in prompt order. Another kind of current fact
-# (a Personal's workspace directory, the routing since its last inference)
 # adds its element here.
 CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
     inbox_entries,
@@ -310,17 +526,18 @@ CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
     running_code_entries,
     card_entries,
     namespace_entries,
+    workspace_directory_entries,
+    routed_since_entries,
 )
 
 
 def current_state_entries(
-    reading: StateReading, extra: tuple[ContextEntry, ...] = ()
+    reading: StateReading,
 ) -> tuple[ContextEntry, ...]:
     """Every current-state entry as the Runtime renders it, before overrides."""
 
-    return (
-        *(entry for element in CURRENT_STATE_ELEMENTS for entry in element(reading)),
-        *extra,
+    return tuple(
+        entry for element in CURRENT_STATE_ELEMENTS for entry in element(reading)
     )
 
 
@@ -347,11 +564,17 @@ __all__ = [
     "HANDLE_KIND",
     "INBOX_KIND",
     "NEEDS_DECISION_KIND",
+    "ROUTED_KIND",
     "RUNNING_CODE_KIND",
     "VARIABLE_KIND",
+    "WORKSPACE_ENTRY_PREFIX",
+    "WORKSPACE_KIND",
     "WORK_ITEM_KIND",
     "StateElement",
     "StateReading",
+    "WorkspaceReading",
+    "WorkspaceStatus",
     "current_state_entries",
     "overridden",
+    "workspace_reading",
 ]

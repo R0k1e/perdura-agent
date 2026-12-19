@@ -119,7 +119,7 @@ def _initial() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Frozen Run configuration",
-                goal="Preserve exact admitted authority",
+                instructions="Preserve exact admitted authority",
             )
         )
     )

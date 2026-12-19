@@ -23,7 +23,7 @@ def test_only_nonterminal_explicit_plan_items_are_bound() -> None:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Plan",
-                goal="",
+                instructions="",
             ),
         )
     )

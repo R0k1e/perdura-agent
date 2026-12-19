@@ -112,7 +112,7 @@ def _evidence(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Owner",
-                goal="",
+                instructions="",
             ),
         )
     )
@@ -226,7 +226,7 @@ def test_a_retained_factory_uses_the_successor_execution_admitted_configuration(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Owner",
-        goal="",
+        instructions="",
     )
     granted = before.model_copy(
         update={

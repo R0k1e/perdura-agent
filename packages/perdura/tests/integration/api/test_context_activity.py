@@ -16,7 +16,10 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -47,12 +50,7 @@ from perdura.contracts.dashboard.context_permissions import (
 )
 from perdura.infra.runtime.context_activity_reads import LocalContextActivityReads
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
@@ -318,7 +316,7 @@ async def _read_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
 async def _work_changes(host: LaneHost) -> JsonObject:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Review evidence",
+            instructions="Review evidence",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -327,12 +325,12 @@ async def _work_changes(host: LaneHost) -> JsonObject:
         idempotency_key=IdempotencyKey("activity-work-changes"),
     )
     assert isinstance(created, Success), created
-    result = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    result = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(result, Success), result
     completed = result.unwrap()
-    assert completed.status is ContextGoalStatus.RETURNED, completed
+    assert completed.status is RunOutcomeStatus.RETURNED, completed
     # Perdura reclaims the returned workspace; its activity is read once the
     # reclaim has landed, so a later read after restart sees the same log.
     await wait_for_context_state(
@@ -352,8 +350,8 @@ async def _work_changes(host: LaneHost) -> JsonObject:
         "work.created",
     ]
     step = next(row for row in rows if row["kind"] == "step")
-    # The Step that returned settled the goal: the job finished, and says so.
-    returned = [row for row in rows if row["kind"] == "goal_returned"]
+    # The Step that returned ended the Run: the job finished, and says so.
+    returned = [row for row in rows if row["kind"] == "run_returned"]
     assert [(row["run_id"], row["step_id"]) for row in returned] == [
         (step["run_id"], step["step_id"])
     ]
@@ -371,7 +369,7 @@ async def _work_changes(host: LaneHost) -> JsonObject:
     dynamics = await host.http.get(path, params={"filter": "work"})
     assert dynamics.status_code == 200, dynamics.text
     assert [row["kind"] for row in dynamics.json()["items"]] == [
-        "goal_returned",
+        "run_returned",
         "work_change",
         "work_change",
         "work_change",
@@ -428,18 +426,18 @@ async def _work_changes_after_restart(restarted: LaneHost, live: JsonObject) -> 
 async def _frozen_cursor(host: LaneHost) -> JsonObject:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Record one execution",
+            instructions="Record one execution",
             spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("activity-run"),
     )
     assert isinstance(created, Success), created
-    result = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    result = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(result, Success), result
     completed = result.unwrap()
-    assert completed.status is ContextGoalStatus.RETURNED, completed
+    assert completed.status is RunOutcomeStatus.RETURNED, completed
     # Perdura reclaims the returned workspace; its activity is read once the
     # reclaim has landed, so a later read after restart sees the same log.
     await wait_for_context_state(
@@ -452,7 +450,7 @@ async def _frozen_cursor(host: LaneHost) -> JsonObject:
     first_response = await host.http.get(path, params={"filter": "all", "limit": 2})
     assert first_response.status_code == 200, first_response.text
     first = first_response.json()
-    assert [item["kind"] for item in first["items"]] == ["goal_returned", "step"]
+    assert [item["kind"] for item in first["items"]] == ["run_returned", "step"]
     continuation = first["next_cursor"]
     assert continuation is not None
     personal = await host.http.get("/ui-api/v1/personal-context")
@@ -489,7 +487,7 @@ async def _frozen_cursor(host: LaneHost) -> JsonObject:
     assert newest.status_code == 200, newest.text
     assert newest.json()["source_high_water"] > first["source_high_water"]
     assert [item["kind"] for item in newest.json()["items"]] == [
-        "goal_returned",
+        "run_returned",
         "step",
         "creation",
     ]
@@ -633,7 +631,7 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Review evidence and keep later observations until finished",
+                    instructions="Review evidence and keep later observations until finished",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=(),
@@ -642,11 +640,11 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
                 idempotency_key=IdempotencyKey("briefing-noisy-review"),
             )
             assert isinstance(created, Success), created
-            completed = await wait_for_context_completion(
-                host.sdk, SdkContextId(created.unwrap().context_id)
+            completed = await wait_for_store_completion(
+                host.store_root, SdkContextId(created.unwrap().context_id)
             )
             assert isinstance(completed, Success), completed
-            assert completed.unwrap().status is ContextGoalStatus.RETURNED
+            assert completed.unwrap().status is RunOutcomeStatus.RETURNED
             owner = completed.unwrap().context_id
             ordinary = await host.http.get(
                 f"/ui-api/v1/contexts/{owner}/activity",
@@ -694,12 +692,12 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
                 rows.extend(page["items"])
                 continuation = page["next_cursor"]
             assert {(row["kind"], row.get("message_name")) for row in rows} == {
-                ("goal_returned", None),
+                ("run_returned", None),
                 ("result_submission", None),
                 ("work_change", "work.completed"),
             }
             assert all(row["kind"] != "step" for row in rows)
-            returned = next(row for row in rows if row["kind"] == "goal_returned")
+            returned = next(row for row in rows if row["kind"] == "run_returned")
             assert returned["run_title"]
             assert returned["produced"] is True
             assert returned["result_count"] == 2
@@ -743,7 +741,7 @@ async def test_briefing_pages_completed_work_results_and_returns_before_step_noi
             assert {row["context_id"] for row in rows} == {str(owner)}
             assert len({row["message_id"] for row in rows}) == len(rows)
             returned_at = next(
-                row["recorded_at"] for row in rows if row["kind"] == "goal_returned"
+                row["recorded_at"] for row in rows if row["kind"] == "run_returned"
             )
             bounded = await host.http.post(
                 "/ui-api/v1/activity/query",
@@ -911,7 +909,7 @@ initial = await tracked.complete(
                 assert setup_status.json() == {"phase": "complete"}
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Review the recorded evidence and prepare the next observations."
+                    instructions="Review the recorded evidence and prepare the next observations."
                     if export_root is not None
                     else "Submit and replace a user result",
                     spec=ContextCreateSpec(
@@ -922,12 +920,12 @@ initial = await tracked.complete(
                 idempotency_key=IdempotencyKey("activity-result-versions"),
             )
             assert isinstance(created, Success), created
-            result = await wait_for_context_completion(
-                host.sdk, SdkContextId(created.unwrap().context_id)
+            result = await wait_for_store_completion(
+                host.store_root, SdkContextId(created.unwrap().context_id)
             )
             assert isinstance(result, Success), result
             completed = result.unwrap()
-            assert completed.status is ContextGoalStatus.RETURNED, completed
+            assert completed.status is RunOutcomeStatus.RETURNED, completed
             path = f"/ui-api/v1/contexts/{completed.context_id}/activity"
             latest = await host.http.get(path, params={"filter": "results", "limit": 1})
             assert latest.status_code == 200, latest.text
@@ -973,7 +971,7 @@ initial = await tracked.complete(
                         "activity-fixture-stress", "activity-fixture-stress"
                     ),
                     json={
-                        "goal": "Review the complete evidence trail, preserve every original observation, and explain the remaining decisions. "
+                        "instructions": "Review the complete evidence trail, preserve every original observation, and explain the remaining decisions. "
                         * 8,
                     },
                 )

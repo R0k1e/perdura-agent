@@ -31,7 +31,7 @@ from perdura.kernel.execution.namespace_generation import (
     NamespaceGenerationDiskManifest,
     NamespaceValueGraphUnavailableReason,
 )
-from perdura.sdk import ContextGoalErrorCode
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -119,9 +119,9 @@ async def test_a_value_larger_than_the_file_size_limit_costs_only_its_name(
         task="bind a value larger than the file-size limit",
     )
 
-    assert run.result.execution_error is not None
-    assert run.result.execution_error.code is ContextGoalErrorCode.RUN_FAILURE, (
-        run.result.execution_error
+    assert run.result.error is not None
+    assert run.result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED, (
+        run.result.error
     )
     steps = run.steps()
     assert len(steps) == 2
@@ -172,9 +172,9 @@ for index in range({_BIG_BYTES} // size):
         task="bind a namespace whose skeleton is larger than the file-size limit",
     )
 
-    assert run.result.execution_error is not None
-    assert run.result.execution_error.code is ContextGoalErrorCode.RUN_FAILURE, (
-        run.result.execution_error
+    assert run.result.error is not None
+    assert run.result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED, (
+        run.result.error
     )
     assert len(run.steps()) == 2
     manifests = _manifests(run)
@@ -241,9 +241,9 @@ raise RunFailed("restored namespace matches")""",
         permissions=owned_context_permissions(),
     )
 
-    assert run.result.execution_error is not None
-    assert run.result.execution_error.code is ContextGoalErrorCode.RUN_FAILURE
-    assert run.result.execution_error is not None
+    assert run.result.error is not None
+    assert run.result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED
+    assert run.result.error is not None
     bound = [
         (directory, manifest)
         for directory, manifest in _manifests(run)
@@ -316,12 +316,10 @@ raise RunFailed("omission matches")""",
         permissions=owned_context_permissions(),
     )
 
-    assert run.result.execution_error is not None
-    assert run.result.execution_error.code is ContextGoalErrorCode.RUN_FAILURE
-    assert run.result.execution_error is not None
-    assert "omission matches" in run.result.execution_error.message, (
-        run.result.execution_error
-    )
+    assert run.result.error is not None
+    assert run.result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED
+    assert run.result.error is not None
+    assert "omission matches" in run.result.error, run.result.error
     bound = run.steps()[1]
     assert bound.execution is not None
     observation = bound.execution.namespace_observation
@@ -367,11 +365,9 @@ raise RunFailed("restore matches")""",
         permissions=owned_context_permissions(),
     )
 
-    assert run.result.execution_error is not None
-    assert run.result.execution_error.code is ContextGoalErrorCode.RUN_FAILURE
-    assert "restore matches" in run.result.execution_error.message, (
-        run.result.execution_error
-    )
+    assert run.result.error is not None
+    assert run.result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED
+    assert "restore matches" in run.result.error, run.result.error
     steps = run.steps()
     bound = steps[0]
     assert bound.execution is not None

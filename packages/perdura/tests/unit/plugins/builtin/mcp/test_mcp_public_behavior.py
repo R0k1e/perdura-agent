@@ -585,7 +585,7 @@ def _mcp_kernel_context(
         context_id=owner,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Exercise the held MCP server",
+        instructions="Exercise the held MCP server",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(
                 rules=(

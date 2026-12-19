@@ -61,7 +61,7 @@ def _intent(context_id: str, parent: str | None) -> ContextProvisioningIntent:
         else AgentRole.CHILD,
         operation_id=OperationId(f"{context_id}-op"),
         title=context_id,
-        goal="",
+        instructions="",
     )
 
 
@@ -100,7 +100,7 @@ def _state(context_id: str, lifecycle: ContextLifecycle) -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=context_id,
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("opened"),
                 lifecycle=lifecycle,
             ),

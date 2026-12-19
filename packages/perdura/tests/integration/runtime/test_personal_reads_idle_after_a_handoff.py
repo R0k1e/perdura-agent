@@ -3,14 +3,12 @@
 Personal hands a comparison to a workspace. The workspace completes a Work
 item with the file and waits; the delivered result reaches Personal as a
 notice. Personal tells the person, thanks the workspace, which then returns,
-and parks once the result is in. The Dashboard reads Personal as idle, and
-automatic Run names expose no Host path.
+and parks. The Dashboard reads Personal as idle, and automatic Run names
+expose no Host path.
 
 The workspace returns only after Personal has taken the delivery, so the
 delivery alone starts Personal's second Run. The person's request is the
-only Run named from a message. The result then reaches Personal during the
-second Run's Step or after its park; either way Personal takes one more Step
-for it.
+only Run named from a message. The workspace's return starts no third Run.
 """
 
 from pathlib import Path
@@ -62,7 +60,6 @@ await me.dashboard.send("The comparison is ready.")
 await listed[0].send("Thanks, the person has it.")
 await suspend()""",
 )
-_RESULT_IN = execute_python_turn("The workspace returned; park.", "await suspend()")
 
 
 def _named_automatically(state: ContextState, run: RunRecord) -> bool:
@@ -86,7 +83,6 @@ async def test_a_delivered_and_forwarded_handoff_reads_idle(
         _CHILD_DELIVERS,
         _ANNOUNCE_AND_THANK,
         _CHILD_RETURNS,
-        _RESULT_IN,
     )
     async with scripted_inference(root, monkeypatch, turns) as inference:
         for label in (
@@ -115,7 +111,7 @@ async def test_a_delivered_and_forwarded_handoff_reads_idle(
                     for run in state.runs
                     if _named_automatically(state, run)
                 ),
-                what="Personal to park and name its Runs once the result is in",
+                what="Personal to park and name its Runs once the delivery is announced",
             )
             progress = await _progress(host, personal_id)
             with anyio.move_on_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
@@ -131,8 +127,7 @@ async def test_a_delivered_and_forwarded_handoff_reads_idle(
                 str(run.invocation.run_id): _named_automatically(parked, run)
                 for run in parked.runs
             }
-            # The result joins the delivery's Run, or starts one after it.
-            assert len(progress["runs"]) in {2, 3}, detail
+            assert len(progress["runs"]) == 2, detail
             assert sum(named.values()) == 1, detail
             assert [run["name_source"] for run in progress["runs"]] == [
                 "auto" if named[run["run_id"]] else None for run in progress["runs"]

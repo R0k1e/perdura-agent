@@ -188,7 +188,6 @@ async def test_activation_uses_recorded_external_operation_before_internal_attac
                         goal_epoch=boundary.state.record.permission_goal_epoch,
                         lineage=ContextLineage(nodes=(boundary.state.record,)),
                     ),
-                    goal_signature=boundary.state.record.goal_signature,
                     run=run,
                     attempt=run.attempt,
                     settings=run.configuration.settings,

@@ -24,7 +24,7 @@ from helpers.builtin_plugins import (
     builtin_plugin_module,
     builtin_plugin_package_snapshot,
 )
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -62,13 +62,7 @@ from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.plugins.builtin.openai_codex_provider.credentials import CodexCredentials
 from perdura.primitive.identities import ContextId, ModelId
-from perdura.sdk import (
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from perdura.sdk._generated.models import PermissionLevel
 from returns.result import Success
@@ -370,7 +364,7 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                 await configure_search(app, provider=None, api_key=None)
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="Verify selected subscription attempt authority",
+                        instructions="Verify selected subscription attempt authority",
                         spec=ContextCreateSpec(
                             model_id=_MODEL_ID,
                             mcp_servers=[],
@@ -463,7 +457,7 @@ async def test_subscription_attempts_recheck_the_selected_native_source(
                         client, SdkContextId(started.context_id)
                     )
                 assert isinstance(completion, Success), completion
-                assert completion.unwrap().status is ContextGoalStatus.RETURNED, (
+                assert completion.unwrap().status is RunOutcomeStatus.RETURNED, (
                     completion.unwrap().error
                 )
                 settled = await state.services.runtime.snapshot(context_id)

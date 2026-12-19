@@ -69,7 +69,7 @@ from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemV
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import build_context_filesystem_projection
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.vfs.dispatcher import VFSDispatcher
 from perdura.plugins.builtin.context.execution_provider import ContextExecutionProvider
 from perdura.plugins.builtin.context.workspace_management import (
@@ -322,7 +322,7 @@ async def _secret_syscall_boundary(
         owner=(OwnerScopeKind.CONTEXT, str(context_id)),
     )
     boundary = RecordedSandboxSyscallDispatcher(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         context_id=context_id,
         run_id=run_id,
         access=opened.contexts,
@@ -419,7 +419,7 @@ async def test_context_secret_backend_wait_is_cancelled_at_settle(
             "/api/v1/contexts",
             headers={"Idempotency-Key": f"secret-cancel-{phase}"},
             json={
-                "goal": "Exercise cancellable Context secret storage",
+                "instructions": "Exercise cancellable Context secret storage",
                 "spec": {
                     "model_id": "model",
                     "mcp_servers": [],

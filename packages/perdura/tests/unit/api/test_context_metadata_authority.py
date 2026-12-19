@@ -86,7 +86,7 @@ from perdura.kernel.context.metadata_commands import (
     CONTEXT_METADATA_CHANGED,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.work.commands import (
     COMPLETE_WORK,
     CREATE_WORK,
@@ -164,7 +164,9 @@ def _dashboard_boundary(opened):
             folders=workspace_folder_policy(Path("/nonexistent-perdura-instance")),
         )
         channels = ChannelUseCases(runtime)
-        interactions = InteractionUseCases(runtime, goal_grants=GoalApprovalGrants())
+        interactions = InteractionUseCases(
+            runtime, approval_grants=HostApprovalGrants()
+        )
         secret_interactions = SecretInteractionUseCases(runtime, opened.settings)
 
     app = FastAPI()
@@ -210,7 +212,7 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
             assert changed.json() == {
                 "context_id": "personal",
                 "title": "Incident",
-                "goal": first.json()["goal"],
+                "instructions": first.json()["instructions"],
                 "revision": 2,
                 "title_source": "manual",
             }
@@ -220,7 +222,7 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
                 json={"expected_revision": 2, "title": "  Revised  "},
             )
             assert title_only.status_code == 200, title_only.text
-            assert title_only.json()["goal"] == first.json()["goal"]
+            assert title_only.json()["instructions"] == first.json()["instructions"]
             assert title_only.json()["title"] == "Revised"
             same_value = await client.patch(
                 path,
@@ -239,10 +241,10 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
             later_goal = await client.patch(
                 path,
                 headers={"Idempotency-Key": "later-goal"},
-                json={"expected_revision": 4, "goal": "A later goal"},
+                json={"expected_revision": 4, "instructions": "A later goal"},
             )
             assert later_goal.status_code == 200, later_goal.text
-            assert later_goal.json()["goal"] == "A later goal"
+            assert later_goal.json()["instructions"] == "A later goal"
             assert later_goal.json()["title"] == "Revised"
             title_after_goal = await client.patch(
                 path,
@@ -253,7 +255,7 @@ async def test_metadata_patch_replays_original_fact_after_changes_and_sqlite_rec
             assert title_after_goal.json() == title_only.json()
             canonical = await opened.contexts.snapshot(context_id)
             assert canonical.record.title == title_only.json()["title"]
-            assert canonical.record.goal == "A later goal"
+            assert canonical.record.instructions == "A later goal"
             settled = await opened.contexts.snapshot(context_id)
             replay = await client.patch(
                 path, headers={"Idempotency-Key": "first"}, json=request
@@ -793,17 +795,17 @@ def test_metadata_commands_require_a_revision_and_concrete_intent():
         == "Title"
     )
     both = ChangeContextMetadata(
-        **envelope, expected_revision=0, title="Title", goal="Replacement"
+        **envelope, expected_revision=0, title="Title", instructions="Replacement"
     )
     assert both.title == "Title"
-    assert both.goal == "Replacement"
+    assert both.instructions == "Replacement"
     goal_only = ChangeContextMetadata(
-        **envelope, expected_revision=0, goal="Replacement"
+        **envelope, expected_revision=0, instructions="Replacement"
     )
     assert goal_only.title is None
-    assert goal_only.goal == "Replacement"
+    assert goal_only.instructions == "Replacement"
     with pytest.raises(ValidationError, match="must not be blank"):
-        ChangeContextMetadata(**envelope, expected_revision=0, goal="   ")
+        ChangeContextMetadata(**envelope, expected_revision=0, instructions="   ")
 
 
 def test_metadata_fingerprints_ignore_only_append_envelope_identity():
@@ -905,18 +907,18 @@ async def test_metadata_projection_is_typed_and_wrong_fact_family_is_refused(tmp
             reducer(original, wrong_family)
         assert await opened.contexts.snapshot(original.record.context_id) == original
         renamed = reducer(original, fact)
-        assert renamed.record.goal == original.record.goal
+        assert renamed.record.instructions == original.record.instructions
         view = ContextMetadataView(
             context_id=original.record.context_id,
             title=fact.data.title,
-            goal=renamed.record.goal,
+            instructions=renamed.record.instructions,
             revision=original.record.revision + 1,
         )
         assert ContextMetadataView.model_validate(view.model_dump()) == view
         assert view.model_dump(mode="json") == {
             "context_id": "personal",
             "title": "Changed",
-            "goal": original.record.goal,
+            "instructions": original.record.instructions,
             "revision": 1,
             "title_source": "unknown",
         }
@@ -956,7 +958,7 @@ async def test_title_edit_commits_one_fact_without_inbox_delivery_after_first_st
         )
         (canonical,) = messages
         after = await opened.contexts.snapshot(context_id)
-        assert after.record.goal == before.record.goal
+        assert after.record.instructions == before.record.instructions
         assert after.record.title == "Updated title"
         assert after.inbox == before.inbox
         assert all(
@@ -973,7 +975,7 @@ async def test_title_fact_before_first_step_is_committed_but_not_delivered(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "metadata-queued-run"},
             json={
-                "goal": "Observe metadata later",
+                "instructions": "Observe metadata later",
                 "spec": {
                     "model_id": "model",
                     "mcp_servers": [],
@@ -1052,4 +1054,4 @@ async def test_title_fact_before_first_step_is_committed_but_not_delivered(
                 },
             )
             assert later.status_code == 200, later.text
-            assert later.json()["goal"] == before.record.goal
+            assert later.json()["instructions"] == before.record.instructions

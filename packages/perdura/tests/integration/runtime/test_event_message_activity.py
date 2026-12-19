@@ -1,4 +1,4 @@
-"""A recorded message-action fire does not claim an effect or goal outcome."""
+"""A recorded message-action fire does not claim an effect or a Run outcome."""
 
 from pathlib import Path
 

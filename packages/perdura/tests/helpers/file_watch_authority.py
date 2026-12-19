@@ -20,7 +20,7 @@ from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
     ContextFilesystemRoots,
 )
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings_models import InstanceSettingsState
@@ -114,5 +114,5 @@ def file_watch_authority(runtime: WatchRuntime, root: Path) -> FileWatchAuthorit
         instance=lambda: instance,
         views=NativeFilesystemViews(),
         profile=watch_storage_profile(root),
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
     )

@@ -15,7 +15,7 @@ from perdura.infra.runtime.execution.run_owned_operation_executor import (
 from perdura.infra.runtime.execution.run_owned_operation_factory import (
     NativeRunOwnedOperationBuilderFactory,
 )
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.settings_reading import read_context_settings
 from perdura.kernel.execution.agent_projection import build_agent_data_plane
 from perdura.kernel.execution.directives import RunActivation
@@ -34,7 +34,7 @@ async def test_run_operation_and_prompt_keep_the_admitted_timezone(
             "/api/v1/contexts",
             headers={"Idempotency-Key": "timezone-authority"},
             json={
-                "goal": "Read one frozen execution timezone",
+                "instructions": "Read one frozen execution timezone",
                 "spec": {"model_id": "explicit-model", "mcp_servers": []},
             },
         )
@@ -46,7 +46,6 @@ async def test_run_operation_and_prompt_keep_the_admitted_timezone(
         settings = run.configuration.settings
         activation = RunActivation(
             run=run,
-            goal_signature=state.record.goal_signature,
             attempt=1,
             settings=settings,
             file_policy=await opened.configurations.runtime_file_policy(state),
@@ -61,7 +60,7 @@ async def test_run_operation_and_prompt_keep_the_admitted_timezone(
                 opened.coordinator,
                 services.file_sources.filesystems,
             ),
-            goal_grants=GoalApprovalGrants(),
+            approval_grants=HostApprovalGrants(),
             requester_targets=UnexpectedRequesterApprovalTargets(),
             activation=activation,
             contexts=opened.contexts,

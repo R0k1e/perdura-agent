@@ -49,12 +49,14 @@ from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.recorded_run import run_and_record
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.infra.config.paths import instance_config_path
 from perdura.infra.process.process_liveness import process_identity_still_alive
 from perdura.infra.runtime.execution.task_environment import TaskEnvironmentManager
 from perdura.infra.runtime.sandbox import process as sandbox_process
 from perdura.infra.runtime.sandbox.bootstrap_view import BootstrapViewObservation
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.models import ErrorCategory, StepTerminalKind
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.primitive.identities import ContextId, RunId
@@ -62,7 +64,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId
@@ -238,7 +239,7 @@ async def test_public_run_commits_its_step_before_runtime_provisioning(
         ) as client:
             started_result = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="verify Step admission precedes Python provisioning",
+                    instructions="verify Step admission precedes Python provisioning",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("run:step-before-provisioning"),
@@ -290,8 +291,8 @@ async def test_a_started_step_settles_after_its_compute_deadline_with_recorded_e
         task="settle one started Step after its code deadline",
     )
 
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
+    assert context_execution_status(run.result.state) is ContextExecutionStatus.IDLE, (
+        run.result.error
     )
     steps = run.steps()
     assert len(steps) == 2, steps
@@ -374,7 +375,7 @@ async def _assert_predecision_boot_failure_continues(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="recover from a sandbox that failed before inference",
+                        instructions="recover from a sandbox that failed before inference",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey(

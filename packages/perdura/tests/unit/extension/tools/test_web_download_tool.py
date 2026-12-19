@@ -1487,14 +1487,12 @@ def test_a_search_row_is_the_query_and_every_result_with_its_snippet() -> None:
 
     assert value["results"] == results, "the code receives every snippet"
     assert WebSearchHandle.result_gist(value) == value
-    assert WebSearchHandle.result_outcome(value) == value
 
 
 def test_a_download_row_is_the_saved_path() -> None:
     path = "/workdir/.perdura/downloads/paper.pdf"
 
     assert WebDownloadHandle.result_gist(path) == path
-    assert WebDownloadHandle.result_outcome(path) == path
 
 
 async def _request_materialization_echo(

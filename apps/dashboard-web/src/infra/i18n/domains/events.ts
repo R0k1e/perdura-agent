@@ -67,6 +67,10 @@ export const events = {
     subdirectoriesIncluded: "Included",
     subdirectoriesExcluded: "Excluded",
     conditionLabel: "Only when",
+    messageHeadline: "When a matching message arrives",
+    channelLabel: "Channel",
+    senderLabel: "Sender",
+    replyToLabel: "Replying to",
   },
   action: {
     wakeHeadline: "Wakes the Agent with the event",
@@ -85,6 +89,7 @@ export const events = {
     webhook: "Webhook",
     file: "File",
     workItem: "Work item",
+    message: "Message",
   },
   actionKind: {
     wake: "Wake",

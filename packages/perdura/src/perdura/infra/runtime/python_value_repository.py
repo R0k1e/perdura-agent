@@ -223,34 +223,6 @@ class FilesystemPythonValueRepository:
         sync_path(target / _PAYLOAD_FILENAME)
         sync_published_directory(target)
 
-    def copy_from(
-        self,
-        source: FilesystemPythonValueRepository,
-        reference: PythonValueRef,
-        *,
-        producer: PythonValueProducer,
-        slot: PythonValueSlot,
-        created_at: OccurredAt,
-    ) -> PythonValueRef:
-        """Publish verified immutable bytes under the receiving invocation's identity."""
-        manifest, payload = source._read_bytes(reference)
-        return self._publish(
-            payload,
-            encoding=manifest.encoding,
-            reference=self.reference_for(producer=producer, slot=slot),
-            producer=producer,
-            slot=slot,
-            created_at=created_at,
-        )
-
-    def reference_for(
-        self,
-        *,
-        producer: PythonValueProducer,
-        slot: PythonValueSlot,
-    ) -> PythonValueRef:
-        return PythonValueRef(python_value_id=_python_value_id(producer, slot))
-
     def read_text(self, reference: PythonValueRef) -> str:
         manifest, payload = self._read_bytes(reference)
         if manifest.encoding is not PythonValueEncoding.UTF8_TEXT:

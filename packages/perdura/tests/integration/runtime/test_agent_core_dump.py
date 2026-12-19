@@ -18,7 +18,11 @@ from zipfile import ZipFile
 import anyio
 import pytest
 import yaml
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_state,
@@ -48,16 +52,9 @@ from perdura.kernel.execution.models import (
     StepTerminalKind,
 )
 from perdura.kernel.execution.termination import CoreDump, core_dump_path
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId, RunId
-from perdura.sdk import (
-    Client,
-    ContextCompletionReport,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalErrorCode,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
 
@@ -187,7 +184,7 @@ def _builtin_packages_without_email(
 async def _run(client: Client, task: str):
     result_created = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -211,7 +208,7 @@ async def _execute(
     responses: tuple[str, ...],
     runtime: dict[str, object],
     task: str,
-) -> AsyncIterator[ContextCompletionReport]:
+) -> AsyncIterator[RunOutcome]:
     monkeypatch.setattr(
         application_host,
         "open_builtin_plugin_package_snapshot",
@@ -255,8 +252,8 @@ async def test_cpu_ceiling_death_leaves_the_dying_agents_own_frame(
         runtime=_cpu_ceiling_overlay(),
         task="exceed the sandbox CPU ceiling",
     ) as exhausted:
-        assert exhausted.execution_error is not None
-        assert exhausted.execution_error.code is ContextGoalErrorCode.LIMIT_KILLED, (
+        assert exhausted.error is not None
+        assert exhausted.failure_origin is RunFailureClaimOrigin.SYSTEM_LIMIT, (
             exhausted.output
         )
         execution_id = (
@@ -337,7 +334,7 @@ async def _no_death(
         "agent-core-dump-no-death",
         lambda attempt_root: _no_death_observation(attempt_root, monkeypatch),
     )
-    assert observation["status"] == ContextGoalStatus.RETURNED.value, (
+    assert observation["status"] == RunOutcomeStatus.RETURNED.value, (
         observation["error"],
         observation["steps"],
     )
@@ -449,7 +446,7 @@ async def test_abort_signal_death_leaves_a_core_dump(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     observation = await _abort(module_temp_root, monkeypatch)
-    assert observation["status"] == ContextGoalStatus.RETURNED.value, observation[
+    assert observation["status"] == RunOutcomeStatus.RETURNED.value, observation[
         "output"
     ]
     assert observation["output"] == "after-abort"

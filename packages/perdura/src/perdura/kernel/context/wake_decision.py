@@ -1,15 +1,14 @@
 """Decide pending input wakes against the state at a scheduling boundary."""
 
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.abi.execution.syscall import OperationState
-from perdura.abi.notice.message_name import MessageName
+from perdura.abi.execution.syscall import (
+    CodeRunOperationOrigin,
+    OperationPhase,
+    OperationState,
+)
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.notice.message_visibility import MessageVisibilityContext
 from perdura.abi.plugin.endpoint import context_endpoint_id
-from perdura.abi.plugin.events import (
-    EventSubscriptionOrigin,
-    EventSubscriptionStatus,
-)
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -17,6 +16,12 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSettlement,
     CodeRunStillRunning,
 )
+from perdura.kernel.context.delegation import (
+    AWAIT_WORK_COMPLETION,
+    DELEGATION_SETTLED,
+    DelegationSettled,
+)
+from perdura.kernel.context.events.source_failure import SOURCE_FAILURE_MESSAGE_NAMES
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.received_message import CONTEXT_MESSAGE_RECEIVED
 from perdura.kernel.context.state import ContextState
@@ -30,48 +35,38 @@ from perdura.kernel.operation.handle_ready import (
     decode_handle_ready,
     restates_a_settlement,
 )
+from perdura.kernel.run.final_failure import steps_ended
 from perdura.primitive.identities import MessageId, RunId
 
-_REOPENS_A_SETTLED_GOAL = frozenset(
-    {
-        MESSAGE_POSTED,
-        CONTEXT_MESSAGE_RECEIVED,
-        CONTEXT_METADATA_CHANGED,
-        CODE_RUN_SETTLED,
-    }
-)
+_REOPENS_ENDED_STEPS = frozenset({MESSAGE_POSTED, CONTEXT_METADATA_CHANGED})
 _ENDED_EXECUTION_PHASES = frozenset(
     {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED}
 )
 
 
-def message_reopens_settled_goal(name: MessageName) -> bool:
-    return name in _REOPENS_A_SETTLED_GOAL
+def delegated_result_is_awaited(
+    state: ContextState, settled: DelegationSettled
+) -> bool:
+    """Whether live code of this Agent awaits the delegated WorkItem now."""
 
-
-def settled_goal_holds_input(state: ContextState) -> bool:
-    """Whether only a message or a goal revision can admit work now.
-
-    A workspace, worker or child whose goal returned or failed keeps every
-    other input, an event firing included, pending for the execution such a
-    message, a goal revision or a retry admits. Personal's goal never settles.
-    """
-
-    return (
-        state.record.goal_outcome is not None
-        and state.record.layer is not AgentRole.PERSONAL
-    )
-
-
-def event_firings_held(state: ContextState) -> bool:
-    """Whether an active Agent subscription's message firings wait for the person."""
-
-    return settled_goal_holds_input(state) and any(
-        record.status is EventSubscriptionStatus.ACTIVE
-        and record.subscription.origin is EventSubscriptionOrigin.AGENT
-        and record.subscription.action is None
-        for record in state.events.subscriptions
-    )
+    for operation in state.current_operations.operations:
+        arguments = operation.request.arguments
+        if (
+            operation.request.name != AWAIT_WORK_COMPLETION
+            or operation.phase
+            not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
+            or not isinstance(origin := operation.origin, CodeRunOperationOrigin)
+            or not isinstance(arguments, dict)
+        ):
+            continue
+        active = state.code_runs.running_claim(origin.claim_message_id)
+        if (
+            active is not None
+            and arguments.get("context_id") == settled.receiver_context_id
+            and arguments.get("work_item_id") == settled.work_item_id
+        ):
+            return True
+    return False
 
 
 def context_input_wakes(
@@ -89,9 +84,24 @@ def context_input_wakes(
     Context receives input. No answer is retained in a delivery.
     """
 
+    claimed = state.conversation_input(message_id)
+    if claimed is not None and claimed.claimed:
+        # A coroutine, a subscription or the router took it before the model.
+        return False
     frame = state.inbox.frame(message_id)
     name = frame.meta.name
-    if settled_goal_holds_input(state) and not message_reopens_settled_goal(name):
+    if (
+        (claimed is None or name in SOURCE_FAILURE_MESSAGE_NAMES)
+        and name not in _REOPENS_ENDED_STEPS
+        and steps_ended(state)
+    ):
+        # A report of the ended Run's own calls, or of a source's health, is
+        # read with the next input. A connection that keeps failing would
+        # otherwise start a Run for every failure.
+        return False
+    if name == DELEGATION_SETTLED and delegated_result_is_awaited(
+        state, DelegationSettled.model_validate(frame.payload)
+    ):
         return False
     if name == CODE_RUN_SETTLED:
         settlement = CodeRunSettlement.model_validate(frame.payload)

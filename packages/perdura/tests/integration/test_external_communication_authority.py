@@ -103,7 +103,7 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.scheduling.models import (
     DeliveryRetryTarget,
     ScheduleFired,
@@ -272,7 +272,7 @@ def _ingress_context_state(context_id: ContextId) -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Ingress owner",
-            goal="",
+            instructions="",
             opened_message_id=MessageId(f"{context_id}-opened"),
         ),
         communication=CommunicationState(
@@ -416,10 +416,10 @@ async def test_live_polling_and_committed_webhook_route_the_same_ingress_semanti
     webhook, committed = _webhook_runtime_and_message()
 
     await CommunicationIngressService(
-        live, goal_grants=GoalApprovalGrants()
+        live, approval_grants=HostApprovalGrants()
     ).ingest_provider_event(_gateway_profile(), event)
     await CommunicationIngressService(
-        polling, goal_grants=GoalApprovalGrants()
+        polling, approval_grants=HostApprovalGrants()
     ).ingest_provider_event(_gateway_profile(), event)
 
     class _Planner:
@@ -440,7 +440,7 @@ async def test_live_polling_and_committed_webhook_route_the_same_ingress_semanti
             )
 
     await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(webhook, committed)
 
     assert len(live.context_commands) == 1
@@ -488,7 +488,7 @@ async def test_gateway_ingress_routes_to_a_healthy_context_while_an_unrelated_co
     )
 
     await CommunicationIngressService(
-        runtime, goal_grants=GoalApprovalGrants()
+        runtime, approval_grants=HostApprovalGrants()
     ).ingest_provider_event(_gateway_profile(), event)
 
     assert len(runtime.context_commands) == 1
@@ -569,7 +569,7 @@ class _DeliveryRuntime:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Delivery owner",
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("delivery-context-opened"),
             ),
             communication=CommunicationState(messages=(posted,)),

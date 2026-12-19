@@ -13,7 +13,6 @@ from perdura.abi.execution.agent_failure import FailureClause, stated_text_sente
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.expected_failure import expected_failure_sentence
-from perdura.abi.execution.python_value import PythonValueId
 from perdura.abi.execution.sandbox import OnSyscallCallback
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import SyscallError
@@ -32,6 +31,7 @@ from perdura.abi.plugin.provider import (
 )
 from perdura.abi.plugin.provider_stream_liveness import provider_stop_marked
 from perdura.abi.plugin.resource_driver import HeldResource
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.recorded_step_decision import RecordedStepInputFailed
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     EagerMcpConfigShapeError,
@@ -48,7 +48,7 @@ from perdura.infra.runtime.execution.step_decision_provider import (
     recorded_model_request_failure,
 )
 from perdura.infra.telemetry.otel import get_tracer
-from perdura.kernel.context.permissions import GoalApprovalGrants, bind_allow_once_goal
+from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.execution.agent_projection import published_namespace_observation
 from perdura.kernel.execution.agent_prompt import (
     AgentPromptSnapshot,
@@ -293,7 +293,7 @@ class LiveAgentStepExecution:
         sandbox: SandboxStepPort,
         syscall_handler: OnSyscallCallback,
         step_runtime_preparation: StepRuntimePreparationResolver,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         context_state: ContextStateReader,
         handle_authorities: Mapping[str, DurableControlAuthority],
         resource_authority_index: ResourceAuthorityIndex,
@@ -313,7 +313,7 @@ class LiveAgentStepExecution:
             item.context_id for item in run.configuration.lineage
         )
         self._handle_classes = handle_classes
-        self._goal_grants = goal_grants
+        self._approval_grants = approval_grants
         self._context_state = context_state
         self._handle_authorities = handle_authorities
         self._resource_authority_index = resource_authority_index
@@ -360,8 +360,11 @@ class LiveAgentStepExecution:
         if cancelled is not None:
             return cancelled
         state = self._context_state.resident_state(self._context_id)
-        with bind_allow_once_goal(
-            self._goal_grants, str(self._context_id), state.record.permission_goal_epoch
+        with bind_approval_grants(
+            self._approval_grants,
+            str(self._context_id),
+            state.record.permission_goal_epoch,
+            workspace=state.workspace_grants,
         ):
             return await self._run_bound(
                 execution, execution_deadline=execution_deadline
@@ -496,7 +499,7 @@ class LiveAgentStepExecution:
     ) -> StepExecutionReport | None:
         if not self._started:
             if provider_stop_marked():
-                raise SandboxCrashError(
+                raise StepInterruptedByHostStop(
                     "sandbox start refused: the host stop is already marked"
                 )
             try:
@@ -526,7 +529,7 @@ class LiveAgentStepExecution:
         if (
             self._eager_mcp_kernel is not None
             and execution.step_index == StepSeq(0)
-            and execution.goal_signature.creator is None
+            and execution.layer is not AgentRole.CHILD
         ):
             try:
                 mcp_eager = await activate_eager_mcp_servers(
@@ -1052,6 +1055,17 @@ class LiveAgentStepExecution:
         *,
         stage: str,
     ) -> StepExecutionReport:
+        """Report a sandbox that died before the Step's code ran.
+
+        Once the Host stop is marked, the stop and not the sandbox ended this
+        Step, so it has no report and the next start recovers it.
+        """
+
+        if provider_stop_marked():
+            await self._close_dead_sandbox(execution.step_id, stage=stage)
+            raise StepInterruptedByHostStop(
+                f"the host stop ended the sandbox during {stage}"
+            ) from crash
         logger.warning(
             "LiveAgentStepExecution stage={} outcome=sandbox_stopped "
             "run_id={} step_id={} step_index={} error={}",
@@ -1227,10 +1241,17 @@ class LiveAgentStepExecution:
         if not self._started:
             if provider_stop_marked():
                 await self._sandbox.close()
-                raise SandboxCrashError(
+                raise StepInterruptedByHostStop(
                     "sandbox start refused: the host stop is already marked"
                 )
-            await self._sandbox.start()
+            try:
+                await self._sandbox.start()
+            except SandboxCrashError as crash:
+                if provider_stop_marked():
+                    raise StepInterruptedByHostStop(
+                        "the host stop ended the sandbox start"
+                    ) from crash
+                raise
             self._started = True
         generation = decode_generation(payload)
         plan = await plan_handle_recovery(
@@ -1481,32 +1502,14 @@ def _parse_step_input(
     )
 
 
-def _python_value_graph_slot(
-    execution: CommittedStepExecution,
-    python_value_id: PythonValueId | None,
-) -> str:
-    if python_value_id is None:
-        return "python value"
-    if (
-        execution.goal_signature.arguments is not None
-        and execution.goal_signature.arguments.python_value_id == python_value_id
-    ):
-        return "arguments"
-    contract_ref = execution.goal_signature.return_contract
-    if contract_ref is not None and contract_ref.python_value_id == python_value_id:
-        return "return-contract"
-    return "python value"
-
-
 def _python_value_preparation_failure(
     execution: CommittedStepExecution,
     error: PythonValueUnavailable | PythonValueCorrupt,
 ) -> StepExecutionReport:
     python_value_id = error.python_value_id
     kind = "unavailable" if isinstance(error, PythonValueUnavailable) else "corrupt"
-    slot = _python_value_graph_slot(execution, python_value_id)
     summary = (
-        f"Run {slot} value graph is {kind}; python_value_id={str(python_value_id)!r}"
+        f"Run python value graph is {kind}; python_value_id={str(python_value_id)!r}"
     )
     logger.warning(
         "LiveAgentStepExecution stage=prepare_step_runtime "

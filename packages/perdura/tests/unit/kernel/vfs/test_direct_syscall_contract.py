@@ -131,7 +131,7 @@ class _Policy:
                     context_id=context_id,
                     parent_context_id=None,
                     layer=AgentRole.PERSONAL,
-                    goal="Exercise the prepared boundary",
+                    instructions="Exercise the prepared boundary",
                     permission_goal_epoch=self.goal_epoch,
                     declarations=ContextDeclarations(
                         permissions=PermissionConfiguration(rules=self.rules),

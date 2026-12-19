@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from helpers.context_completion import wait_for_context_completion
 from helpers.host_context_observation import wait_for_context_state, wait_for_run_phase
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -29,6 +30,7 @@ from helpers.tool_sandbox_lane_support import (
     network_endpoint_rule,
     read_written_json_object,
 )
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.ownership import IMProfileOwner
 from perdura.abi.plugin.permission import (
@@ -46,12 +48,12 @@ from perdura.abi.plugin.security import (
 from perdura.api.http.deps import HostServerState
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.plugins.builtin.web.http_request import INLINE_BODY_BYTES
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextExecutionStatus,
     IdempotencyKey,
     MessageRequest,
 )
@@ -412,12 +414,15 @@ async def test_a_stored_secret_is_sent_by_the_host_and_never_read_back(
                         run_id=run_id,
                         phase=RunPhase.SUCCEEDED,
                     )
-                    result = await client.contexts.completion(SdkContextId(context_id))
+                    result = await wait_for_context_completion(
+                        client, SdkContextId(context_id)
+                    )
                     assert isinstance(result, Success), result
                     run = result.unwrap()
-                    assert run.execution_status is ContextExecutionStatus.IDLE, (
-                        run.execution_error
-                    )
+                    assert (
+                        context_execution_status(run.state)
+                        is ContextExecutionStatus.IDLE
+                    ), run.error
                     report = await read_written_json_object(
                         store_root,
                         context_id,

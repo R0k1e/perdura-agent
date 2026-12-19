@@ -1,18 +1,19 @@
-"""Context goal results and text replies through a temporary public Host."""
+"""Context Runs, their outcomes and text replies through a temporary public Host."""
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
 
-import anyio
 import httpx
 import pytest
 from helpers.builtin_plugins import builtin_registry
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_store_completion,
+)
 from helpers.conversation_runs import (
     converse,
     permitted_personal_context,
-    permitted_workspace_context,
     personal_context_id,
     post_directed_message,
 )
@@ -21,12 +22,10 @@ from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
-    ExecutePythonTurn,
     execute_python_turn,
     scripted_inference,
 )
 from perdura.abi.execution.context_creation import ContextCreationIMProfile
-from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.json import JsonObject
 from perdura.app.application_boundary import (
     BoundaryCallContext,
@@ -37,12 +36,10 @@ from perdura.app.application_boundary import (
     UnavailableBoundaryError,
 )
 from perdura.app.context_actor_access import (
-    ContextLogAdvanceSubscription,
     ContextRuntimeUnavailableError,
 )
 from perdura.app.context_provisioning import context_provisioning_command_id
 from perdura.app.secret_operations import SecretOperationState
-from perdura.app.workspace_reclaim import WorkspaceReclaim
 from perdura.contracts.public.context_creation import (
     ContextCreateRequest,
     ContextCreateSpec,
@@ -51,17 +48,14 @@ from perdura.infra.persistence.security.secrets.operation_backend import (
     SecretOperationBackend,
 )
 from perdura.infra.runtime.context_external_bootstrap import ExternalContextBootstrap
-from perdura.infra.runtime.context_files import LocalContextFileRuntime
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.execution.models import StepTerminalKind
 from perdura.primitive.idempotency import IdempotencyKey
-from perdura.primitive.identities import ContextId, LogPosition, PrincipalId, RequestId
+from perdura.primitive.identities import ContextId, PrincipalId, RequestId
 from perdura.sdk import ChannelId as RemoteChannelId
 from perdura.sdk import (
     Client,
     PublicContextControlRequest,
-    RemoteProblemEnvelope,
-    RemoteProblemKind,
 )
 from perdura.sdk import ContextId as RemoteContextId
 from perdura.sdk import IdempotencyKey as RemoteIdempotencyKey
@@ -82,13 +76,13 @@ pytestmark = pytest.mark.contract_family("runtime.context")
 )
 @pytest.mark.anyio
 @pytest.mark.parametrize("ending", ("return", "return None"))
-async def test_dashboard_work_completes_its_untyped_goal(
+async def test_dashboard_work_returns_and_answers_a_follow_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
 ) -> None:
-    root = tmp_path / "dashboard-goal"
+    root = tmp_path / "dashboard-work"
     turns = (
         execute_python_turn(
-            "Delivering the work and completing its goal.",
+            "Delivering the work and ending the Run.",
             'report_item = await work.create("Report", refs=[me.context], done_when="The report is published.")\n'
             "await report_item.start()\n"
             '(me.agentdir / "report.md").write_text("The work is done.")\n'
@@ -103,60 +97,54 @@ async def test_dashboard_work_completes_its_untyped_goal(
             await permitted_personal_context(host)
             created = await host.http.post(
                 "/ui-api/v1/contexts",
-                json={"name": "Untyped work", "goal": "Deliver a report."},
-                headers=headers("dashboard-goal", "dashboard-goal"),
+                json={"name": "Untyped work", "instructions": "Deliver a report."},
+                headers=headers("dashboard-work", "dashboard-work"),
             )
             assert created.status_code == 200, created.text
             context_id = created.json()["context_id"]
-            await wait_for_context_state(
+            opened = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context_id,
-                predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
-                what="the opening run to complete the untyped goal",
+                predicate=lambda snapshot: run_outcome(snapshot).status
+                is not RunOutcomeStatus.PENDING,
+                what="the opening Run to return",
             )
-            result = await host.http.get(f"/ui-api/v1/contexts/{context_id}/result")
-            assert result.status_code == 200, result.text
-            assert result.json()["status"] == "returned", result.json()
-            assert result.json()["output"] is None
-            assert result.json()["error"] is None
-            state = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(context_id)
-            )
-            outcome = state.record.goal_outcome
-            await converse(host, context_id, "Thank you")
+            outcome = run_outcome(opened)
+            assert outcome.status is RunOutcomeStatus.RETURNED, outcome
+            assert outcome.output is None
+            assert outcome.error is None
+            follow_up = await converse(host, context_id, "Thank you")
             followed = host_server_state(host.app).services.runtime.resident_state(
                 ContextId(context_id)
             )
-            assert followed.record.goal_outcome is not None
-            assert followed.record.goal_outcome != outcome
+            assert len(followed.runs) == 2
+            assert str(followed.runs[-1].invocation.run_id) == follow_up
+            assert run_outcome(followed).status is RunOutcomeStatus.RETURNED
         async with open_lane_host(root) as restarted:
-            retained = await wait_for_context_result(
-                restarted.sdk, RemoteContextId(context_id)
+            retained = await wait_for_store_completion(
+                restarted.store_root, RemoteContextId(context_id)
             )
-            assert retained.unwrap().status.value == "returned"
+            assert retained.unwrap().status is RunOutcomeStatus.RETURNED
             assert retained.unwrap().output is None
-            public = await restarted.http.get(f"/api/v1/contexts/{context_id}/result")
-            assert public.json()["status"] == "returned"
 
 
 @pytest.mark.anyio
-async def test_public_creation_is_a_context_with_one_json_goal(
+async def test_public_creation_is_an_idempotent_context_with_its_instructions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "public-context"
     turns = (
         execute_python_turn(
-            "Observing the Context arguments.",
-            'assert me.context.args == {"source": "public"}\n'
+            "Observing the Context instructions.",
+            'assert me.instructions == "Return two paths."\n'
             'value = {"paths": ["a.md", "b.md"]}\nprint(value)',
         ),
-        execute_python_turn("Returning the JSON goal value.", "return value"),
+        execute_python_turn("Returning the JSON value.", "return value"),
     )
     async with scripted_inference(root, monkeypatch, turns):
         async with open_lane_host(root) as host:
             body = {
-                "goal": "Return two paths.",
-                "args": {"source": "public"},
+                "instructions": "Return two paths.",
                 "spec": {"model_id": "fake-model", "mcp_servers": []},
             }
             created = await host.http.post(
@@ -176,11 +164,11 @@ async def test_public_creation_is_a_context_with_one_json_goal(
                     or any(run.error is not None for run in state.runs)
                 )
                 and state.steps[-1].terminal is not None,
-                what="the Public Context to return its JSON goal",
+                what="the Public Context to return its JSON value",
             )
-            assert settled.record.goal_outcome is not None, settled
-            result = await wait_for_context_result(
-                host.sdk, RemoteContextId(context_id)
+            assert run_outcome(settled).status is not RunOutcomeStatus.PENDING, settled
+            result = await wait_for_store_completion(
+                host.store_root, RemoteContextId(context_id)
             )
             assert result.unwrap().output == {"paths": ["a.md", "b.md"]}
             retried = await host.http.post(
@@ -192,12 +180,14 @@ async def test_public_creation_is_a_context_with_one_json_goal(
             assert retried.json() == receipt
             conflicted = await host.http.post(
                 "/api/v1/contexts",
-                json={**body, "goal": "Another goal"},
+                json={**body, "instructions": "Other instructions."},
                 headers=headers("public-create-conflict", "public-create"),
             )
             assert conflicted.status_code == 409, conflicted.text
         async with open_lane_host(root) as restarted:
-            retained = await restarted.sdk.contexts.result(RemoteContextId(context_id))
+            retained = await wait_for_store_completion(
+                restarted.store_root, RemoteContextId(context_id)
+            )
             assert retained.unwrap().output == {"paths": ["a.md", "b.md"]}
             replayed = await restarted.http.post(
                 "/api/v1/contexts",
@@ -236,7 +226,7 @@ async def test_public_creation_recovers_preparation_before_its_first_input(
                 response = await host.http.post(
                     "/api/v1/contexts",
                     json={
-                        "goal": "Return four.",
+                        "instructions": "Return four.",
                         "spec": {"model_id": "fake-model", "mcp_servers": []},
                     },
                     headers=headers("interrupted-creation", "interrupted-creation"),
@@ -256,8 +246,8 @@ async def test_public_creation_recovers_preparation_before_its_first_input(
                 assert pending.runs == ()
                 assert inference.received_payloads == []
         async with open_lane_host(root) as recovered:
-            outcome = await wait_for_context_result(
-                recovered.sdk, RemoteContextId(child_id)
+            outcome = await wait_for_store_completion(
+                recovered.store_root, RemoteContextId(child_id)
             )
             assert outcome.unwrap().output == 4
             completed = host_server_state(
@@ -275,194 +265,6 @@ def _agent_directory(host: LaneHost) -> list[JsonObject]:
         }
         for entry in host_server_state(host.app).services.runtime.state.contexts.entries
     ]
-
-
-async def _typed_child(host: LaneHost) -> tuple[str, str]:
-    parent_id = await permitted_workspace_context(host)
-    await post_directed_message(host, parent_id, "Ask a child for paths")
-    parent = await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=parent_id,
-        predicate=lambda state: bool(state.steps)
-        and state.steps[0].terminal is not None,
-        what="the parent to create its typed child",
-    )
-    assert parent.steps[0].terminal is not None
-    assert parent.steps[0].terminal.kind is StepTerminalKind.COMPLETED
-    directory = _agent_directory(host)
-    children = [
-        row["context_id"] for row in directory if row["parent_context_id"] == parent_id
-    ]
-    (child_id,) = children
-    child = await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=child_id,
-        predicate=lambda state: bool(state.steps)
-        and state.steps[0].terminal is not None,
-        what="the child to suspend before returning its goal value",
-    )
-    assert child.steps[0].terminal is not None
-    assert child.steps[0].terminal.kind is StepTerminalKind.COMPLETED
-    first_execution = child.steps[0].run_id
-    await post_directed_message(host, child_id, "Return the paths now")
-    completed = await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=child_id,
-        predicate=lambda state: len(state.steps) >= 3
-        and state.steps[2].terminal is not None,
-        what="the child goal to return after a fresh execution",
-    )
-    assert completed.steps[1].run_id != first_execution
-    assert completed.steps[2].terminal is not None
-    assert completed.steps[2].terminal.kind is StepTerminalKind.COMPLETED
-    parent = await wait_for_context_state(
-        host_server_state(host.app),
-        context_id=parent_id,
-        predicate=lambda state: len(state.steps) >= 2
-        and state.steps[1].terminal is not None,
-        what="the parent to read child.result() and reply",
-    )
-    assert parent.steps[1].terminal is not None
-    assert parent.steps[1].terminal.kind is StepTerminalKind.COMPLETED
-    return parent_id, child_id
-
-
-def _typed_child_turns() -> tuple[ExecutePythonTurn, ...]:
-    return (
-        execute_python_turn(
-            "Creating a typed child and waiting for its goal result.",
-            'child = await agents.create("Return two paths after a follow-up.", '
-            'args={"source": "test"}, returns=list[str])\nawait suspend()',
-        ),
-        execute_python_turn(
-            "Waiting for a follow-up.",
-            'assert me.context.args == {"source": "test"}\nassert me.context.returns is not None\nawait suspend()',
-        ),
-        execute_python_turn(
-            "Preparing paths.", 'paths = ["a.md", "b.md"]\nprint(paths)'
-        ),
-        execute_python_turn("Returning the observed paths.", "return paths"),
-        execute_python_turn(
-            "Reading the typed Context result.",
-            "paths = await child.result()\n"
-            "assert isinstance(paths, list)\n"
-            "assert await child.result() == paths\n"
-            'await me.mailbox[0][0].reply(",".join(paths))\nreturn',
-        ),
-    )
-
-
-@pytest.mark.anyio
-async def test_a_parent_awaits_a_typed_context_goal_across_executions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "typed-child"
-    async with scripted_inference(root, monkeypatch, _typed_child_turns()) as inference:
-        async with open_lane_host(root) as host:
-            parent_id, child_id = await _typed_child(host)
-            result = await host.sdk.contexts.result(RemoteContextId(child_id))
-            assert result.unwrap().output == ["a.md", "b.md"]
-            dashboard = await host.http.get(f"/ui-api/v1/contexts/{child_id}/result")
-            assert dashboard.status_code == 200, dashboard.text
-            assert dashboard.json() == result.unwrap().model_dump(mode="json")
-            parent_first, child_first, child_next, child_return, parent_result = (
-                inference.received_payloads
-            )
-            assert len(child_first["messages"]) == len(parent_first["messages"])
-            child_prefix = child_first["messages"]
-            assert child_next["messages"][: len(child_prefix)] == child_prefix
-            assert child_return["messages"][: len(child_prefix)] == child_prefix
-            parent_prefix = parent_first["messages"]
-            assert parent_result["messages"][: len(parent_prefix)] == parent_prefix
-            channel = operator_channel_id(ContextId(parent_id))
-            messages = await host.http.get(
-                f"/api/v1/contexts/{parent_id}/channels/{channel}/messages"
-            )
-            assert messages.status_code == 200, messages.text
-            assert [
-                row["data"]
-                for row in messages.json()["messages"]
-                if not row["meta"]["sender_is_user"]
-            ] == [{"kind": "text", "text": "a.md,b.md"}]
-        async with open_lane_host(root) as restarted:
-            retained = await restarted.http.get(f"/api/v1/contexts/{child_id}/result")
-            assert retained.status_code == 200, retained.text
-            assert retained.json()["output"] == ["a.md", "b.md"]
-
-
-@pytest.mark.anyio
-async def test_a_returned_context_replies_and_a_revised_goal_reopens(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "returned-child"
-    follow_up = execute_python_turn(
-        "Answering a message after the typed goal returned.",
-        'await me.mailbox[me.step][0].reply("still available")\nawait suspend()',
-    )
-    after_revision = execute_python_turn(
-        "Observing the reopened goal.",
-        "await suspend()",
-    )
-    async with scripted_inference(
-        root, monkeypatch, (*_typed_child_turns(), follow_up, after_revision)
-    ):
-        async with open_lane_host(root) as host:
-            _, child_id = await _typed_child(host)
-            before = await host.http.get(f"/api/v1/contexts/{child_id}/result")
-            request_id = await post_directed_message(
-                host, child_id, "Are you available?"
-            )
-            settled = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=child_id,
-                predicate=lambda state: len(state.steps) >= 4
-                and state.steps[3].terminal is not None,
-                what="the returned child to answer a follow-up",
-            )
-            assert settled.steps[3].terminal is not None
-            assert settled.steps[3].terminal.kind is StepTerminalKind.COMPLETED
-            after_reply = await host.http.get(f"/api/v1/contexts/{child_id}/result")
-            assert after_reply.json()["status"] == "pending"
-            assert after_reply.json()["output"] is None
-            assert (
-                after_reply.json()["usage"]["total_tokens"]
-                >= before.json()["usage"]["total_tokens"]
-            )
-            current = await host.http.get(f"/ui-api/v1/contexts/{child_id}")
-            assert current.status_code == 200, current.text
-            replaced = await host.http.patch(
-                f"/api/v1/contexts/{child_id}",
-                json={
-                    "expected_revision": current.json()["revision"],
-                    "goal": "A second goal",
-                },
-                headers=headers("replace-goal", "replace-goal"),
-            )
-            assert replaced.status_code == 200, replaced.text
-            assert replaced.json()["goal"] == "A second goal"
-            pending = await host.http.get(f"/api/v1/contexts/{child_id}/result")
-            assert pending.status_code == 200, pending.text
-            assert pending.json()["status"] == "pending"
-            assert pending.json()["output"] is None
-            reopened = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=child_id,
-                predicate=lambda state: len(state.steps) >= 5
-                and state.steps[4].terminal is not None,
-                what="the reopened child to end the revised goal",
-            )
-            assert reopened.record.goal == "A second goal"
-            channel = operator_channel_id(ContextId(child_id))
-            messages = await host.http.get(
-                f"/api/v1/contexts/{child_id}/channels/{channel}/messages"
-            )
-            assert messages.status_code == 200, messages.text
-            assert [
-                row["data"]
-                for row in messages.json()["messages"]
-                if row["meta"]["reply_parent"] is not None
-                and row["meta"]["reply_parent"]["message_id"] == request_id
-            ] == [{"kind": "text", "text": "still available"}]
 
 
 @pytest.mark.anyio
@@ -536,7 +338,7 @@ async def test_unread_local_output_still_holds_a_valueless_return(
 
 
 @pytest.mark.anyio
-async def test_sdk_context_controls_queue_a_message_until_the_agent_completes_the_goal(
+async def test_sdk_context_controls_queue_a_message_until_the_context_resumes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "sdk-context"
@@ -594,11 +396,6 @@ async def test_sdk_context_controls_queue_a_message_until_the_agent_completes_th
             )
             assert settled.steps[0].terminal is not None
             assert settled.steps[0].terminal.kind is StepTerminalKind.COMPLETED
-            result = (await host.sdk.contexts.result(owner)).unwrap()
-            # Personal ended its turn; its goal never settles.
-            assert result.status.value == "pending"
-            assert result.output is None
-            assert result.error is None
             stale = await host.sdk.contexts.cancel(
                 owner,
                 PublicContextControlRequest(expected_revision=initial.control_revision),
@@ -700,267 +497,6 @@ async def test_paused_inputs_queue_through_restart_until_context_resume(
 
 
 @pytest.mark.anyio
-async def test_a_failed_goal_raises_from_child_result_after_execution_rebind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "failed-child"
-    turns = (
-        execute_python_turn(
-            "Creating a child that cannot produce a value.",
-            'child = await agents.create("Find unavailable data", returns=list[str])\nawait suspend()',
-        ),
-        execute_python_turn(
-            "The data is unavailable.", 'raise RunFailed("data unavailable")'
-        ),
-        execute_python_turn(
-            "Reading the recorded goal failure twice.",
-            "failures = []\n"
-            "for attempt in range(2):\n"
-            "    try:\n"
-            "        await child.result()\n"
-            "    except Exception as error:\n"
-            "        failures.append((type(error).__name__, str(error)))\n"
-            "assert len(failures) == 2\nassert failures[0] == failures[1]\n"
-            'await me.mailbox[0][0].reply("failure retained")\nreturn',
-        ),
-    )
-    async with scripted_inference(root, monkeypatch, turns):
-        async with open_lane_host(root) as host:
-            parent_id = await permitted_workspace_context(host)
-            await post_directed_message(host, parent_id, "Read a failed goal")
-            parent = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=parent_id,
-                predicate=lambda state: len(state.steps) >= 2
-                and state.steps[1].terminal is not None,
-                what="the parent to read the same failed goal twice",
-            )
-            assert parent.steps[1].terminal is not None
-            assert parent.steps[1].terminal.kind is StepTerminalKind.COMPLETED, (
-                parent.steps[1].terminal
-            )
-            children = _agent_directory(host)
-            (child_id,) = (
-                row["context_id"]
-                for row in children
-                if row["parent_context_id"] == parent_id
-            )
-            failed = await host.http.get(f"/api/v1/contexts/{child_id}/result")
-            assert failed.status_code == 200, failed.text
-            assert failed.json()["status"] == "failed"
-            assert failed.json()["error"]["code"] == "run_failure"
-            outcome = {key: failed.json()[key] for key in ("status", "output", "error")}
-        async with open_lane_host(root) as restarted:
-            retained = await restarted.http.get(f"/api/v1/contexts/{child_id}/result")
-            assert retained.status_code == 200, retained.text
-            assert {key: retained.json()[key] for key in outcome} == outcome
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="The returns parameter is a fixed goal-return schema inserted into agents.create; it is not executable package or process input.",
-)
-@pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("returns", "completion", "expected_status", "expected_output"),
-    (
-        (
-            "int",
-            (
-                execute_python_turn(
-                    "Observe the requested number.", "number = 42\nprint(number)"
-                ),
-                execute_python_turn("Return the observed number.", "return number"),
-            ),
-            "returned",
-            42,
-        ),
-        (
-            "None",
-            (execute_python_turn("Complete without a value.", "return"),),
-            "returned",
-            None,
-        ),
-        (
-            "int",
-            (
-                execute_python_turn(
-                    "Fail the goal.", 'raise RunFailed("No usable value")'
-                ),
-            ),
-            "failed",
-            None,
-        ),
-    ),
-    ids=("integer", "untyped", "failure"),
-)
-async def test_sdk_waits_for_the_context_goal_after_an_execution_stops(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    returns: str,
-    completion: tuple[ExecutePythonTurn, ...],
-    expected_status: str,
-    expected_output: int | None,
-) -> None:
-    root = tmp_path / "wait-goal"
-    turns = (
-        execute_python_turn(
-            "Create a child with a pending goal.",
-            f'child = await agents.create("Return a value later", returns={returns})\n'
-            "await suspend()",
-        ),
-        execute_python_turn("Wait for another message.", "await suspend()"),
-        *completion,
-        execute_python_turn(
-            "Read the completed child and stop the creator.",
-            "assert await child.result() is None\nreturn"
-            if returns == "None"
-            else "return",
-        ),
-    )
-    async with scripted_inference(root, monkeypatch, turns):
-        async with open_lane_host(root) as host:
-            parent_id = await permitted_workspace_context(host)
-            await post_directed_message(host, parent_id, "Create the waiting child")
-            parent = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=parent_id,
-                predicate=lambda state: bool(state.steps)
-                and state.steps[0].terminal is not None,
-                what="the child creation to commit",
-            )
-            directory = _agent_directory(host)
-            (child_id,) = (
-                row["context_id"]
-                for row in directory
-                if row["parent_context_id"] == parent_id
-            )
-            stopped = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=child_id,
-                predicate=lambda state: bool(state.steps)
-                and state.steps[0].terminal is not None,
-                what="the child to stop with its goal still pending",
-            )
-            assert stopped.record.goal_outcome is None
-            assert parent.record.context_id == parent_id
-            waiting = anyio.Event()
-            closed = anyio.Event()
-            original_subscribe = LocalContextFileRuntime.subscribe
-
-            def observed_subscribe(
-                runtime: LocalContextFileRuntime, context_id: ContextId
-            ) -> ContextLogAdvanceSubscription:
-                subscription = original_subscribe(runtime, context_id)
-                return _ObservedResultSubscription(subscription, waiting, closed)
-
-            monkeypatch.setattr(
-                LocalContextFileRuntime, "subscribe", observed_subscribe
-            )
-
-            async def await_goal() -> None:
-                result = await wait_for_context_result(
-                    host.sdk, RemoteContextId(child_id)
-                )
-                observed = result.unwrap()
-                assert observed.output == expected_output
-                assert observed.status.value == expected_status
-                if expected_status == "failed":
-                    assert observed.error is not None
-                    assert observed.error.code.value == "run_failure"
-                else:
-                    assert observed.error is None
-
-            async with anyio.create_task_group() as group:
-                group.start_soon(await_goal)
-                await waiting.wait()
-                assert not closed.is_set()
-                await post_directed_message(host, child_id, "Return the number now")
-            assert closed.is_set()
-            creator = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=parent_id,
-                predicate=lambda state: len(state.steps) >= 2
-                and state.steps[1].terminal is not None,
-                what="the creator to read its child's outcome and finish",
-            )
-            assert creator.steps[1].terminal is not None
-            assert creator.steps[1].terminal.kind is StepTerminalKind.COMPLETED
-
-
-@dataclass(frozen=True)
-class _ObservedResultSubscription:
-    delegate: ContextLogAdvanceSubscription
-    waiting: anyio.Event
-    closed: anyio.Event
-
-    async def receive(self) -> LogPosition:
-        self.waiting.set()
-        return await self.delegate.receive()
-
-    async def aclose(self) -> None:
-        await self.delegate.aclose()
-        self.closed.set()
-
-
-@pytest.mark.anyio
-async def test_cancelling_a_public_goal_wait_releases_its_subscription(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "cancel-goal-wait"
-    async with scripted_inference(root, monkeypatch, ()):
-        async with open_lane_host(root) as host:
-            owner = await personal_context_id(host)
-            waiting = anyio.Event()
-            closed = anyio.Event()
-            original_subscribe = LocalContextFileRuntime.subscribe
-
-            def observed_subscribe(
-                runtime: LocalContextFileRuntime, context_id: ContextId
-            ) -> ContextLogAdvanceSubscription:
-                return _ObservedResultSubscription(
-                    original_subscribe(runtime, context_id), waiting, closed
-                )
-
-            monkeypatch.setattr(
-                LocalContextFileRuntime, "subscribe", observed_subscribe
-            )
-            with anyio.CancelScope() as scope:
-                async with anyio.create_task_group() as group:
-                    group.start_soon(
-                        lambda: host.http.get(
-                            f"/api/v1/contexts/{owner}/result?wait_for_result=true"
-                        )
-                    )
-                    await waiting.wait()
-                    scope.cancel()
-            assert closed.is_set()
-            observation = await host.sdk.contexts.result(RemoteContextId(owner))
-            assert observation.unwrap().status.value == "pending"
-
-
-@pytest.mark.anyio
-async def test_a_public_goal_wait_uses_the_host_operation_deadline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "goal-wait-deadline"
-    async with scripted_inference(root, monkeypatch, ()):
-        async with open_lane_host(root) as host:
-            owner = await personal_context_id(host)
-            monkeypatch.setattr(
-                LocalContextFileRuntime, "new_deadline", lambda self: LocalDeadline(0)
-            )
-            expired = await host.http.get(
-                f"/api/v1/contexts/{owner}/result?wait_for_result=true"
-            )
-            assert expired.status_code == 504, expired.text
-            failure = RemoteProblemEnvelope.model_validate_json(expired.content)
-            assert failure.detail.code is RemoteProblemKind.TIMEOUT
-            observation = await host.sdk.contexts.result(RemoteContextId(owner))
-            assert observation.unwrap().status.value == "pending"
-
-
-@pytest.mark.anyio
 async def test_local_creation_recovers_its_secret_preparation_from_the_instance_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -991,7 +527,7 @@ async def test_local_creation_recovers_its_secret_preparation_from_the_instance_
             ).services.context_creation.create(
                 call,
                 ContextCreateRequest(
-                    goal="Initialize messaging.",
+                    instructions="Initialize messaging.",
                     spec=ContextCreateSpec(model_id="model", mcp_servers=()),
                 ),
                 im_profile=ContextCreationIMProfile(
@@ -1055,9 +591,8 @@ await suspend()""",
             "Reading the child's canonical setup.",
             """import json
 frozen = await child.state()
-assert frozen["goal"] == "Keep the field log"
+assert frozen["instructions"] == "Keep the field log"
 assert frozen["lifecycle"] == "open"
-assert frozen["status"] == "pending"
 agent_subscriptions = tuple(row for row in frozen["active_subscriptions"] if row["origin"] == "agent")
 assert len(agent_subscriptions) == 1
 active = agent_subscriptions[0]
@@ -1217,7 +752,7 @@ assert hasattr(workspace.settings, 'configure')
 assert hasattr(workspace.plugins, 'enable')
 secret = await workspace.secrets.store('workspace_token', 'example-test-value')
 Path('shared.txt').write_text('workspace')
-child = await agents.create('Check the shared workspace', args={'workspace': str(me.workspace)}, returns=str)
+child = await agents.create(f'Check the shared workspace {me.workspace}')
 assert not hasattr(child, 'configure')
 assert not hasattr(child, 'store_secret')
 await suspend()""",
@@ -1225,7 +760,7 @@ await suspend()""",
         execute_python_turn(
             "Using inherited reads in the child.",
             """from pathlib import Path
-assert str(me.workspace) == me.context.args['workspace']
+assert me.instructions == f'Check the shared workspace {me.workspace}'
 assert Path('shared.txt').read_text() == 'workspace'
 Path('child.txt').write_text('child')
 assert not hasattr(me.context, 'configure')
@@ -1240,14 +775,11 @@ result_item = await work.create('Check shared files', refs=[me.context], done_wh
 await result_item.start()
 (me.agentdir / 'check.md').write_text('The child read and updated the workspace file.')
 submission = await result_item.complete(title='Shared-file check', files=[str(me.agentdir / 'check.md')])
-value = 'checked'
-print(value)""",
+return 'checked'""",
         ),
-        execute_python_turn("Returning the checked value.", "return value"),
         execute_python_turn(
             "Checking the shared child result.",
-            """assert await child.result() == 'checked'
-assert Path('child.txt').read_text() == 'child'
+            """assert Path('child.txt').read_text() == 'child'
 result_item = await work.create('Check workspace', refs=[me.context], done_when='The workspace checks are recorded.')
 await result_item.start()
 (me.agentdir / 'workspace-check.md').write_text('Shared directory and role boundaries checked')
@@ -1256,8 +788,7 @@ return""",
         ),
         execute_python_turn(
             "Finishing Personal coordination.",
-            """assert await child.result() is None
-assert (await child.state())['latest_result']['title'] == 'Workspace check'
+            """assert (await child.state())['latest_result']['title'] == 'Workspace check'
 return""",
         ),
     )
@@ -1291,88 +822,3 @@ return""",
                     step.terminal.kind is StepTerminalKind.COMPLETED
                     for step in state.steps
                 ), state.steps
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="The ending parameter selects only the scenario return variants used to settle an invocation before another message arrives.",
-)
-@pytest.mark.anyio
-@pytest.mark.parametrize("ending", ("return", "raise RunFailed('No usable result')"))
-async def test_actionable_input_reopens_settled_goals_while_paused(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    ending: str,
-) -> None:
-    root = tmp_path / "reopening"
-    turns = (
-        execute_python_turn("Settling current work.", ending),
-        execute_python_turn("Waiting on the follow-up.", "await suspend()"),
-    )
-    # Perdura closes a returned workspace as soon as it is settled and quiet, so
-    # on a busy machine that close can land before the pause below. The test
-    # observes a paused, settled workspace: hold the reclaim off until the
-    # pause is committed, after which a paused workspace is never quiet.
-    pause_committed = False
-    reclaim = WorkspaceReclaim.__call__
-
-    async def reclaim_after_pause(
-        self: WorkspaceReclaim, context_id: ContextId
-    ) -> bool:
-        if not pause_committed:
-            return False
-        return await reclaim(self, context_id)
-
-    monkeypatch.setattr(WorkspaceReclaim, "__call__", reclaim_after_pause)
-    async with scripted_inference(root, monkeypatch, turns):
-        async with open_lane_host(root) as host:
-            context_id = await permitted_workspace_context(host)
-            await converse(host, context_id, "Finish this work")
-            runtime = host_server_state(host.app).services.runtime
-            first = runtime.resident_state(ContextId(context_id))
-            outcome = first.record.goal_outcome
-            assert outcome is not None
-            owner = RemoteContextId(context_id)
-            paused = await host.sdk.contexts.pause(
-                owner,
-                PublicContextControlRequest(
-                    expected_revision=first.record.control_revision
-                ),
-                idempotency_key=RemoteIdempotencyKey("pause-settled"),
-            )
-            assert paused.unwrap().status.value == "paused"
-            pause_committed = True
-            await post_directed_message(
-                host, context_id, "Continue with this new information"
-            )
-            queued = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda state: len(state.conversation_inputs)
-                > len(first.conversation_inputs),
-                what="the follow-up to queue while paused",
-            )
-            assert queued.record.paused
-            assert len(queued.steps) == len(first.steps)
-            assert queued.steps == first.steps
-            public = await host.http.get(f"/api/v1/contexts/{context_id}/result")
-            assert queued.record.goal_outcome == outcome
-            assert public.json()["status"] == outcome.kind.value
-            resumed = await host.sdk.contexts.resume(
-                owner,
-                PublicContextControlRequest(
-                    expected_revision=queued.record.control_revision
-                ),
-                idempotency_key=RemoteIdempotencyKey("resume-reopened"),
-            )
-            assert resumed.unwrap().status.value != "paused"
-            continued = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=context_id,
-                predicate=lambda state: len(state.steps) == 2
-                and state.steps[-1].terminal is not None,
-                what="the reopened goal to process its follow-up",
-            )
-            assert continued.record.goal_outcome is None
-            assert continued.steps[0] == first.steps[0]
-            assert continued.steps[-1].terminal.kind is StepTerminalKind.COMPLETED

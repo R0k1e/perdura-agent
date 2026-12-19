@@ -17,6 +17,7 @@ from threading import Event
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import (
     converse,
     first_step_full_context,
@@ -79,12 +80,8 @@ from perdura.primitive.identities import ContextId, MessageId, RunId
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     RunInteractionMode,
-)
-from perdura.sdk import (
-    ContextId as SDKContextId,
 )
 from pydantic import TypeAdapter
 from returns.result import Success
@@ -158,7 +155,7 @@ async def test_own_dashboard_reports_need_no_text_specific_grant(
         async with open_lane_host(store_root) as host:
             result = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Report progress",
+                    instructions="Report progress",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("owned-reports"),
@@ -376,7 +373,7 @@ async def _await_later_runs_settled(
 async def test_personal_role_and_user_metadata_survive_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store_root = tmp_path / "personal-goal"
+    store_root = tmp_path / "personal-instructions"
     async with scripted_inference(store_root, monkeypatch, ()):
         async with open_lane_host(store_root) as host:
             personal = await host.http.get("/ui-api/v1/personal-context")
@@ -385,8 +382,8 @@ async def test_personal_role_and_user_metadata_survive_restart(
             path = f"/ui-api/v1/contexts/{context_id}"
             initial = await host.http.get(_dashboard_history_path(path))
             assert initial.status_code == 200, initial.text
-            role_goal = initial.json()["goal"]
-            assert role_goal.strip()
+            role_instructions = initial.json()["instructions"]
+            assert role_instructions.strip()
             assert initial.json()["responsible"]["driver"]["description"] == ""
             runs = await host.http.get(f"{path}/runs")
             assert runs.status_code == 200, runs.text
@@ -403,9 +400,9 @@ async def test_personal_role_and_user_metadata_survive_restart(
         async with open_lane_host(store_root) as restarted:
             detail = await restarted.http.get(_dashboard_history_path(path))
             assert detail.status_code == 200, detail.text
-            assert (detail.json()["title"], detail.json()["goal"]) == (
+            assert (detail.json()["title"], detail.json()["instructions"]) == (
                 "My assistant",
-                role_goal,
+                role_instructions,
             )
             runs = await restarted.http.get(f"{path}/runs")
             assert runs.status_code == 200, runs.text
@@ -479,10 +476,8 @@ async def test_directed_message_after_settlement_admits_a_new_run_in_same_agent(
                 history = await host.http.get(_dashboard_history_path(path))
                 run_diagnostics: list[str] = []
                 for run in later:
-                    canonical_result = await host.sdk.contexts.result(
-                        SDKContextId(context_id)
-                    )
-                    run_diagnostics.append(repr(canonical_result))
+                    outcome = await _outcome(host, context_id)
+                    run_diagnostics.append(repr((outcome.status, outcome.error)))
                     run_path = f"/ui-api/v1/contexts/{context_id}/runs/{run['run_id']}"
                     run_detail = await host.http.get(run_path)
                     steps = await host.http.get(f"{run_path}/steps")
@@ -621,6 +616,22 @@ def _outside_root(name: str) -> Path:
     return Path(tempfile.mkdtemp(prefix=f"perdura-{name}-", dir="/var/tmp")).resolve()
 
 
+async def _outcome(host: LaneHost, context_id: str) -> RunOutcome:
+    """How the Context's latest Run stands, read from committed state."""
+
+    return run_outcome(
+        await host_server_state(host.app).services.runtime.snapshot(
+            ContextId(str(context_id))
+        )
+    )
+
+
+def _returned(state: ContextState) -> bool:
+    """Whether the Context's latest Run returned."""
+
+    return bool(state.runs) and state.runs[-1].phase is RunPhase.SUCCEEDED
+
+
 def _first_approval_pending(state: ContextState) -> bool:
     failures = [
         step.terminal
@@ -628,7 +639,7 @@ def _first_approval_pending(state: ContextState) -> bool:
         if step.terminal is not None and step.terminal.error is not None
     ]
     assert not failures, (failures, describe_context_progress(state))
-    assert state.record.goal_outcome is None, describe_context_progress(state)
+    assert not _returned(state), describe_context_progress(state)
     return any(
         isinstance(message.content, InteractionRequestContent)
         and message.content.request.intent.value == "approval"
@@ -653,7 +664,7 @@ async def _answer_inline_cards(host: LaneHost, owner: str, first, response):
             if step.terminal is not None and step.terminal.error is not None
         ]
         assert not failures, (failures, describe_context_progress(state))
-        return state.record.goal_outcome is not None or any(
+        return _returned(state) or any(
             isinstance(message.content, InteractionRequestContent)
             and message.content.request.intent.value == "approval"
             and message.message_id not in answered
@@ -686,7 +697,7 @@ async def _answer_inline_cards(host: LaneHost, owner: str, first, response):
             predicate=resumed_or_asking,
             what="the original effect continuing or another exact approval card",
         )
-        if state.record.goal_outcome is not None:
+        if _returned(state):
             return state
         [card] = [
             message
@@ -736,7 +747,7 @@ async def _inline_file_approval_case(
         async with open_lane_host(store_root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Use the exact approved file",
+                    instructions="Use the exact approved file",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("inline-file-approval"),
@@ -757,7 +768,7 @@ async def _inline_file_approval_case(
             ]
             [blocked] = state.steps
             assert blocked.terminal is None
-            assert state.record.goal_outcome is None
+            assert not _returned(state)
             requirements = tuple(
                 requirement
                 for permission in request.content.request.permissions
@@ -782,7 +793,7 @@ async def _inline_file_approval_case(
                 )
             assert len(responses) == 1
             final = await _answer_inline_cards(host, owner, request, responses[0])
-            assert final.record.goal_outcome.kind.value == "returned"
+            assert _returned(final)
             assert final.steps[0].step_id == blocked.step_id
             assert final.steps[0].terminal is not None
             assert final.steps[0].terminal.error is None, final.steps[0].terminal
@@ -859,7 +870,7 @@ async def _late_answer_case(
             host = await hosts.enter_async_context(open_lane_host(store_root))
             result = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Ask for confirmation",
+                    instructions="Ask for confirmation",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=(),
@@ -1107,9 +1118,8 @@ async def _late_answer_case(
                     ), facet
             for marker in private_markers:
                 assert marker not in json.dumps(inference.received_payloads)
-            old_result = await host.sdk.contexts.result(SDKContextId(context_id))
-            assert isinstance(old_result, Success), old_result
-            assert old_result.unwrap().status is ContextGoalStatus.RETURNED
+            old_result = await _outcome(host, context_id)
+            assert old_result.status is RunOutcomeStatus.RETURNED, old_result.error
             if verify_task_expiry:
                 policy = await host.http.get(
                     f"/ui-api/v1/contexts/{context_id}/permissions"
@@ -1238,7 +1248,7 @@ async def test_answer_committing_before_settlement_is_not_stranded(
         async with open_lane_host(store_root) as host:
             started = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Ask for confirmation",
+                    instructions="Ask for confirmation",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=(),
@@ -1364,7 +1374,7 @@ async def _late_approval_receiver_case(
             else "return {}",
         ),
         execute_python_turn(
-            "An approval whose task ended cannot authorize another task.",
+            "A workspace approval serves the next request too.",
             'try:\n    await workspace.plugins.disable("email")\n    report = {"refused": False}\nexcept Exception:\n    report = {"refused": True}\nawait me.dashboard.send("answer-report: " + repr(report))\nreturn {}',
         ),
     )
@@ -1373,7 +1383,7 @@ async def _late_approval_receiver_case(
         async with open_lane_host(store_root) as host:
             result = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Ask for approval",
+                    instructions="Ask for approval",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=(),
@@ -1462,7 +1472,7 @@ async def _late_approval_receiver_case(
                 next(
                     row for row in plugins.json()["bindings"] if row["name"] == "email"
                 )["disabled"]
-                is spend_before_return
+                is True
             )
             history = await host.http.get(_dashboard_history_path(history_path))
             answer = next(
@@ -1478,7 +1488,8 @@ async def _late_approval_receiver_case(
             receiving_result = await _reported_value(
                 host, context_id, consumed["run_id"], history_path
             )
-            assert receiving_result == {"refused": True}
+            # Once the first request spent it, the plugin is already disabled.
+            assert receiving_result == {"refused": spend_before_return}
 
 
 @pytest.mark.anyio
@@ -1489,7 +1500,7 @@ async def test_task_approval_covers_the_existing_receiver_until_goal_return(
 
 
 @pytest.mark.anyio
-async def test_an_unused_late_approval_ends_with_its_receivers_task(
+async def test_an_unused_late_approval_serves_the_next_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _late_approval_receiver_case(tmp_path, monkeypatch, spend_before_return=False)
@@ -1705,7 +1716,7 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
         async with open_lane_host(store_root) as host:
             result = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Wait for a human input",
+                    instructions="Wait for a human input",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=(),
@@ -1718,9 +1729,10 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
             observed = result.unwrap()
             context_id = observed.context_id
             run_id = await _initial_execution(host, context_id)
-            goal = await host.sdk.contexts.result(SDKContextId(context_id))
-            assert isinstance(goal, Success), goal
-            assert goal.unwrap().status is ContextGoalStatus.PENDING
+            pending = await host_server_state(host.app).services.runtime.snapshot(
+                ContextId(context_id)
+            )
+            assert run_outcome(pending).status is RunOutcomeStatus.PENDING
             run_path = f"/ui-api/v1/contexts/{context_id}/runs/{run_id}"
             parked = await host.http.get(run_path)
             assert parked.status_code == 200, parked.text
@@ -1780,10 +1792,9 @@ async def test_unanswered_human_request_parks_without_a_default_deadline(
             historical = await host.http.get(run_path)
             assert historical.status_code == 200, historical.text
             assert historical.json()["run"]["phase"] == "waiting", historical.text
-            final = await host.sdk.contexts.result(SDKContextId(context_id))
-            assert isinstance(final, Success), final
-            assert final.unwrap().status is ContextGoalStatus.RETURNED
-            assert final.unwrap().output == {"name": "Ada"}
+            final = await _outcome(host, context_id)
+            assert final.status is RunOutcomeStatus.RETURNED, final.error
+            assert final.output == {"name": "Ada"}
             resumed_steps = await run_steps(host, context_id, later[0]["run_id"])
             assert len(resumed_steps) == 2
             assert inference.request_count == 3
@@ -1889,7 +1900,7 @@ async def test_network_task_authority_reuses_actual_objects_and_expires(
                 final = await _answer_inline_cards(
                     host, owner, request, {"intent": "approval", "decision": "approve"}
                 )
-                assert final.record.goal_outcome.kind.value == "returned"
+                assert _returned(final)
                 assert final.steps[0].step_id == blocked.step_id
                 assert len(origin.requests_for("/approved-effect")) == (
                     4 if shell else 2
@@ -1929,7 +1940,7 @@ def _leave_answer_pending_in_private_host(
         async with open_lane_host(Path(store_root)) as host:
             result = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Ask for approval",
+                    instructions="Ask for approval",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=(),
@@ -2118,9 +2129,8 @@ async def test_pending_answer_recovers_without_restoring_allow_once_after_host_r
             ) == {"refused": True}
             assert len(consumed) == 1
             assert consumed[0]["run_id"] != evidence["old_run"]
-            old = await restarted.sdk.contexts.result(SDKContextId(owner))
-            assert isinstance(old, Success), old
-            assert old.unwrap().status is ContextGoalStatus.RETURNED
+            old = await _outcome(restarted, owner)
+            assert old.status is RunOutcomeStatus.RETURNED, old.error
             assert inference.request_count == 3
 
 
@@ -2193,7 +2203,7 @@ async def _post_while_receiver_step_is_held(
 ) -> tuple[str, str, str, str]:
     initial = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Establish the durable Context",
+            instructions="Establish the durable Context",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -2506,7 +2516,7 @@ async def test_failed_answer_admission_waits_for_new_channel_input_across_restar
         async with open_lane_host(store_root) as host:
             initial = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Ask for one permission",
+                    instructions="Ask for one permission",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID,
                         mcp_servers=(),

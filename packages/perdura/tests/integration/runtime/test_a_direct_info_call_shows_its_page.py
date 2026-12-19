@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcome
 from helpers.http_app import (
     read_test_context_steps,
     read_test_run_step_context,
@@ -38,10 +39,7 @@ from perdura.abi.plugin.permission import (
 from perdura.contracts.dashboard.steps import (
     DashboardStepFullContextView,
 )
-from perdura.sdk import (
-    ContextCompletionReport,
-    ContextId,
-)
+from perdura.sdk import ContextId
 
 pytestmark = [
     pytest.mark.asyncio(loop_scope="session"),
@@ -102,7 +100,7 @@ async def _run_program(
     *,
     turns: tuple[str, ...],
     task: str,
-) -> ContextCompletionReport:
+) -> RunOutcome:
     lane_inference.load(turns)
     return await execute_agent_program(
         host.sdk,
@@ -113,7 +111,7 @@ async def _run_program(
 
 async def _step_context(
     store_root: Path,
-    run: ContextCompletionReport,
+    run: RunOutcome,
     *,
     step_after: int,
 ) -> DashboardStepFullContextView:

@@ -18,7 +18,10 @@ from pathlib import Path
 
 import anyio
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -31,12 +34,7 @@ from perdura.abi.plugin.events import FileEventSource
 from perdura.api.http.deps import HostServerState
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
 
@@ -141,7 +139,7 @@ async def _parked_watch_sees(
     ):
         created = await host.sdk.contexts.create(
             ContextCreateRequest(
-                goal="Analyse every table that changes in Downloads",
+                instructions="Analyse every table that changes in Downloads",
                 spec=ContextCreateSpec(
                     model_id="fake-model",
                     mcp_servers=(),
@@ -174,8 +172,8 @@ async def _parked_watch_sees(
             and found[1] >= 1,
             what="the folder watch to fire for the change",
         )
-        completed = await wait_for_context_completion(
-            host.sdk, SDKContextIdentity(context_id)
+        completed = await wait_for_store_completion(
+            host.store_root, SDKContextIdentity(context_id)
         )
         assert isinstance(completed, Success), completed
         result = completed.unwrap()
@@ -186,7 +184,7 @@ async def _parked_watch_sees(
             what="the finished Context",
         )
 
-    assert result.status is ContextGoalStatus.RETURNED, result.error
+    assert result.status is RunOutcomeStatus.RETURNED, result.error
     assert isinstance(result.output, list), result.output
     watch = _watch(final)
     assert watch is not None

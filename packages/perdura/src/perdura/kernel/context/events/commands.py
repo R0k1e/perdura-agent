@@ -24,6 +24,8 @@ from perdura.abi.plugin.events import (
     FileEventValue,
     FireEventTimer,
     FireOrdinal,
+    MessageEventSource,
+    MessageEventValue,
     RecordExternalEventFire,
     RecurringTimerEventSource,
     RegisterEventSubscription,
@@ -170,6 +172,10 @@ def decide_update_event_subscription(
         command.subscription.source, WorkItemEventSource
     ):
         raise ValueError("WorkItem subscriptions use their original registration")
+    if isinstance(record.subscription.source, MessageEventSource) or isinstance(
+        command.subscription.source, MessageEventSource
+    ):
+        raise ValueError("Message subscriptions use their original registration")
     if record.cancelled:
         raise ValueError(
             "event_commands.decide_update_event_subscription: subscription "
@@ -618,6 +624,8 @@ def decide_record_external_event_fire(
     configured_source = record.subscription.source
     if isinstance(command.source, WorkItemEventValue):
         raise ValueError("WorkItem events require a committed local transition")
+    if isinstance(command.source, MessageEventValue):
+        raise ValueError("Message events are claimed from the Inbox")
     if isinstance(command.source, FileEventValue):
         if not isinstance(configured_source, FileEventSource):
             raise ValueError("file ingress requires a file subscription")

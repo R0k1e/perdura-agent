@@ -96,7 +96,7 @@ def _provision_context_command() -> Command:
                 layer=AgentRole.PERSONAL,
                 operation_id=OperationId("create-context-1"),
                 title="First Context",
-                goal="Prove deterministic restart",
+                instructions="Prove deterministic restart",
                 initial_responsible=responsible_descriptor(context_id),
                 initial_declarations=ContextDeclarations(),
                 parent_endpoint=None,

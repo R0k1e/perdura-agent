@@ -146,7 +146,7 @@ def _state(posted: PostedCommunicationMessage) -> ContextState:
                 context_id=_CONTEXT,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="Research",
+                instructions="Research",
             ),
             communication=CommunicationState(messages=(posted,)),
         )

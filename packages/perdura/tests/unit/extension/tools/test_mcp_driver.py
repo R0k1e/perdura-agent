@@ -537,7 +537,7 @@ async def test_an_explicit_mcp_connection_uses_committed_server_config(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Restored MCP owner",
-                goal="Read the committed server",
+                instructions="Read the committed server",
                 declarations=ContextDeclarations(
                     permissions=PermissionConfiguration(
                         rules=tuple(
@@ -1968,7 +1968,7 @@ def _authorize_with_rule(context: MagicMock, rule: ObjectPermissionRule) -> None
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="MCP work",
-                goal="Test the server boundary",
+                instructions="Test the server boundary",
                 declarations=ContextDeclarations(
                     permissions=PermissionConfiguration(rules=(rule,))
                 ),

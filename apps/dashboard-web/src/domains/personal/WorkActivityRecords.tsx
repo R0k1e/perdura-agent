@@ -21,7 +21,7 @@ import { StatusDot } from "@/primitives/StatusDot";
 import { formatAbsoluteInstant, formatClockInstant } from "@/primitives/timeFormat";
 import { hasRecordedWorkNote, useRecordedWorkNote } from "./RecordedWorkNote";
 import { ActivityTechnicalDetails, activityIdentity, activityLine } from "./activityLine";
-import { isConversationReply, type GoalReturn } from "./recentActivity";
+import { isConversationReply, type RunReturn } from "./recentActivity";
 import { useContextActivity, useGlobalActivity } from "./activityQueries";
 import { BriefingCalendar, briefingDate } from "./BriefingCalendar";
 import { useContextDirectoryQuery, useContextRunsQuery, usePersonalContextQuery } from "./contextQueries";
@@ -39,7 +39,7 @@ const TYPE_FILTERS = ["all", "work", "steps", "decisions", "events", "replies"] 
 const GLOBAL_TYPE_FILTERS = TYPE_FILTERS.filter(filter => filter !== "work");
 
 export function openActivityDetail(item: Item, connectionId: string, onNavigate: Navigate) {
-  if (item.kind === "goal_returned") {
+  if (item.kind === "run_returned") {
     onNavigate({ connectionId, contextId: item.context_id, runId: item.run_id }, "records", { kind: "run" });
     return;
   }
@@ -75,7 +75,7 @@ export function feedEntries(items: readonly Item[], runs: readonly DashboardRunS
 }
 
 type StepItem = Extract<Item, { kind: "step" }>;
-type ReplyEntry = Readonly<{ kind: "item"; at: number; key: string; item: GoalReturn }>;
+type ReplyEntry = Readonly<{ kind: "item"; at: number; key: string; item: RunReturn }>;
 
 type ActivityFeedRow =
   | Readonly<{ kind: "entry"; at: number; key: string; entry: Entry }>
@@ -162,7 +162,7 @@ function FactRow({ item, ownerLabels, onOpen }: { item: Item; ownerLabels: Reado
   </>;
 }
 
-function ReplyGroup({ members, open, onToggle, ownerLabels, onOpen }: { members: readonly ReplyEntry[]; open: boolean; onToggle: () => void; ownerLabels: ReadonlyMap<string, string> | undefined; onOpen: (item: GoalReturn) => void }) {
+function ReplyGroup({ members, open, onToggle, ownerLabels, onOpen }: { members: readonly ReplyEntry[]; open: boolean; onToggle: () => void; ownerLabels: ReadonlyMap<string, string> | undefined; onOpen: (item: RunReturn) => void }) {
   return <>
     <FeedRow className="records-row--group" aria-expanded={open} onClick={onToggle} time={<Clock at={members[0]!.at} />}>
       <CaretRight className="records-row-caret" aria-hidden="true" size={12} weight="bold" />{t("personal.records.replyCount", { count: members.length })}
@@ -253,7 +253,7 @@ function dailyActivityItems(items: readonly Item[]): Item[] {
   const latest = new Map<string, Item>();
   for (const item of items) {
     const category = item.kind === "interaction_request" || item.kind === "interaction_response" ? "decision"
-      : item.kind === "work_change" || item.kind === "goal_returned" ? "progress"
+      : item.kind === "work_change" || item.kind === "run_returned" ? "progress"
       : item.kind === "result_submission" ? "result"
       : (item.kind === "step" || item.kind === "step_outcome") && failedTerminal(item.terminal?.kind) && !item.terminal?.interrupted ? "exception" : null;
     if (category === null) continue;

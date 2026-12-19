@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from helpers.long_context_history import long_context
-from helpers.python_values import encoded_python_value, python_value_ref
+from helpers.python_values import python_value_ref
 from helpers.runtime_context import runtime_context
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -44,13 +44,14 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindowMode
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall, UsageMetrics
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.recorded_step_decision import RecordedStepInputFailed
 from perdura.infra.runtime.execution.live_step_execution import (
     LiveAgentStepExecution,
     StepInputResolver,
 )
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
@@ -98,7 +99,7 @@ class _ContextReader:
 
 def _execution() -> CommittedStepExecution:
     return CommittedStepExecution(
-        goal_signature=_STATE.record.goal_signature,
+        layer=AgentRole.WORKSPACE,
         run=_RUN,
         attempt=AttemptOrdinal(1),
         step_id=STEP_ID,
@@ -111,7 +112,7 @@ def _execution() -> CommittedStepExecution:
             data_plane=AgentDataPlane(
                 context=AgentDataPlaneContext(
                     context_id=CONTEXT_ID,
-                    goal=_STATE.record.goal,
+                    instructions=_STATE.record.instructions,
                 ),
                 skills=(),
                 timezone_policy=TimezonePolicy(),
@@ -175,8 +176,6 @@ class _PreparationResolver:
             workdir=Path("/context/run"),
             shared=Path("/context/shared"),
             started_at=context.started_at,
-            arguments=encoded_python_value({}),
-            return_contract=None,
             context=context.context,
             mailbox=execution.agent_context.visible_messages,
             dashboard=context.dashboard,
@@ -327,7 +326,7 @@ def _step_span(exporter: InMemorySpanExporter) -> ReadableSpan:
 
 def _runtime(resolver: StepInputResolver, sandbox: _Sandbox) -> LiveAgentStepExecution:
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=_RUN,
         handle_classes=HandleClassRegistry(),
         input_resolver=resolver,

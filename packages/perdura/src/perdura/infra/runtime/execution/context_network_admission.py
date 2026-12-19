@@ -24,7 +24,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.infra.runtime.context_live_permissions import ContextOwnedPermissions
 from perdura.infra.runtime.object_grant import grant_objects, unwrap_grant
-from perdura.kernel.context.permissions import GoalApprovalGrants, bind_allow_once_goal
+from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
 
@@ -36,7 +36,7 @@ class ResidentContextStates(Protocol):
 @dataclass(frozen=True)
 class ContextNetworkAdmission:
     context_id: ContextId
-    goal_grants: GoalApprovalGrants
+    approval_grants: HostApprovalGrants
     contexts: ResidentContextStates
     live_permissions: ContextOwnedPermissions
     resource_is_open: Callable[[], bool]
@@ -48,7 +48,7 @@ class ContextNetworkAdmission:
 
         return ContextNetworkAdmission(
             self.context_id,
-            self.goal_grants,
+            self.approval_grants,
             self.contexts,
             self.live_permissions,
             resource_is_open,
@@ -70,10 +70,11 @@ class ContextNetworkAdmission:
                 )
             state = self.contexts.resident_state(self.context_id)
             try:
-                with bind_allow_once_goal(
-                    self.goal_grants,
+                with bind_approval_grants(
+                    self.approval_grants,
                     str(self.context_id),
                     state.record.permission_goal_epoch,
+                    workspace=state.workspace_grants,
                 ):
                     decision = await self.live_permissions.resolve(
                         requirements, ownership=ownership

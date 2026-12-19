@@ -20,6 +20,7 @@ from perdura.plugins.builtin.work.tools.work_item_state import (
     work_item_terminal_result,
 )
 from pydantic import TypeAdapter
+from pydantic_core import PydanticSerializationError, to_jsonable_python
 
 if TYPE_CHECKING:
     from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle
@@ -190,25 +191,53 @@ class start(HandleTool):
         return _finalize(handle, result, operation="work.start")
 
 
+# The default of complete(result=...): nothing returned, unlike result=None.
+_NO_RESULT = object()
+
+
+def _complete_payload(
+    handle: _WorkHandle, *, result: object, files: object, title: object
+) -> JsonObject:
+    fields: dict[str, object] = {"files": files, "title": title}
+    if result is not _NO_RESULT:
+        try:
+            fields["result"] = {"value": to_jsonable_python(result)}
+        except PydanticSerializationError as error:
+            raise WorkCallInvalid(
+                call="complete",
+                takes="result= takes a JSON value, a pydantic model or a dataclass",
+                developer_text=str(error),
+            ) from None
+    return handle._command_payload(**fields)
+
+
 class complete(HandleTool):
     async def __call__(
-        self, *, files: list[str] = _EMPTY_FILES, title: str | None = None
+        self,
+        *,
+        result: object = _NO_RESULT,
+        files: list[str] = _EMPTY_FILES,
+        title: str | None = None,
     ) -> JsonObject:
         handle = _handle(self)
         ctx = get_sandbox_ctx()
         sources = [os.path.abspath(path) for path in files]
-        result = await ctx.sys_call(
-            "work.complete", handle._command_payload(files=sources, title=title)
+        view = await ctx.sys_call(
+            "work.complete",
+            _complete_payload(handle, result=result, files=sources, title=title),
         )
-        return _finalize(handle, result, operation="work.complete")
+        return _finalize(handle, view, operation="work.complete")
 
     @staticmethod
     def build_handle_method_data(
         handle: WorkItemHandle,
         parsed_args: JsonObject,
     ) -> JsonObject:
-        return handle._command_payload(
-            files=parsed_args.get("files", []), title=parsed_args.get("title")
+        return _complete_payload(
+            handle,
+            result=parsed_args.get("result", _NO_RESULT),
+            files=parsed_args.get("files", []),
+            title=parsed_args.get("title"),
         )
 
     @staticmethod
@@ -230,6 +259,7 @@ class update(HandleTool):
         goal: str | None = None,
         done_when: str | list[str] | None = None,
         waiting_for: object | None = None,
+        progress: str | None = None,
     ) -> JsonObject:
         handle = _handle(self)
         claim = (
@@ -247,6 +277,7 @@ class update(HandleTool):
                 if waiting_for is not None
                 else {}
             ),
+            **({"progress": progress} if progress is not None else {}),
         )
         result = await get_sandbox_ctx().sys_call("work.update", payload)
         return _finalize(handle, result, operation="work.update")
@@ -260,6 +291,8 @@ class update(HandleTool):
             payload["goal"] = parsed_args["goal"]
         if parsed_args.get("waiting_for") is not None:
             payload["waiting_for"] = waited_identity(parsed_args["waiting_for"])
+        if parsed_args.get("progress") is not None:
+            payload["progress"] = parsed_args["progress"]
         if "done_when" in parsed_args:
             validated_done_when = _normalize_done_when_argument(
                 parsed_args["done_when"]

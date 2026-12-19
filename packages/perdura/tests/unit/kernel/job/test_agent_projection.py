@@ -58,7 +58,7 @@ def test_run_projection_builds_parent_previews_from_canonical_messages() -> None
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Context",
-            goal="Read a parent preview from a Run's communication input.",
+            instructions="Read a parent preview from a Run's communication input.",
             opened_message_id=MessageId("opened"),
         ),
         communication=CommunicationState(messages=(parent, reply)),

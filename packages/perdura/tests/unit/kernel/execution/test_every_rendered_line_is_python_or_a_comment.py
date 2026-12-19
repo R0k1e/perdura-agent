@@ -461,4 +461,6 @@ def _context_plane() -> AgentDataPlaneContext:
         steps_per_run=1,
         messages_per_run=0,
     ).state.record
-    return AgentDataPlaneContext(context_id=record.context_id, goal=record.goal)
+    return AgentDataPlaneContext(
+        context_id=record.context_id, instructions=record.instructions
+    )

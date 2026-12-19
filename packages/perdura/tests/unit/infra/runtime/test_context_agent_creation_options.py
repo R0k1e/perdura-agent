@@ -5,10 +5,9 @@ from unittest.mock import MagicMock
 
 import pytest
 from perdura.abi.execution.context_operations import (
-    ContextCreateAdmission,
+    ContextCreateOptions,
     ContextHostOperation,
 )
-from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.app.workspace_folder import WorkspaceFolderPolicy, WorkspaceFolderRefused
 from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
 
@@ -20,9 +19,6 @@ def _creation(tmp_path: Path) -> ContextAgentCreation:
         coordinator=MagicMock(),
         provisioning=MagicMock(),
         directory=MagicMock(),
-        resources=MagicMock(),
-        files=MagicMock(),
-        instance_root=tmp_path / "instance",
         folders=WorkspaceFolderPolicy(
             instance_root=tmp_path / "instance",
             protected_storage_roots=tuple,
@@ -32,13 +28,8 @@ def _creation(tmp_path: Path) -> ContextAgentCreation:
     )
 
 
-def _request(**options: str) -> ContextCreateAdmission:
-    return ContextCreateAdmission(
-        goal="Tidy the project.",
-        arguments_ref=PythonValueRef(python_value_id=PythonValueId("a" * 64)),
-        return_contract_ref=None,
-        **options,
-    )
+def _request(**options: str) -> ContextCreateOptions:
+    return ContextCreateOptions(instructions="Tidy the project.", **options)
 
 
 def test_a_folder_is_admitted_resolved(tmp_path: Path) -> None:

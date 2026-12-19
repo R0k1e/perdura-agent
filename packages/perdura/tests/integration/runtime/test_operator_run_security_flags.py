@@ -107,7 +107,7 @@ report = {{"refused": refused, "agent_refused": agent_refused}}""",
                 assert result.status_code == 200, result.text
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Use the operator run flags",
+                        instructions="Use the operator run flags",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID,
                             mcp_servers=(),

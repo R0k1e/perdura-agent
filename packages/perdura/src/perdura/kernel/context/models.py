@@ -16,7 +16,6 @@ from perdura.abi.plugin.credential_admission import MessagingCredentialAdmission
 from perdura.abi.plugin.ownership import PluginBinding
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.goal import ContextGoalOutcome, ContextGoalSignature
 from perdura.kernel.context.initial_skill import InitialRunSkill
 from perdura.kernel.instance.settings_models import InstanceSecretBinding
 from perdura.kernel.plugin_configuration import ValidatedPluginConfig
@@ -35,6 +34,7 @@ from perdura.primitive.identity_span import IdentitySpan
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 INITIAL_PERMISSION_GOAL_EPOCH = 0
+_RETIRED_GOAL_KEYS = frozenset({"goal", "goal_signature", "goal_outcome"})
 
 
 class ContextPluginConfiguration(BaseModel):
@@ -133,13 +133,18 @@ class ContextMetadata(BaseModel):
     layer: AgentRole
     # A name for people, never prompt input. None until a person names the
     # Context or its first Run's naming inference proposes one; until then
-    # surfaces show the clipped goal (`context_display_title`).
+    # surfaces show the clipped instructions (`context_display_title`).
     title: str | None = Field(default=None, min_length=1)
     title_source: ContextTitleSource = ContextTitleSource.UNKNOWN
-    goal: str
-    goal_signature: ContextGoalSignature = ContextGoalSignature()
-    goal_outcome: ContextGoalOutcome | None = None
+    # Who this Agent is and what it is responsible for: written by its
+    # creator, revised only by the creator, never settled.
+    instructions: str
     permission_goal_epoch: int = Field(default=INITIAL_PERMISSION_GOAL_EPOCH, ge=0)
+    # A person's refusal answers the work that asked. A request posted up to
+    # here belongs to ended work, so asking for the same thing again is allowed.
+    refusals_ended_at: OccurredAt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     paused: bool = False
     control_revision: int = Field(default=0, ge=0)
     control_action: ContextControlAction | None = None
@@ -156,6 +161,24 @@ class ContextMetadata(BaseModel):
     opened_message_id: MessageId | None = None
     provisioning_message_id: MessageId | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _read_retired_goal(cls, data: object) -> object:
+        # Metadata written while a Context had a goal names its text `goal`
+        # and carries a goal signature and outcome. The text is the
+        # instructions; the signature and outcome no longer apply.
+        if not isinstance(data, dict) or not _RETIRED_GOAL_KEYS & data.keys():
+            return data
+        recorded = dict(data)
+        current = {
+            key: value
+            for key, value in recorded.items()
+            if key not in _RETIRED_GOAL_KEYS
+        }
+        if "goal" in recorded and "instructions" not in recorded:
+            current["instructions"] = recorded["goal"]
+        return current
+
     @field_validator("title")
     @classmethod
     def _require_title(cls, value: str | None) -> str | None:
@@ -170,9 +193,6 @@ class ContextMetadata(BaseModel):
     def _refuse_self_parent(self) -> Self:
         if self.parent_context_id == self.context_id:
             raise ValueError("Context cannot be its own parent")
-        creator = self.goal_signature.creator
-        if creator is not None and creator.context_id != self.parent_context_id:
-            raise ValueError("A delegated Context goal belongs to its creator parent")
         if self.title is None and self.title_source is not ContextTitleSource.UNKNOWN:
             raise ValueError("An untitled Context has no title source")
         return self

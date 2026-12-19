@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import permitted_personal_context, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -20,7 +21,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
-from perdura.abi.context import ContextGoalStatus, ContextLifecycle
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.context.state import ContextState
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
@@ -59,10 +60,10 @@ def _reclaimed_or_failed(state: ContextState) -> bool:
     return _closed(state) or any(run.phase is RunPhase.FAILED for run in state.runs)
 
 
-def _returned(state: ContextState) -> str:
-    outcome = state.record.goal_outcome
-    assert outcome is not None and outcome.kind is ContextGoalStatus.RETURNED, outcome
-    return outcome.excerpt or ""
+def _returned(state: ContextState) -> object:
+    outcome = run_outcome(state)
+    assert outcome.status is RunOutcomeStatus.RETURNED, outcome
+    return outcome.output
 
 
 async def _settled(host: LaneHost, context_id: str, runs: int, what: str):
@@ -84,7 +85,7 @@ async def test_a_reclaimed_workspace_ends_its_shell_session_and_reopens_without_
             await permitted_personal_context(host)
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Keep a shell session",
+                    instructions="Keep a shell session",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
                 idempotency_key=IdempotencyKey("shell-session"),
@@ -93,7 +94,7 @@ async def test_a_reclaimed_workspace_ends_its_shell_session_and_reopens_without_
             workspace_id = str(created.unwrap().context_id)
             first = await _settled(host, workspace_id, 0, "the workspace reclaimed")
             assert _closed(first), first.runs
-            assert _returned(first) == "'opened'"
+            assert _returned(first) == "opened"
 
             inference.enqueue_response(_AFTER_REOPEN)
             await post_directed_message(host, workspace_id, "Use it again.")
@@ -103,4 +104,4 @@ async def test_a_reclaimed_workspace_ends_its_shell_session_and_reopens_without_
 
             assert _closed(again), again.runs
             assert again.runs[-1].error is None, again.runs[-1]
-            assert _returned(again) == "'refused'"
+            assert _returned(again) == "refused"

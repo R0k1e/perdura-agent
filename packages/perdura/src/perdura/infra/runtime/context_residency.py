@@ -53,7 +53,6 @@ class ContextClosingOperations(Protocol):
     async def begin_settlement(self, context_id: ContextId) -> None: ...
     async def descendants_closed(self, context_id: ContextId) -> bool: ...
     async def finalize(self, context_id: ContextId, expected_revision: int) -> None: ...
-    async def release_creator(self, context_id: ContextId) -> None: ...
 
 
 class ContextResidencyView(Protocol):
@@ -159,7 +158,6 @@ class ContextResidencyCoordinator:
                 state = await self._contexts.current(context_id)
                 if state.record.lifecycle is ContextLifecycle.CLOSED:
                     await self._evict_closed_environment(context_id)
-                    await self._closing.release_creator(context_id)
                 else:
                     self._environments_evicted.discard(context_id)
                 # A settled workspace nothing uses is reclaimed before its

@@ -4,14 +4,12 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { t } from "@/infra/i18n/t";
 import { ContextTriggersRoute } from "./ContextTriggersRoute";
-import { formatInterval, formatTimestamp } from "./eventsFormat";
+import { formatInterval } from "./eventsFormat";
 
 const rules = vi.hoisted(() => ({ items: [] as unknown[] }));
-const progress = vi.hoisted(() => ({ firingsHeldUntil: null as "retry" | "message" | null }));
 vi.mock("@/app/useConnectionApi", () => ({ useConnectionApi: () => ({ api: {} }) }));
 vi.mock("./useResumeSubscription", () => ({ useResumeSubscription: () => ({ isPending: false, isError: false, error: null, mutate: vi.fn() }) }));
 vi.mock("./eventsQueries", () => ({ useContextEvents: () => ({ isPending: false, isError: false, error: null, data: rules.items }) }));
-vi.mock("@/domains/personal/contextQueries", () => ({ useContextProgressQuery: () => ({ data: { firings_held_until: progress.firingsHeldUntil } }) }));
 
 const rule = (event_id: string, status: string, origin = "agent") => ({ owner_context_id: "owner", event_id, origin, registered_at: 1, status, source_runtime: "ready", fire_count: 3, next_fire_at: 1_900_000_000, last_fired_at: 1_800_000_000, action: null, notify: "on_failure", source: { kind: "timer", schedule: "every", seconds: 86_400, max_fires: 5 } });
 
@@ -103,22 +101,4 @@ it("shows a paused function subscription with why it paused", async () => {
   const active = rows[0]?.querySelector(".trigger-rule-facts")?.textContent ?? "";
   expect(active).not.toContain(t("events.pauseReason.no_progress"));
   await act(async () => root.unmount());
-});
-
-it.each(["retry", "message"] as const)("states held firings until a %s instead of a next fire time", async heldUntil => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  progress.firingsHeldUntil = heldUntil;
-  rules.items = [{ ...rule("tick", "active"), source: { kind: "timer", schedule: "every", seconds: 40, max_fires: null } }, rule("old", "cancelled")];
-  const container = document.createElement("div"); const root = createRoot(container);
-  try {
-    await act(async () => root.render(<ContextTriggersRoute target={{ connectionId: "local", contextId: "owner", runId: null }} onNavigate={vi.fn()} />));
-    const [held, cancelled] = [...container.querySelectorAll<HTMLElement>(".trigger-rule")];
-    const facts = held?.querySelector(".trigger-rule-facts")?.textContent ?? "";
-    expect(facts).toContain(t(heldUntil === "retry" ? "personal.agentLine.firingsHeldRetry" : "personal.agentLine.firingsHeldMessage"));
-    expect(facts).toContain(formatInterval(40));
-    expect(facts).not.toContain(t("events.subscriptionStatus.active"));
-    expect(facts).not.toContain(formatTimestamp(1_900_000_000));
-    expect(held?.querySelector(".status-dot")?.classList.contains("is-active")).toBe(false);
-    expect(cancelled?.querySelector(".trigger-rule-facts")?.textContent).toContain(t("events.subscriptionStatus.cancelled"));
-  } finally { await act(async () => root.unmount()); progress.firingsHeldUntil = null; }
 });

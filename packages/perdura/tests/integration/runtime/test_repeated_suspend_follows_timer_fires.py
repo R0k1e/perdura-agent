@@ -15,6 +15,7 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
+from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
@@ -61,7 +62,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -285,32 +285,33 @@ class _TimerFireParkGate:
         monkeypatch.setattr(ContextHostRuntime, "submit", fire_after_park)
 
 
-async def _await_committed_goal(
+async def _await_returned_run(
     gate: _TimerFireParkGate, context_id: ContextIdentity
-) -> None:
-    """Wait until this Context's goal is committed.
+) -> RunOutcome:
+    """Wait until this Context's Run reaches its outcome.
 
-    ``completion(wait_for_result=True)`` is the 60s operation deadline. Five
-    Steps and four fires are not one operation. The Host log subscription is
-    the stop; it does not poll, sleep, or hold the admission lock.
+    Five Steps and four fires are not one operation. The Host log
+    subscription is the stop; it does not poll, sleep, or hold the admission
+    lock.
     """
 
     await gate.runtime_ready.wait()
     runtime = gate.runtime
     if runtime is None:
-        raise RuntimeError("timer goal wait has no runtime")
+        raise RuntimeError("timer Run wait has no runtime")
     try:
         subscribe = runtime.subscribe
     except AttributeError as error:
         raise RuntimeError(
-            "timer goal wait requires runtime.subscribe; refusing to poll"
+            "timer Run wait requires runtime.subscribe; refusing to poll"
         ) from error
     subscription = subscribe(context_id)
     try:
         while True:
             state = await runtime.snapshot(context_id)
-            if state.record.goal_outcome is not None:
-                return
+            outcome = run_outcome(state)
+            if outcome.status is not RunOutcomeStatus.PENDING:
+                return outcome
             await subscription.receive()
     finally:
         await subscription.aclose()
@@ -337,7 +338,7 @@ async def test_a_fired_timer_wakes_each_parked_run(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="poll a timer and park between its ticks",
+                        instructions="poll a timer and park between its ticks",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -348,12 +349,7 @@ async def test_a_fired_timer_wakes_each_parked_run(
                 assert isinstance(started_result, Success), started_result
                 started = started_result.unwrap()
                 gate.context_id = ContextIdentity(started.context_id)
-                await _await_committed_goal(gate, gate.context_id)
-                result = await client.contexts.completion(
-                    ContextId(started.context_id), wait_for_result=False
-                )
-                assert isinstance(result, Success), result
-                run = result.unwrap()
+                run = await _await_returned_run(gate, gate.context_id)
                 listed = await client.events.list_events(ContextId(started.context_id))
                 assert isinstance(listed, Success), listed
                 event = next(
@@ -378,7 +374,7 @@ async def test_a_fired_timer_wakes_each_parked_run(
                 )
                 for step in steps
             ]
-            assert run.status is ContextGoalStatus.RETURNED, (run.error, observed)
+            assert run.status is RunOutcomeStatus.RETURNED, (run.error, observed)
             normal_steps = [step for step in steps if step.mode is StepMode.NORMAL]
             woken_steps = normal_steps[2:]
             assert woken_steps, observed

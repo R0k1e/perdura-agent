@@ -63,7 +63,7 @@ export function receiptFixture(activity: DashboardWorkActivityPageOutput, result
     if (long && result === results.at(-1)) addDelivery();
   }
   const summary = {
-    context_id: result.context_id, cursor: "1", observed_at: now, created_at: created, outcome_at: now, goal_status: "returned",
+    context_id: result.context_id, cursor: "1", observed_at: now, created_at: created, outcome_at: now,
     originating_requests: long ? [{
       text: copy("Can you check the supplier quotes? I need a recommendation for this month's purchase. Please explain delivery dates, minimum orders, and freight, and keep the original tables so I can send them to purchasing. The recommendation should distinguish quoted facts from assumptions.", "能帮我把供应商的报价都核对一遍吗？这个月要下单了，麻烦给我一个采购建议。请说明交付日期、最低起订量和运费，并保留供应商的原始表格，方便我发给采购同事。也请把确认过的信息和你的假设分开写。"),
       sent_at: created - 60,

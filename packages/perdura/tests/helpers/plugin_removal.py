@@ -128,7 +128,7 @@ def context_state(
             if parent_context_id is None
             else AgentRole.WORKSPACE,
             title=str(context_id),
-            goal="Plugin removal test Context",
+            instructions="Plugin removal test Context",
             lifecycle=lifecycle,
             opened_message_id=MessageId(f"{context_id}-opened"),
             declarations=ContextDeclarations(plugin_bindings=bindings),
@@ -163,14 +163,14 @@ def context_directory(
             layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
             operation_id=OperationId(f"provision-{context_id}"),
             title=str(context_id),
-            goal="Plugin removal test Context",
+            instructions="Plugin removal test Context",
             initial_responsible=_context_endpoint(context_id),
             initial_declarations=ContextRecord(
                 context_id=context_id,
                 parent_context_id=parent,
                 layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
                 title=str(context_id),
-                goal="Plugin removal test Context",
+                instructions="Plugin removal test Context",
             ).declarations,
             parent_endpoint=endpoint,
         )

@@ -156,7 +156,6 @@ from perdura.infra.runtime.sandbox.process_logging import (
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.python_value import (
     materialize_python_arguments,
-    materialize_return_contract,
 )
 from perdura.infra.runtime.sandbox.syscall_bus import (
     SandboxCtxBus,
@@ -259,16 +258,12 @@ def _build_context_handle(preparation: StepRuntimePreparation) -> StepAgentHandl
     handle = handle_class.model_validate(
         {
             "context_id": preparation.context_id,
-            "goal": preparation.context.goal,
+            "instructions": preparation.context.instructions,
         }
     )
     if not isinstance(handle, StepAgentHandle):
         raise TypeError("Declared AgentHandle lacks its native Context identity")
-    handle._bind_goal(
-        materialize_python_arguments(preparation.arguments),
-        materialize_return_contract(preparation.signature_return_contract),
-        preparation.context.opened_message_id,
-    )
+    handle._bind_opening(preparation.context.opened_message_id)
     return handle
 
 
@@ -584,7 +579,6 @@ def _classify_public_name(
     if name in {
         "__builtins__",
         "_FinishSignal",
-        "_ReturnNotTakenSignal",
         "__track_line__",
         "__mailbox_getitem__",
         "completed_task",
@@ -1234,14 +1228,13 @@ class TaskExecutionNamespace(dict):
                 "Step preparation does not belong to this sandbox's Context and Run"
             )
         current_step = preparation.step
-        return_contract = materialize_return_contract(preparation.return_contract)
         self._function_provenance_bound = preparation.function_provenance_bound
         self._clear_context_handles()
         dashboard = build_dashboard_handle(
             preparation.dashboard.channel_id, preparation.dashboard.owner_context_id
         )
         binding = StepRuntimeBinding(
-            goal=preparation.context.goal,
+            instructions=preparation.context.instructions,
             endpoint_id=preparation.endpoint_id,
             step=current_step,
             workspace=preparation.workdir,
@@ -1280,14 +1273,6 @@ class TaskExecutionNamespace(dict):
             detached_handles=MappingProxyType(dict(self._detached_handles)),
         )
         self.update_kernel("me", binding)
-        self.update_kernel("_return_contract", return_contract)
-        self.update_kernel(
-            "_return_contract_excerpt",
-            None
-            if return_contract is None
-            else preparation.context.return_contract_excerpt,
-        )
-        self.update_kernel("_goal_return", preparation.goal_return)
         bound_work_item_ids = public_work_item_ids(dict(self), self._kernel_ns)
         for work_item_binding in preparation.work_item_bindings:
             handle = _build_step_work_item_handle(work_item_binding)
@@ -1356,9 +1341,6 @@ class TaskExecutionNamespace(dict):
 
         self._clear_context_handles()
         self.update_kernel("args", materialize_python_arguments(preparation.args))
-        self.update_kernel("_return_contract", None)
-        self.update_kernel("_return_contract_excerpt", None)
-        self.update_kernel("_goal_return", False)
 
     def _bound_handles(self) -> list[_BoundHandle]:
         """Every Handle a public path reaches, released or not, in listing order.

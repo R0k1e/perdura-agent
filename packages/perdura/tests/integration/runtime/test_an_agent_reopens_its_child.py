@@ -108,7 +108,7 @@ async def test_a_workspace_reopens_its_helper_but_not_personal(
             personal_id = await personal_context_id(host)
             created = await host.http.post(
                 "/ui-api/v1/contexts",
-                json={"goal": f"Keep the ledger ({_PARENT})."},
+                json={"instructions": f"Keep the ledger ({_PARENT})."},
                 headers=headers("ledger-workspace", "ledger-workspace"),
             )
             assert created.status_code == 200, created.text

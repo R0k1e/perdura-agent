@@ -23,7 +23,7 @@ from perdura.infra.plugin.module_loader import PLUGIN_MODULE_LOADER
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.kernel.actor.log_advance import LogAdvanceSubscription
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.instance.webhook_delivery_state import WebhookDeliveryRecord
 from perdura.kernel.instance.webhooks import (
     WEBHOOK_DELIVERY_RECEIVED,
@@ -77,7 +77,7 @@ class WebhookDeliverySupervisor:
     def __init__(
         self,
         *,
-        goal_grants: GoalApprovalGrants,
+        approval_grants: HostApprovalGrants,
         instance: InstanceLifecycle,
         runtime: ContextHostRuntime,
         planner: CommittedWebhookIngressPlanner,
@@ -88,7 +88,10 @@ class WebhookDeliverySupervisor:
         self._instance = instance
         self._runtime = runtime
         self._saga = CommittedWebhookIngressSaga(
-            planner, goal_grants=goal_grants, enrich=enrich, workspaces=workspaces
+            planner,
+            approval_grants=approval_grants,
+            enrich=enrich,
+            workspaces=workspaces,
         )
         self._subscribe = subscribe
 

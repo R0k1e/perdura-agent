@@ -43,7 +43,7 @@ from perdura.kernel.communication.reducer import (
     EndpointProjection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.gateways import InstanceGatewayState
@@ -261,7 +261,7 @@ class _Runtime:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Webhook ingress",
-                goal="Route committed provider webhook events",
+                instructions="Route committed provider webhook events",
             ),
             communication=communication,
         )
@@ -378,7 +378,7 @@ async def test_committed_provider_webhook_submits_one_communication_command() ->
     runtime = _Runtime(bound=True)
 
     result = await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(runtime, runtime.committed)
 
     assert result.submitted_effect_count == 1
@@ -395,7 +395,7 @@ async def test_historical_unverified_webhook_fails_closed_without_submit() -> No
     committed = runtime.committed.model_copy(update={"data": historical})
 
     result = await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(runtime, committed)
 
     assert runtime.commands == []
@@ -419,7 +419,7 @@ async def test_one_target_failure_does_not_block_sibling_and_is_terminal() -> No
         failing_contexts=frozenset({ContextId("context-failed")}),
     )
     saga = CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     )
 
     first = await saga.execute(runtime, runtime.committed)
@@ -469,7 +469,7 @@ async def test_deliver_only_endpoint_skips_im_planning() -> None:
     runtime = _Runtime(bound=True, deliver_only=True)
 
     result = await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(runtime, runtime.committed)
 
     assert result.submitted_effect_count == 0
@@ -487,7 +487,7 @@ async def test_deliver_only_endpoint_fires_attached_targets() -> None:
     runtime = _Runtime(bound=True, deliver_only=True, targets=targets)
 
     result = await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(runtime, runtime.committed)
 
     assert result.submitted_effect_count == 1
@@ -501,7 +501,7 @@ async def test_removed_endpoint_is_routed_with_no_effect() -> None:
     runtime = _Runtime(bound=True, drop_endpoint=True)
 
     result = await CommittedWebhookIngressSaga(
-        _Planner(), enrich=_unchanged_event, goal_grants=GoalApprovalGrants()
+        _Planner(), enrich=_unchanged_event, approval_grants=HostApprovalGrants()
     ).execute(runtime, runtime.committed)
 
     assert result.submitted_effect_count == 0

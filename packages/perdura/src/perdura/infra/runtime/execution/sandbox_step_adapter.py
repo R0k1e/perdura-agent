@@ -199,8 +199,6 @@ class SandboxStepProcess(Protocol):
 
     async def restore_current_task_namespace(self, payload: bytes) -> None: ...
 
-    async def consume_python_value_transfer(self, uid: str) -> PythonValueGraph: ...
-
     def bind_python_value_repository(
         self,
         repository: PythonValueRepository,

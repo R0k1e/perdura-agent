@@ -26,11 +26,9 @@ from perdura.sdk._generated.models import (
     ChannelMessagePage,
     ChannelReplyThreadPage,
     ChannelSeen,
-    ContextCompletionReport,
     ContextCreated,
     ContextCreateRequest,
     ContextEventListResponse,
-    ContextGoalResult,
     ContextId,
     ContextMetadataPatchRequest,
     ContextMetadataView,
@@ -58,6 +56,9 @@ from perdura.sdk._generated.models import (
     PublicWorkspaceRestoreRequest,
     RenameChannelRequest,
     ResourceUploadResponse,
+    WorkItemDelegated,
+    WorkItemDelegateRequest,
+    WorkItemResultView,
 )
 from perdura.sdk._generated.transport import GeneratedPublicTransport
 from perdura.sdk.channels import ChannelAPI
@@ -119,24 +120,6 @@ class _ContextCapability:
             request, call_options=_mutation_options(self._options, idempotency_key)
         )
 
-    async def completion(
-        self, context_id: ContextId, *, wait_for_result: bool = False
-    ) -> Result[ContextCompletionReport, RemoteFailure]:
-        return await self._backend.get_context_completion(
-            context_id,
-            wait_for_result=wait_for_result,
-            call_options=_call_options(self._options),
-        )
-
-    async def result(
-        self, context_id: ContextId, *, wait_for_result: bool = False
-    ) -> Result[ContextGoalResult, RemoteFailure]:
-        return await self._backend.get_context_result(
-            context_id,
-            wait_for_result=wait_for_result,
-            call_options=_call_options(self._options),
-        )
-
     async def state(
         self, context_id: ContextId
     ) -> Result[PublicContextSchedulingView, RemoteFailure]:
@@ -194,6 +177,29 @@ class _ContextCapability:
             context_id,
             request,
             call_options=_mutation_options(self._options, idempotency_key),
+        )
+
+    async def delegate(
+        self,
+        context_id: ContextId,
+        request: WorkItemDelegateRequest,
+        *,
+        idempotency_key: IdempotencyKey,
+    ) -> Result[WorkItemDelegated, RemoteFailure]:
+        return await self._backend.delegate_work_item(
+            context_id,
+            request,
+            call_options=_mutation_options(self._options, idempotency_key),
+        )
+
+    async def work_item(
+        self, context_id: ContextId, work_item_id: str, *, wait: bool = False
+    ) -> Result[WorkItemResultView, RemoteFailure]:
+        return await self._backend.get_work_item(
+            context_id,
+            work_item_id,
+            wait=wait,
+            call_options=_call_options(self._options),
         )
 
 

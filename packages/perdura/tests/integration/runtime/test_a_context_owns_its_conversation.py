@@ -86,7 +86,7 @@ async def _context(host: LaneHost, context_id: str) -> dict[str, object]:
 async def _create_unnamed_context(host: LaneHost, goal: str) -> str:
     created = await host.http.post(
         "/ui-api/v1/contexts",
-        json={"goal": goal},
+        json={"instructions": goal},
         headers={"Idempotency-Key": f"create:{goal}"},
     )
     assert created.status_code == 200, created.text
@@ -193,7 +193,7 @@ async def test_a_message_keeps_the_context_goal_and_its_own_trigger(
             execution_id = await converse(host, context_id, "Hello there")
             after = await _context(host, context_id)
             boundary = await first_step_full_context(host, context_id, execution_id)
-    assert after["goal"] == before["goal"]
+    assert after["instructions"] == before["instructions"]
     assert boundary.mailbox_items is not None
     assert any(
         item.message.data.get("content") == {"kind": "text", "text": "Hello there"}
@@ -304,7 +304,7 @@ async def test_runs_its_own_wakes_start_are_not_named(
         async with open_lane_host(store_root) as host:
             created = await host.http.post(
                 "/ui-api/v1/contexts",
-                json={"goal": goal},
+                json={"instructions": goal},
                 headers={"Idempotency-Key": "create:wakes"},
             )
             assert created.status_code == 200, created.text

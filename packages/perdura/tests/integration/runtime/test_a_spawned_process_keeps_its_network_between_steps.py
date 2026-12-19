@@ -12,6 +12,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -73,7 +74,7 @@ def _spawn_and_park(port: int, *, then_a_short_spawn: bool):
 async def _create(host: LaneHost, key: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Poll until told to stop.",
+            instructions="Poll until told to stop.",
             spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
         ),
         idempotency_key=IdempotencyKey(key),
@@ -91,14 +92,15 @@ async def _create(host: LaneHost, key: str) -> str:
 
 
 async def _completion(host: LaneHost, context_id: str) -> dict:
-    response = await host.http.get(
-        f"/api/v1/contexts/{context_id}/completion",
-        params={"wait_for_result": True},
+    ended = await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context_id,
+        predicate=lambda state: run_outcome(state).status
+        is not RunOutcomeStatus.PENDING,
+        what="the Agent's Run to end",
     )
-    assert response.status_code == 200, response.text
-    report = response.json()
-    assert isinstance(report, dict)
-    return report
+    outcome = run_outcome(ended)
+    return {"status": outcome.status.value, "output": outcome.output}
 
 
 async def _polls_while_parked(

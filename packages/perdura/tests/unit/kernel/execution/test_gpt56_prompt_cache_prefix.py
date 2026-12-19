@@ -66,7 +66,7 @@ def _run_record() -> RunRecord:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Context",
-        goal="Run",
+        instructions="Run",
         responsible_endpoint_id=endpoint_id,
     )
     return RunRecord(
@@ -103,7 +103,7 @@ def _prompt_cache_test_context(message_id: str) -> AgentContext:
         ),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=ContextId("context-1"), goal="Run"
+                context_id=ContextId("context-1"), instructions="Run"
             ),
             skills=(),
             timezone_policy=TimezonePolicy(),

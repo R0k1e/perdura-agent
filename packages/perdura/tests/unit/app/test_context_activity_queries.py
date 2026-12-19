@@ -228,7 +228,7 @@ class IndexedFacts:
                 parent_context_id=None,
                 layer=self.layer,
                 title="Work",
-                goal="Goal",
+                instructions="Goal",
                 opened_message_id=self.opened,
             ),
             log_position=self.high_water,
@@ -654,7 +654,7 @@ class GlobalFacts:
                         else AgentRole.WORKSPACE,
                         operation_id=OperationId(f"create:{owner}"),
                         title=str(owner),
-                        goal="Review",
+                        instructions="Review",
                         initial_responsible=responsible_descriptor(owner),
                         initial_declarations=ContextDeclarations(
                             settings=ExecutionSettings(user_timezone="UTC")
@@ -1098,8 +1098,8 @@ async def test_briefing_filters_message_only_returns_and_replies_filter_selects_
     assert [
         (item.kind, item.context_id)
         for item in briefing.items
-        if item.kind is DashboardWorkActivityKind.GOAL_RETURNED
-    ] == [(DashboardWorkActivityKind.GOAL_RETURNED, port.members[0])]
+        if item.kind is DashboardWorkActivityKind.RUN_RETURNED
+    ] == [(DashboardWorkActivityKind.RUN_RETURNED, port.members[0])]
     replies = await query.global_page(
         CALL, filter=DashboardWorkActivityFilter.REPLIES, limit=50
     )
@@ -1110,5 +1110,5 @@ async def test_briefing_filters_message_only_returns_and_replies_filter_selects_
     assert {
         item.context_id
         for item in everything.items
-        if item.kind is DashboardWorkActivityKind.GOAL_RETURNED
+        if item.kind is DashboardWorkActivityKind.RUN_RETURNED
     } == {port.personal, port.members[0]}

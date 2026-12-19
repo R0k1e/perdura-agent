@@ -65,7 +65,7 @@ def test_a_continued_skill_is_rebound_only_when_current_package_declares_it(
                 context_id=owner,
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
-                goal="Retain selected skills",
+                instructions="Retain selected skills",
                 opened_message_id=MessageId("opened"),
                 declarations=ContextDeclarations(plugin_bindings=(old_binding,)),
             ),

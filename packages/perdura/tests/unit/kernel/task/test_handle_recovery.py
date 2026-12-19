@@ -1056,10 +1056,10 @@ async def test_work_item_authority_observes_the_current_record() -> None:
 
 
 @pytest.mark.parametrize("phase", list(RunPhase))
-async def test_context_recovery_does_not_complete_a_goal_when_execution_ends(phase):
+async def test_an_agent_handle_is_restored_whatever_its_execution_phase(phase):
     state = _context_state()
     run = state.run(_RUN_ID).model_copy(update={"phase": phase})
-    # The authority reads only the Context goal, independently of execution evidence.
+    # An Agent has no result of its own: its Handle comes back as a reference.
     state = state.model_copy(update={"runs": (run,)})
     identity = {"context_id": str(_CONTEXT_ID)}
     plan = await plan_handle_recovery(
@@ -1075,8 +1075,8 @@ async def test_context_recovery_does_not_complete_a_goal_when_execution_ends(pha
     ]
     (restored,) = plan.handles
     assert {key: dict(restored.data)[key] for key in identity} == identity
-    assert dict(restored.data)["goal"] == state.record.goal
-    assert restored.states == HandleStates(result=ResultState.PENDING)
+    assert dict(restored.data)["instructions"] == state.record.instructions
+    assert restored.states == HandleStates()
 
 
 async def test_a_malformed_context_does_not_drop_an_unrelated_handle():

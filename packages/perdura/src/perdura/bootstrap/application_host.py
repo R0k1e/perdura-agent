@@ -54,6 +54,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
     TracingCaptureRuntimeConfig,
 )
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.app_command_ports import AppCommandDispatcher, RunAppShellInvocation
 from perdura.app.application_services import (
     ApplicationServices,
@@ -69,7 +70,6 @@ from perdura.app.context_actor_access import ContextActorAccess
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_builtin_upgrade import ContextBuiltinRepin
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
-from perdura.app.context_completion import ContextCompletionUseCases
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
 from perdura.app.context_exports import ContextExports
 from perdura.app.context_lifecycle_use_cases import (
@@ -130,6 +130,7 @@ from perdura.app.settings_use_cases import SettingsUseCases, remember_always_all
 from perdura.app.setup_dashboard_service import SetupApplicationService
 from perdura.app.update_use_cases import UpdateUseCases
 from perdura.app.webhook_use_cases import WebhookUseCases
+from perdura.app.work_item_use_cases import WorkItemUseCases
 from perdura.bootstrap.context_background_services import (
     compose_context_lifecycle_services,
     compose_context_observers,
@@ -368,7 +369,7 @@ from perdura.infra.update_surface import RecentReleaseLookup, resolve_product_ve
 from perdura.kernel.actor.log_advance import CombinedLogAdvanceObserver, LogAdvanceHub
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.config import SecurityConfig
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ResolvedContext
 from perdura.kernel.execution.profile_config import OTelConfig
 from perdura.kernel.operation.deadline import create_local_deadline
@@ -1380,7 +1381,7 @@ async def _open_context_services(
     shutdown_clock: ShutdownClock | None = None,
     sandbox_profile: ContextRunSandboxProfileResolver,
     package_roots: PluginPackageRootStore,
-    goal_grants: GoalApprovalGrants,
+    approval_grants: HostApprovalGrants,
 ) -> AsyncIterator[ContextServices]:
     async with AsyncExitStack() as resources:
         context_packages = await open_context_packages(
@@ -1495,7 +1496,7 @@ async def _open_context_services(
                 sandbox_profile=sandbox_profile,
                 bootstrap=bootstrap,
                 dashboard_url=dashboard_url,
-                goal_grants=goal_grants,
+                approval_grants=approval_grants,
                 # The invalidation the person's settings writes call.
                 backend_changed=context_channels.invalidate_backend,
                 step_diagnostic=runtime_diagnostic_sink.latest_step_record,
@@ -1551,7 +1552,7 @@ async def _open_context_services(
                 channels=context_channels,
                 interactions=InteractionUseCases(
                     context_access,
-                    goal_grants=goal_grants,
+                    approval_grants=approval_grants,
                     reopen_reclaimed=ReclaimedWorkspaceMessages(context_access),
                     remember_always=lambda entries, seed: remember_always_allow(
                         runtime, entries, seed=seed
@@ -1617,7 +1618,7 @@ async def _open_instance_runtime_capabilities(
     tree_discard: TreeDiscard,
     context_runtime_cache: CacheArea,
 ) -> AsyncIterator[_LiveInstanceRuntimeCapabilities]:
-    goal_grants = GoalApprovalGrants()
+    approval_grants = HostApprovalGrants()
     (
         settings,
         setup_plugin_configs,
@@ -1646,7 +1647,7 @@ async def _open_instance_runtime_capabilities(
         _open_context_services(
             app_commands=app_commands,
             dashboard_url=dashboard_url,
-            goal_grants=goal_grants,
+            approval_grants=approval_grants,
             runtime_diagnostic_sink=runtime_diagnostic_sink,
             activity=activity,
             settings=settings,
@@ -1692,6 +1693,8 @@ async def _open_instance_runtime_capabilities(
             admission=context.admission,
             settings=settings,
         )
+        # The CodeRun runtime; the Step runtime otherwise.
+        code_runtime = os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME") == "1"
         inbound_workspaces = InboundWorkspaces(
             coordinator=context.admission,
             contexts=context.actors,
@@ -1702,7 +1705,7 @@ async def _open_instance_runtime_capabilities(
             deadline=context.runtime.new_deadline,
         )
         im_runtime, scoped_im_runtime, enrich_committed_im_event = compose_im_services(
-            goal_grants=goal_grants,
+            approval_grants=approval_grants,
             inbound_workspaces=inbound_workspaces,
             registry=registry,
             runtime=runtime,
@@ -1759,7 +1762,7 @@ async def _open_instance_runtime_capabilities(
                     execution_deadline,
                     inference_config,
                 ) = compose_context_python_runtime(
-                    goal_grants=goal_grants,
+                    approval_grants=approval_grants,
                     bootstrap=bootstrap,
                     runtime=runtime,
                     plugins=plugins,
@@ -1832,6 +1835,7 @@ async def _open_instance_runtime_capabilities(
                     execution_clock=execution_clock,
                     bootstrap=bootstrap,
                     runtime_diagnostic_sink=runtime_diagnostic_sink,
+                    directory=lambda: runtime.state.contexts,
                     code_runtime_factory=(
                         ContextCodeRuntimeFactory(
                             python_runtime,
@@ -1840,8 +1844,9 @@ async def _open_instance_runtime_capabilities(
                                 python_runtime.configurations,
                                 dashboard_url=dashboard_url,
                             ),
+                            context.execution_authorities.creation,
                         )
-                        if os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME") == "1"
+                        if code_runtime
                         else None
                     ),
                 )
@@ -1857,7 +1862,7 @@ async def _open_instance_runtime_capabilities(
                         context_runtime_cache=context_runtime_cache,
                     ),
                     secret_backend=secret_backend,
-                    goal_grants=goal_grants,
+                    approval_grants=approval_grants,
                     host_environment=host_environment,
                     host_execution=security.host_execution,
                     upstream_proxy=upstream_proxy,
@@ -1884,7 +1889,7 @@ async def _open_instance_runtime_capabilities(
                     ingress=CommunicationIngressService(
                         context.runtime,
                         workspaces=inbound_workspaces,
-                        goal_grants=goal_grants,
+                        approval_grants=approval_grants,
                     ),
                     bootstrap=bootstrap,
                     memory_runtimes=context.memory_runtimes,
@@ -1901,7 +1906,7 @@ async def _open_instance_runtime_capabilities(
                 )
                 run_closing, residencies, context_deletion, webhook_deliveries = (
                     compose_context_lifecycle_services(
-                        goal_grants=goal_grants,
+                        approval_grants=approval_grants,
                         registry=registry,
                         context_actors=context.actors,
                         runtime=runtime,
@@ -1925,6 +1930,9 @@ async def _open_instance_runtime_capabilities(
                         enrich_committed_im_event=enrich_committed_im_event,
                         inbound_workspaces=inbound_workspaces,
                         task_environment_registry=task_environment_registry,
+                        reclaimed_layer=(
+                            AgentRole.CHILD if code_runtime else AgentRole.WORKSPACE
+                        ),
                     )
                 )
                 email_restore = partial(
@@ -2135,9 +2143,11 @@ async def _build_application_services(
             )
         ),
         context_creation=context_creation,
-        context_completion=ContextCompletionUseCases(
+        work_items=WorkItemUseCases(
             runtime=capabilities.execution_authorities.operator,
-            diagnostics=runtime_diagnostic_store,
+            reopen_reclaimed=ReclaimedWorkspaceMessages(
+                capabilities.execution_authorities.operator
+            ),
         ),
         history=MessageHistoryUseCases(
             LocalMessageHistoryReads(

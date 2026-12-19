@@ -14,14 +14,16 @@ from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
 )
+from helpers.delegated_work import DelegatedWorkInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.instance_settings import set_instance_settings
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     code_tool_turn,
+    configure_local_provider,
     execute_python_turn,
     scripted_inference,
 )
@@ -44,8 +46,7 @@ from perdura.abi.notice.message import (
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.resource import MediaType
-from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
-from perdura.abi.result_reference import PublicationFile
+from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_reads import context_execution_history
@@ -130,7 +131,7 @@ _PROGRESS_THEN_WAIT = (
 
 
 @pytest.mark.anyio
-async def test_default_goal_edits_keep_the_legacy_partition_catalog(
+async def test_default_instruction_edits_keep_the_legacy_partition_catalog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", raising=False)
@@ -138,16 +139,16 @@ async def test_default_goal_edits_keep_the_legacy_partition_catalog(
         created = await host.http.post(
             "/ui-api/v1/contexts",
             json={"name": "Review invoices"},
-            headers={"Idempotency-Key": "legacy-goal-workspace"},
+            headers={"Idempotency-Key": "legacy-instructions-workspace"},
         )
         assert created.status_code == 200, created.text
         owner = ContextId(created.json()["context_id"])
         runtime = host_server_state(host.app).services.runtime
         assert isinstance(runtime, ContextHostRuntime)
         for key, edit in (
-            ("first-goal", {"goal": "Check invoice 42"}),
+            ("first-instructions", {"instructions": "Check invoice 42"}),
             ("title-only", {"title": "Invoice review"}),
-            ("second-goal", {"goal": "Check invoice 43"}),
+            ("second-instructions", {"instructions": "Check invoice 43"}),
         ):
             state = await runtime.contexts.current(owner)
             changed = await host.http.patch(
@@ -174,7 +175,7 @@ async def test_default_goal_edits_keep_the_legacy_partition_catalog(
         runtime = host_server_state(host.app).services.runtime
         assert isinstance(runtime, ContextHostRuntime)
         reopened = await runtime.contexts.current(owner)
-        assert reopened.record.goal == "Check invoice 43"
+        assert reopened.record.instructions == "Check invoice 43"
         assert reopened.code_runs.goal_revision.value == 2
 
 
@@ -369,21 +370,21 @@ async def test_idle_schedule_uses_outstanding_steps_once(
 
 
 @pytest.mark.anyio
-async def test_a_settled_goal_runs_no_idle_maintenance(
+async def test_a_returned_workspace_runs_no_idle_maintenance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     keep_watching = execute_python_turn(
-        "Keep the workspace watching after the goal returned.",
+        "Keep the workspace watching after it returned.",
         "await events.subscribe(source=events.source.timer.every(3600.0, max_fires=3))\nreturn True",
     )
     async with scripted_inference(tmp_path, monkeypatch, (keep_watching, _MAINTAIN)):
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Return and keep watching",
+                    instructions="Return and keep watching",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
                 ),
-                idempotency_key=IdempotencyKey("settled-goal-workspace"),
+                idempotency_key=IdempotencyKey("returned-workspace"),
             )
             assert isinstance(created, Success), created
             context_id = str(created.unwrap().context_id)
@@ -393,10 +394,9 @@ async def test_a_settled_goal_runs_no_idle_maintenance(
             settled = await wait_for_context_state(
                 state,
                 context_id=context_id,
-                predicate=lambda snapshot: snapshot.record.goal_outcome is not None
-                and bool(snapshot.runs)
+                predicate=lambda snapshot: bool(snapshot.runs)
                 and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
-                what="the workspace goal to return",
+                what="the workspace Run to return",
             )
             assert settled.record.lifecycle is ContextLifecycle.OPEN
             assert [step.mode for step in settled.steps] == [StepMode.NORMAL]
@@ -990,16 +990,19 @@ async def test_host_runs_code_submissions_in_the_native_context_sandbox(
     LaunchEffect.DATA_ONLY,
     reason="Accepts one Context ID as data in a fixed sandbox handoff program.",
 )
-def _invoice_handoff_program(workspace_id: str, *, twice: bool = False) -> str:
+def _invoice_handoff_program(
+    workspace_id: str, *, twice: bool = False, delegated: bool = False
+) -> str:
     if fullmatch(r"(?:[0-9a-f]{64}|a_[a-z2-7]{12,52})", workspace_id) is None:
         raise ValueError("Expected a Workspace Context ID")
+    call = "delegate" if delegated else "send"
     invoice = (
         "from perdura.abi.tool.agent_handle import AgentHandle\n"
         f"workspace = AgentHandle(context_id={workspace_id!r})\n"
-        "await workspace.send('Check invoice 42')\n"
+        f"await workspace.{call}('Check invoice 42')\n"
     )
     if twice:
-        invoice += "await workspace.send('Check its payment receipt')\n"
+        invoice += f"await workspace.{call}('Check its payment receipt')\n"
     return invoice + "None"
 
 
@@ -1007,18 +1010,12 @@ def _invoice_handoff_program(workspace_id: str, *, twice: bool = False) -> str:
     LaunchEffect.DATA_ONLY,
     reason="Accepts a Channel ID, the reply text and a Message ID as repr-quoted data.",
 )
-def _reply_program(channel_id: str, text: str, handoff_id: str | None = None) -> str:
-    """Answer the handoff this inference took, from code.
+def _reply_program(channel_id: str, text: str, handoff_id: str) -> str:
+    """Answer one handoff from code."""
 
-    Without ``handoff_id`` the handoff is the one the program's ``item`` cites.
-    """
-
-    handoff = (
-        "item.ref_records[0]['message_id']" if handoff_id is None else repr(handoff_id)
-    )
     return (
         "from perdura.abi.tool.communication_message import send_to_channel\n"
-        f"await send_to_channel({channel_id!r}, {text!r}, reply_to={handoff})\n"
+        f"await send_to_channel({channel_id!r}, {text!r}, reply_to={handoff_id!r})\n"
     )
 
 
@@ -1026,6 +1023,29 @@ def noted(state: ContextState, text: str) -> bool:
     """Whether an inference of this Context ended with ``text``, its own note."""
 
     return any(note.text == text for note in state.code_runs.notes)
+
+
+async def _opened_workspace(host: LaneHost, *, instructions: str, key: str) -> str:
+    """Open a Workspace whose scripted opening answer is the next turn."""
+
+    created = (
+        await host.sdk.contexts.create(
+            ContextCreateRequest(
+                instructions=instructions,
+                spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
+            ),
+            idempotency_key=IdempotencyKey(key),
+        )
+    ).unwrap()
+    workspace = str(created.context_id)
+    await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=workspace,
+        predicate=lambda state: bool(state.runs)
+        and state.runs[-1].phase in SETTLED_RUN_PHASES,
+        what="the Workspace to finish opening",
+    )
+    return workspace
 
 
 def _parent_channel(workspace: str, personal: str) -> str:
@@ -1059,7 +1079,7 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
             created = (
                 await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Review invoices",
+                        instructions="Review invoices",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -1081,7 +1101,7 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                 (
                     execute_python_turn(
                         "Send two independent instructions.",
-                        _invoice_handoff_program(workspace, twice=True),
+                        _invoice_handoff_program(workspace, twice=True, delegated=True),
                     ),
                     "",
                 )
@@ -1112,7 +1132,7 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                 (
                     execute_python_turn(
                         "Send the follow-up to the same Workspace.",
-                        _invoice_handoff_program(workspace),
+                        _invoice_handoff_program(workspace, delegated=True),
                     ),
                     "",
                 )
@@ -1127,59 +1147,20 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                 and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
                 what="the second Personal request to complete its delegation",
             )
-            (independent,) = tuple(
-                message
-                for message in runtime.resident_state(recipient).communication.messages
-                if getattr(message.content, "text", None) == "Check invoice 42"
-                and message.message_id != invoice.message_id
+            items = runtime.resident_state(recipient).work.items
+            assert [item.goal for item in items] == [
+                "Check invoice 42",
+                "Check its payment receipt",
+                "Check invoice 42",
+            ]
+            requests = tuple(
+                zip((first_request, first_request, second_request), items, strict=True)
             )
-            requests = (
-                (first_request, invoice.message_id, WorkItemId("first-invoice")),
-                (
-                    second_request,
-                    independent.message_id,
-                    WorkItemId("independent-invoice"),
-                ),
-            )
-            for _, delivery, work_id in requests:
-                submitted = (
-                    (
-                        CREATE_WORK,
-                        CreateWorkItem(
-                            work_item_id=work_id,
-                            context_id=recipient,
-                            goal=str(work_id),
-                            origin=WorkItemOrigin.RUNTIME,
-                            initial_refs=(delivery,),
-                            message_id=MessageId(f"{work_id}-created"),
-                            occurred_at=OccurredAt(time()),
-                        ),
-                    ),
-                    (
-                        START_WORK,
-                        StartWorkItem(
-                            work_item_id=work_id,
-                            message_id=MessageId(f"{work_id}-started"),
-                            occurred_at=OccurredAt(time()),
-                        ),
-                    ),
-                )
-                for name, data in submitted:
-                    await runtime.commands.submit(
-                        recipient,
-                        Command(
-                            command_id=CommandId(str(data.message_id)),
-                            name=name,
-                            data=data,
-                        ),
-                        deadline=create_local_deadline(
-                            RUNTIME_OBSERVATION_BUDGET_SECONDS
-                        ),
-                    )
             projected = await host.http.get(
                 "/ui-api/v1/personal/delegations",
                 params=[
-                    ("request_message_id", str(request)) for request, _, _ in requests
+                    ("request_message_id", str(request))
+                    for request in (first_request, second_request)
                 ],
             )
             assert projected.status_code == 200, projected.text
@@ -1192,8 +1173,8 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                 )
                 for row in projected.json()
             } == {
-                (str(request), workspace, str(work_id), "active")
-                for request, _, work_id in requests
+                (str(request), workspace, str(item.work_item_id), item.phase.value)
+                for request, item in requests
             }
             assert not any(
                 message.reply_to in {first_request, second_request}
@@ -1201,6 +1182,29 @@ async def test_two_handoffs_to_one_workspace_have_distinct_delivery_ids(
                     ContextId(personal)
                 ).communication.messages
             )
+
+            # The person cancels one task under its own request only.
+            cancelled = items[0].work_item_id
+            cancel_url = (
+                f"/ui-api/v1/personal/delegations/{workspace}/{cancelled}:cancel"
+            )
+            wrong = await host.http.post(
+                cancel_url,
+                params={"request_message_id": str(second_request)},
+                headers={"Idempotency-Key": "wrong-invoice-request"},
+            )
+            assert wrong.status_code == 404, wrong.text
+            for _ in range(2):
+                response = await host.http.post(
+                    cancel_url,
+                    params={"request_message_id": str(first_request)},
+                    headers={"Idempotency-Key": "cancel-invoice-review"},
+                )
+                assert response.status_code == 204, response.text
+            assert [
+                item.phase.value
+                for item in (await runtime.current(recipient)).work.items
+            ] == ["cancelled", items[1].phase.value, items[2].phase.value]
 
 
 @pytest.mark.anyio
@@ -1213,16 +1217,23 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
-        async with scripted_inference(
-            tmp_path, monkeypatch, ("Workspace ready.",)
+        with DelegatedWorkInference(
+            "Workspace ready.",
+            tasks={
+                "Check invoice 42": f"invoice = web.download({origin.url('/gated?count=2')!r}, timeout=45)\n"
+                "await invoice\n"
+                "await item.complete()\n"
+                "item.phase"
+            },
         ) as inference:
+            await configure_local_provider(tmp_path, inference.port, monkeypatch)
             run_permissions_preview(tmp_path)
             async with open_lane_host(tmp_path) as host:
                 personal = await personal_context_id(host)
                 created = (
                     await host.sdk.contexts.create(
                         ContextCreateRequest(
-                            goal="Review invoices",
+                            instructions="Review invoices",
                             spec=ContextCreateSpec(
                                 model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                             ),
@@ -1245,28 +1256,14 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                             "Delegate invoice verification and await the resulting WorkItem.",
                             "from pathlib import Path\n"
                             "from perdura.abi.tool.agent_handle import AgentHandle\n"
-                            "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
                             f"workspace = AgentHandle(context_id={workspace!r})\n"
                             "Path('invoice-note.txt').write_text('Verify the amount and date.')\n"
-                            "sent = await workspace.send('Check invoice 42', files=['invoice-note.txt'])\n"
-                            "receipt = await sent.response()\n"
-                            "child = WorkItemHandle(**receipt['work_item'])\n"
-                            "result = await child\n"
-                            "result['phase']",
+                            "child = await workspace.delegate('Check ' + 'invoice 42', files=['invoice-note.txt'])\n"
+                            "await child\n"
+                            "child.phase",
                             background=True,
                         ),
                         "I delegated the invoice check.",
-                        code_tool_turn(
-                            "Start the delegated WorkItem while fetching its evidence.",
-                            "item = await work.create('Verify invoice 42', done_when='The invoice has been checked.')\n"
-                            "await item.start()\n"
-                            f"invoice = web.download({origin.url('/gated?count=2')!r}, timeout=45)\n"
-                            "await invoice\n"
-                            "await item.complete()\n"
-                            "item.phase",
-                            background=True,
-                        ),
-                        "I started checking invoice 42.",
                     )
                 )
                 await post_directed_message(
@@ -1278,7 +1275,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     predicate=lambda state: any(
                         op.request.name == "operation.result.read"
                         and op.phase is OperationPhase.EXECUTING
-                        for op in state.operations.operations
+                        for op in state.current_operations.operations
                     )
                     or bool(state.code_runs.settled),
                     what="the Workspace to start its delegated WorkItem",
@@ -1287,7 +1284,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     workspace_waiting.code_runs.settled
                 )
                 (child_item,) = workspace_waiting.work.items
-                assert child_item.goal == "Verify invoice 42"
+                assert child_item.goal == "Check invoice 42"
                 forwarded = next(
                     msg
                     for msg in workspace_waiting.communication.messages
@@ -1309,7 +1306,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                     predicate=lambda state: any(
                         op.request.name == "work.await_completion"
                         and op.phase is OperationPhase.EXECUTING
-                        for op in state.operations.operations
+                        for op in state.current_operations.operations
                     )
                     or bool(state.code_runs.settled),
                     what="Personal to wait on the active Workspace WorkItem",
@@ -1423,7 +1420,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             created = (
                 await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Review invoices",
+                        instructions="Review invoices",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -1470,31 +1467,62 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             assert (
                 await host.http.get(permission_path)
             ).json() == permission_before.json()
+            runtime = server.services.runtime
+            assert isinstance(runtime, ContextHostRuntime)
+            paused_deliveries.add(ContextId(workspace))
             inference.load(
                 (
                     execute_python_turn(
                         "Delegate the invoice work.",
-                        _invoice_handoff_program(workspace),
+                        _invoice_handoff_program(workspace, delegated=True),
                     ),
+                    "",
+                )
+            )
+            anchor = await post_directed_message(
+                host, personal, "Have the invoice workspace check invoice 42"
+            )
+            await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: bool(snapshot.code_runs.settled)
+                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs),
+                what="Personal to delegate and end its inference",
+            )
+            provider_messages = inference.received_payloads[0]["messages"]
+            assert any(
+                workspace in str(message.get("content"))
+                and "Review invoices" in str(message.get("content"))
+                for message in provider_messages
+            )
+            delegated = runtime.resident_state(ContextId(workspace))
+            (delegated_item,) = delegated.work.items
+            (handoff,) = tuple(
+                message
+                for message in delegated.communication.messages
+                if getattr(message.content, "text", None) == "Check invoice 42"
+            )
+            inference.load(
+                (
                     execute_python_turn(
-                        "Complete the Workspace's own invoice WorkItem.",
-                        "item = await work.create('Invoice 42 work complete', "
-                        "done_when='Invoice 42 has been checked.')\n"
-                        "await item.start()\n"
+                        "Complete the delegated WorkItem.",
+                        f"item = me.get({str(delegated_item.work_item_id)!r})\n"
                         "from pathlib import Path\n"
                         "Path('managed-invoice.txt').write_text('Invoice 42 verified by Python.')\n"
-                        "await item.complete(files=['managed-invoice.txt'])\n"
                         + _reply_program(
                             _parent_channel(workspace, personal),
                             "Invoice 42 was checked.",
+                            str(handoff.message_id),
                         )
-                        + "item.phase",
+                        + "await item.complete(files=['managed-invoice.txt'])\n"
+                        "item.phase",
                     ),
                     "I reported the check.",
                 )
-            ).answer_when("import AgentHandle", "")
-            anchor = await post_directed_message(
-                host, personal, "Have the invoice workspace check invoice 42"
+            ).answer_when("work.delegation_settled", "")
+            paused_deliveries.clear()
+            await runtime.conversations.dispatch_pending_context_conversation(
+                ContextId(workspace)
             )
             target = await wait_for_context_state(
                 server,
@@ -1506,11 +1534,6 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 ),
                 what="Workspace inference to answer the handoff",
             )
-            (handoff,) = tuple(
-                message
-                for message in target.communication.messages
-                if getattr(message.content, "text", None) == "Check invoice 42"
-            )
             assert any(
                 message.reply_to == handoff.message_id
                 and getattr(message.content, "text", None) == "Invoice 42 was checked."
@@ -1519,9 +1542,6 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             assert not target.steps
             (work_from_code,) = target.work.items
             assert work_from_code.phase.value == "completed"
-            assert tuple(ref.message_id for ref in work_from_code.refs) == (
-                handoff.message_id,
-            )
             observed = await wait_for_context_state(
                 server,
                 context_id=personal,
@@ -1533,19 +1553,17 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 )
                 == 1
                 and any(
-                    message.reply_to == anchor
-                    and getattr(message.content, "text", None)
-                    == "Invoice 42 work complete"
+                    message.reply_to == anchor and message.attachments
                     for message in snapshot.communication.messages
                 )
+                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs)
                 and bool(snapshot.code_runs.settled),
                 what="the forwarded Workspace reply and the settled handoff",
             )
             (managed_delivery,) = tuple(
                 message
                 for message in observed.communication.messages
-                if message.reply_to == anchor
-                and getattr(message.content, "text", None) == "Invoice 42 work complete"
+                if message.reply_to == anchor and message.attachments
             )
             (managed_attachment,) = managed_delivery.attachments
             assert managed_attachment.name == "managed-invoice.txt"
@@ -1560,14 +1578,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             (delegation,) = observed.code_runs.settled
             assert delegation.outcome is CodeRunOutcome.SUCCEEDED
             assert delegation.conversation_reply_to == anchor
-            assert inference.request_count == 4
             assert not observed.steps
-            provider_messages = inference.received_payloads[0]["messages"]
-            assert any(
-                workspace in str(message.get("content"))
-                and "Review invoices" in str(message.get("content"))
-                for message in provider_messages
-            )
 
             inference.load(("The latest conversation is separate.",))
             later_anchor = await post_directed_message(
@@ -1579,11 +1590,8 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 predicate=lambda snapshot: answered(snapshot, later_anchor),
                 what="an unrelated Personal request to end its inference",
             )
-            runtime = server.services.runtime
-            assert isinstance(runtime, ContextHostRuntime)
             owner = ContextId(workspace)
             paused_deliveries.add(owner)
-            work = WorkItemId("verify-invoice-result")
             at = OccurredAt(time())
             source = runtime.resources(owner)
             invoice = b"Invoice 42: checked."
@@ -1621,65 +1629,11 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 ),
                 deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
             )
-            for name, data in (
-                (
-                    CREATE_WORK,
-                    CreateWorkItem(
-                        work_item_id=work,
-                        context_id=owner,
-                        goal="Verify invoice 42",
-                        initial_refs=(handoff.message_id,),
-                        origin=WorkItemOrigin.RUNTIME,
-                        message_id=MessageId("invoice-work-created"),
-                        occurred_at=at,
-                    ),
-                ),
-                (
-                    START_WORK,
-                    StartWorkItem(
-                        work_item_id=work,
-                        message_id=MessageId("invoice-work-started"),
-                        occurred_at=at,
-                    ),
-                ),
-                (
-                    COMPLETE_WORK,
-                    CompleteWorkItem(
-                        work_item_id=work,
-                        title="Invoice verification report",
-                        files=(
-                            PublicationFile(
-                                path="report.txt",
-                                resource=SubmittedResource(
-                                    resource_id=resource, name="report.txt"
-                                ),
-                            ),
-                        ),
-                        message_id=MessageId("invoice-work-completed"),
-                        occurred_at=at,
-                    ),
-                ),
-            ):
-                await runtime.commands.submit(
-                    owner,
-                    Command(
-                        command_id=CommandId(str(data.message_id)), name=name, data=data
-                    ),
-                    deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
-                )
-
-            assert not any(
-                getattr(message.content, "text", None) == "Invoice verification report"
-                for message in runtime.resident_state(
-                    ContextId(personal)
-                ).communication.messages
-            )
-
             inference.load((opening, ""))
             second = (
                 await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Independently review invoices",
+                        instructions="Independently review invoices",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -1702,7 +1656,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 "second workspace independently",
                 execute_python_turn(
                     "Delegate the independent invoice check.",
-                    _invoice_handoff_program(str(second_owner)),
+                    _invoice_handoff_program(str(second_owner), delegated=True),
                 ),
             ).answer_when("import AgentHandle", "")
             inference.hold_first_response()
@@ -1722,6 +1676,7 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 ).communication.messages
                 if getattr(message.content, "text", None) == "Check invoice 42"
             )
+            (second_item,) = runtime.resident_state(second_owner).work.items
             # The held turn was counted before the script that answers it.
             held_requests = inference.request_count
             inference.load(
@@ -1733,11 +1688,13 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                             second_report,
                             str(second_handoff),
                         )
-                        + "None",
+                        + f"await me.get({str(second_item.work_item_id)!r}).complete()",
                     ),
                     "",
                 )
-            ).answer_when("import AgentHandle", "")
+            ).answer_when("import AgentHandle", "").answer_when(
+                "work.delegation_settled", ""
+            )
             await wait_for_context_state(
                 server,
                 context_id=str(second_owner),
@@ -1781,8 +1738,13 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 )
                 for row in delegations
             } == {
-                (str(anchor), workspace, str(work), "completed"),
                 (str(anchor), workspace, str(work_from_code.work_item_id), "completed"),
+                (
+                    str(second_anchor),
+                    str(second_owner),
+                    str(second_item.work_item_id),
+                    "completed",
+                ),
             }
 
         paused_deliveries.clear()
@@ -1794,16 +1756,10 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             )
             assert refreshed.status_code == 200, refreshed.text
             assert refreshed.json() == delegations
-            result = await wait_for_context_state(
+            await wait_for_context_state(
                 server,
                 context_id=personal,
                 predicate=lambda snapshot: any(
-                    message.reply_to == anchor
-                    and getattr(message.content, "text", None)
-                    == "Invoice verification report"
-                    for message in snapshot.communication.messages
-                )
-                and any(
                     message.reply_to == second_anchor
                     and getattr(message.content, "text", None) == second_report
                     for message in snapshot.communication.messages
@@ -1816,21 +1772,8 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 ),
                 what="the background result on the original Personal request",
             )
-            (delivery,) = tuple(
-                message
-                for message in result.communication.messages
-                if getattr(message.content, "text", None)
-                == "Invoice verification report"
-            )
-            assert delivery.reply_to == anchor
-            (attachment,) = delivery.attachments
-            assert attachment.name == "report.txt"
             runtime = server.services.runtime
             assert isinstance(runtime, ContextHostRuntime)
-            assert (
-                runtime.resources(ContextId(personal)).read(attachment.resource_id)
-                == invoice
-            )
             await runtime.conversations.dispatch_pending_context_conversation(
                 ContextId(workspace)
             )
@@ -1839,7 +1782,6 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
             )
             projected = runtime.resident_state(ContextId(personal))
             for title, expected_anchor in (
-                ("Invoice verification report", anchor),
                 (second_report, second_anchor),
                 ("Attached invoice evidence", anchor),
             ):
@@ -1859,67 +1801,21 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 runtime.resources(ContextId(personal)).read(evidence.resource_id)
                 == invoice
             )
-            # The delegation, the report, its settlement wake and the Personal
-            # follow-up. The second Workspace ended its turn before the restart,
-            # so the count is read once every scripted answer is consumed.
+            # The delegation, the report, its follow-up and Personal's two: one
+            # after delegating and one woken by the settled task.
             await inference.await_script_consumed()
-            assert held_requests + inference.request_count == 4
-
-            cancelled_id = WorkItemId("cancelled-invoice-review")
-            sibling_id = WorkItemId("active-invoice-review")
-            for item_id in (cancelled_id, sibling_id):
-                for name, data in (
-                    (
-                        CREATE_WORK,
-                        CreateWorkItem(
-                            work_item_id=item_id,
-                            context_id=owner,
-                            goal=f"Review {item_id}",
-                            initial_refs=(handoff.message_id,),
-                            origin=WorkItemOrigin.RUNTIME,
-                            message_id=MessageId(f"{item_id}-created"),
-                            occurred_at=OccurredAt(time()),
-                        ),
-                    ),
-                    (
-                        START_WORK,
-                        StartWorkItem(
-                            work_item_id=item_id,
-                            message_id=MessageId(f"{item_id}-started"),
-                            occurred_at=OccurredAt(time()),
-                        ),
-                    ),
-                ):
-                    await runtime.commands.submit(
-                        owner,
-                        Command(
-                            command_id=CommandId(str(data.message_id)),
-                            name=name,
-                            data=data,
-                        ),
-                        deadline=create_local_deadline(
-                            RUNTIME_OBSERVATION_BUDGET_SECONDS
-                        ),
-                    )
-            cancel_url = (
-                f"/ui-api/v1/personal/delegations/{workspace}/{cancelled_id}:cancel"
-            )
-            wrong = await host.http.post(
-                cancel_url,
-                params={"request_message_id": str(later_anchor)},
-                headers={"Idempotency-Key": "wrong-invoice-request"},
-            )
-            assert wrong.status_code == 404, wrong.text
-            for _ in range(2):
-                cancelled = await host.http.post(
-                    cancel_url,
-                    params={"request_message_id": str(anchor)},
-                    headers={"Idempotency-Key": "cancel-invoice-review"},
+            await wait_for_context_state(
+                server,
+                context_id=personal,
+                predicate=lambda snapshot: all(
+                    record.outcome is not None for record in snapshot.delegations
                 )
-                assert cancelled.status_code == 204, cancelled.text
-            snapshot = await runtime.current(owner)
-            assert snapshot.work.require(cancelled_id).phase.value == "cancelled"
-            assert snapshot.work.require(sibling_id).phase.value == "active"
+                and not snapshot.code_runs.pending
+                and all(run.phase in SETTLED_RUN_PHASES for run in snapshot.runs)
+                and held_requests + inference.request_count >= 5,
+                what="Personal to take the settled task",
+            )
+            assert held_requests + inference.request_count == 5
 
 
 @pytest.mark.anyio
@@ -2119,8 +2015,8 @@ def _operator_work_wait_program(context_id: str) -> str:
     return (
         "from perdura.plugins.builtin.work.tools.work_handle import WorkItemHandle\n"
         f"item = WorkItemHandle(context_id={context_id!r}, work_item_id='operator-review')\n"
-        "outcome = await item\n"
-        "outcome['phase'], outcome['terminal_message_id']"
+        "await item\n"
+        "item.phase"
     )
 
 
@@ -2248,8 +2144,11 @@ async def test_native_work_item_wait_releases_on_durable_completion(
                 what="the result of awaiting a completed WorkItem",
             )
             (code,) = settled.code_runs.settled
-            assert code.outcome is CodeRunOutcome.SUCCEEDED
-            assert code.value_excerpt == "('completed', 'complete-operator-review')"
+            assert code.outcome is CodeRunOutcome.SUCCEEDED, (
+                code.detail,
+                code.traceback,
+            )
+            assert code.value_excerpt == "'completed'"
             assert settled.work.require(work).phase.value == (
                 "active" if reopen else "completed"
             )
@@ -2305,7 +2204,7 @@ async def _start_runtime_work_item(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("revise_goal", (False, True))
-async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
+async def test_native_event_code_checks_its_instructions_before_dispatch_after_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, revise_goal: bool
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
@@ -2325,6 +2224,7 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
         tmp_path,
         monkeypatch,
         (
+            "Workspace ready.",
             execute_python_turn(
                 "Register this invoice calculation.",
                 "async def invoice_total(event):\n"
@@ -2335,10 +2235,13 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
                 "subscription",
             ),
             "The job is registered.",
+            "The item is still under review.",
         ),
     ) as inference:
         async with open_lane_host(tmp_path) as host:
-            context = await personal_context_id(host)
+            context = await _opened_workspace(
+                host, instructions="Review invoices", key="invoice-event-workspace"
+            )
             owner = ContextId(context)
             server = host_server_state(host.app)
             runtime = server.services.runtime
@@ -2348,11 +2251,16 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
             opening = await wait_for_context_state(
                 server,
                 context_id=context,
-                predicate=lambda snapshot: noted(snapshot, "The job is registered."),
-                what="the registration CodeRun and its receipt",
+                predicate=lambda snapshot: noted(
+                    snapshot, "The item is still under review."
+                ),
+                what="the registration and the one reminder of the open item",
             )
             (registration,) = opening.code_runs.settled
-            assert registration.outcome is CodeRunOutcome.SUCCEEDED
+            assert registration.outcome is CodeRunOutcome.SUCCEEDED, (
+                registration.detail,
+                registration.traceback,
+            )
             (event,) = opening.events.subscriptions
             assert event.subscription.name == "Invoice calculation"
             paused = (
@@ -2390,7 +2298,7 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
                         data=ChangeContextMetadata(
                             context_id=owner,
                             expected_revision=previous.record.revision,
-                            goal="Calculate the replacement invoice.",
+                            instructions="Calculate the replacement invoice.",
                             message_id=MessageId("invoice-goal-revised"),
                             occurred_at=OccurredAt(time()),
                             source=RuntimeMessageSource(
@@ -2428,7 +2336,7 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
                     inference.all_scripted_responses_sent.wait,
                     RUNTIME_OBSERVATION_BUDGET_SECONDS,
                 )
-                assert inference.request_count == 3
+                assert inference.request_count == 5
                 assert "Calculate the replacement invoice." in str(
                     inference.received_payloads[-1]["messages"]
                 )
@@ -2453,7 +2361,7 @@ async def test_native_event_code_checks_its_goal_before_dispatch_after_restart(
             assert code.outcome is CodeRunOutcome.SUCCEEDED
             assert code.value_excerpt == "42"
             assert not observed.steps
-            assert inference.request_count == 2
+            assert inference.request_count == 4
             activity = await host.http.get(
                 f"/ui-api/v1/contexts/{context}/events/activity"
             )
@@ -2475,6 +2383,7 @@ async def test_native_work_item_event_continues_after_restart(
         tmp_path,
         monkeypatch,
         (
+            "Workspace ready.",
             execute_python_turn(
                 "Register the continuation.",
                 "async def continue_review(event):\n"
@@ -2486,12 +2395,15 @@ async def test_native_work_item_event_continues_after_restart(
                 ")",
             ),
             "The continuation is registered.",
+            "The item is still under review.",
         ),
     ) as inference:
         work = WorkItemId("review")
         terminal_id = MessageId("end-review")
         async with open_lane_host(tmp_path) as host:
-            context = await personal_context_id(host)
+            context = await _opened_workspace(
+                host, instructions="Review invoices", key="review-event-workspace"
+            )
             owner = ContextId(context)
             server = host_server_state(host.app)
             runtime = server.services.runtime
@@ -2530,12 +2442,15 @@ async def test_native_work_item_event_continues_after_restart(
                 server,
                 context_id=context,
                 predicate=lambda snapshot: noted(
-                    snapshot, "The continuation is registered."
+                    snapshot, "The item is still under review."
                 ),
-                what="the WorkItem subscription receipt",
+                what="the subscription and the one reminder of the open item",
             )
             (registration,) = opening.code_runs.settled
-            assert registration.outcome is CodeRunOutcome.SUCCEEDED
+            assert registration.outcome is CodeRunOutcome.SUCCEEDED, (
+                registration.detail,
+                registration.traceback,
+            )
             paused = (
                 await host.sdk.contexts.pause(
                     PublicContextId(context),
@@ -2597,7 +2512,7 @@ async def test_native_work_item_event_continues_after_restart(
                 "cancelled" if cancel else "completed"
             )
             assert firing["outcome"] == "succeeded"
-            assert inference.request_count == 2
+            assert inference.request_count == 4
 
 
 @pytest.mark.anyio
@@ -2653,7 +2568,7 @@ async def test_managed_python_creates_and_completes_its_work_item(
     ):
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
-            anchor = await post_directed_message(host, context, "Check invoice 42")
+            await post_directed_message(host, context, "Check invoice 42")
             settled = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=context,
@@ -2666,7 +2581,7 @@ async def test_managed_python_creates_and_completes_its_work_item(
             (item,) = settled.work.items
             assert item.phase.value == "completed"
             assert item.origin is WorkItemOrigin.AGENT
-            assert tuple(ref.message_id for ref in item.refs) == (anchor,)
+            assert item.refs == ()
             assert not settled.results.versions
             assert any(
                 op.request.name == "work.complete"
@@ -2813,7 +2728,7 @@ async def test_policy_change_replaces_idle_code_residency(
 
 
 @pytest.mark.anyio
-async def test_native_conversation_stays_native_after_goal_edit(
+async def test_native_conversation_stays_native_after_instruction_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
@@ -2822,14 +2737,14 @@ async def test_native_conversation_stays_native_after_goal_edit(
         monkeypatch,
         (
             execute_python_turn(
-                "Remember the prior interpreter and invoice value.",
-                "import os\nprior_pid = os.getpid()\ninvoice_value = 42\ninvoice_value",
+                "Remember the invoice value.",
+                "invoice_value = 42\ninvoice_value",
             ),
             "The amount is 42.",
             "I will check the revised goal.",
             execute_python_turn(
-                "Check the replacement interpreter can read committed values.",
-                "import os\nassert os.getpid() != prior_pid\ninvoice_value",
+                "Read the committed value under the new instructions.",
+                "invoice_value",
             ),
             "The amount is still 42.",
         ),
@@ -2856,7 +2771,7 @@ async def test_native_conversation_stays_native_after_goal_edit(
                     data=ChangeContextMetadata(
                         context_id=owner,
                         expected_revision=before.record.revision,
-                        goal="Check the posted invoice amount",
+                        instructions="Check the posted invoice amount",
                         message_id=MessageId("idle-invoice-goal"),
                         occurred_at=OccurredAt(time()),
                         source=RuntimeMessageSource(
@@ -2891,12 +2806,15 @@ async def test_native_conversation_stays_native_after_goal_edit(
             assert not after.steps
             assert len(after.code_runs.settled) == 2
             latest = after.code_runs.settled[-1]
-            assert latest.outcome is CodeRunOutcome.SUCCEEDED
+            assert latest.outcome is CodeRunOutcome.SUCCEEDED, (
+                latest.detail,
+                latest.traceback,
+            )
             assert latest.value_excerpt == "42"
 
 
 @pytest.mark.anyio
-async def test_parent_goal_change_interrupts_waiting_workspace_code(
+async def test_parent_instruction_change_leaves_workspace_code_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
@@ -2914,8 +2832,7 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
                 "Wait in the Workspace until it is safe to proceed.",
                 _PROGRESS_THEN_WAIT,
             ),
-            "The authority changed.",
-            "The authority changed.",
+            "Continuing the check.",
         ),
     ):
         async with open_lane_host(tmp_path) as host:
@@ -2923,7 +2840,7 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
             opened = (
                 await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Check the invoice",
+                        instructions="Check the invoice",
                         spec=ContextCreateSpec(
                             model_id=SCRIPTED_MODEL_ID, mcp_servers=[]
                         ),
@@ -2966,7 +2883,7 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
                     data=ChangeContextMetadata(
                         context_id=parent,
                         expected_revision=previous.record.revision,
-                        goal="Review all approved invoices",
+                        instructions="Review all approved invoices",
                         message_id=MessageId("changed-ancestor-goal"),
                         occurred_at=OccurredAt(time()),
                         source=RuntimeMessageSource(
@@ -2979,30 +2896,21 @@ async def test_parent_goal_change_interrupts_waiting_workspace_code(
                 deadline=create_local_deadline(RUNTIME_OBSERVATION_BUDGET_SECONDS),
             )
             revised = await runtime.contexts.current(parent)
-            assert (
-                revised.record.permission_goal_epoch
-                != previous.record.permission_goal_epoch
-            )
-            stopped = await wait_for_context_state(
+            assert revised.record.instructions == "Review all approved invoices"
+            # The revision reaches the Workspace's admission before it is read.
+            await post_directed_message(host, workspace, "Keep going")
+            current = await wait_for_context_state(
                 server,
                 context_id=workspace,
-                predicate=lambda snapshot: any(
-                    item.claim == active.code_runs.running[0]
-                    for item in snapshot.code_runs.settled
-                ),
-                what="the parent's change to interrupt Workspace code",
+                predicate=lambda snapshot: len(snapshot.conversation_inputs)
+                > len(active.conversation_inputs),
+                what="a later input to reach the Workspace",
             )
-            latest = stopped.code_runs.settled[-1]
-            assert latest.outcome is CodeRunOutcome.CANCELLED
-            assert (
-                latest.detail
-                == "The Context execution authority changed during this CodeRun"
-            )
-            assert latest.namespace_commit is None
+            assert current.code_runs.running == active.code_runs.running
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("change_goal", [False, True], ids=["policy", "goal"])
+@pytest.mark.parametrize("change_goal", [False, True], ids=["policy", "instructions"])
 async def test_changed_authority_cancels_an_active_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change_goal: bool
 ) -> None:
@@ -3063,7 +2971,9 @@ async def test_changed_authority_cancels_an_active_code_run(
                     data=ChangeContextMetadata(
                         context_id=owner,
                         expected_revision=running.record.revision,
-                        goal="Check the replacement invoice." if change_goal else None,
+                        instructions="Check the replacement invoice."
+                        if change_goal
+                        else None,
                         title=None if change_goal else "Invoice review",
                         message_id=MessageId("replacement-invoice-goal"),
                         occurred_at=OccurredAt(time()),

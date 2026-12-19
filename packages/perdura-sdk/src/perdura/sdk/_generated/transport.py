@@ -1,7 +1,7 @@
 """Generated Public HTTP transport. Do not edit by hand."""
 
 # Generated from schemas/openapi/public-v1.json.
-# Public OpenAPI SHA256: 34e944980e6bc4c923164299e1a8f1830dc1842e4f9823eafbbe1d61b84f22c4
+# Public OpenAPI SHA256: 6dfcc9928043731b2404e0c10c238e2806ab4c452e1e8b40a2d93cbaeac40418
 from __future__ import annotations
 
 import re
@@ -31,11 +31,9 @@ from perdura.sdk._generated.models import (
     ChannelMessageView,
     ChannelReplyThreadPage,
     ChannelSeen,
-    ContextCompletionReport,
     ContextCreated,
     ContextCreateRequest,
     ContextEventListResponse,
-    ContextGoalResult,
     ContextId,
     ContextMetadataPatchRequest,
     ContextMetadataView,
@@ -63,6 +61,9 @@ from perdura.sdk._generated.models import (
     PublicWorkspaceRestoreRequest,
     RenameChannelRequest,
     ResourceUploadResponse,
+    WorkItemDelegated,
+    WorkItemDelegateRequest,
+    WorkItemResultView,
 )
 from perdura.sdk.errors import (
     ClientClosedTransportFailure,
@@ -358,36 +359,6 @@ class GeneratedPublicTransport:
             call_options=call_options,
         )
 
-    async def get_context_completion(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-        call_options: ClientCallOptions,
-    ) -> Result[ContextCompletionReport, RemoteFailure]:
-        return await self._request(
-            operations.CONTEXTS_COMPLETION,
-            path_parameters=_context_path(context_id),
-            params={"wait_for_result": str(wait_for_result).lower()},
-            decode=TypeAdapter(ContextCompletionReport).validate_json,
-            call_options=call_options,
-        )
-
-    async def get_context_result(
-        self,
-        context_id: ContextId,
-        *,
-        wait_for_result: bool = False,
-        call_options: ClientCallOptions,
-    ) -> Result[ContextGoalResult, RemoteFailure]:
-        return await self._request(
-            operations.CONTEXTS_RESULT,
-            path_parameters=_context_path(context_id),
-            params={"wait_for_result": str(wait_for_result).lower()},
-            decode=TypeAdapter(ContextGoalResult).validate_json,
-            call_options=call_options,
-        )
-
     async def get_context_state(
         self, context_id: ContextId, *, call_options: ClientCallOptions
     ) -> Result[PublicContextSchedulingView, RemoteFailure]:
@@ -411,6 +382,40 @@ class GeneratedPublicTransport:
             decode=TypeAdapter(PublicContextSchedulingView).validate_json,
             call_options=call_options,
             body=request.model_dump(mode="json"),
+        )
+
+    async def delegate_work_item(
+        self,
+        context_id: ContextId,
+        request: WorkItemDelegateRequest,
+        *,
+        call_options: ClientCallOptions,
+    ) -> Result[WorkItemDelegated, RemoteFailure]:
+        return await self._request(
+            operations.WORK_ITEMS_DELEGATE,
+            path_parameters=_context_path(context_id),
+            decode=TypeAdapter(WorkItemDelegated).validate_json,
+            call_options=call_options,
+            body=request.model_dump(mode="json", exclude_none=True),
+        )
+
+    async def get_work_item(
+        self,
+        context_id: ContextId,
+        work_item_id: str,
+        *,
+        wait: bool = False,
+        call_options: ClientCallOptions,
+    ) -> Result[WorkItemResultView, RemoteFailure]:
+        return await self._request(
+            operations.WORK_ITEMS_GET,
+            path_parameters={
+                **_context_path(context_id),
+                "work_item_id": quote(work_item_id, safe=""),
+            },
+            decode=TypeAdapter(WorkItemResultView).validate_json,
+            call_options=call_options,
+            params={"wait": str(wait).lower()},
         )
 
     async def resume_context(

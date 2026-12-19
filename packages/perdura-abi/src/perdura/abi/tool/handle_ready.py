@@ -30,6 +30,8 @@ class HandleIdentityKind(StrEnum):
     EMAIL_CONNECT = "email_connect"
     IM_SETUP = "im_setup"
     IM_ACTIVATION = "im_activation"
+    # Readiness recorded for a creator's goal result before Contexts lost
+    # their goal; no Handle produces it now, and recorded facts still decode.
     CONTEXT_GOAL = "context_goal"
     BROWSER_WAIT = "browser_wait"
 
@@ -201,6 +203,8 @@ class CodeHandleIdentity(BaseModel):
 
 
 class ContextGoalIdentity(BaseModel):
+    """A creator's goal-result readiness recorded before Contexts lost their goal."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal[HandleIdentityKind.CONTEXT_GOAL] = HandleIdentityKind.CONTEXT_GOAL

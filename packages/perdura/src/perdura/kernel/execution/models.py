@@ -186,8 +186,9 @@ class StepError(BaseModel):
     # Both texts above are rendered from this value by the refusing admission
     # point; nothing reads it back out of that prose. None for every other
     boundary_refusal: RunBoundaryRefusal | None = None
-    # The Step's `return` was not taken (`return_not_taken`): the block ran and
-    # the return failed at its own line. Read instead of either text.
+    # The Step's `return` was not taken because the Step printed or showed
+    # output its Agent has not read: the block ran and the return failed at its
+    # own line. Read instead of either text.
     return_not_taken: bool = False
     # EXPFAIL-AUTH-001: the producer stated `agent_sentence` from typed fields (a
     # domain outcome, not a bug); the report words the failure as that sentence.

@@ -163,7 +163,7 @@ def _context_record() -> ContextRecord:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Long Context",
-        goal="Write the long report",
+        instructions="Write the long report",
         responsible_endpoint_id=context_endpoint_id(LONG_CONTEXT_ID),
     )
 

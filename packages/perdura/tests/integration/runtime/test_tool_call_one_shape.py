@@ -101,7 +101,7 @@ from perdura.kernel.context.current_state import (
     plan_initial_context_state,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
@@ -326,7 +326,7 @@ def _initial_state() -> ContextState:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Tool shape integration Context",
-        goal="Keep a visible tool call consistent across all Agent-visible planes",
+        instructions="Keep a visible tool call consistent across all Agent-visible planes",
         lifecycle=ContextLifecycle.OPEN,
         opened_message_id=MessageId("context-opened"),
     )
@@ -643,7 +643,7 @@ async def _run_step(
         access = _MessageLogAccess(log, _command_definitions(definitions))
         process.set_syscall_handler(
             RecordedSandboxSyscallDispatcher(
-                goal_grants=GoalApprovalGrants(),
+                approval_grants=HostApprovalGrants(),
                 context_id=_CONTEXT_ID,
                 run_id=_RUN_ID,
                 access=access,

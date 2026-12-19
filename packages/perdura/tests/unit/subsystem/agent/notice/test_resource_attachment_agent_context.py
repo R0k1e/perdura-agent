@@ -185,7 +185,7 @@ def _data_plane() -> AgentDataPlane:
     return AgentDataPlane(
         context=AgentDataPlaneContext(
             context_id=ContextId("context-1"),
-            goal="Read attached resources",
+            instructions="Read attached resources",
         ),
         skills=(),
         timezone_policy=TimezonePolicy(),

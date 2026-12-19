@@ -126,7 +126,7 @@ class _Runtime:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Parent",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("parent-opened"),
             revision=3,
             declarations=declarations
@@ -158,7 +158,7 @@ class _Runtime:
             parent_context_id=parent.context_id,
             layer=AgentRole.WORKSPACE,
             title="Leaf",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("leaf-opened"),
         )
         self.states = {

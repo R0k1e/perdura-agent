@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -58,7 +59,7 @@ async def test_work_item_usage_reconciles_two_items_and_unassigned_steps(
         async with open_lane_host(root) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Complete two independent items.",
+                    instructions="Complete two independent items.",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("two-items"),
@@ -69,7 +70,8 @@ async def test_work_item_usage_reconciles_two_items_and_unassigned_steps(
             state = await wait_for_context_state(
                 server,
                 context_id=context_id,
-                predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+                predicate=lambda snapshot: run_outcome(snapshot).status
+                is not RunOutcomeStatus.PENDING,
                 what="both Work items and the workspace goal to finish",
             )
             assert len(state.work.items) == 2

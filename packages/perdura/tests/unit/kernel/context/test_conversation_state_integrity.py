@@ -215,8 +215,8 @@ def test_an_answer_cannot_automatically_admit_another_run_for_the_same_origin(
         policy_message_ids=(MessageId("answer-y-policy"),),
         secret_bindings=(),
     )
-    with pytest.raises(ContextCommandRefused):
-        response_definition.decision(answer_y, state)
+    # The request outlives its Run: the Context that asked still takes it.
+    assert response_definition.decision(answer_y, state)
     answer_y = answer_y.model_copy(
         update={
             "response": ApprovalResponse(
@@ -277,7 +277,7 @@ def test_context_refuses_unowned_frames_duplicate_inputs_and_foreign_assignment(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Owner",
-        goal="",
+        instructions="",
     )
 
     communication = CommunicationState(

@@ -39,6 +39,7 @@ from helpers.tool_sandbox_lane_support import (
 from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.process_environment import SANDBOX_TEMPORARY_DIRECTORY
 from perdura.abi.json import JsonObject
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.sdk import (
     AddressableChannelInteractionRequestData,
     ApprovalDecision,
@@ -469,7 +470,7 @@ async def _contract_observation(
         )
         assert isinstance(completed, Success), completed
         run = completed.unwrap()
-        if run.execution_error is not None:
+        if run.error is not None:
             diagnostics = []
             for step in await read_test_context_steps(store_root, run.context_id):
                 detail = await read_test_context_step_detail(
@@ -493,10 +494,10 @@ async def _contract_observation(
                     }
                 )
             raise AssertionError(
-                f"Callable execution failed: {run.execution_error!r}; "
+                f"Callable execution failed: {run.error!r}; "
                 f"namespace evidence={diagnostics!r}"
             )
-        assert run.execution_status.value in {"idle", "waiting"}, run
+        assert context_execution_status(run.state).value in {"idle", "waiting"}, run
         return await read_written_json_object(
             store_root,
             run.context_id,
@@ -633,13 +634,13 @@ async def _code_gate_observation(
         assert isinstance(completed, Success), completed
         gate = completed.unwrap()
         if (
-            gate.execution_status.value not in {"idle", "waiting"}
-            or gate.execution_error is not None
+            context_execution_status(gate.state).value not in {"idle", "waiting"}
+            or gate.error is not None
         ):
             raise AssertionError(
                 "code gate did not finish after the outside write was denied; "
-                f"context_id={gate.context_id} status={gate.execution_status.value} "
-                f"error={gate.execution_error!r}"
+                f"context_id={gate.context_id} status={context_execution_status(gate.state).value} "
+                f"error={gate.error!r}"
             )
 
         steps = await read_test_context_steps(store_root, gate.context_id)

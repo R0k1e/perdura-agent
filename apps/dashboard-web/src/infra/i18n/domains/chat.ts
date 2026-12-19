@@ -208,7 +208,7 @@ export const chat = {
     openComposerMenu: "Open actions menu",
     addFromFile: "Add from file",
     delegateWorkMenuItem: "Delegate work",
-    delegateWorkGoalLabel: "Goal",
+    delegateWorkGoalLabel: "Instructions",
     delegateWorkGoalPlaceholder: "What should the new Context do?",
     delegateWorkArgsLabel: "Arguments (optional)",
     delegateWorkArgsPlaceholder: "e.g. range=7d",

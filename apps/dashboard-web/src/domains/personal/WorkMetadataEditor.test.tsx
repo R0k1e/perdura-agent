@@ -21,7 +21,7 @@ const target = { connectionId: "remote", contextId: "owner", runId: null } as co
 const OPEN_EDITOR = "open-editor";
 
 /** The head's menu opens the dialog and receives focus back; this button stands in for it. */
-function EditableMetadata({ document, field, heading }: { document: DashboardContextDetailViewOutput; field: "title" | "goal"; heading?: boolean }) {
+function EditableMetadata({ document, field, heading }: { document: DashboardContextDetailViewOutput; field: "title" | "instructions"; heading?: boolean }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   return <>
@@ -30,7 +30,7 @@ function EditableMetadata({ document, field, heading }: { document: DashboardCon
     {open ? <WorkMetadataDialog api={api} target={target} document={document} field={field} onClose={() => setOpen(false)} returnFocusRef={trigger} /> : null}
   </>;
 }
-const detail = DashboardContextDetailView.parse({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", goal: "Prepare report", lifecycle: "open", revision: 7, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
+const detail = DashboardContextDetailView.parse({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Research", instructions: "Prepare report", lifecycle: "open", revision: 7, cursor: "cursor", observed_at: 1, application_count: 0, responsible: null });
 const opener = (container: HTMLElement) => container.querySelector<HTMLButtonElement>(`[data-testid="${OPEN_EDITOR}"]`)!;
 const dialogForm = () => document.querySelector("form");
 const dialogControl = () => document.querySelector<HTMLInputElement | HTMLTextAreaElement>("form input, form textarea")!;
@@ -44,22 +44,22 @@ async function change(control: HTMLInputElement | HTMLTextAreaElement, value: st
   await act(async () => control.dispatchEvent(new Event("input", { bubbles: true })));
 }
 
-it("shows the goal as text and mounts the dialog only once it is opened", async () => {
+it("shows the instructions as text and mounts the dialog only once it is opened", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const client = new QueryClient(); const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
-  await act(async () => root.render(<QueryClientProvider client={client}><EditableMetadata document={detail} field="goal" /></QueryClientProvider>));
-  expect(container.querySelector("p")?.textContent).toBe(detail.goal);
+  await act(async () => root.render(<QueryClientProvider client={client}><EditableMetadata document={detail} field="instructions" /></QueryClientProvider>));
+  expect(container.querySelector("p")?.textContent).toBe(detail.instructions);
   expect(dialogForm()).toBeNull();
   await act(async () => opener(container).click());
   expect(dialogForm()).not.toBeNull();
-  expect(dialogControl().value).toBe(detail.goal);
+  expect(dialogControl().value).toBe(detail.instructions);
   await act(async () => root.unmount()); container.remove(); client.clear();
 });
 
-it.each([{ field: "title" as const, value: "Renamed" }, { field: "goal" as const, value: "Revised goal" }])("patches only changed $field with its observed revision", async ({ field, value }) => {
+it.each([{ field: "title" as const, value: "Renamed" }, { field: "instructions" as const, value: "Revised instructions" }])("patches only changed $field with its observed revision", async ({ field, value }) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const writes: RequestInit[] = [];
-  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => { writes.push(init!); return Response.json({ context_id: "owner", title: field === "title" ? value : detail.title, goal: detail.goal, revision: 8 }); })));
+  vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => { writes.push(init!); return Response.json({ context_id: "owner", title: field === "title" ? value : detail.title, instructions: detail.instructions, revision: 8 }); })));
   const client = new QueryClient();
   client.setQueryData(queryKeys.contextDirectory("remote"), []);
 
@@ -122,7 +122,7 @@ it("keeps an uncertain write intent and draft across failure, stays open, and bl
 
 it("refreshes canonical metadata after a real conflict while retaining the draft until cancel", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const latest = { ...detail, title: "Server title", goal: "Server goal", revision: 8 };
+  const latest = { ...detail, title: "Server title", instructions: "Server instructions", revision: 8 };
   let reads = 0;
   const writes: RequestInit[] = [];
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -177,21 +177,21 @@ it("returns focus to the given element when the dialog closes", async () => {
   }
 });
 
-it("discloses an overflowing goal and edits its complete text", async () => {
+it("discloses overflowing instructions and edits its complete text", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(60);
   const scroll = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(240);
-  const longGoal = { ...detail, goal: "A complete long goal with recorded evidence. ".repeat(30) };
+  const longInstructions = { ...detail, instructions: "Complete long instructions with recorded evidence. ".repeat(30) };
   const client = new QueryClient(); const container = globalThis.document.createElement("div"); globalThis.document.body.append(container); const root = createRoot(container);
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}><EditableMetadata document={longGoal} field="goal" /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><EditableMetadata document={longInstructions} field="instructions" /></QueryClientProvider>));
     const disclosure = container.querySelector<HTMLButtonElement>('[aria-expanded="false"]');
     expect(disclosure?.getAttribute("aria-controls")).toBe(container.querySelector(".personal-work-goal-text")?.id);
     await act(async () => disclosure?.click());
     expect(disclosure?.getAttribute("aria-expanded")).toBe("true");
-    expect(container.querySelector(".personal-work-goal-text")?.textContent).toBe(longGoal.goal);
+    expect(container.querySelector(".personal-work-goal-text")?.textContent).toBe(longInstructions.instructions);
     await act(async () => opener(container).click());
-    expect(dialogControl().value).toBe(longGoal.goal);
+    expect(dialogControl().value).toBe(longInstructions.instructions);
   } finally {
     await act(async () => root.unmount()); container.remove(); client.clear(); height.mockRestore(); scroll.mockRestore();
   }

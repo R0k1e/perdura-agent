@@ -14,7 +14,11 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.grounded_work_prelude import (
     GROUNDED_WORK_PRELUDE_STEPS,
     grounded_programs,
@@ -34,14 +38,7 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.json import JsonObject
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    Client,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalResult,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as RemoteContextId
 from returns.result import Success
 
@@ -109,10 +106,10 @@ firing_report = {
 _REPORT_THE_TIMER_FIRING = _report_the_timer_firing_program()
 
 
-async def _run(client: Client, task: str, store_root: Path) -> ContextGoalResult:
+async def _run(client: Client, task: str, store_root: Path) -> RunOutcome:
     created = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -121,7 +118,7 @@ async def _run(client: Client, task: str, store_root: Path) -> ContextGoalResult
         idempotency_key=IdempotencyKey(f"event-owner:{task}"),
     )
     assert isinstance(created, Success), created
-    result = await wait_for_context_result(
+    result = await wait_for_context_completion(
         client, RemoteContextId(created.unwrap().context_id)
     )
     if not isinstance(result, Success):
@@ -160,7 +157,7 @@ async def _both_firings(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
     ):
         async with open_test_http_client(store_root) as client:
             run = await _run(client, task, store_root)
-            assert run.status is ContextGoalStatus.RETURNED, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
             return await read_written_json_object(
                 store_root,
                 ContextId(run.context_id),

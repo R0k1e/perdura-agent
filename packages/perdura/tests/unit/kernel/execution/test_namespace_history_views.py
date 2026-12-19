@@ -11,7 +11,6 @@ import builtins
 from pathlib import Path
 
 import pytest
-from helpers.python_values import encoded_python_value
 from helpers.runtime_context import runtime_context
 from perdura.abi.plugin.media import MediaPresentationKind
 from perdura.abi.plugin.media_capabilities import (
@@ -85,8 +84,6 @@ def _preparation(
         user_root=workdir,
         workdir=workdir,
         shared=workdir.parent / "shared",
-        arguments=encoded_python_value({}),
-        return_contract=None,
     )
     return prepared.model_copy(update={"work_item_bindings": work_item_bindings})
 

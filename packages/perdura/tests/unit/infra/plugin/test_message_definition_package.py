@@ -329,7 +329,7 @@ async def test_retained_context_definition_pin_reads_exact_instance_cas_package(
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Research",
-            goal="Read",
+            instructions="Read",
         ),
         definition_pins=(
             ContextDefinitionPin(
@@ -574,7 +574,7 @@ async def test_first_inherited_run_installs_exact_catalog_definitions_without_a_
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Parent",
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             plugin_bindings=(
                 PluginBinding(
@@ -591,7 +591,7 @@ async def test_first_inherited_run_installs_exact_catalog_definitions_without_a_
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
         title="Child",
-        goal="",
+        instructions="",
     )
     state = bind_responsible(
         ContextState(

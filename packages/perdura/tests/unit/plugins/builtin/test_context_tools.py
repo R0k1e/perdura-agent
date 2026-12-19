@@ -29,7 +29,6 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
 )
-from pydantic import TypeAdapter
 
 
 def test_builtin_package_registers_native_context_tools_and_handles() -> None:
@@ -87,13 +86,9 @@ def test_builtin_package_registers_native_context_tools_and_handles() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_exports_typed_values_and_uses_committed_identity() -> None:
+async def test_create_sends_its_instructions_and_uses_committed_identity() -> None:
     ctx = MagicMock()
     ctx.context_id = ContextId("parent")
-    ctx.export_python_value.return_value = PythonValueTransfer(
-        shared_memory_uid="value"
-    )
-    ctx.value_excerpt.return_value = "{'topic': 'actors'}"
     ctx.sys_call = AsyncMock(
         return_value={
             "context_id": "research",
@@ -102,17 +97,13 @@ async def test_create_exports_typed_values_and_uses_committed_identity() -> None
     )
     tool = AgentCreateTool()
     tool.setup(ctx)
-    handle = await tool(
-        "Compare sources",
-        args={"topic": "actors"},
-        returns=list[str],
-    )
+    handle = await tool("Compare sources")
     assert handle.context_id == ContextId("research")
     assert handle.operation_id == "op-next"
     operation, payload = ctx.sys_call.call_args.args
     assert operation == "agents.create"
-    assert payload["arguments_excerpt"] == "{'topic': 'actors'}"
-    assert payload["return_contract_transfer"] == {"shared_memory_uid": "value"}
+    assert payload["instructions"] == "Compare sources"
+    assert handle.instructions == "Compare sources"
 
 
 @pytest.mark.asyncio
@@ -128,31 +119,6 @@ async def test_invalid_creation_does_not_dispatch() -> None:
     with pytest.raises(ValueError):
         await tool(" ")
     ctx.sys_call.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_create_without_arguments_does_not_render_an_arguments_excerpt() -> None:
-    ctx = MagicMock()
-    ctx.context_id = ContextId("parent")
-    ctx.export_python_value.return_value = PythonValueTransfer(
-        shared_memory_uid="value"
-    )
-    ctx.sys_call = AsyncMock(
-        return_value={
-            "context_id": "research",
-            "operation_id": "op-no-args",
-        }
-    )
-    tool = AgentCreateTool()
-    tool.setup(ctx)
-
-    await tool(
-        "Use no caller arguments.",
-    )
-
-    operation, payload = ctx.sys_call.call_args.args
-    assert operation == "agents.create"
-    assert payload["arguments_excerpt"] is None
 
 
 @pytest.mark.asyncio
@@ -250,49 +216,6 @@ async def test_registered_provider_preserves_native_caller_and_explicit_target()
     prepared = await registration.prepare({"context_id": "target"}, ctx)
     result = await prepared.invoke(ctx)
     assert result == {"context_id": "target"}
-
-
-def _creation_return_contract_context() -> MagicMock:
-    context = MagicMock()
-    context.context_id = ContextId("parent")
-    context.export_python_value.return_value = PythonValueTransfer(
-        shared_memory_uid="shm-1"
-    )
-    context.value_excerpt.return_value = "{}"
-    context.sys_call = AsyncMock(
-        return_value={
-            "context_id": "child-context",
-            "operation_id": "operation-2",
-        }
-    )
-    return context
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "returns", [list[str], dict[str, int], tuple[str, ...], str | None]
-)
-async def test_context_creation_admits_parameterized_returns(returns: object) -> None:
-    context = _creation_return_contract_context()
-    tool = AgentCreateTool()
-    tool.setup(context)
-    handle = await tool("Return typed paths.", returns=returns)
-    assert handle.context_id == "child-context"
-    assert handle.operation_id == "operation-2"
-    exported = [call.args[0] for call in context.export_python_value.call_args_list]
-    assert any(isinstance(item, TypeAdapter) for item in exported)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("returns", [object(), "list[str]", ["a"]])
-async def test_context_creation_refuses_a_non_annotation_returns(
-    returns: object,
-) -> None:
-    context = _creation_return_contract_context()
-    tool = AgentCreateTool()
-    tool.setup(context)
-    with pytest.raises(TypeError):
-        await tool("Return typed paths.", returns=returns)
 
 
 def _open_tool() -> tuple[WorkspaceOpenTool, MagicMock]:

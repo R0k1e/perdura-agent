@@ -109,7 +109,7 @@ def test_assembler_preserves_input_order_across_distinct_presentations() -> None
         AgentDataPlane(
             context=AgentDataPlaneContext(
                 context_id=ContextId("context-1"),
-                goal="Run",
+                instructions="Run",
             ),
             skills=(),
             timezone_policy=TimezonePolicy(),

@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.http_app import open_test_http_client
 from helpers.losing_watcher import LosingNativeNotifications
@@ -21,7 +21,6 @@ from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId
@@ -90,7 +89,7 @@ async def test_a_rewrite_whose_notification_is_lost_still_wakes_its_task(
         async with open_test_http_client(store_root) as client:
             result = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="rewrite the instructions this Task was given",
+                    instructions="rewrite the instructions this Task was given",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -105,7 +104,7 @@ async def test_a_rewrite_whose_notification_is_lost_still_wakes_its_task(
     assert isinstance(result, Success), result
     run = result.unwrap()
 
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.execution_error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     # The Task wrote its workdir copy, so that watch announced it, once; the
     # Job-shared copy did not change.
     assert run.output == {"run_workdir": 1, "context_shared": 0}

@@ -54,7 +54,9 @@ def test_variable_changed_matches_exactly_the_documented_field_set(
     context = AgentContext(
         definition=AgentDefinition(base_instructions=("Inspect the values.",)),
         data_plane=AgentDataPlane(
-            context=AgentDataPlaneContext(context_id=context_id, goal="Inspect values"),
+            context=AgentDataPlaneContext(
+                context_id=context_id, instructions="Inspect values"
+            ),
             skills=(),
             timezone_policy=TimezonePolicy(user_timezone="UTC"),
         ),

@@ -82,7 +82,7 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal="",
+                instructions="",
             )
         )
     )
@@ -105,7 +105,6 @@ def test_native_profile_uses_exact_projection_without_instance_memory_floor(
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,), sandbox=sandbox),
         ),
-        goal_signature=state.record.goal_signature,
         run=state.run(run_id),
         attempt=AttemptOrdinal(1),
         settings=ExecutionSettings(sandbox=sandbox),
@@ -267,7 +266,7 @@ def test_step_output_spool_is_writable_inside_protected_run_runtime(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal="",
+                instructions="",
             )
         )
     )
@@ -288,7 +287,6 @@ def test_step_output_spool_is_writable_inside_protected_run_runtime(
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,)),
         ),
-        goal_signature=state.record.goal_signature,
         run=state.run(run_id),
         attempt=AttemptOrdinal(1),
         settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),
@@ -437,7 +435,7 @@ def test_runtime_staging_symlink_cannot_export_a_protected_write_grant(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal="",
+                instructions="",
             )
         )
     )
@@ -458,7 +456,6 @@ def test_runtime_staging_symlink_cannot_export_a_protected_write_grant(
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,)),
         ),
-        goal_signature=state.record.goal_signature,
         run=state.run(run_id),
         attempt=AttemptOrdinal(1),
         settings=ExecutionSettings(sandbox=SandboxMode.WORKSPACE_WRITE),

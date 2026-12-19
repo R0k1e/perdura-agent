@@ -123,7 +123,7 @@ class SearchScenario:
                         parent_context_id=state.record.parent_context_id,
                         layer=state.record.layer,
                         operation_id=OperationId(owner),
-                        goal=state.record.goal,
+                        instructions=state.record.instructions,
                         initial_responsible=responsible_descriptor(owner),
                         initial_declarations=ContextDeclarations(),
                         parent_endpoint=None
@@ -202,13 +202,13 @@ def search_scenario(root: Path) -> SearchScenario:
         context_id=PERSONAL,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Personal",
+        instructions="Personal",
     )
     workspace_record = base.record.model_copy(
         update={
             "parent_context_id": PERSONAL,
             "title": "Hacker News front page",
-            "goal": "Keep the **Hacker News** front page and refresh it daily.",
+            "instructions": "Keep the **Hacker News** front page and refresh it daily.",
         }
     )
     delegation = parent_context_channel_id(WORKSPACE, PERSONAL)
@@ -297,7 +297,7 @@ def search_scenario(root: Path) -> SearchScenario:
             context_id=CHILD,
             parent_context_id=WORKSPACE,
             layer=AgentRole.CHILD,
-            goal="Test the page",
+            instructions="Test the page",
         ),
         work=WorkState(
             items=(

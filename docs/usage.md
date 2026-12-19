@@ -88,7 +88,7 @@ retained state, so export anything you need first.
 
 ## How work continues
 
-Give Perdura a goal, say what you want back and how often you want updates. Continuing work gets its own
+Tell Perdura what you want, what you want back and how often you want updates. Continuing work gets its own
 workspace. **Home** shows the current state of each workspace and takes you
 through pending decisions one at a time. Use the side conversation to send
 new requests. Opening a workspace with unread messages starts its conversation
@@ -157,14 +157,18 @@ choices:
 - **Allow once** lets only the item shown run, for the step of work that
   asked. A later step asks again, even for the same item. On a card that asks
   for a watch, it covers that watch on every change until the watch is
-  cancelled or the task ends.
-- **Allow, don't ask again in this task** covers the item for the current
-  goal, including its scheduled continuations. It is forgotten when the goal
-  ends or the Host restarts, and child workspaces do not get it.
+  cancelled or that Agent closes.
+- **Allow, don't ask again in this task** covers the item for that workspace
+  or helper Agent, including its scheduled continuations, and is kept when the
+  Host restarts, when a Run ends and when its instructions change. It ends
+  when that Agent closes. A helper Agent started afterwards begins with it; one
+  already running, the parent and other helpers do not get it.
 - **Allow, never ask again** is stored on the instance, works under either
   policy and can be revoked in Permissions settings.
 - **Deny, tell the Agent what to do instead…** ends the pending call without
-  storing anything; what you write reaches the Agent with the refusal.
+  storing anything; what you write reaches the Agent with the refusal. The same
+  request is refused without a new card until the Agent finishes what it is
+  doing or its instructions change.
 
 The two lasting choices cover the item itself unless you widen the scope with
 the picker beside them: a folder that contains the path (never your home

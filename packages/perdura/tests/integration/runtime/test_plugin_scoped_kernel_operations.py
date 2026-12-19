@@ -137,7 +137,7 @@ async def _opened_context(
             assert personal.status_code == 200, personal.text
             result_created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Open a Context for scoped operations",
+                    instructions="Open a Context for scoped operations",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("scoped-operations-context"),
@@ -353,7 +353,7 @@ class _Context:
                     layer=(AgentRole.PERSONAL, AgentRole.WORKSPACE, AgentRole.CHILD)[
                         min(index, 2)
                     ],
-                    goal="Read the selected scoped version",
+                    instructions="Read the selected scoped version",
                 )
                 for index, owner in enumerate(self.context_lineage)
             )

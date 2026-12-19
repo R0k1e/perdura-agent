@@ -5,8 +5,7 @@ from __future__ import annotations
 from enum import StrEnum, unique
 
 from perdura.abi.context import (
-    ContextGoal,
-    ContextGoalStatus,
+    ContextInstructions,
     ContextLifecycle,
     ContextTitleSource,
 )
@@ -49,7 +48,7 @@ class _ContextView(BaseModel):
 
 class DashboardContextCreateRequest(_ContextView):
     name: str | None = Field(default=None, min_length=1)
-    goal: ContextGoal = ""
+    instructions: ContextInstructions = ""
     # An existing Host folder the workspace works in; omitted for its own one.
     folder: str | None = Field(default=None, min_length=1)
 
@@ -61,9 +60,11 @@ class DashboardContextCreateRequest(_ContextView):
         return value.strip()
 
     @model_validator(mode="after")
-    def require_name_or_goal(self) -> DashboardContextCreateRequest:
-        if self.name is None and not self.goal.strip():
-            raise ValueError("Context creation requires a name or a nonblank goal")
+    def require_name_or_instructions(self) -> DashboardContextCreateRequest:
+        if self.name is None and not self.instructions.strip():
+            raise ValueError(
+                "Context creation requires a name or nonblank instructions"
+            )
         return self
 
 
@@ -93,16 +94,6 @@ class DashboardUnreadLocationView(_ContextView):
 
     channel_id: ChannelId
     message_id: MessageId
-
-
-@unique
-class DashboardFiringsHeldUntil(StrEnum):
-    """What admits the work a settled goal's held firings wait for."""
-
-    # Try again on the failed execution.
-    RETRY = "retry"
-    # A message to the Agent, or a goal revision.
-    MESSAGE = "message"
 
 
 class DashboardProviderRetryView(_ContextView):
@@ -135,7 +126,7 @@ class DashboardContextDirectoryItemView(_ContextView):
     title: str | None
     title_is_fallback: bool | None = None
     descendant_context_ids: tuple[ContextId, ...] | None = None
-    goal: str | None
+    instructions: str | None
     lifecycle: ContextLifecycle | None
     revision: int | None = Field(ge=0)
     availability: DashboardContextAvailability
@@ -168,7 +159,6 @@ class DashboardContextDirectoryItemView(_ContextView):
     # The Agent is parked with nothing to await but someone speaking.
     waits_only_for_reply: bool = False
     # Its subscriptions' firings arrive but admit no work until the person acts.
-    firings_held_until: DashboardFiringsHeldUntil | None = None
     # The person paused it: nothing runs until they resume it. Absent for a
     # Context whose current state was not read.
     paused: bool | None = None
@@ -183,7 +173,7 @@ class DashboardContextDirectoryItemView(_ContextView):
             value is None
             for value in (
                 self.title,
-                self.goal,
+                self.instructions,
                 self.lifecycle,
                 self.revision,
                 self.cursor,
@@ -225,7 +215,7 @@ class DashboardContextDetailView(_ContextView):
     layer: AgentRole
     title: str
     title_source: ContextTitleSource = ContextTitleSource.UNKNOWN
-    goal: str
+    instructions: str
     lifecycle: ContextLifecycle
     revision: int = Field(ge=0)
     cursor: MessageLogCursor
@@ -367,7 +357,6 @@ class DashboardContextProgressView(_ContextView):
     # The Agent is parked with nothing to await but someone speaking.
     waits_only_for_reply: bool = False
     # Its subscriptions' firings arrive but admit no work until the person acts.
-    firings_held_until: DashboardFiringsHeldUntil | None = None
     # The person paused it: nothing runs until they resume it. Absent for a
     # Context whose current state was not read.
     paused: bool | None = None
@@ -406,10 +395,9 @@ class DashboardContextSummaryView(_ContextView):
     context_id: ContextId
     cursor: MessageLogCursor
     observed_at: OccurredAt
-    goal_status: ContextGoalStatus
     created_at: OccurredAt | None
     originating_requests: tuple[DashboardOriginatingRequestView, ...] = ()
-    # When the goal returned or failed; None while it has no outcome.
+    # When the work ended; None while it is open. A Context has none.
     outcome_at: OccurredAt | None
     # Seconds from creation to the outcome, or to `observed_at` without one.
     elapsed_seconds: float | None = Field(default=None, ge=0)
@@ -489,8 +477,8 @@ class DashboardContextAlertView(_ContextView):
     """One alert its Dashboard reader has not yet seen.
 
     Either an alert Message an Agent sent, or, with `delivery_failed`, a
-    Message whose send failed after its Context's goal settled and that no
-    execution has read yet.
+    Message of Personal whose send failed and that no execution has read
+    yet.
     """
 
     context_id: ContextId

@@ -119,12 +119,6 @@ class _Process:
     async def restore_current_task_namespace(self, payload: bytes) -> None:
         self.calls.append(("restore_namespace", payload))
 
-    async def consume_python_value_transfer(self, uid: str) -> object:
-        raise RuntimeError(
-            "_Process.consume_python_value_transfer: test process received an "
-            f"unexpected Python value transfer; uid={uid!r}"
-        )
-
     def bind_python_value_repository(
         self,
         repository: object,

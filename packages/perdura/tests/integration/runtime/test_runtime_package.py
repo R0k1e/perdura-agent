@@ -172,7 +172,7 @@ def _package_host_before_acknowledgement(
                 ) as client:
                     result = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="install a local wheel across a Host crash",
+                            instructions="install a local wheel across a Host crash",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],

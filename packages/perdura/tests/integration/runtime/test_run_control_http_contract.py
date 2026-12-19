@@ -7,6 +7,7 @@ from pathlib import Path
 import anyio
 import pytest
 from fastapi import FastAPI
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import personal_context_id
 from helpers.host_context_observation import wait_for_context_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -173,7 +174,7 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                 with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                     started = await client.contexts.create(
                         ContextCreateRequest(
-                            goal="Pause after the active Step settles, then resume.",
+                            instructions="Pause after the active Step settles, then resume.",
                             spec=ContextCreateSpec(
                                 model_id="fake-model", mcp_servers=()
                             ),
@@ -254,8 +255,9 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                 settled = await wait_for_context_state(
                     _host_server_state(app),
                     context_id=context_id,
-                    predicate=lambda current: current.record.goal_outcome is not None,
-                    what="the Context goal after resume",
+                    predicate=lambda current: run_outcome(current).status
+                    is not RunOutcomeStatus.PENDING,
+                    what="the resumed Run's outcome",
                 )
                 assert settled.run(run_id) == paused_run
                 final_run = settled.runs[-1]
@@ -273,5 +275,4 @@ async def test_public_sdk_pauses_current_work_then_resumes_a_new_execution(
                     == opening_briefs_before_resume
                 )
                 assert inference.request_count == 2
-                result = await client.contexts.result(public_context_id)
-                assert isinstance(result, Success), result
+                assert run_outcome(settled).status is RunOutcomeStatus.RETURNED

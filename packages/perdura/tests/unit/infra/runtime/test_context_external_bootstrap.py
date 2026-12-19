@@ -26,7 +26,7 @@ from returns.result import Failure, Success
 
 def _request(**updates):
     return ContextCreateRequest(
-        goal="Execute",
+        instructions="Execute",
         spec=ContextCreateSpec(
             model_id=ModelId("model"),
             **{"mcp_servers": (), **updates},

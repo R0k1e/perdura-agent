@@ -310,7 +310,7 @@ def state_with_active_step(mode: StepMode = StepMode.NORMAL) -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="Research",
+                instructions="Research",
             ),
         )
     )

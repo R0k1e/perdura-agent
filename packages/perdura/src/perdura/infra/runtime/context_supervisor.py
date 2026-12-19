@@ -498,7 +498,7 @@ class ContextSupervisor:
                 raise self._unavailable_error(context_id) from error
             return metadata
 
-    async def read_goal_creator_operation(
+    async def read_current_operation(
         self, context_id: ContextId, operation_id: OperationId
     ) -> NativeOperationRecord:
         await self._owner(self._entry(context_id))
@@ -515,11 +515,11 @@ class ContextSupervisor:
             )
         except CurrentStateRecordMissing as error:
             raise LookupError(
-                f"No creator Operation with operation_id={operation_id!r}"
+                f"No Operation with operation_id={operation_id!r}"
             ) from error
         operation = CONTEXT_OPERATION.decode_record(record)
         if operation.context_id != context_id:
-            raise ValueError("Creator Operation belongs to another Context")
+            raise ValueError("Operation belongs to another Context")
         return operation
 
     async def read_replay_step(
@@ -1002,13 +1002,13 @@ class ContextSupervisor:
                 layer=entry.intent.layer,
                 title=entry.intent.title,
                 title_source=entry.intent.title_source,
-                goal=entry.intent.goal,
-                goal_signature=entry.intent.goal_signature,
+                instructions=entry.intent.instructions,
                 creation_requires_activation=entry.intent.creation_preparation
                 is not None,
                 provisioning_message_id=entry.provisioning_message_id,
                 declarations=entry.intent.initial_declarations,
             ),
+            workspace_grants=entry.intent.initial_workspace_grants,
             resources=ResourceState(
                 scope=ResourceScope.CONTEXT, records=entry.intent.initial_resources
             ),

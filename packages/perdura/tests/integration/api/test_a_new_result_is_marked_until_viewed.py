@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost
@@ -75,14 +77,14 @@ async def _mark(
 async def _completed_workspace(host: LaneHost, key: str, goal: str) -> str:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=goal,
+            instructions=goal,
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(key),
     )
     assert isinstance(created, Success), created
-    completed = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    completed = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(completed, Success), completed
     return str(completed.unwrap().context_id)
@@ -117,14 +119,14 @@ async def test_a_result_is_unseen_until_its_version_is_viewed(
     lane_inference.load((_SUBMIT_RUN,))
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Review the evidence.",
+            instructions="Review the evidence.",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("new-result-is-marked-run"),
     )
     assert isinstance(created, Success), created
-    completed = await wait_for_context_completion(
-        host.sdk, SdkContextId(created.unwrap().context_id)
+    completed = await wait_for_store_completion(
+        host.store_root, SdkContextId(created.unwrap().context_id)
     )
     assert isinstance(completed, Success), completed
     context_id = ContextId(completed.unwrap().context_id)

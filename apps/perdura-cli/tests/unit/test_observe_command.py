@@ -108,7 +108,7 @@ async def _commit_recorded_context_directory(
                             layer=AgentRole.PERSONAL,
                             operation_id=OperationId("personal-provision"),
                             title="Personal",
-                            goal="",
+                            instructions="",
                             initial_responsible=responsible_descriptor(parent),
                             initial_declarations=ContextDeclarations(),
                             parent_endpoint=None,
@@ -144,7 +144,7 @@ async def _commit_recorded_context_directory(
                         else AgentRole.WORKSPACE,
                         operation_id=OperationId("provision"),
                         title="Recorded Context",
-                        goal="",
+                        instructions="",
                         initial_responsible=responsible_descriptor(context_id),
                         initial_declarations=ContextDeclarations(),
                         parent_endpoint=responsible_descriptor(parent)

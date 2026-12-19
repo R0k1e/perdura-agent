@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from perdura.abi.execution.syscall import operation_outcome_certainty
 from perdura.abi.notice.agent_context import TimezonePolicy
 from perdura.abi.tool.availability import AgentRole
+from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_definitions import inference_reply_input
 from perdura.kernel.context.code_run_state import (
     CODE_RUN_SETTLED,
@@ -38,6 +39,7 @@ from perdura.kernel.execution.agent_prompt import (
 )
 from perdura.kernel.execution.context_state_elements import (
     StateReading,
+    WorkspaceReading,
     current_state_entries,
     overridden,
 )
@@ -106,9 +108,21 @@ MAINTENANCE_PROTOCOL = (
 )
 
 _PERSONAL_PROTOCOL = (
-    " Delegate to an existing Workspace using its AgentHandle: message = await"
-    " workspace.send(instruction). Use a context_id from the workspace list."
-    " The Workspace answers on the original conversation."
+    " Current state lists each Workspace with what it is doing and how far your"
+    " delegations there are. Hand a request to one of them, or to a new one"
+    " for a continuing project: agent = await workspace.open(instructions)."
+    " item = await agent.delegate(task, returns=...) gives the WorkItem it owns; its"
+    " result reaches the person under their request, and await item returns"
+    " it to you. The person's follow-ups under a delegated request reach that"
+    " Workspace without waking you. To handle a stream of messages without"
+    " waking, subscribe events.source.messages(channel=..., sender=...) with an"
+    " async action; raise NeedsDecision in it for a message you must see."
+)
+
+_WORKSPACE_PROTOCOL = (
+    " Where agents.create is available, child = await"
+    " agents.create(instructions) makes a helper in this Workspace, and await"
+    " child.delegate(task, returns=...) gives it work."
 )
 _OMITTED_ID_LIMIT = 40
 
@@ -141,8 +155,8 @@ def _agent_section(state: ContextState) -> str:
     record = state.record
     text = f"[Agent]\nContext {record.context_id}, role {record.layer.value}."
     if record.layer is AgentRole.PERSONAL:
-        text += _PERSONAL_PROTOCOL
-    return text
+        return text + _PERSONAL_PROTOCOL
+    return text + _WORKSPACE_PROTOCOL
 
 
 def _omission_line(omitted: tuple[str, ...], *, maintenance: bool) -> str:
@@ -196,7 +210,7 @@ def render_inference_prompt(
     *,
     conversation_anchor: MessageId | None = None,
     maintenance: bool = False,
-    extra_state: tuple[ContextEntry, ...] = (),
+    workspaces: tuple[WorkspaceReading, ...] = (),
     now: OccurredAt | None = None,
     budget_chars: int | None = None,
 ) -> RenderedInference:
@@ -208,9 +222,11 @@ def render_inference_prompt(
     """
 
     view = context_view(state, now=now)
-    reading = StateReading(state, now=now, current_run=run.invocation.run_id)
+    reading = StateReading(
+        state, now=now, current_run=run.invocation.run_id, workspaces=workspaces
+    )
     current_state = overridden(
-        current_state_entries(reading, extra_state),
+        current_state_entries(reading),
         state.context_sections.head.state_overrides,
     )
     staged = state.context_sections.head.maintenance
@@ -351,8 +367,8 @@ def _wake_input(
         revised = ContextMetadataChanged.model_validate(frame.payload)
         return {
             "instructions_revision": {
-                "previous": revised.previous_goal,
-                "instructions": revised.goal,
+                "previous_instructions": revised.previous_instructions,
+                "instructions": revised.instructions,
             }
         }
     if frame.meta.name != CODE_RUN_SETTLED:
@@ -361,7 +377,22 @@ def _wake_input(
         return {"input": _inbox_input(state, origin.input_message_id)}
     settlement = CodeRunSettlement.model_validate(frame.payload)
     if settlement.decision is not None:
-        return {"code_decision": settlement.decision.model_dump(mode="json")}
+        decision: dict[str, object] = {
+            "code_decision": settlement.decision.model_dump(mode="json")
+        }
+        claimed = (
+            None
+            if settlement.claimed_message_id is None
+            else message_by_id(state.communication, settlement.claimed_message_id)
+        )
+        if claimed is not None:
+            # A subscription handed over the message it claimed. Its text is
+            # in the tail, under the same message id.
+            decision["message"] = {
+                "message_id": str(claimed.message_id),
+                "channel_id": str(claimed.channel_id),
+            }
+        return decision
     code_run = str(settlement.claim.code_run_id)
     current: dict[str, object] = {
         "code_run_settled": code_run,

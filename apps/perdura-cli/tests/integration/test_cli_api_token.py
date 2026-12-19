@@ -115,8 +115,7 @@ async def test_remote_cli_sends_the_owner_token_only_in_authorization(
 
     assert request.method == "POST"
     creation = ContextCreateRequest.model_validate_json(request.payload)
-    assert creation.goal == "Read a file"
-    assert creation.args.root == {}
+    assert creation.instructions == "Read a file"
     assert creation.spec.model_id == "test-model"
     assert creation.spec.mcp_servers == []
     assert dict(request.headers)["authorization"] == f"Bearer {token}"

@@ -54,7 +54,6 @@ def test_me_is_frozen_and_mailbox_uses_the_exact_current_message_tuple() -> None
         context_id=_CONTEXT_ID,
         run_id=RunId("run-1"),
         step_id=StepId("step-3"),
-        arguments={"input": 1},
     )
     messages = binding.mailbox[3]
     context = binding.context
@@ -63,10 +62,9 @@ def test_me_is_frozen_and_mailbox_uses_the_exact_current_message_tuple() -> None
         item.meta.model_dump(mode="json") for item in visible
     )
     assert binding.mailbox[3] is messages
-    assert binding.context.args == {"input": 1}
-    assert binding.context.goal == "Do it"
-    assert binding.goal == "Do it"
-    assert isinstance(binding.goal, str)
+    assert binding.context.instructions == "Do it"
+    assert binding.instructions == "Do it"
+    assert isinstance(binding.instructions, str)
     assert binding.started_at == "1970-01-01T00:00:09+00:00"
     with pytest.raises(ValidationError):
         context.__setattr__("context_id", ContextId("other-context"))

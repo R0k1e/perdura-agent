@@ -138,14 +138,7 @@ class ContextAgentReads:
                 ):
                     continue
                 observation = await context_read_observation(state, self._messages)
-                children.append(
-                    {
-                        **observation.model_dump(mode="json"),
-                        "operation_id": None
-                        if state.record.goal_signature.creator is None
-                        else state.record.goal_signature.creator.operation_id,
-                    }
-                )
+                children.append(observation.model_dump(mode="json"))
             return _JSON.validate_python({"items": children})
 
     async def search(

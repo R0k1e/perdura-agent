@@ -13,7 +13,7 @@ import type { DashboardContextDirectoryItemViewOutput } from "@/generated/ui/sch
 
 it("refreshes activity, ties, membership and metadata from the current directory snapshot", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true; window.localStorage.clear();
-  const row = (context_id: string, latest_step_activity_at: number | null): DashboardContextDirectoryItemViewOutput => ({ waits_only_for_reply: false, layer: "workspace", context_id, parent_context_id: null, availability: "available", title: context_id, goal: null, lifecycle: "open", revision: 1, latest_step_activity_at, pending_request_count: 0, failed_run_count: 0 });
+  const row = (context_id: string, latest_step_activity_at: number | null): DashboardContextDirectoryItemViewOutput => ({ waits_only_for_reply: false, layer: "workspace", context_id, parent_context_id: null, availability: "available", title: context_id, instructions: null, lifecycle: "open", revision: 1, latest_step_activity_at, pending_request_count: 0, failed_run_count: 0 });
   const container = document.createElement("div"); const root = createRoot(container);
   const render = async (items: readonly DashboardContextDirectoryItemViewOutput[]) => { await act(async () => root.render(<NoticeStoreProvider><WorkDirectory receivedAt={Date.now()} observedAt={110} personalContextId="personal" connectionId="remote" items={items} onOpen={vi.fn()} /></NoticeStoreProvider>)); };
   const ids = () => [...container.querySelectorAll("article")].map((article) => article.getAttribute("data-context-id"));
@@ -34,7 +34,7 @@ describe("work owner availability", () => {
   it("delegates workspace operations to the shared lifecycle actions", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement("div"), root = createRoot(container);
-    await act(async () => root.render(<WorkDirectory observedAt={110} receivedAt={Date.now()} personalContextId={null} connectionId="local" onOpen={vi.fn()} items={[{ waits_only_for_reply: false, layer: "workspace", context_id: "work", parent_context_id: null, availability: "available", title: "Research", goal: null, lifecycle: "open", revision: 1 }]} />));
+    await act(async () => root.render(<WorkDirectory observedAt={110} receivedAt={Date.now()} personalContextId={null} connectionId="local" onOpen={vi.fn()} items={[{ waits_only_for_reply: false, layer: "workspace", context_id: "work", parent_context_id: null, availability: "available", title: "Research", instructions: null, lifecycle: "open", revision: 1 }]} />));
     expect(container.querySelector(".personal-work-card-menu [data-workspace-actions]")).not.toBeNull();
     await act(async () => root.unmount());
   });
@@ -48,7 +48,7 @@ describe("work owner availability", () => {
     const root = createRoot(container);
     const onOpen = vi.fn();
     await act(async () => root.render(<NoticeStoreProvider><WorkDirectory receivedAt={Date.now()} observedAt={110} personalContextId={null} connectionId="remote" onOpen={onOpen} items={[{ waits_only_for_reply: false, layer: "workspace",
-      context_id: "owner", parent_context_id: null, availability: "unavailable", title: "Research", goal: "Prior goal", lifecycle: "open", revision: 2,
+      context_id: "owner", parent_context_id: null, availability: "unavailable", title: "Research", instructions: "Prior goal", lifecycle: "open", revision: 2,
       pending_request_count: 0, failed_run_count: 0, unavailable_reason: "Endpoint disconnected",
     }]} /></NoticeStoreProvider>));
     expect(container.querySelector("h2")?.textContent).toBe("Research");
@@ -65,7 +65,7 @@ describe("work owner availability", () => {
   it("filters the backend closed lifecycle into the archived group", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement("div"), root = createRoot(container);
-    const base = {waits_only_for_reply: false, layer: "workspace", parent_context_id:null, availability:"available", goal:null, revision:1} as const;
+    const base = {waits_only_for_reply: false, layer: "workspace", parent_context_id:null, availability:"available", instructions:null, revision:1} as const;
     await act(async()=>root.render(<WorkDirectory observedAt={110} receivedAt={Date.now()} connectionId="remote" personalContextId={null} onOpen={vi.fn()} items={[{ ...base,context_id:"live",title:"Live",lifecycle:"open"},{ ...base,context_id:"archived",title:"Archived workspace",lifecycle:"closed"}]} />));
     expect([...container.querySelectorAll("article h2")].map(node=>node.textContent)).toEqual(["Live"]);
     await act(async()=>[...container.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent?.startsWith("Archived"))?.click());
@@ -87,7 +87,7 @@ describe("work owner availability", () => {
       { contextId: "empty-second", activity: null, archived: false }, { contextId: "archived-empty", activity: null, archived: true },
     ].map(({ contextId, activity }) => ({
       context_id: contextId, parent_context_id: null, layer: "workspace" as const, availability: "available" as const,
-      title: contextId, waits_only_for_reply: false, goal: null, lifecycle: contextId.startsWith("archived-") ? "closed" as const : "open" as const, revision: 1,
+      title: contextId, waits_only_for_reply: false, instructions: null, lifecycle: contextId.startsWith("archived-") ? "closed" as const : "open" as const, revision: 1,
       pending_request_count: 0, failed_run_count: 0, unavailable_reason: null, latest_step_activity_at: activity,
     }));
     const container = document.createElement("div");
@@ -106,7 +106,7 @@ describe("work owner availability", () => {
 
 it("uses the personal Agent identity for directory exclusion and remains contactable after execution", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true; window.localStorage.clear();
-  const item = { waits_only_for_reply: false, layer: "workspace" as const, parent_context_id: null, availability: "available" as const, title: "Same name", goal: "Review sources", lifecycle: "open" as const, revision: 1, pending_request_count: null, failed_run_count: null };
+  const item = { waits_only_for_reply: false, layer: "workspace" as const, parent_context_id: null, availability: "available" as const, title: "Same name", instructions: "Review sources", lifecycle: "open" as const, revision: 1, pending_request_count: null, failed_run_count: null };
   const container = document.createElement("div"); const root = createRoot(container);
   await act(async () => root.render(<NoticeStoreProvider><WorkDirectory receivedAt={Date.now()} observedAt={110} personalContextId="personal" connectionId="native" onOpen={vi.fn()} items={[{ ...item, layer: "personal", context_id: "personal" }, { ...item, context_id: "work", latest_step_activity_at: 1700000000, latest_run: { context_id: "work", run_id: "run", name: "Source review", phase: "succeeded", admitted_at: 1, settled_at: 2 } }]} /></NoticeStoreProvider>));
   expect([...container.querySelectorAll("article")].map((card) => card.getAttribute("data-context-id"))).toEqual(["work"]);
@@ -119,7 +119,7 @@ it("uses the personal Agent identity for directory exclusion and remains contact
 it("renders canonical preview and known positive counts while keeping unknown observations quiet", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true; window.localStorage.clear();
   const container = document.createElement("div"); const root = createRoot(container);
-  const base = { waits_only_for_reply: false, layer: "workspace" as const, parent_context_id: null, availability: "available" as const, goal: "Check the original references", lifecycle: "open" as const, revision: 1, pending_request_count: 0, failed_run_count: 0 };
+  const base = { waits_only_for_reply: false, layer: "workspace" as const, parent_context_id: null, availability: "available" as const, instructions: "Check the original references", lifecycle: "open" as const, revision: 1, pending_request_count: 0, failed_run_count: 0 };
   await act(async () => root.render(<NoticeStoreProvider><WorkDirectory receivedAt={Date.now()} observedAt={110} personalContextId={null} connectionId="remote" onOpen={vi.fn()} items={[
     { ...base, context_id: "decision-work", title: "Source review", contextual_preview: { context_id: "decision-work", channel_id: "operator", message_id: "choose", title: "Choose the primary source", description: "Two recorded sources disagree", permissions: [], asked_at: 1 }, active_work_item_count: 2, result_head_count: 1, pending_request_count: 1, latest_step_activity_at: 10 },
     { ...base, context_id: "unknown-work", title: "Unknown observations", contextual_preview: null, active_work_item_count: null, result_head_count: null, pending_request_count: null, failed_run_count: null, latest_step_activity_at: null },
@@ -152,7 +152,7 @@ it("ticks a live work card from its server observation and fixes its duration wh
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   const receivedAt = Date.now(); const container = document.createElement("div"); const root = createRoot(container);
-  const item: DashboardContextDirectoryItemViewOutput = { waits_only_for_reply: false, layer: "workspace", context_id: "work", title: "Active work", goal: "Review the report", lifecycle: "open", parent_context_id: null, revision: 1, availability: "available", latest_run: { context_id: "work", run_id: "run", name: "Review", phase: "running", admitted_at: 100, started_at: 100 } };
+  const item: DashboardContextDirectoryItemViewOutput = { waits_only_for_reply: false, layer: "workspace", context_id: "work", title: "Active work", instructions: "Review the report", lifecycle: "open", parent_context_id: null, revision: 1, availability: "available", latest_run: { context_id: "work", run_id: "run", name: "Review", phase: "running", admitted_at: 100, started_at: 100 } };
   const render = (row = item) => root.render(<NoticeStoreProvider><WorkDirectory receivedAt={receivedAt} observedAt={110} personalContextId={null} connectionId="remote" items={[row]} onOpen={vi.fn()} /></NoticeStoreProvider>);
   try {
     await act(async () => render());

@@ -18,6 +18,7 @@ from helpers.http_app import (
     read_test_run_steps,
 )
 from helpers.queued_inference import execute_python_turn, scripted_inference
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.json import JsonObject, validate_json_object_projection
 from perdura.abi.notice.agent_context import AgentDataPlaneSectionKind
@@ -27,13 +28,13 @@ from perdura.contracts.dashboard.steps import (
 )
 from perdura.infra.persistence.context.layout import context_memory_root
 from perdura.kernel.communication.context_opening import operator_channel_id
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId, RunId, StepId
 from perdura.sdk import (
     ChannelId,
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
     MessageRequest,
 )
@@ -146,7 +147,7 @@ async def _observation(
             ) as client:
                 result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="keep notes about the deploy window",
+                        instructions="keep notes about the deploy window",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -161,12 +162,11 @@ async def _observation(
                 )
                 assert isinstance(completed, Success), completed
                 assert (
-                    completed.unwrap().execution_status is ContextExecutionStatus.IDLE
+                    context_execution_status(completed.unwrap().state)
+                    is ContextExecutionStatus.IDLE
                 ), completed
-                goal = await client.contexts.result(SdkContextId(parent.context_id))
-                assert isinstance(goal, Success), goal
                 parent_report = _json_object(
-                    goal.unwrap().output, context="memory index Context output"
+                    completed.unwrap().output, context="memory index Context output"
                 )
                 context_id = ContextId(parent.context_id)
                 parent_run_id = (

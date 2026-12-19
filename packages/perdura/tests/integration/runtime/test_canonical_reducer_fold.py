@@ -16,7 +16,7 @@ Migration map from the retired Task/Step fold:
   duplicate-message no-op assertion is retired; native command receipt replay
   remains asserted in
   ``test_context_run_execution.test_native_run_return_and_queued_cancel_recover_exact_step``.
-- Public usage still compares ContextCompletionReport totals with its exact Run's Steps, now
+- Public usage still compares RunOutcome totals with its exact Run's Steps, now
   addressed by ``context_id`` and ``run_id``.
 """
 
@@ -26,7 +26,7 @@ import functools
 from dataclasses import dataclass
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.http_app import read_test_context_steps
 from helpers.http_sdk_lane_app import LaneHost
@@ -69,6 +69,7 @@ from perdura.kernel.execution.models import (
 )
 from perdura.kernel.execution.opening_brief import opening_brief_message_ids
 from perdura.kernel.execution.opening_facts import RunOpeningFacts
+from perdura.kernel.execution.usage import job_spend
 from perdura.kernel.messaging.command import CommandDefinition
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
@@ -112,13 +113,7 @@ from perdura.primitive.identities import (
     StepId,
     StepSeq,
 )
-from perdura.sdk import (
-    Client,
-    ContextCompletionReport,
-    ContextCreateRequest,
-    ContextCreateSpec,
-    IdempotencyKey,
-)
+from perdura.sdk import Client, ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as RemoteContextId
 from returns.result import Success
 
@@ -183,7 +178,7 @@ def _initial_run_state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Canonical fold",
-                goal="Exercise native Run facts",
+                instructions="Exercise native Run facts",
             ),
         )
     )
@@ -478,10 +473,10 @@ def test_checkpoint_is_only_a_cache_whose_removal_cannot_change_the_result(
     assert restored == full
 
 
-async def _execute_run(client: Client, task: str) -> ContextCompletionReport:
+async def _execute_run(client: Client, task: str) -> RunOutcome:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -515,16 +510,15 @@ async def test_run_usage_accumulation_matches_reference_arithmetic(
 
     assert reference_output > 0
 
-    assert result.usage.input_tokens.root == reference_input
+    usage = job_spend(result.state, result.state.record.context_id).usage
 
-    assert result.usage.output_tokens.root == reference_output
+    assert usage.input_tokens == reference_input
 
-    assert result.usage.total_tokens.root == reference_input + reference_output
+    assert usage.output_tokens == reference_output
 
-    assert (
-        result.usage.total_tokens.root
-        == result.usage.input_tokens.root + result.usage.output_tokens.root
-    )
+    assert usage.total_tokens == reference_input + reference_output
+
+    assert usage.total_tokens == (usage.input_tokens or 0) + (usage.output_tokens or 0)
 
     # Setup precondition: the Run really did consume model tokens, and the
     # per-Step public read API already accounts for them.

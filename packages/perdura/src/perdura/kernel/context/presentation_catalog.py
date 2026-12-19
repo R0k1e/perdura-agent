@@ -58,7 +58,7 @@ from perdura.kernel.context.events.visibility import (
 from perdura.kernel.context.metadata_commands import CONTEXT_METADATA_CHANGED
 from perdura.kernel.context.metadata_transform import (
     CONTEXT_METADATA_CHANGED_VISIBILITY,
-    GoalRevisedPresentation,
+    InstructionsRevisedPresentation,
 )
 from perdura.kernel.context.result_delivered import (
     CONTEXT_RESULT_DELIVERED,
@@ -205,7 +205,7 @@ def install_context_message_presentations(
     _install_work_tool_result_guide(guide_registry)
     _install_events_subscribe_result_guide(guide_registry)
     _install_context_change_presentation(registry)
-    _install_goal_revised_presentation(registry)
+    _install_instructions_revised_presentation(registry)
     _install_skill_change_presentation(registry)
     _install_event_fired_presentation(registry)
     registry.register_presentation(
@@ -467,12 +467,14 @@ def _install_skill_change_presentation(registry: MessageDefinitionRegistry) -> N
         )
 
 
-def _install_goal_revised_presentation(registry: MessageDefinitionRegistry) -> None:
-    """Wake the Agent once when the operator revises the Context goal text."""
+def _install_instructions_revised_presentation(
+    registry: MessageDefinitionRegistry,
+) -> None:
+    """Wake the Agent once when its creator revises the Context instructions."""
 
     registry.register_presentation(
         CONTEXT_METADATA_CHANGED,
-        MessagePresentation(projector=GoalRevisedPresentation()),
+        MessagePresentation(projector=InstructionsRevisedPresentation()),
         owner="core.context-metadata",
         visibility=CONTEXT_METADATA_CHANGED_VISIBILITY,
     )

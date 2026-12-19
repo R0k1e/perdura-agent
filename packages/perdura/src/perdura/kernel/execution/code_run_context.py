@@ -68,7 +68,7 @@ def code_run_context_binding(
         raise ValueError("A CodeRun's Context has no canonical operator Channel")
     return CodeRunContextBinding(
         context_id=context_id,
-        goal=state.record.goal,
+        instructions=state.record.instructions,
         workspace=workspace,
         agentdir=agentdir,
         userdir=userdir,

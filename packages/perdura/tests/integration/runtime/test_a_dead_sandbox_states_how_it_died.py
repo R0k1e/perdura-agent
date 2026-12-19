@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from helpers.context_completion import RunOutcomeStatus
 from helpers.queued_inference import ExecutePythonTurn, execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
 from helpers.runtime_budgets import DEFAULT_MAX_SYSTEM_RECOVERY_RESTARTS
@@ -33,7 +34,6 @@ from perdura.kernel.execution.sandbox_errors import (
     is_dead_residency_error,
 )
 from perdura.kernel.run.projections import StepProjection
-from perdura.sdk import ContextExecutionStatus
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -184,9 +184,7 @@ async def test_a_dead_sandbox_states_its_signal_and_a_deadline_kill_its_bound(
         task="end the sandbox process once, then compute past the deadline once",
     )
 
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
-    )
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
     _assert_exact_execution_origins(run)
     died, killed, _recovered = run.steps()
 
@@ -254,7 +252,7 @@ async def test_deaths_by_different_signals_are_one_signature(
         task="end the sandbox process four ways",
     )
 
-    assert run.result.execution_status is ContextExecutionStatus.FAILED
+    assert run.result.status is RunOutcomeStatus.FAILED
     _assert_exact_execution_origins(run)
     first_attempt = run.steps()[: len(signals)]
     assert len({step.attempt for step in first_attempt}) == 1

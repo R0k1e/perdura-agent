@@ -71,7 +71,6 @@ from perdura.kernel.execution.capability_listing import (
     BoundSkill,
     RunBoundCapabilityListing,
 )
-from perdura.kernel.execution.namespace_generation import dump_namespace
 from perdura.kernel.execution.namespace_state import StepRuntimePreparation
 from perdura.kernel.execution.opening_brief import (
     RUN_OPENING_BRIEF,
@@ -80,7 +79,6 @@ from perdura.kernel.execution.opening_brief import (
     run_opening_brief_guide,
 )
 from perdura.kernel.execution.opening_facts import RunOpeningFacts
-from perdura.kernel.execution.python_value import PythonValueGraph
 from perdura.kernel.execution.runtime_context import (
     StepContextBinding,
     StepDashboardBinding,
@@ -104,7 +102,7 @@ from perdura.primitive.identities import (
     StepId,
     StepSeq,
 )
-from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
+from pydantic import BaseModel, ConfigDict
 
 LEVELS = ("default",)
 type Role = Literal["root", "child", "Personal"]
@@ -308,13 +306,6 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
     opening_skill = BoundSkill(name=skill.name, description=skill.description)
     manual_cache: dict[str, tuple[dict[str, InfoDoc], tuple[str, ...]]] = {}
     inventory_seconds = render_seconds = 0.0
-    return_contract = PythonValueGraph(
-        payload=dump_namespace(
-            TypeAdapter(
-                bool | int | float | str | list[JsonValue] | dict[str, JsonValue]
-            )
-        )
-    )
     loaded = load_agent_definition(step_compute_seconds=60)
     for level in LEVELS:
         registry = builtin_registry()
@@ -327,7 +318,7 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                     context_id=context_id,
                     parent_context_id=parent,
                     layer=layer,
-                    goal=goal,
+                    instructions=goal,
                 )
             )
             configuration = resolve_context(ContextLineage(nodes=tuple(lineage)))
@@ -343,7 +334,9 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
             context = AgentContext(
                 definition=definition,
                 data_plane=AgentDataPlane(
-                    context=AgentDataPlaneContext(context_id=context_id, goal=goal),
+                    context=AgentDataPlaneContext(
+                        context_id=context_id, instructions=goal
+                    ),
                     skills=(),
                     filesystem=AgentDataPlaneFilesystem(
                         workdir=str(root), shared=str(root), user_root=str(root)
@@ -461,14 +454,9 @@ def _render_matrix(root: Path) -> tuple[RenderCase, ...]:
                         shared=root,
                         user_root=root,
                         started_at=started_at,
-                        arguments=None,
-                        return_contract=None,
-                        signature_return_contract=return_contract
-                        if role == "root"
-                        else None,
                         context=StepContextBinding(
                             revision=ContextRevision(context_id=context_id, revision=0),
-                            goal=goal,
+                            instructions=goal,
                             opened_message_id=MessageId("reference-goal"),
                         ),
                         mailbox=messages,

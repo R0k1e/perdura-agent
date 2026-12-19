@@ -15,6 +15,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.conversation_runs import personal_context_id, post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -413,7 +414,7 @@ async def test_a_workspace_agent_keeps_its_own_scope(
             temperature = runtime.state.settings.temperature
             created = await host.http.post(
                 "/ui-api/v1/contexts",
-                json={"goal": f"Keep the notes ({_WORKSPACE})."},
+                json={"instructions": f"Keep the notes ({_WORKSPACE})."},
                 headers=headers("keeper", "keeper"),
             )
             assert created.status_code == 200, created.text
@@ -421,7 +422,8 @@ async def test_a_workspace_agent_keeps_its_own_scope(
             ended = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=workspace_id,
-                predicate=lambda state: state.record.goal_outcome is not None
+                predicate=lambda state: run_outcome(state).status
+                is not RunOutcomeStatus.PENDING
                 or any(run.error is not None for run in state.runs),
                 what="the workspace reaching for the instance",
             )

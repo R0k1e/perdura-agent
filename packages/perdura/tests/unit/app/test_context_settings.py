@@ -27,7 +27,7 @@ def test_frozen_document_uses_exact_owner_revision_and_same_field_controls():
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Root",
-        goal="",
+        instructions="",
         revision=3,
         declarations=ContextDeclarations(
             settings=ExecutionSettings(user_timezone="Asia/Tokyo")
@@ -38,7 +38,7 @@ def test_frozen_document_uses_exact_owner_revision_and_same_field_controls():
         parent_context_id=parent.context_id,
         layer=AgentRole.WORKSPACE,
         title="Leaf",
-        goal="",
+        instructions="",
         revision=7,
     )
     frozen = resolve_context(ContextLineage(nodes=(parent, child)))

@@ -50,7 +50,6 @@ from perdura.infra.runtime.sandbox.blob_store import (
     BlobPurpose,
     SharedBlobStore,
     create_shared_blob_journal,
-    read_shm,
 )
 from perdura.infra.runtime.sandbox.exec_output import shm_put_python_value_impl
 from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
@@ -58,7 +57,6 @@ from perdura.infra.runtime.sandbox.process import SandboxLaunchConfig, SandboxPr
 from perdura.infra.runtime.sandbox.process_home import ProcessHomeRegistry
 from perdura.infra.runtime.sandbox.process_ipc import dispatch_message
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
-from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
 from perdura.infra.runtime.sandbox.zmq_hub import ZMQHub
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.admission import admit_run
@@ -67,7 +65,6 @@ from perdura.kernel.context.filesystem import (
     ContextFilesystemProjection,
     build_context_filesystem_projection,
 )
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import (
     ContextLineage,
@@ -202,8 +199,7 @@ def activation(owner: str, attempt: int = 1) -> RunActivation:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title=owner,
-                goal="",
-                goal_signature=ContextGoalSignature(),
+                instructions="",
                 opened_message_id=MessageId("open"),
             )
         )
@@ -231,7 +227,6 @@ def activation(owner: str, attempt: int = 1) -> RunActivation:
             lineage=ContextLineage(nodes=(state.record,)),
         ),
         run=state.run(run_id),
-        goal_signature=state.record.goal_signature,
         attempt=AttemptOrdinal(attempt),
         settings=state.run(run_id).configuration.settings,
     )
@@ -412,44 +407,13 @@ async def _assert_shared_memory_runtime_ownership(
                     expected_purpose=BlobPurpose.PYTHON_VALUE_TRANSFER,
                     runtime_identity=foreign_launch.runtime_identity,
                 )
-        transferred = await process.consume_python_value_transfer(uid)
+        transferred = store.consume_python_value(
+            uid,
+            expected_purpose=BlobPurpose.PYTHON_VALUE_TRANSFER,
+            runtime_identity=owner.runtime_identity,
+        )
         assert transferred.payload == dump_namespace({"answer": 42})
     finally:
         await process.aclose()
         for foreign_process in foreign_processes:
             await foreign_process.aclose()
-
-
-def test_context_python_value_transfer_uses_its_private_ipc_capability(
-    tmp_path: Path,
-) -> None:
-    directory = create_shared_blob_journal(tmp_path / "owners")
-    store = SharedBlobStore(journal_directory=directory)
-    store.prepare()
-    write_queue: queue.SimpleQueue[list[bytes] | None] = queue.SimpleQueue()
-    context = SandboxProcessContext(
-        patch={"shared_blob_journal_directory": str(directory)},
-        blob_namespace=store.namespace,
-        workdir=str(tmp_path),
-        context_id=ContextId("context-1"),
-        run_id=RunId("run-1"),
-        runtime_identity="runtime-1",
-        write_queue=write_queue,
-    )
-    try:
-        transfer = SandboxCtxBus(context).export_python_value({"answer": 42})
-        parts = write_queue.get_nowait()
-        assert parts is not None
-        message = json.loads(parts[1].decode("utf-8"))
-
-        assert read_shm(transfer.shared_memory_uid, namespace=store.namespace) == {
-            "answer": 42
-        }
-        assert message["uid"] == transfer.shared_memory_uid
-        assert message["type"] == "shm_created"
-        assert message["context_id"] == str(context.context_id)
-        assert message["run_id"] == context.run_id
-        assert parts[0] == context.ipc_capability.encode()
-        assert message["purpose"] == BlobPurpose.PYTHON_VALUE_TRANSFER.value
-    finally:
-        store.retire()

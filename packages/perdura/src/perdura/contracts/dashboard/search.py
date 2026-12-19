@@ -32,8 +32,9 @@ class _SearchHit(BaseModel):
 
 class DashboardWorkspaceSearchHit(_SearchHit):
     title: str
-    # None when the title is the goal's opening and already shows the match.
-    goal: str | None
+    # None when the title is the instructions' opening and already shows the
+    # match.
+    instructions: str | None
     work_item_count: int = Field(ge=0)
 
 

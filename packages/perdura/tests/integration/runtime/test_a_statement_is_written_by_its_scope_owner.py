@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_store_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost
@@ -16,7 +20,6 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.sdk import (
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -55,7 +58,7 @@ async def test_an_agent_statement_is_owned_by_its_context(
     state = host_server_state(host.app)
     started = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="set and read the timezone for this Context",
+            instructions="set and read the timezone for this Context",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -73,16 +76,18 @@ async def test_an_agent_statement_is_owned_by_its_context(
         and (
             snapshot.runs[-1].phase is RunPhase.SUCCEEDED
             or snapshot.runs[-1].phase in {RunPhase.FAILED, RunPhase.CANCELLED}
-            or snapshot.record.goal_outcome is not None
+            or run_outcome(snapshot).status is not RunOutcomeStatus.PENDING
         ),
         what="Context execution to reach SUCCEEDED",
     )
     assert execution_state.runs[-1].phase is RunPhase.SUCCEEDED, execution_state.runs[
         -1
     ]
-    result = await wait_for_context_result(host.sdk, ContextId(receipt.context_id))
+    result = await wait_for_store_completion(
+        host.store_root, ContextId(receipt.context_id)
+    )
     assert isinstance(result, Success), result
-    assert result.unwrap().status is ContextGoalStatus.RETURNED
+    assert result.unwrap().status is RunOutcomeStatus.RETURNED
 
     report = result.unwrap().output
     assert isinstance(report, dict)

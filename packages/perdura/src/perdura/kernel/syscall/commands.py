@@ -33,12 +33,11 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.tool.handle_ready import HandleOperationSubmission, HandleReady
+from perdura.abi.tool.handle_ready import HandleOperationSubmission
 from perdura.abi.tool.results import ShellExecutionInterval
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
-from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.kernel.operation.records import validate_native_source
 from perdura.kernel.operation.result_storage import result_value_ref
 from perdura.kernel.syscall.messages import (
@@ -84,7 +83,6 @@ RECORD_SYSCALL_FAILURE = CommandName("syscall.record_failure")
 RECORD_SYSCALL_OUTCOME_UNKNOWN = CommandName("syscall.record_outcome_unknown")
 RECORD_SYSCALL_TIMED_OUT = CommandName("syscall.record_timed_out")
 RECORD_SYSCALL_CANCELLED = CommandName("syscall.record_cancelled")
-RESTATE_HANDLE_READY = CommandName("syscall.restate_handle_ready")
 
 
 class RecordSyscallRequest(BaseModel):
@@ -241,45 +239,6 @@ class RecordSyscallTimedOut(_RecordSyscallSettlementError):
 
 class RecordSyscallCancelled(_RecordSyscallSettlementError):
     """Record that cancellation occurred before any external effect."""
-
-
-class RestateHandleReady(BaseModel):
-    """Tell a settled Operation's owner that what it settled on changed.
-
-    A creator's result Operation settles once, at its child's first goal
-    outcome; each later outcome reaches the creator as this readiness, which
-    records nothing on the Operation.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    ready: HandleReady
-    message_id: MessageId
-    occurred_at: OccurredAt
-
-
-def decide_restate_handle_ready(
-    command: RestateHandleReady,
-    state: OperationState,
-) -> tuple[Message, ...]:
-    """The restated readiness; no Operation terminal causes it."""
-
-    operation = state.require(command.ready.operation_id)
-    if operation.outcome is None:
-        raise ValueError(
-            "syscall.restate_handle_ready: the Operation has not settled; "
-            f"operation_id={operation.operation_id!r}"
-        )
-    return (
-        _message(
-            name=HANDLE_READY,
-            message_id=command.message_id,
-            occurred_at=command.occurred_at,
-            data=command.ready,
-            caused_by=None,
-            content_authority=operation.request.result_authority,
-        ),
-    )
 
 
 def decide_record_request(
@@ -547,7 +506,6 @@ __all__ = [
     "RECORD_SYSCALL_REQUEST",
     "RECORD_SYSCALL_SUCCESS",
     "RECORD_SYSCALL_TIMED_OUT",
-    "RESTATE_HANDLE_READY",
     "RecordSyscallAuthorization",
     "RecordSyscallCancelled",
     "RecordSyscallExecutionStarted",
@@ -556,7 +514,6 @@ __all__ = [
     "RecordSyscallRequest",
     "RecordSyscallSuccess",
     "RecordSyscallTimedOut",
-    "RestateHandleReady",
     "decide_record_authorization",
     "decide_record_cancelled",
     "decide_record_execution_started",
@@ -565,5 +522,4 @@ __all__ = [
     "decide_record_request",
     "decide_record_success",
     "decide_record_timed_out",
-    "decide_restate_handle_ready",
 ]

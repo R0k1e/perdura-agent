@@ -66,7 +66,7 @@ it("reconciles the first stream join and keeps newer reply counts while paging t
     if (url.pathname.endsWith("/messages")) return Response.json({ messages: [row("root", position, position === 10 ? 1 : 3)], has_more: false, next_cursor: null, stream_cursor: String(position) });
     if (url.pathname.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
     if (url.pathname.endsWith("/reply-thread")) return Response.json({ root: row("root", position, 3), replies: [row(url.searchParams.has("cursor") ? "reply-201" : "reply-1", position)], has_more: !url.searchParams.has("cursor"), next_cursor: url.searchParams.has("cursor") ? null : "reply-200" });
-    if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", goal: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -127,7 +127,7 @@ it.each(["succeeded", "failed", "cancelled"] as const)("keeps a settled %s Agent
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "default-channel", name: "", created_at: 1, is_default: true }, { channel_id: "selected-channel", name: "Selected conversation", created_at: 1, is_default: false }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [recordedMessage], has_more: false, next_cursor: null, stream_cursor: "live" });
     if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [{ context_id: "owner", run_id: "terminal-run", name: "Last execution", phase, admitted_at: 1, started_at: 1, settled_at: 2 }] });
-    if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", goal: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -183,7 +183,7 @@ it.each([
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "operator-channel", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [recordedMessage], has_more: false, next_cursor: null, stream_cursor: "live" });
     if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: pending ? [{ context_id: "owner", channel_id: "operator-channel", message_id: "decision", title: "Approve next action", description: "Recorded approval", asked_at: 1 }] : [], attention_run_id: null, continuation_conditions: continuation ? [{ event_id: "timer-event", source_message_id: "timer-message", next_fire_at: null, source: { kind: "timer", schedule: "every", seconds: 900, max_fires: 3 } }] : [], plan_counts: null, work_items: [], runs: phase === null ? [] : [{ context_id: "owner", run_id: "active-run", name: "Current execution", phase, admitted_at: 1, started_at: 1, settled_at: null }] });
-    if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", goal: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -234,7 +234,7 @@ it("pages and searches only the selected conversation history and clears an old-
       const older = url.searchParams.has("cursor");
       return Response.json({ messages: [message(owner, owner + (older ? "-older" : "-newest"), owner + (older ? " older source" : " newest source"))], has_more: owner === "worker" && !older, next_cursor: owner === "worker" && !older ? "older" : null, stream_cursor: "live" });
     }
-    if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", goal: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -294,7 +294,7 @@ it.each(["stream-first", "http-first", "unknown-outcome"])("renders one canonica
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: committed ? [row] : [], has_more: false, next_cursor: null, stream_cursor: "cursor" });
     if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
-    if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", goal: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    if (/\/contexts\/[^/]+$/.test(new URL(String(input)).pathname)) return Response.json({ context_id: new URL(String(input)).pathname.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -369,7 +369,7 @@ it("offers Conversation history only with several channels", async () => {
     const path = new URL(String(input)).pathname;
     if (path.endsWith("/channels")) return Response.json(channels);
     if (path.endsWith("/messages")) return Response.json({ messages: [], has_more: false, next_cursor: null, stream_cursor: "live" });
-    if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: path.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", goal: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: path.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -417,7 +417,7 @@ it("preserves the initial unread divider while the visible messages advance the 
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "channel", name: "", created_at: 1, is_default: true, unread_count: firstUnread === null ? 0 : 2, first_unread_message_id: firstUnread }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [message("unread-2", 3), message("unread-1", 2), message("read-1", 1)], has_more: false, next_cursor: null, stream_cursor: "live" });
     if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
-    if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Workspace", goal: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Workspace", instructions: "Continue work", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -461,7 +461,7 @@ it("introduces the empty Personal conversation in the inline presentation", asyn
     if (path.endsWith("/messages")) return Response.json({ messages: [], has_more: false, next_cursor: null, stream_cursor: "empty" });
     if (path.endsWith("/progress")) return Response.json({ context_id: "personal", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
     if (path.endsWith("/personal-context")) return Response.json({ context_id: "personal", responsible: null });
-    return Response.json({ context_id: "personal", layer: "workspace", parent_context_id: null, title: "Personal", goal: "Help the owner", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    return Response.json({ context_id: "personal", layer: "workspace", parent_context_id: null, title: "Personal", instructions: "Help the owner", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
   });
   vi.stubGlobal("fetch", createDashboardTestFetch(fetch));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -497,7 +497,7 @@ it.each([[Locale.EN, "You"], [Locale.ZH_CN, "你"]] as const)("names a workspace
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "channel", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [message("agent-says", "The release draft is ready.", agent), message("person-says", "Publish it.", person)], has_more: false, next_cursor: null, stream_cursor: "live" });
     if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 1, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [] });
-    if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: path.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Release desk", goal: "Publish the release", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: { endpoint_id: "context:owner", display_name: "Assistant", role: "Workspace agent", driver: { model_id: null, description: "" } } });
+    if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: path.split("/").at(-1), layer: "workspace", parent_context_id: null, title: "Release desk", instructions: "Publish the release", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: { endpoint_id: "context:owner", display_name: "Assistant", role: "Workspace agent", driver: { model_id: null, description: "" } } });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -543,7 +543,7 @@ it("shows a Run failure directly after the message whose Run failed, before newe
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "conversation", name: "", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [newer, message], has_more: false, next_cursor: null, stream_cursor: "live" });
     if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 3, pending_requests: [], attention_run_id: "failed-run", continuation_conditions: [], plan_counts: null, work_items: [], runs: [failed] });
-    if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Folder work", goal: "Work inside my folder", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Folder work", instructions: "Work inside my folder", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -591,7 +591,7 @@ it("keeps a failed Run's note after its message while a newer message's Run work
     if (path.endsWith("/messages")) return Response.json({ messages: [newer, failedMessage], has_more: false, next_cursor: null, stream_cursor: "live" });
     if (path.endsWith("/runs/failed-run")) return Response.json({ context_id: "owner", run_id: "failed-run", cursor: "1", observed_at: 3, run: failed, step_count: 1, steps: [], observed_namespace_step: null, configuration: { lineage: [], settings: {}, setting_origins: [], plugins: [], secrets: [], permission_scopes: [] } });
     if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 3, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [{ context_id: "owner", run_id: "newer-run", name: "Instead", phase: newerPhase, admitted_at: 3, started_at: 3, settled_at: newerPhase === "succeeded" ? 4 : null }] });
-    if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Failing chat", goal: "Do the thing", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
+    if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Failing chat", instructions: "Do the thing", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

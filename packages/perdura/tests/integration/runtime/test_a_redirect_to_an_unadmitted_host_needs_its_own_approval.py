@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.grounded_work_prelude import grounded_programs
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -138,19 +139,14 @@ async def test_a_redirect_to_an_unadmitted_host_is_refused_before_it_is_reached(
                     ended = await wait_for_context_state(
                         state,
                         context_id=created.context_id,
-                        predicate=lambda current: current.record.goal_outcome
-                        is not None,
-                        what="the goal to report the refused redirect",
+                        predicate=lambda current: run_outcome(current).status
+                        is not RunOutcomeStatus.PENDING,
+                        what="the Run to report the refused redirect",
                     )
                     assert _pending(ended) == ()
                     assert first.hits("/start") == 1
                     assert landing.hits("/landed") == 0
-                    completion = await host.http.get(
-                        f"/api/v1/contexts/{created.context_id}/completion",
-                        params={"wait_for_result": True},
-                    )
-                    assert completion.status_code == 200, completion.text
-                    assert completion.json()["output"] != "reached"
+                    assert run_outcome(ended).output != "reached"
 
 
 @pytest.mark.anyio
@@ -184,7 +180,8 @@ async def test_a_denied_first_destination_is_never_reached(
                 await wait_for_context_state(
                     state,
                     context_id=created.context_id,
-                    predicate=lambda current: current.record.goal_outcome is not None,
-                    what="the goal to report the refusal",
+                    predicate=lambda current: run_outcome(current).status
+                    is not RunOutcomeStatus.PENDING,
+                    what="the Run to report the refusal",
                 )
                 assert origin.hits("/start") == 0

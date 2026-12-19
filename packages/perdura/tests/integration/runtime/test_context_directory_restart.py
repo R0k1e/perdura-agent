@@ -176,7 +176,7 @@ async def test_context_directory_intent_and_ack_recover_without_reprovision(
             layer=AgentRole.PERSONAL,
             operation_id=OperationId("create-personal"),
             title="Personal",
-            goal="Coordinate",
+            instructions="Coordinate",
         ),
         message_id=MessageId("provisioning"),
         occurred_at=OccurredAt(1),
@@ -266,7 +266,7 @@ async def test_source_retry_recovers_provisioning_crash_gaps_without_duplicate_f
             source_context_id=parent,
             operation_id=OperationId("interrupted-source-operation"),
             title="Interrupted child",
-            goal="Resume the same provisioning operation",
+            instructions="Resume the same provisioning operation",
             initial_responsible=responsible_descriptor(owner),
             initial_declarations=ContextDeclarations(),
             parent_endpoint=responsible_descriptor(parent),
@@ -480,7 +480,7 @@ async def test_provisioning_service_crosses_both_actual_owners_and_retries(
                 layer=AgentRole.PERSONAL,
                 operation_id=OperationId("source-operation"),
                 title="Personal",
-                goal="Work",
+                instructions="Work",
             )
             ready = await service.create(intent)
             before_retry = await supervisor.snapshot(intent.context_id)

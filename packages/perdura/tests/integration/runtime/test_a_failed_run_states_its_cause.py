@@ -73,7 +73,7 @@ async def test_a_failed_run_states_its_cause_and_is_logged_once(
             async with open_lane_host(store_root) as host:
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Summarise the exports",
+                        instructions="Summarise the exports",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("a-failed-run-states-its-cause"),

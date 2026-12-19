@@ -1,9 +1,10 @@
-"""Perdura reclaims a workspace whose goal is settled and that nothing still uses.
+"""Perdura closes a Context whose Agent finished and that nothing still uses.
 
-An Agent ends its goal with return or RunFailed; it never closes itself.
-Archiving a finished workspace is Perdura's: the residency reconcile loop asks
-this rule about every open workspace at each log advance and at Host start, and
-a workspace that qualifies closes through the one archive cascade. Nothing is
+No Agent closes itself. On the CodeRun runtime a workspace persists until the
+person archives it, and Perdura closes an idle child Agent; on the Step runtime
+it closes a settled workspace. The residency reconcile loop asks this rule
+about every open Context of that layer at each log advance and at Host start,
+and one that qualifies closes through the one archive cascade. Nothing is
 deleted and no timer is involved. A reclaim is told apart from a person's
 archive by its close Command identity, so a message can reopen it.
 """
@@ -12,7 +13,7 @@ from collections.abc import Callable
 from typing import Protocol
 
 from loguru import logger
-from perdura.abi.context import ContextGoalStatus, ContextLifecycle
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
@@ -47,11 +48,11 @@ from perdura.kernel.context.execution_input import (
     pending_context_wake_deliveries,
     prove_read_readiness,
 )
-from perdura.kernel.context.goal_status import run_needing_attention
 from perdura.kernel.context.lifecycle_commands import (
     REQUEST_CONTEXT_CLOSE,
     RequestContextClose,
 )
+from perdura.kernel.context.run_attention import run_needing_attention
 from perdura.kernel.context.scheduling.models import SchedulePhase
 from perdura.kernel.context.state import (
     ContextHistoryNotLoaded,
@@ -80,9 +81,6 @@ from perdura.primitive.identities import (
     PluginName,
 )
 
-# A failed goal is kept for the person to see and retry; only an Agent's own
-# return or completion settles a workspace Perdura may reclaim.
-_RECLAIMABLE_GOALS = frozenset({ContextGoalStatus.RETURNED})
 _SETTLED_EXECUTIONS = frozenset(
     {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.WAITING}
 )
@@ -117,8 +115,10 @@ _SETTLED_DELIVERIES = frozenset({DeliveryPhase.SUCCEEDED, DeliveryPhase.ABANDONE
 
 
 def _reclaimable(state: ContextState) -> bool:
-    outcome = state.record.goal_outcome
-    return outcome is not None and outcome.kind in _RECLAIMABLE_GOALS
+    # A failed execution is kept for the person to see and retry; only an
+    # Agent's own return settles a workspace Perdura may reclaim.
+    latest = state.runs[-1] if state.runs else None
+    return latest is not None and latest.phase is RunPhase.SUCCEEDED
 
 
 def _quiet(
@@ -130,9 +130,14 @@ def _quiet(
 
     # A parked execution counts as settled here: what could wake it, other
     # than a new message, is each checked below.
-    if state.record.paused or any(
-        run.phase not in _SETTLED_EXECUTIONS for run in state.runs
+    if (
+        state.record.paused
+        or state.code_runs.pending
+        or any(run.phase not in _SETTLED_EXECUTIONS for run in state.runs)
     ):
+        return False
+    # The end of a task it delegated still has to reach it.
+    if any(delegation.outcome is None for delegation in state.delegations):
         return False
     # The runtime's own instruction watches live only while an execution does;
     # what the Agent subscribed is what keeps a workspace going.
@@ -160,7 +165,7 @@ def _quiet(
         for delivery in state.delivery.deliveries
     ):
         return False
-    # Open work, waiting or not, is unfinished: a return is refused for it too.
+    # Open work, waiting or not, is unfinished.
     if state.work.open_items(state.record.context_id):
         return False
     # Input that will admit an execution, such as an answer committed while the
@@ -254,8 +259,12 @@ class WorkspaceReclaim:
         coordinator: ContextAdmissionCoordinator,
         deadline: Callable[[], LocalDeadline],
         clock: Callable[[], OccurredAt],
+        layer: AgentRole,
         busy: Callable[[ContextId], bool] = lambda _context_id: False,
     ) -> None:
+        # On the CodeRun runtime a workspace persists and Perdura closes its
+        # idle child Agents; on the Step runtime it closes settled workspaces.
+        self._layer = layer
         self._busy = busy
         self._contexts = contexts
         self._definitions = definitions
@@ -267,21 +276,39 @@ class WorkspaceReclaim:
         self._deadline = deadline
         self._clock = clock
 
+    async def _awaited_by_parent(self, state: ContextState) -> bool:
+        """Whether its parent delegated work it has not yet received the end of."""
+
+        parent_id = state.record.parent_context_id
+        if parent_id is None:
+            return False
+        try:
+            parent = await self._contexts.current(parent_id)
+        except ContextRuntimeUnavailableError:
+            return True
+        return any(
+            delegation.receiver_context_id == state.record.context_id
+            and delegation.outcome is None
+            for delegation in parent.delegations
+        )
+
     async def __call__(self, context_id: ContextId) -> bool:
-        """Close a settled, unused workspace; return whether a close was requested."""
+        """Close a settled, unused Context; return whether a close was requested."""
 
         entry = self._directory().entry(context_id)
-        if entry is None or entry.intent.layer is not AgentRole.WORKSPACE:
+        if entry is None or entry.intent.layer is not self._layer:
             return False
         async with self._coordinator.hold():
             workspace = await self._contexts.current(context_id)
             record = workspace.record
             if record.lifecycle is not ContextLifecycle.OPEN:
                 return False
-            # An empty-goal container holds a worker run from outside; it is
+            # An empty-instructions container holds a worker run from outside; it is
             # settled once every Agent in it is.
-            container = not record.goal and not workspace.runs
+            container = not record.instructions and not workspace.runs
             if not container and not _reclaimable(workspace):
+                return False
+            if await self._awaited_by_parent(workspace):
                 return False
             directory = self._directory()
             members = [workspace]
@@ -336,6 +363,12 @@ class WorkspaceReclaim:
                     evidence.get(member.record.context_id),
                 )
                 for member in members
+            ):
+                return False
+            # On the Step runtime a child Agent works from its creation; one
+            # whose first execution has not been admitted yet is still to run.
+            if self._layer is AgentRole.WORKSPACE and not all(
+                member.runs for member in members[1:]
             ):
                 return False
             # Failed work stays for the person to see and retry, a descendant

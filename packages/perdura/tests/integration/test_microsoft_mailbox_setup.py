@@ -19,7 +19,7 @@ import anyio
 import httpx
 import pytest
 from helpers.builtin_plugins import builtins_with_edited_source
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_store_outcome
 from helpers.host_context_observation import wait_for_context_state, wait_for_parked
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
@@ -428,14 +428,16 @@ async def _bind_email_locally(
     assert bound.status_code == 200, bound.text
 
 
-async def _complete(client: Client, started: ContextCreated) -> None:
-    completed = await wait_for_context_completion(client, ContextId(started.context_id))
-    assert isinstance(completed, Success), completed
-    assert completed.unwrap().execution_error is None, completed
+async def _complete(root: Path, started: ContextCreated) -> None:
+    outcome = await wait_for_store_outcome(
+        root, RuntimeContextId(str(started.context_id))
+    )
+    assert outcome.status is not RunOutcomeStatus.FAILED, outcome.error
 
 
 async def _connect_in_later_run(
     client: Client,
+    root: Path,
     started: ContextCreated,
     inference: QueuedInferenceServer,
     *,
@@ -450,7 +452,7 @@ async def _connect_in_later_run(
     )
     assert isinstance(sent, Success), sent
     await inference.await_script_consumed()
-    await _complete(client, started)
+    await _complete(root, started)
 
 
 async def _email_pin(
@@ -657,7 +659,7 @@ async def test_a_signed_in_microsoft_mailbox_connects(
                         what="the Outlook setup Run to suspend with its goal pending",
                     )
                 else:
-                    await _complete(client, started)
+                    await _complete(root, started)
                 if connect_when == "after-reclaimed-upgrade":
                     await wait_for_context_state(
                         state,
@@ -667,7 +669,7 @@ async def test_a_signed_in_microsoft_mailbox_connects(
                         what="workspace reclaim to finish after mailbox setup",
                     )
                 if connect_when == "later-run":
-                    await _connect_in_later_run(client, started, inference)
+                    await _connect_in_later_run(client, root, started, inference)
                 if connect_when in {"same-run", "later-run"}:
                     await _verify_mail_round_trip(
                         root, context_id, state, graph_messages, smtp
@@ -700,7 +702,7 @@ async def test_a_signed_in_microsoft_mailbox_connects(
                     assert [p["name"] for p in configured["values"]["profiles"]] == [
                         "outlook"
                     ]
-                await _connect_in_later_run(client, started, inference)
+                await _connect_in_later_run(client, root, started, inference)
                 await _verify_mail_round_trip(
                     root, context_id, state, graph_messages, smtp
                 )
@@ -793,7 +795,7 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
             login.confirm_send.set()
             context_id = ContextId(started.context_id)
             if decline:
-                await _complete(client, started)
+                await _complete(root, started)
                 report = await read_written_json_object(
                     root, context_id, context="Microsoft sending consent declined"
                 )
@@ -811,7 +813,7 @@ async def test_a_microsoft_mailbox_can_require_a_second_browser_confirmation(
             await wait_for_parked(state, context_id=started.context_id)
             await _grant_recipient(operator, started)
             await _connect_in_later_run(
-                client, started, inference, turn=_READ_AND_SEND_ONE
+                client, root, started, inference, turn=_READ_AND_SEND_ONE
             )
             await wait_for_context_state(
                 state,
@@ -898,7 +900,7 @@ async def test_microsoft_mailbox_setup_restarts_between_browser_confirmations(
                 _GRAPH_DEVICE_SCOPE,
             )
             login.confirm_send.set()
-            await _complete(client, started)
+            await _complete(root, started)
             await wait_for_context_state(
                 state,
                 context_id=started.context_id,
@@ -956,7 +958,7 @@ async def test_graph_response_drives_the_recorded_email_outcome(
                 "Set up a Microsoft mailbox and send one message.",
             )
             await inference.grant_recipient(operator, started)
-            await _complete(client, started)
+            await _complete(root, started)
             if status == 429:
                 retry = await wait_for_context_state(
                     state,

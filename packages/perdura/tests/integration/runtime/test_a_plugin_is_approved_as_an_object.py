@@ -8,6 +8,7 @@ Context's goal; another Context still asks.
 from pathlib import Path
 
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
@@ -66,7 +67,8 @@ async def _settled(host: LaneHost, context_id: str) -> ContextState:
     state = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+        predicate=lambda snapshot: run_outcome(snapshot).status
+        is not RunOutcomeStatus.PENDING,
         what="the approved Plugin work completed its goal",
     )
     assert state.runs[-1].phase is RunPhase.SUCCEEDED, state.runs[-1]
@@ -78,7 +80,7 @@ async def _workspace(host: LaneHost, goal: str, key: str) -> str:
         "/api/v1/contexts",
         headers=headers(key, key),
         json={
-            "goal": goal,
+            "instructions": goal,
             "spec": {
                 "model_id": SCRIPTED_MODEL_ID,
                 "mcp_servers": [],

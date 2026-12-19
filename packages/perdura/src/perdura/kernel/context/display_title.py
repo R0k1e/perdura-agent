@@ -2,7 +2,7 @@
 
 Use the recorded title when present. The Personal Context displays Perdura
 when its title is missing or still seeded. Other untitled Contexts display a
-clipped goal or their identifier.
+clipped instructions or their identifier.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ def project_context_title(
     layer: AgentRole,
     title: str | None,
     title_source: ContextTitleSource,
-    goal: str,
+    instructions: str,
 ) -> str:
     if layer is AgentRole.PERSONAL and (
         title is None
@@ -34,13 +34,17 @@ def project_context_title(
         return "Perdura"
     if title is not None:
         return title
-    clipped = clip_cell(" ".join(goal.split()), CONTEXT_TITLE_MAX_CHARS)
+    clipped = clip_cell(" ".join(instructions.split()), CONTEXT_TITLE_MAX_CHARS)
     return clipped or str(context_id)
 
 
 def context_display_title(record: ContextMetadata) -> str:
     return project_context_title(
-        record.context_id, record.layer, record.title, record.title_source, record.goal
+        record.context_id,
+        record.layer,
+        record.title,
+        record.title_source,
+        record.instructions,
     )
 
 

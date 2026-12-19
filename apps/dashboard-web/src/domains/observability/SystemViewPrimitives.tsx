@@ -98,7 +98,7 @@ export function PanelBody<T>({
 }
 
 export function displayContext(context: DashboardContextDirectoryItemViewOutput): string {
-  return context.title || context.goal || shortId(context.context_id);
+  return context.title || context.instructions || shortId(context.context_id);
 }
 
 export function fmtNum(value: number | null | undefined): string {

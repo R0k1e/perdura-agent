@@ -1,13 +1,17 @@
-"""A WorkItem cites its Context goal through the Context's opening Message.
+"""A WorkItem cites its Context instructions through the opening Message.
 
-The reference grounds creation, renders the goal's coordinate and excerpt, and
+The reference grounds creation, renders the instructions' coordinate and excerpt, and
 resolves to the same Context Handle from the creating and later Steps.
 """
 
 from __future__ import annotations
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
 from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
@@ -20,12 +24,7 @@ from helpers.queued_inference import (
 from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SdkContextId
 from returns.result import Success
 
@@ -37,7 +36,7 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 _TASK_TEXT = "Extract the title of every PDF in the inbox folder."
 
 _CITE_THE_DESCRIPTION = execute_python_turn(
-    "Creating the WorkItem this Context's goal calls for.",
+    "Creating the WorkItem this Context's instructions call for.",
     """observation = me.mailbox[0][0]
 cited_description = await work.create(
     "extract the titles", refs=[me.context], done_when=["the titles are extracted"]
@@ -51,7 +50,7 @@ report = {
     "description_only_refs_are_the_items": [cited_description.refs[0] is me.context],
     "displays": list(cited.ref_displays),
     "step": me.step,
-    "description": me.goal,
+    "description": me.instructions,
     "refs_are_the_items": [cited.refs[0] is me.context, cited.refs[1] is observation],
 }""",
 )
@@ -62,7 +61,7 @@ _READ_REFS_LATER = execute_python_turn(
     cited.refs[0] is me.context,
     cited.refs[1] is me.mailbox[0][0],
 ]
-report["later_description"] = cited.refs[0].goal
+report["later_description"] = cited.refs[0].instructions
 report["later_description_only_is_the_item"] = cited_description.refs[0] is me.context
 await cited.cancel()
 await cited_description.cancel()
@@ -85,7 +84,7 @@ async def test_a_work_item_cites_its_tasks_description(
     )
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal=_TASK_TEXT,
+            instructions=_TASK_TEXT,
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -102,7 +101,7 @@ async def test_a_work_item_cites_its_tasks_description(
 
     run = result.unwrap()
 
-    assert run.status is ContextGoalStatus.RETURNED, run.execution_error or run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
 
     output = await host.read(
         read_written_json_object, run.context_id, context="work-item cites description"
@@ -178,7 +177,7 @@ await list_item.cancel()
     )
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Inspect Work declaration contracts",
+            instructions="Inspect Work declaration contracts",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),
@@ -191,7 +190,7 @@ await list_item.cancel()
     result = await wait_for_context_completion(host.sdk, SdkContextId(context_id))
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert run.status is ContextGoalStatus.RETURNED, run.execution_error or run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     assert run.output == {
         "refused": [True] * 4,
         "string_claim": ["the report exists"],
@@ -202,7 +201,8 @@ await list_item.cancel()
         wait_for_context_state,
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
+        predicate=lambda snapshot: run_outcome(snapshot).status
+        is not RunOutcomeStatus.PENDING,
         what="the completed Work declaration test",
     )
     assert len(state.work.items) == 2

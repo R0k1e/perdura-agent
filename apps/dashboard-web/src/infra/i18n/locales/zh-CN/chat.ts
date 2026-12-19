@@ -202,7 +202,7 @@ export const zhCNChat = {
     "openComposerMenu": "打开操作菜单",
     "addFromFile": "从文件添加",
     "delegateWorkMenuItem": "委派工作",
-    "delegateWorkGoalLabel": "目标",
+    "delegateWorkGoalLabel": "指令",
     "delegateWorkGoalPlaceholder": "新 Context 要做什么？",
     "delegateWorkArgsLabel": "参数（可选）",
     "delegateWorkArgsPlaceholder": "例：range=7d",

@@ -1,7 +1,7 @@
-"""Manual work creation provisions a Context and starts when it has a goal.
+"""Manual work creation provisions a Context and starts when it has instructions.
 
 One Host serves the named creation, every automatic title and invalid body,
-and the personal Context's goal edit; each case keeps its own idempotency key.
+and the personal Context's instructions edit; each case keeps its own idempotency key.
 The retry across a recovery keeps a Host of its own, because it restarts it.
 """
 
@@ -16,7 +16,7 @@ from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.tool_sandbox_lane_support import observed_once
 from perdura.abi.json import JsonObject
-from perdura.app.context_use_cases import WORKSPACE_AGENT_ROLE
+from perdura.app.context_creation import WORKSPACE_AGENT_ROLE
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.primitive.identities import ContextId
 
@@ -28,8 +28,8 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
 _SHARED_HOST = "dashboard-context-creation"
-_OPENING_TURN = execute_python_turn("Completing the opening goal.", "return")
-# Named, three automatic titles, and the whitespace-goal create each admit one
+_OPENING_TURN = execute_python_turn("Completing the opening Run.", "return")
+# Named, three automatic titles, and the whitespace-instructions create each admit one
 # opening run. Spare turns cover a later wake that still consumes a Step.
 _OPENING_TURNS = (_OPENING_TURN,) * 8
 
@@ -41,9 +41,9 @@ _AUTOMATIC_TITLES = (
 
 _INVALID_BODIES: tuple[dict[str, str | None], ...] = (
     {},
-    {"goal": " \n "},
-    {"name": "  ", "goal": "Valid goal"},
-    {"name": None, "goal": "Valid goal"},
+    {"instructions": " \n "},
+    {"name": "  ", "instructions": "Valid instructions"},
+    {"name": None, "instructions": "Valid instructions"},
 )
 
 
@@ -230,7 +230,7 @@ async def _wait_for_opening_run(host: LaneHost, context_id: str) -> None:
 async def _named_context(host: LaneHost) -> JsonObject:
     personal = (await host.http.get("/ui-api/v1/personal-context")).json()
     headers = {"Idempotency-Key": "manual-work"}
-    body = {"name": "  Review the observations  ", "goal": "Compare evidence"}
+    body = {"name": "  Review the observations  ", "instructions": "Compare evidence"}
     created = await host.http.post("/ui-api/v1/contexts", json=body, headers=headers)
     assert created.status_code == 200, created.text
     owner = created.json()["context_id"]
@@ -245,14 +245,14 @@ async def _named_context(host: LaneHost) -> JsonObject:
         json={"name": "  "},
         headers={"Idempotency-Key": "blank-work"},
     )
-    without_goal = await host.http.post(
+    without_instructions = await host.http.post(
         "/ui-api/v1/contexts",
         json={"name": "Read later"},
-        headers={"Idempotency-Key": "no-goal-work"},
+        headers={"Idempotency-Key": "no-instructions-work"},
     )
-    assert without_goal.status_code == 200, without_goal.text
-    without_goal_runs = await host.http.get(
-        f"/ui-api/v1/contexts/{without_goal.json()['context_id']}/runs"
+    assert without_instructions.status_code == 200, without_instructions.text
+    without_instructions_runs = await host.http.get(
+        f"/ui-api/v1/contexts/{without_instructions.json()['context_id']}/runs"
     )
     return {
         "personal_context_id": personal["context_id"],
@@ -261,15 +261,15 @@ async def _named_context(host: LaneHost) -> JsonObject:
         "retried": _response(retried),
         "conflict": _response(conflict),
         "blank": _response(blank),
-        "without_goal": _response(without_goal),
-        "without_goal_runs": _response(without_goal_runs),
+        "without_instructions": _response(without_instructions),
+        "without_instructions_runs": _response(without_instructions_runs),
     }
 
 
-async def _automatic_title(host: LaneHost, index: int, goal: str) -> JsonObject:
+async def _automatic_title(host: LaneHost, index: int, instructions: str) -> JsonObject:
     response = await host.http.post(
         "/ui-api/v1/contexts",
-        json={"goal": goal},
+        json={"instructions": instructions},
         headers={"Idempotency-Key": f"automatic-work-{index}"},
     )
     assert response.status_code == 200, response.text
@@ -290,7 +290,7 @@ async def _invalid_body(
     return _response(response)
 
 
-async def _personal_goal_edit(host: LaneHost) -> JsonObject:
+async def _personal_instructions_edit(host: LaneHost) -> JsonObject:
     personal = await host.http.get("/ui-api/v1/personal-context")
     assert personal.status_code == 200, personal.text
     path = f"/ui-api/v1/contexts/{personal.json()['context_id']}"
@@ -301,16 +301,16 @@ async def _personal_goal_edit(host: LaneHost) -> JsonObject:
     paused = await host.http.post(
         f"{path}:pause",
         json={"expected_revision": scheduling.json()["control_revision"]},
-        headers={"Idempotency-Key": "pause-before-goal"},
+        headers={"Idempotency-Key": "pause-before-instructions"},
     )
     assert paused.status_code == 200, paused.text
     changed = await host.http.patch(
         path,
         json={
             "expected_revision": original.json()["revision"],
-            "goal": "First explicit user goal",
+            "instructions": "First explicit user instructions",
         },
-        headers={"Idempotency-Key": "unknown-goal"},
+        headers={"Idempotency-Key": "unknown-instructions"},
     )
     current = await host.http.get(path)
     return {
@@ -320,28 +320,28 @@ async def _personal_goal_edit(host: LaneHost) -> JsonObject:
     }
 
 
-async def _whitespace_goal(host: LaneHost) -> JsonObject:
+async def _whitespace_instructions(host: LaneHost) -> JsonObject:
     created = await host.http.post(
         "/ui-api/v1/contexts",
-        json={"name": "Goal controls", "goal": " plan "},
-        headers={"Idempotency-Key": "valid-goal"},
+        json={"name": "Instruction controls", "instructions": " plan "},
+        headers={"Idempotency-Key": "valid-instructions"},
     )
     assert created.status_code == 200, created.text
     before = created.json()
     path = f"/ui-api/v1/contexts/{before['context_id']}"
     invalid_create = await host.http.post(
         "/ui-api/v1/contexts",
-        json={"name": "Invalid goal", "goal": "   "},
-        headers={"Idempotency-Key": "invalid-goal"},
+        json={"name": "Invalid instructions", "instructions": "   "},
+        headers={"Idempotency-Key": "invalid-instructions"},
     )
     invalid_patch = await host.http.patch(
         path,
         json={
             "expected_revision": before["revision"],
             "title": before["title"],
-            "goal": "\t",
+            "instructions": "\t",
         },
-        headers={"Idempotency-Key": "invalid-goal-patch"},
+        headers={"Idempotency-Key": "invalid-instructions-patch"},
     )
     current = await host.http.get(path)
     return {
@@ -358,12 +358,12 @@ async def _shared_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
     async with scripted_inference(store_root, monkeypatch, _OPENING_TURNS) as inference:
         async with open_lane_host(store_root) as host:
             observation: JsonObject = {
-                "goal_edit": await _personal_goal_edit(host),
-                "whitespace": await _whitespace_goal(host),
+                "instructions_edit": await _personal_instructions_edit(host),
+                "whitespace": await _whitespace_instructions(host),
                 "named": await _named_context(host),
                 "automatic": [
-                    await _automatic_title(host, index, goal)
-                    for index, (goal, _title) in enumerate(_AUTOMATIC_TITLES)
+                    await _automatic_title(host, index, instructions)
+                    for index, (instructions, _title) in enumerate(_AUTOMATIC_TITLES)
                 ],
                 "invalid": [
                     await _invalid_body(host, index, body)
@@ -397,7 +397,7 @@ def _json(read: dict[str, object]) -> dict[str, object]:
 
 
 @pytest.mark.xdist_group(_SHARED_HOST)
-async def test_dashboard_creates_named_context_and_starts_when_it_has_a_goal(
+async def test_dashboard_creates_named_context_and_starts_when_it_has_instructions(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     observation = await _observation(module_temp_root, monkeypatch)
@@ -406,7 +406,7 @@ async def test_dashboard_creates_named_context_and_starts_when_it_has_a_goal(
     context = _json(named["created"])
     assert context["title"] == "Review the observations"
     assert context["title_source"] == "manual"
-    assert context["goal"] == "Compare evidence"
+    assert context["instructions"] == "Compare evidence"
     assert context["parent_context_id"] == observation["named"]["personal_context_id"]
     assert context["responsible"]["role"] == WORKSPACE_AGENT_ROLE
     assert context["responsible"]["driver"]["description"] == ""
@@ -416,24 +416,26 @@ async def test_dashboard_creates_named_context_and_starts_when_it_has_a_goal(
     assert _json(named["retried"])["context_id"] == context["context_id"]
     assert named["conflict"]["status"] == 409, named["conflict"]["text"]
     assert named["blank"]["status"] == 400, named["blank"]["text"]
-    assert named["without_goal"]["status"] == 200, named["without_goal"]["text"]
-    assert _json(named["without_goal"])["goal"] == ""
-    assert named["without_goal_runs"]["status"] == 200, named["without_goal_runs"][
-        "text"
-    ]
-    assert _json(named["without_goal_runs"])["items"] == []
+    assert named["without_instructions"]["status"] == 200, named[
+        "without_instructions"
+    ]["text"]
+    assert _json(named["without_instructions"])["instructions"] == ""
+    assert named["without_instructions_runs"]["status"] == 200, named[
+        "without_instructions_runs"
+    ]["text"]
+    assert _json(named["without_instructions_runs"])["items"] == []
 
 
 @pytest.mark.xdist_group(_SHARED_HOST)
 @pytest.mark.parametrize(
-    ("index", "goal", "expected_title"),
+    ("index", "instructions", "expected_title"),
     [(index, *case) for index, case in enumerate(_AUTOMATIC_TITLES)],
 )
-async def test_an_unnamed_context_shows_its_clipped_goal_and_starts(
+async def test_an_unnamed_context_shows_its_clipped_instructions_and_starts(
     module_temp_root: Path,
     monkeypatch: pytest.MonkeyPatch,
     index: int,
-    goal: str,
+    instructions: str,
     expected_title: str,
 ) -> None:
     observation = await _observation(module_temp_root, monkeypatch)
@@ -448,16 +450,16 @@ async def test_an_unnamed_context_shows_its_clipped_goal_and_starts(
     context = _json(dict(created))
     assert context["title"] == expected_title
     assert context["title_source"] == "unknown"
-    assert context["goal"] == goal
+    assert context["instructions"] == instructions
     assert runs["status"] == 200, runs["text"]
     assert len(_json(dict(runs))["items"]) >= 1
 
 
-async def test_dashboard_create_retry_preserves_goal_and_manual_title_after_recovery(
+async def test_dashboard_create_retry_preserves_instructions_and_manual_title_after_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "automatic-context-retry"
-    body = {"goal": "  Compare\noriginal evidence  "}
+    body = {"instructions": "  Compare\noriginal evidence  "}
     headers = {"Idempotency-Key": "automatic-work-retry"}
     async with scripted_inference(store_root, monkeypatch, (_OPENING_TURN,)):
         async with open_lane_host(store_root) as host:
@@ -475,35 +477,41 @@ async def test_dashboard_create_retry_preserves_goal_and_manual_title_after_reco
                 "/ui-api/v1/contexts", json=body, headers=headers
             )
             assert retried.status_code == 200, retried.text
-            for field in ("context_id", "title", "title_source", "goal"):
+            for field in ("context_id", "title", "title_source", "instructions"):
                 assert retried.json()[field] == context[field]
             scheduling = await host.http.get(f"{path}/state")
             assert scheduling.status_code == 200, scheduling.text
             paused = await host.http.post(
                 f"{path}:pause",
                 json={"expected_revision": scheduling.json()["control_revision"]},
-                headers={"Idempotency-Key": "pause-before-goal"},
+                headers={"Idempotency-Key": "pause-before-instructions"},
             )
             assert paused.status_code == 200, paused.text
             current = await host.http.get(path)
             assert current.status_code == 200, current.text
-            changed_goal = await host.http.patch(
+            changed_instructions = await host.http.patch(
                 path,
                 json={
                     "expected_revision": current.json()["revision"],
-                    "goal": "A later explicit goal",
+                    "instructions": "Later explicit instructions",
                 },
-                headers={"Idempotency-Key": "later-goal"},
+                headers={"Idempotency-Key": "later-instructions"},
             )
-            assert changed_goal.status_code == 200, changed_goal.text
-            assert changed_goal.json()["goal"] == "A later explicit goal"
-            current_goal = await host.http.get(path)
-            assert current_goal.status_code == 200, current_goal.text
-            assert current_goal.json()["goal"] == "A later explicit goal"
+            assert changed_instructions.status_code == 200, changed_instructions.text
+            assert (
+                changed_instructions.json()["instructions"]
+                == "Later explicit instructions"
+            )
+            current_instructions = await host.http.get(path)
+            assert current_instructions.status_code == 200, current_instructions.text
+            assert (
+                current_instructions.json()["instructions"]
+                == "Later explicit instructions"
+            )
             renamed = await host.http.patch(
                 path,
                 json={
-                    "expected_revision": changed_goal.json()["revision"],
+                    "expected_revision": changed_instructions.json()["revision"],
                     "title": "User chosen title",
                 },
                 headers={"Idempotency-Key": "manual-title"},
@@ -516,7 +524,7 @@ async def test_dashboard_create_retry_preserves_goal_and_manual_title_after_reco
                     "expected_revision": context["revision"],
                     "title": "An obsolete title",
                 },
-                headers={"Idempotency-Key": "stale-goal"},
+                headers={"Idempotency-Key": "stale-instructions"},
             )
             assert stale.status_code == 409, stale.text
             replay = await host.http.post(
@@ -527,9 +535,11 @@ async def test_dashboard_create_retry_preserves_goal_and_manual_title_after_reco
             assert current["context_id"] == context["context_id"]
             assert current["title"] == "User chosen title"
             assert current["title_source"] == "manual"
-            assert current["goal"] == "A later explicit goal"
+            assert current["instructions"] == "Later explicit instructions"
             conflict = await host.http.post(
-                "/ui-api/v1/contexts", json={"goal": "Different input"}, headers=headers
+                "/ui-api/v1/contexts",
+                json={"instructions": "Different input"},
+                headers=headers,
             )
             assert conflict.status_code == 409, conflict.text
         async with open_lane_host(store_root) as recovered:
@@ -539,13 +549,13 @@ async def test_dashboard_create_retry_preserves_goal_and_manual_title_after_reco
             assert replay.status_code == 200, replay.text
             assert replay.json()["title"] == "User chosen title"
             assert replay.json()["title_source"] == "manual"
-            assert replay.json()["goal"] == "A later explicit goal"
+            assert replay.json()["instructions"] == "Later explicit instructions"
             assert replay.json()["context_id"] == context["context_id"]
 
 
 @pytest.mark.xdist_group(_SHARED_HOST)
 @pytest.mark.parametrize("index", range(len(_INVALID_BODIES)))
-async def test_dashboard_create_requires_a_name_or_explicit_nonblank_goal(
+async def test_dashboard_create_requires_a_name_or_explicit_nonblank_instructions(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch, index: int
 ) -> None:
     observation = await _observation(module_temp_root, monkeypatch)
@@ -558,28 +568,28 @@ async def test_dashboard_create_requires_a_name_or_explicit_nonblank_goal(
 
 
 @pytest.mark.xdist_group(_SHARED_HOST)
-async def test_dashboard_revises_the_personal_goal_without_changing_the_title(
+async def test_dashboard_revises_the_personal_instructions_without_changing_the_title(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     observation = await _observation(module_temp_root, monkeypatch)
-    edit = _read(observation, "goal_edit")
+    edit = _read(observation, "instructions_edit")
 
     original = _json(edit["original"])
     assert original["title_source"] == "unknown"
     assert edit["changed"]["status"] == 200, edit["changed"]["text"]
     changed = _json(edit["changed"])
-    assert changed["goal"] == "First explicit user goal"
+    assert changed["instructions"] == "First explicit user instructions"
     assert changed["title"] == original["title"]
     assert changed["revision"] == original["revision"] + 1
     assert edit["current"]["status"] == 200, edit["current"]["text"]
     current = _json(edit["current"])
-    assert current["goal"] == changed["goal"]
+    assert current["instructions"] == changed["instructions"]
     assert current["title"] == original["title"]
     assert current["revision"] == changed["revision"]
 
 
 @pytest.mark.xdist_group(_SHARED_HOST)
-async def test_whitespace_goals_are_refused_without_changing_contexts(
+async def test_whitespace_instructions_are_refused_without_changing_contexts(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     observation = await _observation(module_temp_root, monkeypatch)
@@ -591,9 +601,9 @@ async def test_whitespace_goals_are_refused_without_changing_contexts(
         assert isinstance(detail, dict)
         assert detail["code"] == "validation"
         assert detail["detail"]["issues"] == [
-            {"location": ["body", "goal"], "category": "value_error"}
+            {"location": ["body", "instructions"], "category": "value_error"}
         ]
     before = _json(reads["before"])
     current = _json(reads["current"])
-    assert current["goal"] == " plan "
+    assert current["instructions"] == " plan "
     assert current["revision"] == before["revision"]

@@ -11,7 +11,6 @@ from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.execution.file_write_capture import (
     GroundedWriteGrant,
 )
-from perdura.abi.execution.python_value import PythonReturnContract
 from perdura.abi.json import JsonObject, JsonValue
 from perdura.abi.notice.message_transform import (
     AgentVisibleMessage,
@@ -143,7 +142,7 @@ class StepRuntimeBinding:
     """Typed non-durable current-Step object injected under the reserved name me."""
 
     endpoint_id: str
-    goal: str
+    instructions: str
     step: StepSeq
     workspace: Path
     agentdir: Path
@@ -200,12 +199,7 @@ class StepAgentHandle(Protocol):
     @property
     def context_id(self) -> ContextId: ...
 
-    def _bind_goal(
-        self,
-        arguments: dict[str, object],
-        returns: PythonReturnContract | None,
-        opened_message_id: MessageId | None,
-    ) -> None: ...
+    def _bind_opening(self, opened_message_id: MessageId | None) -> None: ...
 
 
 @runtime_checkable
@@ -282,7 +276,7 @@ class CodeRunContextBinding(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     context_id: ContextId
-    goal: str
+    instructions: str
     workspace: Path
     agentdir: Path
     userdir: Path
@@ -305,10 +299,6 @@ class StepRuntimePreparation(BaseModel):
     shared: Path
     user_root: Path
     started_at: OccurredAt
-    arguments: PythonValueGraph | None
-    return_contract: PythonValueGraph | None
-    signature_return_contract: PythonValueGraph | None = None
-    goal_return: bool = True
     context: StepContextBinding
     settings: StepSettingsBinding = StepSettingsBinding()
     mailbox: tuple[AgentVisibleMessage, ...]
@@ -400,8 +390,6 @@ class StepRuntimePreparation(BaseModel):
         workdir: Path,
         shared: Path,
         user_root: Path,
-        arguments: PythonValueGraph | None,
-        return_contract: PythonValueGraph | None,
     ) -> StepRuntimePreparation:
         return cls(
             context_id=context.context_id,
@@ -413,8 +401,6 @@ class StepRuntimePreparation(BaseModel):
             shared=shared,
             user_root=user_root,
             started_at=context.started_at,
-            arguments=arguments,
-            return_contract=return_contract,
             context=context.context,
             mailbox=context.mailbox,
             dashboard=context.dashboard,

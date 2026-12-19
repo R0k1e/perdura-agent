@@ -14,6 +14,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcomeStatus
 from helpers.http_app import (
     open_test_http_client,
     read_test_context_steps,
@@ -27,7 +28,7 @@ from helpers.queued_inference import (
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import execute_agent_program
-from perdura.sdk import ContextExecutionStatus, ContextId
+from perdura.sdk import ContextId
 
 pytestmark = pytest.mark.contract_family("runtime.sandbox")
 
@@ -95,7 +96,7 @@ async def test_a_responses_reply_with_three_calls_runs_the_first_and_shows_only_
         async with open_test_http_client(store_root) as client:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 run = await execute_agent_program(client, "summarize the workspace")
-            assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
             assert run.output == "done"
             assert inference.request_count == 2
 
@@ -145,7 +146,7 @@ async def test_a_call_surfaced_twice_in_the_stream_is_one_call(
         async with open_test_http_client(store_root) as client:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 run = await execute_agent_program(client, "list the workspace once")
-            assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
             assert inference.request_count == 2
             calls, outputs = _calls_and_outputs(inference.received_payloads[1])
             assert outputs == calls
@@ -174,7 +175,7 @@ async def test_a_chat_reply_with_two_calls_replays_only_its_first(
         async with open_test_http_client(store_root) as client:
             with anyio.fail_after(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 run = await execute_agent_program(client, "list and read")
-            assert run.execution_status is ContextExecutionStatus.IDLE, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
             assert inference.request_count == 2
 
             code = await _first_step_code(store_root, run.context_id)

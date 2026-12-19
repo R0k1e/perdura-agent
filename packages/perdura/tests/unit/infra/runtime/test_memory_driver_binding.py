@@ -189,7 +189,7 @@ class _Snapshots:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Preferences",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("shared-open"),
             declarations=ContextDeclarations(
                 plugin_bindings=bindings,
@@ -209,7 +209,7 @@ class _Snapshots:
             parent_context_id=SHARED,
             layer=AgentRole.WORKSPACE,
             title="Research",
-            goal="",
+            instructions="",
             opened_message_id=MessageId("owner-open"),
         )
         state = bind_responsible(
@@ -303,7 +303,7 @@ class _Snapshots:
                     layer=record.layer,
                     operation_id=OperationId(f"create-{record.context_id}"),
                     title=record.title,
-                    goal=record.goal,
+                    instructions=record.instructions,
                     initial_responsible=responsible_descriptor(record.context_id),
                     initial_declarations=record.declarations,
                     parent_endpoint=None

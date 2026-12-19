@@ -59,7 +59,7 @@ async def test_answer_reads_the_messages_before_its_request(
     lane_inference.load((_ASK_BETWEEN_TWO_MESSAGES, _FINISH))
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Ask one question between two reports.",
+            instructions="Ask one question between two reports.",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -134,7 +134,7 @@ async def test_answer_reads_the_messages_before_its_request(
         wait_for_context_state,
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.record.goal_outcome is not None
-        or snapshot.runs[-1].phase in {RunPhase.FAILED, RunPhase.CANCELLED},
+        predicate=lambda snapshot: snapshot.runs[-1].phase
+        in {RunPhase.SUCCEEDED, RunPhase.FAILED, RunPhase.CANCELLED},
         what="the Context finishing after the answer",
     )

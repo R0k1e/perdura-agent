@@ -17,8 +17,6 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from perdura.abi.execution.canonical_code import ReturnNotTaken
-
 # Type-boundary rationale: the value an Agent returns is authored at runtime by
 # Agent code; its schema is validated at the finish boundary, not here.
 type AgentReturnValue = Any
@@ -29,7 +27,6 @@ class StepVerdictKind(Enum):
 
     FINISH = "finish"
     SUSPEND = "suspend"
-    RETURN_NOT_TAKEN = "return_not_taken"
 
 
 @dataclass(frozen=True)
@@ -42,10 +39,6 @@ class RecordedStepVerdict:
 
     kind: StepVerdictKind
     payload: AgentReturnValue = None
-    # The source line of a `return` that was not taken, and why it was not;
-    # None for every other kind.
-    line: int | None = None
-    not_taken: ReturnNotTaken | None = None
     # Set for a suspend the Host asked for because a call of this Step stopped
     # waiting for an approval; the Step ends waiting for it.
     awaiting_approval: bool = False

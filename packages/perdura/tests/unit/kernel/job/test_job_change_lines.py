@@ -6,7 +6,6 @@ import pytest
 from helpers.context_definitions import context_commands, context_message_registry
 from helpers.context_execution import bind_responsible, read_responsible
 from helpers.conversation_state import validated_conversation_state
-from perdura.abi.execution.python_value import PythonValueId, PythonValueRef
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import (
     Message,
@@ -43,14 +42,13 @@ from perdura.kernel.context.change_transform import (
     ContextChangeEntry,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     CONTEXT_METADATA_CHANGED,
     ChangeContextMetadata,
     ContextMetadataChanged,
 )
-from perdura.kernel.context.metadata_transform import GoalRevisedPresentation
+from perdura.kernel.context.metadata_transform import InstructionsRevisedPresentation
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -263,7 +261,7 @@ def test_a_title_rename_preserves_the_goal_and_emits_its_metadata_fact() -> None
         .resolve_current(canonical.meta.name)
         .reducer(state, canonical)
     )
-    assert changed.record.goal == state.record.goal
+    assert changed.record.instructions == state.record.instructions
 
 
 def _metadata_definition():
@@ -276,13 +274,15 @@ def _metadata_definition():
     )
 
 
-def _goal_request(state: ContextState, goal: str, *, title: str | None = None):
+def _instructions_request(
+    state: ContextState, instructions: str, *, title: str | None = None
+):
     return ChangeContextMetadata(
         context_id=state.record.context_id,
         expected_revision=state.record.revision,
         title=title,
-        goal=goal,
-        message_id=MessageId("goal-revision"),
+        instructions=instructions,
+        message_id=MessageId("instructions-revision"),
         occurred_at=OccurredAt(4),
         source=RuntimeMessageSource(
             kind=MessageSourceKind.RUNTIME,
@@ -292,48 +292,28 @@ def _goal_request(state: ContextState, goal: str, *, title: str | None = None):
     )
 
 
-def test_a_goal_revision_names_the_previous_text_and_reopens_a_settled_outcome() -> (
-    None
-):
+def test_an_instructions_revision_names_the_previous_text() -> None:
     pending = _context_state(with_step=True)
-    signature = pending.record.goal_signature
-    settled = pending.model_copy(
-        update={
-            "record": pending.record.model_copy(
-                update={
-                    "goal_outcome": ContextGoalReturned(
-                        message_id=MessageId("returned"),
-                        occurred_at=OccurredAt(3),
-                        execution_id=pending.runs[0].invocation.run_id,
-                        step_id=pending.steps[0].step_id,
-                        value=PythonValueRef(python_value_id=PythonValueId("a" * 64)),
-                    )
-                }
-            )
-        }
-    )
     definition = _metadata_definition()
     (canonical,) = definition.decision(
-        _goal_request(settled, "Revised release note"), settled
+        _instructions_request(pending, "Revised release note"), pending
     )
     assert isinstance(canonical.data, ContextMetadataChanged)
-    assert canonical.data.previous_goal == _GOAL
-    assert canonical.data.goal == "Revised release note"
-    assert canonical.data.title == settled.record.title
-    projection = GoalRevisedPresentation()(canonical, AgentViewContext())
+    assert canonical.data.previous_instructions == _GOAL
+    assert canonical.data.instructions == "Revised release note"
+    assert canonical.data.title == pending.record.title
+    projection = InstructionsRevisedPresentation()(canonical, AgentViewContext())
     assert projection.data == {
-        "previous_goal": _GOAL,
-        "goal": "Revised release note",
+        "previous_instructions": _GOAL,
+        "instructions": "Revised release note",
     }
     changed = (
         context_message_registry()
         .resolve_current(canonical.meta.name)
-        .reducer(settled, canonical)
+        .reducer(pending, canonical)
     )
-    assert changed.record.goal == "Revised release note"
-    assert changed.record.goal_outcome is None
-    assert changed.record.goal_signature == signature
-    assert changed.record.title == settled.record.title
+    assert changed.record.instructions == "Revised release note"
+    assert changed.record.title == pending.record.title
     assert (
         message_is_inbox_eligible(
             pending,
@@ -348,11 +328,13 @@ def test_a_goal_revision_names_the_previous_text_and_reopens_a_settled_outcome()
     )
 
 
-def test_an_unchanged_goal_is_refused_and_a_title_only_fact_stays_unpublished() -> None:
+def test_unchanged_instructions_are_refused_and_a_title_only_fact_stays_unpublished() -> (
+    None
+):
     state = _context_state(with_step=True)
     definition = _metadata_definition()
     with pytest.raises(ContextCommandRefused, match="unchanged"):
-        definition.decision(_goal_request(state, _GOAL), state)
+        definition.decision(_instructions_request(state, _GOAL), state)
     (title_only,) = definition.decision(
         ChangeContextMetadata(
             context_id=state.record.context_id,
@@ -369,8 +351,8 @@ def test_an_unchanged_goal_is_refused_and_a_title_only_fact_stays_unpublished() 
         state,
     )
     assert isinstance(title_only.data, ContextMetadataChanged)
-    assert title_only.data.goal == _GOAL
-    assert title_only.data.previous_goal is None
+    assert title_only.data.instructions == _GOAL
+    assert title_only.data.previous_instructions is None
     assert (
         message_is_inbox_eligible(
             state,
@@ -384,7 +366,7 @@ def test_an_unchanged_goal_is_refused_and_a_title_only_fact_stays_unpublished() 
         is False
     )
     empty_goal = state.model_copy(
-        update={"record": state.record.model_copy(update={"goal": ""})}
+        update={"record": state.record.model_copy(update={"instructions": ""})}
     )
     (title_on_empty,) = definition.decision(
         ChangeContextMetadata(
@@ -402,8 +384,8 @@ def test_an_unchanged_goal_is_refused_and_a_title_only_fact_stays_unpublished() 
         empty_goal,
     )
     assert isinstance(title_on_empty.data, ContextMetadataChanged)
-    assert title_on_empty.data.goal == ""
-    assert title_on_empty.data.previous_goal is None
+    assert title_on_empty.data.instructions == ""
+    assert title_on_empty.data.previous_instructions is None
     assert (
         message_is_inbox_eligible(
             empty_goal,
@@ -660,7 +642,7 @@ def _context_state(*, with_step: bool) -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal=_GOAL,
+                instructions=_GOAL,
                 opened_message_id=MessageId("opened"),
             ),
         )

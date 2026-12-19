@@ -9,6 +9,7 @@ from anyio import to_thread
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.data_plane_binding import OwnedDataPlaneSurfaceBinding
 from perdura.abi.plugin.module_reference import package_module_reference
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.communication_catch_up import CommunicationCatchUp
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
@@ -17,7 +18,6 @@ from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_applications import ContextOwnedApplications
 from perdura.app.context_close_completion import ContextCloseCompletion
 from perdura.app.context_deletion_use_cases import ContextDeletionUseCases
-from perdura.app.context_goal_pending import ContextGoalPendingProof
 from perdura.app.context_run_closing import ContextRunClosing
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.delivery_executor import DurableDeliveryExecutor
@@ -70,7 +70,7 @@ from perdura.infra.runtime.webhook_delivery_supervisor import (
 from perdura.infra.telemetry.otel import BindableLocalTraceCapture
 from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import OccurredAt, OperationId, PluginName
@@ -126,6 +126,7 @@ def compose_context_observers(
         schedule_clock=SystemScheduleClock(),
         naming=RunNaming(
             contexts=context_actors,
+            directory=lambda: runtime.state.contexts,
             commands=execution_authorities.commands,
             coordinator=context_admission,
             inference=RunNamingInference(
@@ -141,9 +142,6 @@ def compose_context_observers(
         ),
         operation_recovery=RecordedOperationRecovery(
             runtime=plugin_library_runtime,
-            durable_pending=ContextGoalPendingProof(
-                context_actors, lambda: runtime.state.contexts
-            ),
             owns_live_operation=owns_live_operation,
         ),
         source_bindings=EventSourceBindingRuntime(
@@ -157,7 +155,7 @@ def compose_context_observers(
 
 def compose_context_lifecycle_services(
     *,
-    goal_grants: GoalApprovalGrants,
+    approval_grants: HostApprovalGrants,
     registry: PluginRegistry,
     context_actors: ContextSupervisor,
     runtime: InstanceLifecycle,
@@ -181,6 +179,7 @@ def compose_context_lifecycle_services(
     enrich_committed_im_event: CommittedIMIngressEnricher,
     inbound_workspaces: InboundWorkspaces,
     task_environment_registry: TaskEnvironmentRegistry,
+    reclaimed_layer: AgentRole,
 ) -> tuple[
     ContextRunClosing,
     ContextResidencyCoordinator,
@@ -235,6 +234,7 @@ def compose_context_lifecycle_services(
             deadline=execution_deadline,
             clock=execution_clock,
             busy=context_observers.naming_in_flight,
+            layer=reclaimed_layer,
         ),
         reclaim_cache=reclaim_package_roots,
         evict_environment=lambda context_id, still_closed: (
@@ -285,7 +285,7 @@ def compose_context_lifecycle_services(
         )
 
     webhook_deliveries = WebhookDeliverySupervisor(
-        goal_grants=goal_grants,
+        approval_grants=approval_grants,
         instance=runtime,
         runtime=plugin_library_runtime,
         planner=DeferredCommittedWebhookIngressPlanner(

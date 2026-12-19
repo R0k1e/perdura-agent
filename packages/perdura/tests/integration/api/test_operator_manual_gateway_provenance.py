@@ -154,7 +154,7 @@ except Exception as error:
                     ) as client:
                         created = await client.contexts.create(
                             ContextCreateRequest(
-                                goal="Try manual account setup without operator admission.",
+                                instructions="Try manual account setup without operator admission.",
                                 spec=ContextCreateSpec(
                                     model_id="fake-model", mcp_servers=()
                                 ),
@@ -217,13 +217,15 @@ except Exception as error:
                         context_id=str(context_id),
                         predicate=lambda observed: (
                             len(observed.runs) == (2 if source == "agent_none" else 1)
-                            and observed.record.goal_outcome is not None
+                            and observed.runs[-1].phase is RunPhase.SUCCEEDED
                         ),
                         what="manual setup refusal and report completion",
                     )
                     completed = state.services.runtime.resident_state(context_id)
                     assert completed is not None
-                    assert completed.record.goal_outcome is not None, completed.runs
+                    assert completed.runs[-1].phase is RunPhase.SUCCEEDED, (
+                        completed.runs
+                    )
                     report = await read_written_json_object(
                         root, context_id, context="manual provenance"
                     )

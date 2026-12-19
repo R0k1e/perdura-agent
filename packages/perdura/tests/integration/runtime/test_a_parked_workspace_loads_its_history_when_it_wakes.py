@@ -297,7 +297,6 @@ async def test_a_held_handle_refreshes_without_loading_its_workspace_history(
                     "Reading the workspace I opened.",
                     """await held.state()
 assert held.lifecycle.value == "open"
-assert held.goal_status.value == "pending"
 return""",
                 )
             )

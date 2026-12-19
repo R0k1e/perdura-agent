@@ -20,14 +20,13 @@ from perdura.abi.notice.agent_context import (
 )
 
 # Roles the execution contract still has to show when no directory is projected.
-# Instructions are state. Goal, model and definition changes are notices.
+# Instructions are state. Model and definition changes are notices.
 # Invocation and namespace recovery carry boundary feedback, not an inventory.
 _REQUIRED_STATE_ROLES = frozenset(
     {
         AgentDataPlaneSectionKind.INSTRUCTIONS.value,
         AgentDataPlaneSectionKind.INVOCATION.value,
         AgentDataPlaneSectionKind.NAMESPACE_RECOVERY.value,
-        "goal_state",
         "model_change",
         "definition_change",
     }

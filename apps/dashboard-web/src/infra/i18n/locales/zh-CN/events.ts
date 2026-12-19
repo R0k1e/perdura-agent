@@ -59,7 +59,11 @@ export const zhCNEvents = {
     "subdirectoriesLabel": "子目录",
     "subdirectoriesIncluded": "包含",
     "subdirectoriesExcluded": "不包含",
-    "conditionLabel": "仅当"
+    "conditionLabel": "仅当",
+    "messageHeadline": "收到匹配的消息时",
+    "channelLabel": "频道",
+    "senderLabel": "发送者",
+    "replyToLabel": "回复的消息"
   },
   "action": {
     "wakeHeadline": "用事件唤醒 Agent",
@@ -76,7 +80,8 @@ export const zhCNEvents = {
     "timer": "定时",
     "webhook": "Webhook",
     "file": "文件",
-    "workItem": "计划项"
+    "workItem": "计划项",
+    "message": "消息"
   },
   "actionKind": {
     "wake": "唤醒",

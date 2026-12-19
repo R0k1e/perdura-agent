@@ -115,7 +115,7 @@ def _provision_command(context_id: str) -> Command:
                 layer=AgentRole.PERSONAL,
                 operation_id=OperationId(f"provision-{context_id}"),
                 title="Personal",
-                goal="Coordinate work",
+                instructions="Coordinate work",
                 initial_responsible=responsible_descriptor(owner),
                 initial_declarations=ContextDeclarations(),
                 parent_endpoint=None,

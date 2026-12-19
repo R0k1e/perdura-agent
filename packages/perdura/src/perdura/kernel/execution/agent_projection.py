@@ -60,7 +60,6 @@ from perdura.kernel.communication.transform import (
     CommunicationParentPreview,
     project_agent_interaction_request,
 )
-from perdura.kernel.context.goal_status import context_goal_status
 from perdura.kernel.context.observation import active_agent_subscriptions
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkState
@@ -237,10 +236,7 @@ def build_agent_data_plane(
         active_subscriptions=active_agent_subscriptions(state),
         context=AgentDataPlaneContext(
             context_id=state.record.context_id,
-            goal=state.record.goal,
-            arguments_excerpt=state.record.goal_signature.arguments_excerpt,
-            return_shape_excerpt=state.record.goal_signature.return_contract_excerpt,
-            goal_status=context_goal_status(state),
+            instructions=state.record.instructions,
             reference_inputs=reference_inputs,
         ),
         contributions=contributions,
@@ -394,6 +390,9 @@ def im_activation_user_action_bindings(
     return tuple(bindings)
 
 
+_PARENT_PREVIEW_MAX_CHARS = 512
+
+
 def parent_previews(
     state: ContextState,
     messages: tuple[PostedCommunicationMessage, ...],
@@ -401,14 +400,22 @@ def parent_previews(
     parent_ids = dict.fromkeys(
         message.reply_to for message in messages if message.reply_to is not None
     )
-    return tuple(
-        CommunicationParentPreview(
-            parent_message_id=parent_id,
-            text=message_preview_text(parent, communication=state.communication),
+    # A reply to a task this Agent delegated answers a message that only its
+    # receiver holds; the delegation record keeps the task's text.
+    tasks = {item.request_message_id: item.task for item in state.delegations}
+    previews = []
+    for parent_id in parent_ids:
+        parent = message_by_id(state.communication, parent_id)
+        if parent is not None:
+            text = message_preview_text(parent, communication=state.communication)
+        elif parent_id in tasks:
+            text = tasks[parent_id][:_PARENT_PREVIEW_MAX_CHARS]
+        else:
+            continue
+        previews.append(
+            CommunicationParentPreview(parent_message_id=parent_id, text=text)
         )
-        for parent_id in parent_ids
-        if (parent := message_by_id(state.communication, parent_id)) is not None
-    )
+    return tuple(previews)
 
 
 def interaction_request_headline(request: AgentInteractionRequest) -> str:

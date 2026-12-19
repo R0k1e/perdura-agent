@@ -414,7 +414,7 @@ async def test_entry_url_with_existing_contexts_remains_on_home(
                     # does not auto-select its Context.
                     started_result = await sdk.contexts.create(
                         ContextCreateRequest(
-                            goal="Wait so at least one Context exists when the dashboard opens.",
+                            instructions="Wait so at least one Context exists when the dashboard opens.",
                             spec=ContextCreateSpec(
                                 name=workspace_title,
                                 model_id="fake-model",
@@ -516,7 +516,7 @@ async def test_plan_step_and_incoming_link_locate_exact_message(
                     assert setup_status.json() == {"phase": "complete"}
                     started_result = await sdk.contexts.create(
                         ContextCreateRequest(
-                            goal="Create one Message-backed Work Item for browser location.",
+                            instructions="Create one Message-backed Work Item for browser location.",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],

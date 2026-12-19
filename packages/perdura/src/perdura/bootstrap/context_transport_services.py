@@ -84,7 +84,7 @@ from perdura.infra.runtime.gateway.im_adapter_coordinator import (
 )
 from perdura.infra.runtime.instance_lifecycle import InstanceLifecycle
 from perdura.infra.setup.service import SetupService
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId, PluginName, RunId
 from pydantic import TypeAdapter
@@ -207,7 +207,7 @@ def compose_email_services(
 
 def compose_im_services(
     *,
-    goal_grants: GoalApprovalGrants,
+    approval_grants: HostApprovalGrants,
     inbound_workspaces: InboundWorkspaces,
     registry: PluginRegistry,
     runtime: InstanceLifecycle,
@@ -254,7 +254,7 @@ def compose_im_services(
 
     instance_ingress = CommunicationIngressService(
         plugin_library_runtime,
-        goal_grants=goal_grants,
+        approval_grants=approval_grants,
         workspaces=inbound_workspaces,
         remember_always=remember,
     )
@@ -368,7 +368,7 @@ def compose_im_services(
         config_factory=scoped_im_config,
         ingress_factory=lambda owner, sessions: CommunicationIngressService(
             plugin_library_runtime,
-            goal_grants=goal_grants,
+            approval_grants=approval_grants,
             sessions=sessions,
             owner_context_id=ContextId(owner.owner_id),
             workspaces=inbound_workspaces,

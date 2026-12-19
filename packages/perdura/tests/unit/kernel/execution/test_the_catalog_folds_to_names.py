@@ -43,7 +43,7 @@ def _snapshot(depth: int) -> ToolDocsSnapshot:
                 layer=(AgentRole.PERSONAL, AgentRole.WORKSPACE, AgentRole.CHILD)[
                     min(len(nodes), 2)
                 ],
-                goal="Work",
+                instructions="Work",
             )
         )
     configuration = resolve_context(ContextLineage(nodes=tuple(nodes)))
@@ -64,7 +64,7 @@ def _capabilities(snapshot: ToolDocsSnapshot) -> str:
     prompt = render_static_prompt(
         _definition(snapshot),
         data_plane=AgentDataPlane(
-            context=AgentDataPlaneContext(context_id="agent-0", goal="Work"),
+            context=AgentDataPlaneContext(context_id="agent-0", instructions="Work"),
             skills=(),
             timezone_policy=TimezonePolicy(),
         ),

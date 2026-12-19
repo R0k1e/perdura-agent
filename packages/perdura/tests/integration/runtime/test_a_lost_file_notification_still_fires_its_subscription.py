@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.grounded_work_prelude import (
     GROUNDED_WORK_PRELUDE_STEPS,
     grounded_programs,
@@ -28,12 +28,7 @@ from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
 )
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextIdentity
 from returns.result import Success
 
@@ -111,7 +106,7 @@ async def test_a_write_whose_notification_is_lost_still_fires_its_subscription_o
         async with open_test_http_client(store_root) as client:
             result_created = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="watch an inbox and write into it",
+                    instructions="watch an inbox and write into it",
                     spec=ContextCreateSpec(
                         model_id="fake-model",
                         mcp_servers=(),
@@ -147,7 +142,7 @@ async def test_a_write_whose_notification_is_lost_still_fires_its_subscription_o
                 step_index=GROUNDED_WORK_PRELUDE_STEPS + 1,
             )
 
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     # One matching file was created in the compared directory, so that
     # subscription fired once although no notification arrived.
     assert report == {"inbox/*.txt": 1}

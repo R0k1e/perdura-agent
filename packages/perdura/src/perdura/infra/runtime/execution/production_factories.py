@@ -329,7 +329,7 @@ class DirectVfsSyscallExecutorFactory:
             tool_docs_snapshot=selected.registry.build_context_tool_docs_snapshot(
                 activation.run.configuration
             ),
-            input_resource_ids=activation.goal_signature.inputs,
+            input_resource_ids=(),
             readonly_resource_roots=tuple(
                 dict.fromkeys(
                     (

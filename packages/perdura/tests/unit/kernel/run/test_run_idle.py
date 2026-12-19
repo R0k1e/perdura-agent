@@ -143,7 +143,7 @@ def _boundary(mode=StepMode.NORMAL, layer=AgentRole.PERSONAL):
                 parent_context_id=None,
                 layer=layer,
                 title="Idle",
-                goal="Observe settled inputs",
+                instructions="Observe settled inputs",
             ),
         )
     )
@@ -327,8 +327,7 @@ def test_a_return_committed_while_cancelling_settles_the_goal_and_the_run():
         cancelling,
     )
     assert settled.run(R).phase is RunPhase.SUCCEEDED
-    assert settled.record.goal_outcome is not None
-    assert settled.record.goal_outcome.step_id == settled.run(R).step_ids[-1]
+    assert settled.run(R).step_ids[-1] == settled.steps[-1].step_id
 
 
 @pytest.mark.parametrize("cancelled", [False, True])

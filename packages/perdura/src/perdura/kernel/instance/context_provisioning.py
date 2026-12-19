@@ -9,9 +9,9 @@ from typing import Annotated, Literal, Self
 
 from perdura.abi.context import ContextTitleSource
 from perdura.abi.execution.context_creation import ContextCreationPreparation
+from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.communication.models import ContextEndpointDescriptor
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextDeclarations
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.primitive.derived_index import DerivedIndex
@@ -65,16 +65,31 @@ class ContextProvisioningIntent(BaseModel):
     source_request_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     title: str | None = Field(default=None, min_length=1)
     title_source: ContextTitleSource = ContextTitleSource.UNKNOWN
-    goal: str
-    goal_signature: ContextGoalSignature = ContextGoalSignature()
+    # What the Agent is and answers for; creation carries no work.
+    instructions: str
     creation_preparation: ContextCreationPreparation | None = None
     initial_resources: tuple[ResourceRecord, ...] = ()
     initial_responsible: ContextEndpointDescriptor
     initial_declarations: ContextDeclarations
+    # A child Agent's copy of its parent's workspace grants at its creation.
+    initial_workspace_grants: tuple[AlwaysAllowEntry, ...] = ()
     parent_endpoint: ContextEndpointDescriptor | None
     # An existing Host folder this workspace works in instead of its own
     # directory; recorded resolved, and never owned or removed by the Context.
     workspace_folder: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_retired_goal(cls, data: object) -> object:
+        # Intents recorded while a Context had a goal carry its text as
+        # `goal` and its call signature as `goal_signature`.
+        if not isinstance(data, dict) or not {"goal", "goal_signature"} & data.keys():
+            return data
+        recorded = dict(data)
+        recorded.pop("goal_signature", None)
+        if "goal" in recorded:
+            recorded.setdefault("instructions", recorded.pop("goal"))
+        return recorded
 
     @property
     def source_operation_identity(

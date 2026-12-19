@@ -80,7 +80,7 @@ async def test_a_step_timeline_band_tracks_measured_compute_for_one_context(
     state = host_server_state(host.app)
     result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="record three sequential Steps",
+            instructions="record three sequential Steps",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=[],

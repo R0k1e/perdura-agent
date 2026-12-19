@@ -77,6 +77,7 @@ class EventExecutionKind(StrEnum):
 
 class EventSourceKind(StrEnum):
     FILE = "file"
+    MESSAGE = "message"
     TIMER = "timer"
     WEBHOOK = "webhook"
     WORK_ITEM = "work_item"
@@ -248,29 +249,6 @@ class BrowserWorkspacePermissionObject(BaseModel):
         Literal[PermissionObjectKind.BROWSER_WORKSPACE], Field(title="Kind")
     ] = PermissionObjectKind.BROWSER_WORKSPACE
     profile_identity: Annotated[str, Field(min_length=1, title="Profile Identity")]
-
-
-class OperationId(RootModel[str]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[str, Field(min_length=1)]
-
-
-class CapturedFileChangeKind(StrEnum):
-    """
-    Which of two captured-write projection classes one recorded change is.
-
-    Lives here so a Kernel projection can build the same shape without
-    importing `perdura.app` -- an import the architecture DAG forbids
-    (`[tool.importlinter.contracts]` "Exact DAG: kernel imports only approved
-    owners" in `pyproject.toml`). `perdura.app.file_diffs` re-exports these
-    three names.
-    """
-
-    DIFF = "diff"
-    CHANGE_NO_DIFF = "change_no_diff"
 
 
 class CelCondition(BaseModel):
@@ -643,14 +621,6 @@ class ConfirmationResponse(BaseModel):
     intent: Annotated[Literal[InteractionIntent.CONFIRMATION], Field(title="Intent")]
 
 
-class DurationMs(RootModel[float]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[float, Field(ge=0.0, title="Duration Ms")]
-
-
 class Folder(RootModel[str]):
     model_config = ConfigDict(
         defer_build=True,
@@ -686,31 +656,18 @@ class ContextExecutionStatus(StrEnum):
     FAILED = "failed"
 
 
-class ContextGoalErrorCode(StrEnum):
-    RUN_FAILURE = "run_failure"
-    INFRA_FAILURE = "infra_failure"
-    LIMIT_KILLED = "limit_killed"
-
-
-class ContextGoalStatus(StrEnum):
-    PENDING = "pending"
-    RETURNED = "returned"
-    FAILED = "failed"
-    CLOSED = "closed"
-
-
 class ContextLifecycle(StrEnum):
     OPEN = "open"
     CLOSING = "closing"
     CLOSED = "closed"
 
 
-class Goal(RootModel[str]):
+class Instructions(RootModel[str]):
     model_config = ConfigDict(
         defer_build=True,
         frozen=True,
     )
-    root: Annotated[str, Field(min_length=1, title="Goal")]
+    root: Annotated[str, Field(min_length=1, title="Instructions")]
 
 
 class ContextMetadataPatchRequest(BaseModel):
@@ -720,7 +677,7 @@ class ContextMetadataPatchRequest(BaseModel):
         frozen=True,
     )
     expected_revision: Annotated[int, Field(ge=0, title="Expected Revision")]
-    goal: Annotated[Goal | None, Field(title="Goal")] = None
+    instructions: Annotated[Instructions | None, Field(title="Instructions")] = None
     title: Annotated[Title | None, Field(title="Title")] = None
 
 
@@ -741,20 +698,6 @@ class ContextTitleSource(StrEnum):
     UNKNOWN = "unknown"
     AUTO = "auto"
     MANUAL = "manual"
-
-
-class CostBasis(StrEnum):
-    """
-    How a reported cost was obtained.
-
-    A price-table figure and a local estimate answer different questions and
-    must never be summed as one number. NONE means the cost is unknown, which
-    is not the same as a cost of zero.
-    """
-
-    NONE = "none"
-    PRICE_TABLE = "price_table"
-    ESTIMATED = "estimated"
 
 
 class DataPlaneContentRoot(StrEnum):
@@ -1142,22 +1085,6 @@ class InteractionResult(BaseModel):
     status: Annotated[str, Field(title="Status")]
 
 
-class JsonObject(RootModel[dict[str, Any]]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: dict[str, Any]
-
-
-class JsonScalar(RootModel[bool | int | float | str | None]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: bool | int | float | str | None
-
-
 class LocaleText(BaseModel):
     """
     The text one locale reads.
@@ -1200,6 +1127,76 @@ class McpTransport(StrEnum):
     STDIO = "stdio"
     STREAMABLE_HTTP = "streamable-http"
     SSE = "sse"
+
+
+class Channel1(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Channel")]
+
+
+class ReplyTo(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Reply To")]
+
+
+class Sender(RootModel[str]):
+    model_config = ConfigDict(
+        defer_build=True,
+        frozen=True,
+    )
+    root: Annotated[str, Field(min_length=1, title="Sender")]
+
+
+class MessageEventSource(BaseModel):
+    """
+    Messages this Agent receives, matched by equality on the fields given.
+
+    ``channel`` is a channel id, ``sender`` the sending endpoint id and
+    ``reply_to`` the message the received one answers, such as a card. A
+    field left None matches anything; at least one is given.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    channel: Annotated[Channel1 | None, Field(title="Channel")] = None
+    kind: Annotated[Literal[EventSourceKind.MESSAGE], Field(title="Kind")] = (
+        EventSourceKind.MESSAGE
+    )
+    reply_to: Annotated[ReplyTo | None, Field(title="Reply To")] = None
+    sender: Annotated[Sender | None, Field(title="Sender")] = None
+
+
+class MessageEventValue(BaseModel):
+    """
+    One received message, as a message-source subscription's action gets it.
+    """
+
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    attachments: Annotated[list[str], Field(title="Attachments")] = Field(
+        default_factory=list
+    )
+    channel: Annotated[str, Field(title="Channel")]
+    id: Annotated[str, Field(min_length=1, title="Id")]
+    kind: Annotated[Literal[EventSourceKind.MESSAGE], Field(title="Kind")] = (
+        EventSourceKind.MESSAGE
+    )
+    occurred_at: Annotated[float, Field(ge=0.0, title="Occurred At")]
+    reply_to: Annotated[ReplyTo | None, Field(title="Reply To")] = None
+    sender: Annotated[str, Field(title="Sender")]
+    text: Annotated[str, Field(title="Text")] = ""
 
 
 class MessageReceipt(BaseModel):
@@ -1355,7 +1352,7 @@ class PublicContextListItem(BaseModel):
         frozen=True,
     )
     context_id: Annotated[str, Field(min_length=1, title="Context Id")]
-    goal: Annotated[str, Field(title="Goal")]
+    instructions: Annotated[str, Field(title="Instructions")]
     layer: AgentRole
     lifecycle: ContextLifecycle
     parent_context_id: Annotated[
@@ -1381,7 +1378,6 @@ class PublicContextSchedulingView(BaseModel):
     )
     context_id: Annotated[str, Field(min_length=1, title="Context Id")]
     control_revision: Annotated[int, Field(ge=0, title="Control Revision")]
-    goal_status: ContextGoalStatus
     status: ContextExecutionStatus
 
 
@@ -1464,7 +1460,7 @@ class PublicWorkspaceListItem(BaseModel):
         frozen=True,
     )
     cursor: Annotated[str, Field(title="Cursor")]
-    goal: Annotated[str, Field(title="Goal")]
+    instructions: Annotated[str, Field(title="Instructions")]
     lifecycle: ContextLifecycle
     revision: Annotated[int, Field(ge=0, title="Revision")]
     title: Annotated[str | None, Field(title="Title")]
@@ -1733,88 +1729,6 @@ class TimerEverySource(BaseModel):
     seconds: Annotated[float, Field(title="Seconds")]
 
 
-class CacheWriteInputTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Cache Write Input Tokens")]
-
-
-class CachedInputTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Cached Input Tokens")]
-
-
-class InputTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Input Tokens")]
-
-
-class OutputTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Output Tokens")]
-
-
-class ReasoningTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Reasoning Tokens")]
-
-
-class TotalTokens(RootModel[int]):
-    model_config = ConfigDict(
-        defer_build=True,
-        frozen=True,
-    )
-    root: Annotated[int, Field(ge=0, title="Total Tokens")]
-
-
-class UsageMetrics(BaseModel):
-    """
-    Token usage and cost returned by one provider call or aggregate.
-
-    input_tokens counts every input token including the cached ones, so a
-    cache-hit rate is comparable across providers. Adapters convert to this
-    convention at their boundary.
-
-    Every token field is ``None`` when a provider did not report it, or when
-    this adapter does not collect it -- distinct from an explicit provider-
-    reported ``0``. No adapter may substitute an estimate for a missing count.
-    """
-
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    cache_write_input_tokens: Annotated[
-        CacheWriteInputTokens | None, Field(title="Cache Write Input Tokens")
-    ] = None
-    cached_input_tokens: Annotated[
-        CachedInputTokens | None, Field(title="Cached Input Tokens")
-    ] = None
-    cost_basis: CostBasis = CostBasis.NONE
-    input_tokens: Annotated[InputTokens | None, Field(title="Input Tokens")] = None
-    output_tokens: Annotated[OutputTokens | None, Field(title="Output Tokens")] = None
-    reasoning_tokens: Annotated[
-        ReasoningTokens | None, Field(title="Reasoning Tokens")
-    ] = None
-    total_cost: Annotated[float, Field(ge=0.0, title="Total Cost")] = 0.0
-    total_tokens: Annotated[TotalTokens | None, Field(title="Total Tokens")] = None
-
-
 class WebRequestAction(BaseModel):
     """
     The method and URL of one web request, as the Agent wrote them.
@@ -1864,12 +1778,12 @@ class WebhookHeader(BaseModel):
     value: Annotated[str, Field(title="Value")]
 
 
-class WholeFileDiff(BaseModel):
+class WorkItemDelegateRequest(BaseModel):
     """
-    Whole-file before and after text of one captured write.
+    One task for a Context: the message it receives and the WorkItem it owns.
 
-    `old_text` is `None` only when the captured write's before-state is a
-    genuine "no prior file" (never a stand-in for "unknown").
+    ``returns`` is a JSON Schema the result must match when the Context
+    completes the WorkItem; ``inputs`` is a JSON object handed over with it.
     """
 
     model_config = ConfigDict(
@@ -1877,9 +1791,20 @@ class WholeFileDiff(BaseModel):
         extra="forbid",
         frozen=True,
     )
-    new_text: Annotated[str, Field(title="New Text")]
-    old_text: Annotated[str | None, Field(title="Old Text")]
-    path: Annotated[str, Field(title="Path")]
+    done_when: Annotated[list[str] | None, Field(title="Done When")] = None
+    inputs: Annotated[dict[str, Any] | None, Field(title="Inputs")] = None
+    returns: Annotated[dict[str, Any] | None, Field(title="Returns")] = None
+    task: Annotated[str, Field(max_length=4000, min_length=1, title="Task")]
+
+
+class WorkItemDelegated(BaseModel):
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
+    work_item_id: Annotated[str, Field(min_length=1, title="Work Item Id")]
 
 
 class WorkItemEventPhase(StrEnum):
@@ -1923,23 +1848,30 @@ class WorkItemEventValue(BaseModel):
     work_item_id: Annotated[str, Field(min_length=1, title="Work Item Id")]
 
 
-class WriteContentCaptureStatus(StrEnum):
+class WorkItemResultView(BaseModel):
     """
-    Why a captured write's before/after side does or does not carry text.
+    Where one delegated WorkItem stands, and how it ended once it has.
 
-    Applies independently to the before side and the after side of one
-    `CapturedFileWrite`. `ABSENT` is a genuine fact (no prior file; or the
-    path no longer names a file after the write) and is never used to stand
-    in for a capture failure -- `OVER_THRESHOLD`/`NOT_UTF8` name that
-    separately, so "no prior file" stays distinguishable from "before-content
-    could not be captured".
+    ``outcome`` is ``completed``, ``failed`` or ``abandoned`` once the WorkItem
+    ended, and absent while it is open. ``result`` is the value the Context
+    returned; ``note`` is its account of a failed or abandoned item; ``files``
+    names the files it delivered.
     """
 
-    CAPTURED = "captured"
-    ABSENT = "absent"
-    OVER_THRESHOLD = "over_threshold"
-    NOT_UTF8 = "not_utf8"
-    NOT_A_REGULAR_FILE = "not_a_regular_file"
+    model_config = ConfigDict(
+        defer_build=True,
+        extra="forbid",
+        frozen=True,
+    )
+    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
+    files: Annotated[list[str], Field(title="Files")] = Field(default_factory=list)
+    note: Annotated[str | None, Field(title="Note")] = None
+    outcome: Annotated[str | None, Field(title="Outcome")] = None
+    phase: Annotated[str, Field(title="Phase")]
+    progress: Annotated[str | None, Field(title="Progress")] = None
+    result: Any | None = None
+    task: Annotated[str, Field(title="Task")]
+    work_item_id: Annotated[str, Field(min_length=1, title="Work Item Id")]
 
 
 class Upload(BaseModel):
@@ -2008,30 +1940,6 @@ class AuthorizationReviewReceipt(BaseModel):
     rule_id: Annotated[str, Field(title="Rule Id")]
     status: AuthorizationReviewStatus = AuthorizationReviewStatus.OK
     writer_context_id: Annotated[str, Field(min_length=1, title="Writer Context Id")]
-
-
-class CapturedFileChange(BaseModel):
-    """
-    One path's classified change fact; a `WholeFileDiff` only sometimes.
-
-    `operation_ids` is the recorded Operation(s) this change fact is a
-    projection of. `no_diff_reason` is set only for `CHANGE_NO_DIFF`: the
-    `WriteContentCaptureStatus` responsible, or `None` for a record its
-    producer does not recognize. Always `None` for `DIFF`.
-    """
-
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    diff: WholeFileDiff | None = None
-    kind: CapturedFileChangeKind
-    no_diff_reason: WriteContentCaptureStatus | None = None
-    operation_ids: Annotated[
-        list[OperationId], Field(title="Operation Ids", validate_default=True)
-    ] = Field(default_factory=list)
-    path: Annotated[str, Field(title="Path")]
 
 
 class Channel(BaseModel):
@@ -2191,7 +2099,8 @@ class ContextEvent(BaseModel):
         | TimerCronSource
         | WebhookEventSourceView
         | FileEventSource
-        | WorkItemEventSource,
+        | WorkItemEventSource
+        | MessageEventSource,
         Field(title="Source"),
     ]
     source_runtime: EventSourceRuntimeStatus
@@ -2206,44 +2115,6 @@ class ContextEventListResponse(RootModel[list[ContextEvent]]):
     root: Annotated[list[ContextEvent], Field(title="ContextEventListResponse")]
 
 
-class ContextFileWrite(BaseModel):
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    change: CapturedFileChange
-    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
-    step_seq: Annotated[int, Field(ge=0, title="Step Seq")]
-    terminal_at: Annotated[float, Field(ge=0.0, title="Terminal At")]
-
-
-class ContextGoalError(BaseModel):
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    cause_type: Annotated[str | None, Field(title="Cause Type")] = None
-    code: ContextGoalErrorCode
-    message: Annotated[str, Field(title="Message")]
-    provider_category: Annotated[str | None, Field(title="Provider Category")] = None
-    provider_code: Annotated[str | None, Field(title="Provider Code")] = None
-
-
-class ContextGoalResult(BaseModel):
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
-    error: ContextGoalError | None = None
-    output: Any | None = None
-    status: ContextGoalStatus
-    usage: UsageMetrics
-
-
 class ContextMetadataView(BaseModel):
     model_config = ConfigDict(
         defer_build=True,
@@ -2251,23 +2122,10 @@ class ContextMetadataView(BaseModel):
         frozen=True,
     )
     context_id: Annotated[str, Field(min_length=1, title="Context Id")]
-    goal: Annotated[str, Field(title="Goal")]
+    instructions: Annotated[str, Field(title="Instructions")]
     revision: Annotated[int, Field(ge=0, title="Revision")]
     title: Annotated[str, Field(min_length=1, title="Title")]
     title_source: ContextTitleSource = ContextTitleSource.UNKNOWN
-
-
-class ContextPendingInteraction(BaseModel):
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    body: Annotated[str, Field(title="Body")] = ""
-    channel_id: Annotated[str, Field(min_length=1, title="Channel Id")]
-    intent: InteractionIntent
-    message_id: Annotated[str, Field(min_length=1, title="Message Id")]
-    title: Annotated[str, Field(min_length=1, title="Title")]
 
 
 class EventCancellation(BaseModel):
@@ -2763,50 +2621,12 @@ class CommandAction(BaseModel):
     stdin_secret: Annotated[StdinSecret | None, Field(title="Stdin Secret")] = None
 
 
-class ContextChangedFile(BaseModel):
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    after_hash: Annotated[str | None, Field(title="After Hash")] = None
-    before_hash: Annotated[str | None, Field(title="Before Hash")] = None
-    path: Annotated[str, Field(min_length=1, title="Path")]
-    unified_diff: Annotated[str | None, Field(title="Unified Diff")] = None
-    writes: Annotated[list[ContextFileWrite], Field(min_length=1, title="Writes")]
-
-
-class ContextCompletionReport(BaseModel):
-    model_config = ConfigDict(
-        defer_build=True,
-        extra="forbid",
-        frozen=True,
-    )
-    active_duration_ms: Annotated[float, Field(ge=0.0, title="Active Duration Ms")]
-    changed_files: Annotated[
-        list[ContextChangedFile], Field(title="Changed Files", validate_default=True)
-    ] = Field(default_factory=list)
-    context_id: Annotated[str, Field(min_length=1, title="Context Id")]
-    duration_ms: Annotated[DurationMs | None, Field(title="Duration Ms")] = None
-    error: ContextGoalError | None = None
-    execution_error: ContextGoalError | None = None
-    execution_status: ContextExecutionStatus
-    interaction: ContextPendingInteraction | None = None
-    output: Any | None = None
-    own_step_count: Annotated[int, Field(ge=0, title="Own Step Count")]
-    retry_count: Annotated[int, Field(ge=0, title="Retry Count")]
-    status: ContextGoalStatus
-    step_count: Annotated[int, Field(ge=0, title="Step Count")]
-    summary: Annotated[str | None, Field(title="Summary")] = None
-    usage: UsageMetrics
-
-
 class EventFiredView(BaseModel):
     """
     One fire and, for an action, the outcome of the CodeRun it ran.
 
     A firing with no action has no outcome: it is input to its owner's model,
-    a fact separate from the Context's goal result.
+    a fact separate from any WorkItem result.
     """
 
     model_config = ConfigDict(
@@ -2825,7 +2645,11 @@ class EventFiredView(BaseModel):
     )
     occurred_at: Annotated[float, Field(title="Occurred At")]
     occurrence: Annotated[
-        TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
+        TimerEventValue
+        | FileEventValue
+        | WebhookEventValue
+        | WorkItemEventValue
+        | MessageEventValue,
         Field(discriminator="kind", title="Occurrence"),
     ]
     outcome: OperationOutcome | None = None
@@ -2844,7 +2668,11 @@ class EventSourceRejectedView(BaseModel):
     )
     occurred_at: Annotated[float, Field(title="Occurred At")]
     occurrence: Annotated[
-        TimerEventValue | FileEventValue | WebhookEventValue | WorkItemEventValue,
+        TimerEventValue
+        | FileEventValue
+        | WebhookEventValue
+        | WorkItemEventValue
+        | MessageEventValue,
         Field(discriminator="kind", title="Occurrence"),
     ]
     rejection: Annotated[str, Field(title="Rejection")]
@@ -3006,7 +2834,6 @@ class ContextCreateSpec(BaseModel):
         list[InitialUserMessage], Field(title="Initial Messages", validate_default=True)
     ] = Field(default_factory=list)
     interaction_mode: RunInteractionMode = RunInteractionMode.INTERACTIVE
-    layer: AgentRole = AgentRole.WORKSPACE
     mcp_eager_activation: Annotated[bool, Field(title="Mcp Eager Activation")] = False
     mcp_servers: Annotated[list[MCPServerConfig], Field(title="Mcp Servers")]
     model_id: Annotated[str, Field(title="Model Id")]
@@ -3091,15 +2918,19 @@ class ApprovalRequest(BaseModel):
 
 
 class ContextCreateRequest(BaseModel):
+    """
+    Create one workspace beneath Personal: its instructions and options.
+
+    Creation carries no work; work reaches the workspace as delegated
+    WorkItems.
+    """
+
     model_config = ConfigDict(
         defer_build=True,
         extra="forbid",
         frozen=True,
     )
-    args: Annotated[JsonObject, Field(validate_default=True)] = Field(
-        default_factory=dict
-    )
-    goal: Annotated[str, Field(min_length=1, title="Goal")]
+    instructions: Annotated[str, Field(min_length=1, title="Instructions")]
     spec: ContextCreateSpec
 
 

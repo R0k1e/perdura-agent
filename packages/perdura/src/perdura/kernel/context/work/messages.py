@@ -63,9 +63,13 @@ def reduce_work_message(state: BaseModel, message: Message) -> WorkState:
     if name == WORK_UPDATED:
         return reduce_work_updated(current, _payload(message, WorkUpdated))
     if name == WORK_COMPLETED:
-        return reduce_work_completed(current, _payload(message, WorkCompleted))
+        return reduce_work_completed(
+            current, _payload(message, WorkCompleted), message.meta.id
+        )
     if name == WORK_CANCELLED:
-        return reduce_work_cancelled(current, _payload(message, WorkCancelled))
+        return reduce_work_cancelled(
+            current, _payload(message, WorkCancelled), message.meta.id
+        )
     raise WorkTransitionError(
         "work.messages.reduce_work_message: unexpected Message; "
         f"message_id={message.meta.id!r} name={name!r}"

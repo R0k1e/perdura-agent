@@ -91,7 +91,7 @@ def _initial_plan() -> ActorStateInitialPlan:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Storage matrix",
-                goal="Exercise the message log",
+                instructions="Exercise the message log",
             ),
         )
     )

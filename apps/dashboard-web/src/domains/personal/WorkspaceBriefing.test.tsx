@@ -25,18 +25,18 @@ const run = { context_id: "workspace", run_id: "run", name: "Report", phase: "su
 const result = (id: string): DashboardContextResultViewOutput => ({ unseen: false, context_id: "worker", source_context_id: "worker", source_run_id: "execution", result_id: id, title: `Report ${id}`, resources: [{ resource_id: `${id}-body`, name: "findings.md", media_type: "text/markdown" }], primary_resource_id: `${id}-body`, work_item_id: "work", version: 1, committed_at: 1 });
 const progressOf = (overrides: Partial<DashboardContextProgressViewOutput> = {}): DashboardContextProgressViewOutput => ({ context_id: "workspace", observed_at: 1, cursor: "cursor", continuation_conditions: [], waits_only_for_reply: false, runs: [run], work_items: [], pending_requests: [], plan_counts: null, attention_run_id: null, ...overrides });
 
-const receiptSummary = { context_id: "workspace", cursor: "cursor", observed_at: 1, goal_status: "pending" as const, created_at: 1, originating_requests: [], outcome_at: null, elapsed_seconds: 60, active_seconds: 1, waiting_on_person_seconds: 1, step_count: 1, request_count: 0, open_request_count: 0, input_tokens: 12, output_tokens: 8, cost: 0.02, cost_basis: "billed" as const };
+const receiptSummary = { context_id: "workspace", cursor: "cursor", observed_at: 1, created_at: 1, originating_requests: [], outcome_at: null, elapsed_seconds: 60, active_seconds: 1, waiting_on_person_seconds: 1, step_count: 1, request_count: 0, open_request_count: 0, input_tokens: 12, output_tokens: 8, cost: 0.02, cost_basis: "billed" as const };
 const row = (goal: string, outcome: DashboardReceiptRowOutput["outcome"], updated_at: number, extra: Partial<DashboardReceiptRowOutput> = {}): DashboardReceiptRowOutput => ({
   context_id: "workspace", work_item_id: goal, goal, phase: "active", outcome, updated_at, summary: receiptSummary, results: [], pending_requests: [], unseen: false, unread_message_count: 0, version: 0, ...extra,
 });
 
-async function render({ progress = progressOf(), rows = [] as DashboardReceiptRowOutput[], status = "idle", goal = "Write a report", directory = [] as DashboardContextDirectoryItemViewOutput[], folder = null as string | null } = {}) {
+async function render({ progress = progressOf(), rows = [] as DashboardReceiptRowOutput[], status = "idle", instructions = "Write a report", directory = [] as DashboardContextDirectoryItemViewOutput[], folder = null as string | null } = {}) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const writes: { path: string; body: unknown }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
     const path = new URL(String(input)).pathname;
-    if (init?.method === "POST" && path.endsWith(":retry")) { writes.push({ path, body: JSON.parse(String(init.body)) }); return Response.json({ context_id: "workspace", control_revision: 2, status: "working", goal_status: "pending" }); }
-    if (init?.method === "POST" || init?.method === "PATCH") { writes.push({ path, body: JSON.parse(String(init.body)) }); return Response.json({ context_id: "workspace", title: "W", goal, revision: 2, title_source: "manual", message_id: "m", channel_id: "c" }); }
+    if (init?.method === "POST" && path.endsWith(":retry")) { writes.push({ path, body: JSON.parse(String(init.body)) }); return Response.json({ context_id: "workspace", control_revision: 2, status: "working" }); }
+    if (init?.method === "POST" || init?.method === "PATCH") { writes.push({ path, body: JSON.parse(String(init.body)) }); return Response.json({ context_id: "workspace", title: "W", instructions, revision: 2, title_source: "manual", message_id: "m", channel_id: "c" }); }
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "conversation", name: "Conversation", members: [], created_at: 1, is_default: true }]);
     if (path.endsWith("/steps")) return Response.json({ context_id: "workspace", run_id: "failed", observed_at: 1, items: [{ context_id: "workspace", run_id: "failed", step_id: "first", step_seq: 0, status: "completed", admitted_at: 1 }, { context_id: "workspace", run_id: "failed", step_id: "broken", step_seq: 1, status: "failed", admitted_at: 2 }], next_cursor: null });
     if (path.endsWith("/events")) return Response.json([]);
@@ -45,8 +45,8 @@ async function render({ progress = progressOf(), rows = [] as DashboardReceiptRo
   })));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(queryKeys.contextResults("remote", "workspace"), { context_id: "workspace", cursor: "cursor", observed_at: 1, items: [] });
-  client.setQueryData(queryKeys.contextDetail("remote", "workspace"), { context_id: "workspace", layer: "workspace", parent_context_id: null, title: "W", goal, lifecycle: "open", revision: 1, cursor: "c", observed_at: 1, application_count: 0, responsible: null, ...(folder === null ? {} : { workspace_folder: { path: folder, git_repository: false } }) });
-  client.setQueryData(queryKeys.contextState("remote", "workspace"), { context_id: "workspace", control_revision: 1, status, goal_status: "pending" });
+  client.setQueryData(queryKeys.contextDetail("remote", "workspace"), { context_id: "workspace", layer: "workspace", parent_context_id: null, title: "W", instructions, lifecycle: "open", revision: 1, cursor: "c", observed_at: 1, application_count: 0, responsible: null, ...(folder === null ? {} : { workspace_folder: { path: folder, git_repository: false } }) });
+  client.setQueryData(queryKeys.contextState("remote", "workspace"), { context_id: "workspace", control_revision: 1, status });
   client.setQueryData(queryKeys.workspaceReceipts("remote", "workspace"), { context_id: "workspace", title: "W", items: rows, totals: receiptSummary, unattributed: { ...receiptSummary, active_seconds: 0, step_count: 0 }, pending_requests: progress.pending_requests });
   client.setQueryData([...queryKeys.contextRun("remote", "workspace", "failed"), "steps"], { pages: [{ items: [{ step_id: "first", step_seq: 0, status: "completed" }, { step_id: "broken", step_seq: 1, status: "failed" }] }], pageParams: [null] });
   const container = document.createElement("div"), root = createRoot(container), navigate = vi.fn();
@@ -128,7 +128,7 @@ it("quotes the Agent's own reason when it reported the failure, and offers no Tr
 it("names a missing workspace folder as the cause, with putting it back and trying again as the remedy", async () => {
   const folder = "/srv/projects/folder-a";
   const failed = { ...run, run_id: "failed", phase: "failed" as const, failure: "FileNotFoundError: The workspace folder is missing", failure_cause: "workspace_folder_missing" as const, admitted_at: 5 };
-  const owner: DashboardContextDirectoryItemViewOutput = { context_id: "workspace", parent_context_id: null, layer: "workspace", title: "W", goal: "Write a report", lifecycle: "open", revision: 1, availability: "available", waits_only_for_reply: false, failed_run_count: 1, latest_run: failed };
+  const owner: DashboardContextDirectoryItemViewOutput = { context_id: "workspace", parent_context_id: null, layer: "workspace", title: "W", instructions: "Write a report", lifecycle: "open", revision: 1, availability: "available", waits_only_for_reply: false, failed_run_count: 1, latest_run: failed };
   const view = await render({ progress: progressOf({ runs: [failed], attention_run_id: "failed" }), status: "failed", directory: [owner], folder });
   await vi.waitFor(() => {
     const card = view.container.querySelector(".workspace-overview-failure");
@@ -146,22 +146,22 @@ it("names a missing workspace folder as the cause, with putting it back and tryi
   await view.done();
 });
 
-it("offers a workspace with no job its description, whose Start is the goal edit", async () => {
-  const view = await render({ progress: progressOf({ runs: [] }), goal: "" });
+it("offers a workspace with no job its description, whose Start is the instructions edit", async () => {
+  const view = await render({ progress: progressOf({ runs: [] }), instructions: "" });
   const form = view.container.querySelector<HTMLFormElement>(".workspace-overview-start form");
   const control = form?.querySelector("textarea");
   expect(form?.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(control, "Count the errors");
   await act(async () => control?.dispatchEvent(new Event("input", { bubbles: true })));
   await act(async () => form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-  await vi.waitFor(() => expect(view.writes).toEqual([{ path: "/ui-api/v1/contexts/workspace", body: { expected_revision: 1, goal: "Count the errors" } }]), untilObserved);
+  await vi.waitFor(() => expect(view.writes).toEqual([{ path: "/ui-api/v1/contexts/workspace", body: { expected_revision: 1, instructions: "Count the errors" } }]), untilObserved);
   await view.done();
 });
 
 it("states the same active time on a Work row and on the receipt the row opens", async () => {
   globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   // The job ran for under a second of a longer span: active time rounds down where the span would round up.
-  const summary = { ...receiptSummary, goal_status: "returned" as const, outcome_at: 3, elapsed_seconds: 1.4, active_seconds: 0.4 };
+  const summary = { ...receiptSummary, outcome_at: 3, elapsed_seconds: 1.4, active_seconds: 0.4 };
   const view = await render({ rows: [row("Delivered item", "delivered", 12, { summary })] });
   const cell = view.container.querySelector(".receipt-directory-entry .receipt-directory-number");
   const label = cell?.querySelector(".sr-only")?.textContent?.trim();

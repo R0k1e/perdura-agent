@@ -58,12 +58,12 @@ from perdura.abi.plugin.permission import (
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.permissions import (
-    GoalApprovalGrants,
+    HostApprovalGrants,
     always_allow_from_rules,
-    bind_allow_once_goal,
+    bind_approval_grants,
     grant_scope_options,
     note_allow_once,
-    note_task_grants,
+    note_workspace_grants,
     record_answer_grants,
     resolve_context_permissions,
 )
@@ -107,7 +107,7 @@ def _record(
         parent_context_id=parent,
         layer=AgentRole.PERSONAL if parent is None else AgentRole.WORKSPACE,
         title=str(context_id),
-        goal="",
+        instructions="",
         declarations=ContextDeclarations(
             settings=ExecutionSettings() if settings is None else settings
         ),
@@ -513,7 +513,7 @@ def test_allow_once_and_always_allow_permit_the_leaving(kind: EscalationKind) ->
     assert not after.permits_effect
 
 
-def test_a_task_grant_holds_for_its_task_but_not_another_host_or_goal() -> None:
+def test_a_workspace_answer_held_on_a_host_reaches_only_its_context_and_epoch() -> None:
     requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
     entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
     lineage = _lineage(
@@ -521,23 +521,23 @@ def test_a_task_grant_holds_for_its_task_but_not_another_host_or_goal() -> None:
         approval=ApprovalPolicy.ON_REQUEST,
     )
 
-    host = GoalApprovalGrants()
-    other_host = GoalApprovalGrants()
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    host = HostApprovalGrants()
+    other_host = HostApprovalGrants()
+    with bind_approval_grants(host, "ctx-1", 1):
         assert not _decide(requirement, lineage).permits_effect
-        note_task_grants((entry,))
+        note_workspace_grants((entry,))
         assert _decide(requirement, lineage).permits_effect
-        with bind_allow_once_goal(other_host, "ctx-1", 1):
+        with bind_approval_grants(other_host, "ctx-1", 1):
             assert not _decide(requirement, lineage).permits_effect
         assert _decide(requirement, lineage).permits_effect
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    with bind_approval_grants(host, "ctx-1", 1):
         assert _decide(requirement, lineage).permits_effect
-    with bind_allow_once_goal(host, "child", 1):
+    with bind_approval_grants(host, "child", 1):
         assert not _decide(requirement, lineage).permits_effect
-    with bind_allow_once_goal(host, "ctx-1", 2):
+    with bind_approval_grants(host, "ctx-1", 2):
         assert not _decide(requirement, lineage).permits_effect
     host.grant("ctx-1", 1, (entry,))
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    with bind_approval_grants(host, "ctx-1", 1):
         assert not _decide(requirement, lineage).permits_effect
 
 
@@ -548,17 +548,17 @@ def test_allow_once_admits_the_one_call_that_takes_it() -> None:
         sandbox=SandboxMode.WORKSPACE_WRITE,
         approval=ApprovalPolicy.ON_REQUEST,
     )
-    host = GoalApprovalGrants()
+    host = HostApprovalGrants()
     host.grant_once("ctx-1", 1, "card", (entry,))
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    with bind_approval_grants(host, "ctx-1", 1):
         assert _decide(requirement, lineage).permits_effect
         # A later check of the same call still reads what it took.
         assert _decide(requirement, lineage).permits_effect
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    with bind_approval_grants(host, "ctx-1", 1):
         assert not _decide(requirement, lineage).permits_effect
     # The same answer arriving again does not admit another call.
     host.grant_once("ctx-1", 1, "card", (entry,))
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    with bind_approval_grants(host, "ctx-1", 1):
         assert not _decide(requirement, lineage).permits_effect
 
 
@@ -568,14 +568,14 @@ def test_a_failed_nested_call_restores_the_callers_projection() -> None:
         sandbox=SandboxMode.WORKSPACE_WRITE,
         approval=ApprovalPolicy.ON_REQUEST,
     )
-    host = GoalApprovalGrants()
-    other_host = GoalApprovalGrants()
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    host = HostApprovalGrants()
+    other_host = HostApprovalGrants()
+    with bind_approval_grants(host, "ctx-1", 1):
         note_allow_once(
             (AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target),)
         )
         with pytest.raises(RuntimeError):
-            with bind_allow_once_goal(other_host, "ctx-1", 1):
+            with bind_approval_grants(other_host, "ctx-1", 1):
                 assert not _decide(requirement, lineage).permits_effect
                 raise RuntimeError("effect failed")
         assert _decide(requirement, lineage).permits_effect
@@ -591,11 +591,11 @@ async def test_concurrent_hosts_do_not_share_temporary_authority() -> None:
     )
     approved = anyio.Event()
     checked = anyio.Event()
-    host = GoalApprovalGrants()
-    other_host = GoalApprovalGrants()
+    host = HostApprovalGrants()
+    other_host = HostApprovalGrants()
 
     async def allowed_call() -> None:
-        with bind_allow_once_goal(host, "same-context", 1):
+        with bind_approval_grants(host, "same-context", 1):
             note_allow_once(
                 (AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target),)
             )
@@ -605,7 +605,7 @@ async def test_concurrent_hosts_do_not_share_temporary_authority() -> None:
 
     async def independent_call() -> None:
         await approved.wait()
-        with bind_allow_once_goal(other_host, "same-context", 1):
+        with bind_approval_grants(other_host, "same-context", 1):
             assert not _decide(requirement, lineage).permits_effect
             checked.set()
 
@@ -1420,10 +1420,10 @@ def test_a_task_grant_of_one_piped_script_does_not_cover_another() -> None:
     first = _command("bash", stdin="echo first\n")
     second = _command("bash", stdin="rm -rf ~/notes\n")
     lineage = _lineage()
-    host = GoalApprovalGrants()
-    with bind_allow_once_goal(host, "ctx-1", 1):
+    host = HostApprovalGrants()
+    with bind_approval_grants(host, "ctx-1", 1):
         assert not _decide(first, lineage).permits_effect
-        note_task_grants((_asked(first),))
+        note_workspace_grants((_asked(first),))
         assert _decide(first, lineage).permits_effect
         assert _decide(_command("bash", stdin="echo first\n"), lineage).permits_effect
         refused = _decide(second, lineage)
@@ -1482,14 +1482,14 @@ def test_allow_once_holds_for_the_step_that_took_it() -> None:
     requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
     entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
     lineage = _lineage()
-    host = GoalApprovalGrants()
+    host = HostApprovalGrants()
     host.grant_once("ctx-1", 1, "card", (entry,))
-    with bind_allow_once_goal(host, "ctx-1", 1, step="step-1"):
+    with bind_approval_grants(host, "ctx-1", 1, step="step-1"):
         assert _decide(requirement, lineage).permits_effect
     # A file write's later call of the same Step still reads it.
-    with bind_allow_once_goal(host, "ctx-1", 1, step="step-1"):
+    with bind_approval_grants(host, "ctx-1", 1, step="step-1"):
         assert _decide(requirement, lineage).permits_effect
-    with bind_allow_once_goal(host, "ctx-1", 1, step="step-2"):
+    with bind_approval_grants(host, "ctx-1", 1, step="step-2"):
         assert not _decide(requirement, lineage).permits_effect
 
 
@@ -1497,9 +1497,9 @@ def test_allow_once_on_a_subscription_holds_for_its_observations_in_its_goal() -
     requirement, target = _leaving_for(EscalationKind.READ_PROTECTED)
     entry = AlwaysAllowEntry(kind=EscalationKind.READ_PROTECTED, target=target)
     lineage = _lineage()
-    host = GoalApprovalGrants()
+    host = HostApprovalGrants()
     host.grant_once("ctx-1", 1, "card", (entry,))
-    with bind_allow_once_goal(
+    with bind_approval_grants(
         host, "ctx-1", 1, step="step-1", subscription="event:watch"
     ):
         assert _decide(requirement, lineage).permits_effect
@@ -1518,7 +1518,7 @@ def test_allow_once_on_a_subscription_holds_for_its_observations_in_its_goal() -
     assert observe("event:watch", 1)
     assert not observe("event:other", 1)
     # A later Step still asks for the same item.
-    with bind_allow_once_goal(host, "ctx-1", 1, step="step-2"):
+    with bind_approval_grants(host, "ctx-1", 1, step="step-2"):
         assert not _decide(requirement, lineage).permits_effect
     # The next goal holds nothing for the subscription.
     assert not observe("event:watch", 2)
@@ -1528,7 +1528,7 @@ def test_allow_once_answered_on_a_subscriptions_card_covers_its_firings() -> Non
     requirement, target = _leaving_for(EscalationKind.WRITE_OUTSIDE)
     entry = AlwaysAllowEntry(kind=EscalationKind.WRITE_OUTSIDE, target=target)
     lineage = _lineage()
-    host = GoalApprovalGrants()
+    host = HostApprovalGrants()
     record_answer_grants(
         host,
         "ctx-1",
@@ -1540,7 +1540,7 @@ def test_allow_once_answered_on_a_subscriptions_card_covers_its_firings() -> Non
     )
 
     def fire(subscription: str, goal_epoch: int) -> bool:
-        with bind_allow_once_goal(
+        with bind_approval_grants(
             host, "ctx-1", goal_epoch, reads_subscription=subscription
         ):
             return _decide(requirement, lineage).permits_effect
@@ -1550,6 +1550,6 @@ def test_allow_once_answered_on_a_subscriptions_card_covers_its_firings() -> Non
     assert fire("event:schedule", 1)
     # No other subscription, Step or goal does.
     assert not fire("event:other", 1)
-    with bind_allow_once_goal(host, "ctx-1", 1, step="step-1"):
+    with bind_approval_grants(host, "ctx-1", 1, step="step-1"):
         assert not _decide(requirement, lineage).permits_effect
     assert not fire("event:schedule", 2)

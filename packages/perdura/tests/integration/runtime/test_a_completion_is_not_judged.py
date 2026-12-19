@@ -29,7 +29,10 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
@@ -52,7 +55,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -199,7 +201,7 @@ async def _completions(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
             ) as client:
                 created = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="complete WorkItems and refuse an argument to one",
+                        instructions="complete WorkItems and refuse an argument to one",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -208,12 +210,12 @@ async def _completions(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObjec
                     idempotency_key=IdempotencyKey("run:a-completion-is-not-judged"),
                 )
                 assert isinstance(created, Success), created
-                result = await wait_for_context_completion(
-                    client, ContextId(created.unwrap().context_id)
+                result = await wait_for_store_completion(
+                    instance, ContextId(created.unwrap().context_id)
                 )
                 assert isinstance(result, Success), result
                 run = result.unwrap()
-                assert run.status is ContextGoalStatus.RETURNED, run.error
+                assert run.status is RunOutcomeStatus.RETURNED, run.error
                 output = await read_written_json_object(
                     instance,
                     ContextId(run.context_id),

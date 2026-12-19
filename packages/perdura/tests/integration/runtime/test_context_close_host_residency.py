@@ -39,7 +39,7 @@ async def test_host_closes_residency_and_finalizes_a_context_with_a_waiting_run(
     state = host_server_state(host.app)
     started_result = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="park until the owning Context closes",
+            instructions="park until the owning Context closes",
             spec=ContextCreateSpec(
                 model_id="fake-model",
                 mcp_servers=(),

@@ -94,7 +94,7 @@ async def test_all_rw_watch_keeps_private_metadata_out_and_published_siblings_vi
         context_id=_OWNER,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Watch published files",
+        instructions="Watch published files",
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(rules=(rule,))
         ),
@@ -179,7 +179,7 @@ async def test_a_stored_none_keeps_the_workdir_and_a_new_root_rebinds(
         context_id=_OWNER,
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
-        goal="Observe",
+        instructions="Observe",
     )
     run = RunRecord(
         responsible_endpoint_id=context_endpoint_id(_OWNER),

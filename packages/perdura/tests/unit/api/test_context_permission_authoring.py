@@ -171,17 +171,16 @@ async def test_operator_replaces_an_existing_context_goal_through_metadata(tmp_p
             json={
                 "expected_revision": 0,
                 "title": "Leaf",
-                "goal": "Investigate the incident",
+                "instructions": "Investigate the incident",
             },
         )
     assert response.status_code == 200, response.text
-    assert response.json()["goal"] == "Investigate the incident"
+    assert response.json()["instructions"] == "Investigate the incident"
     assert response.json()["title"] == "Leaf"
     after = runtime.states[ContextId("leaf")].record
-    assert after.goal == "Investigate the incident"
+    assert after.instructions == "Investigate the incident"
     assert after.title == "Leaf"
     assert after.revision == before.revision + 1
-    assert after.goal_signature == before.goal_signature
     assert runtime.commands != []
 
 
@@ -499,9 +498,9 @@ async def test_native_configuration_rejects_a_retired_task_scope_without_writing
     [
         {},
         {"title": None},
-        {"goal": None},
+        {"instructions": None},
         {"title": " "},
-        {"goal": " "},
+        {"instructions": " "},
         {"args": {"source": "foreign"}},
         {"parent_context_id": "foreign"},
     ],

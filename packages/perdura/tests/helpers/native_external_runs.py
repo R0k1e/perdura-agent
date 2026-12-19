@@ -17,7 +17,6 @@ from perdura.api.http.public.context_lifecycle import router
 from perdura.app.context_actor_access import ContextRuntimeUnavailableError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import ContextCommandAdmission
-from perdura.app.context_completion import ContextCompletionUseCases
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_plugin_use_cases import ContextPluginUseCases
@@ -27,6 +26,7 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.file_use_cases import FileUseCases
+from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.plugin.activation import PluginRuntimeLifecycle
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_asset_access import PluginAssetGrantAuthority
@@ -182,7 +182,6 @@ class _OperatorMiddleware(BaseHTTPMiddleware):
 @dataclass(frozen=True)
 class ExternalRunServices:
     context_creation: LocalExternalContextCreation
-    context_completion: ContextCompletionUseCases
     contexts: ContextUseCases
 
 
@@ -448,7 +447,7 @@ async def native_external_runs(
                                 layer=AgentRole.PERSONAL,
                                 operation_id=OperationId("create-personal"),
                                 title="Personal",
-                                goal="Coordinate",
+                                instructions="Coordinate",
                                 parent_endpoint=None,
                                 initial_responsible=responsible_descriptor(
                                     ContextId("personal")
@@ -473,9 +472,6 @@ async def native_external_runs(
                     )
                     services = ExternalRunServices(
                         context_creation=creation,
-                        context_completion=ContextCompletionUseCases(
-                            runtime=file_runtime, diagnostics=diagnostics
-                        ),
                         contexts=ContextUseCases(
                             ContextDashboardQueries(
                                 reads,
@@ -502,6 +498,15 @@ async def native_external_runs(
                         deadline=lambda: create_local_deadline(5),
                         execution_config=resolved_execution_config,
                         resources=resources,
+                        reopening=InboundWorkspaces(
+                            coordinator=coordinator,
+                            contexts=contexts,
+                            commands=commands,
+                            lineage_for_held=configurations.lineage_for_held,
+                            directory=lambda: actor.state.contexts,
+                            clock=control.command_time,
+                            deadline=lambda: create_local_deadline(5),
+                        ),
                     )
                     if recover:
                         await creation.reconcile()

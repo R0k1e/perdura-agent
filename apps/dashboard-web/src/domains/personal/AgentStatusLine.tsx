@@ -7,7 +7,6 @@ import { formatSpan } from "@/primitives/span";
 import { agentStatus } from "./agentStatus";
 import { isLiveRun, recordedWait, runsNewestFirst } from "./pageStatus";
 import { failureCause } from "./runFailure";
-import { heldFiringsPhrase } from "@/domains/events/eventsFormat";
 import { whenTruncated } from "@/primitives/tooltip";
 
 type WaitingStatus = Readonly<{ state: "waiting"; label: string; timer?: true }>;
@@ -32,8 +31,6 @@ type AgentStatusFacts = Readonly<{
   observedAt: number;
   waitsOnlyForReply: boolean;
   waitStatus: () => WaitingStatus;
-  /** What admits the work its subscriptions' held firings wait for, when they are held. */
-  firingsHeldUntil: "retry" | "message" | null;
   /** The person paused it; nothing runs until they resume it. */
   paused: boolean;
   /** The failed attempts of the model request the live Step waits to retry. */
@@ -48,12 +45,12 @@ type AgentStatusFacts = Readonly<{
  */
 export function presentedAgentStatus(progress: DashboardContextProgressViewOutput | undefined, lifecycle?: string | null): PresentedAgentStatus | null {
   if (progress === undefined) return null;
-  return presentFacts({ lifecycle, pendingDecisions: progress.pending_requests.length, runs: runsNewestFirst(progress.runs), needsAttention: progress.attention_run_id != null, observedAt: progress.observed_at, waitsOnlyForReply: progress.waits_only_for_reply, waitStatus: () => waitStatus(progress), firingsHeldUntil: progress.firings_held_until ?? null, paused: progress.paused === true, providerAttempts: progress.provider_retry?.attempts ?? null, codeExecution: progress.code_execution ?? null });
+  return presentFacts({ lifecycle, pendingDecisions: progress.pending_requests.length, runs: runsNewestFirst(progress.runs), needsAttention: progress.attention_run_id != null, observedAt: progress.observed_at, waitsOnlyForReply: progress.waits_only_for_reply, waitStatus: () => waitStatus(progress), paused: progress.paused === true, providerAttempts: progress.provider_retry?.attempts ?? null, codeExecution: progress.code_execution ?? null });
 }
 
 /** The same statement for a listed workspace: its directory item carries the one wait fact the statement reads. */
 export function presentedDirectoryStatus(item: DashboardContextDirectoryItemViewOutput): PresentedAgentStatus {
-  return presentFacts({ lifecycle: item.lifecycle, pendingDecisions: item.pending_request_count ?? 0, runs: item.latest_run == null ? [] : [item.latest_run], needsAttention: (item.failed_run_count ?? 0) > 0, observedAt: 0, waitsOnlyForReply: item.waits_only_for_reply, waitStatus: () => ({ state: "waiting", label: t("personal.agentLine.waiting") }), firingsHeldUntil: item.firings_held_until ?? null, paused: item.paused === true, providerAttempts: item.provider_retry?.attempts ?? null, codeExecution: item.code_execution ?? null });
+  return presentFacts({ lifecycle: item.lifecycle, pendingDecisions: item.pending_request_count ?? 0, runs: item.latest_run == null ? [] : [item.latest_run], needsAttention: (item.failed_run_count ?? 0) > 0, observedAt: 0, waitsOnlyForReply: item.waits_only_for_reply, waitStatus: () => ({ state: "waiting", label: t("personal.agentLine.waiting") }), paused: item.paused === true, providerAttempts: item.provider_retry?.attempts ?? null, codeExecution: item.code_execution ?? null });
 }
 
 /** The tone of the dot beside a presented status, wherever a Work is listed. */
@@ -73,7 +70,7 @@ function codeActivity(code: DashboardCodeExecutionViewOutput): string {
   return labels.join(" · ");
 }
 
-function presentFacts({ lifecycle, pendingDecisions, runs, needsAttention, observedAt, waitsOnlyForReply, waitStatus: describeWait, firingsHeldUntil, paused, providerAttempts, codeExecution }: AgentStatusFacts): PresentedAgentStatus {
+function presentFacts({ lifecycle, pendingDecisions, runs, needsAttention, observedAt, waitsOnlyForReply, waitStatus: describeWait, paused, providerAttempts, codeExecution }: AgentStatusFacts): PresentedAgentStatus {
   if (lifecycle === "closed") return { state: "archived", label: t("personal.archivedStatus") };
   const status = agentStatus({ available: true, pendingDecisions, runs, needsAttention });
   // A paused Agent does nothing until it is resumed, whatever its last Run recorded; only a question for the person comes first.
@@ -96,14 +93,14 @@ function presentFacts({ lifecycle, pendingDecisions, runs, needsAttention, obser
     }
     case "decision": return { state: "needs_you", label: t("personal.agentLine.needsYou") };
     case "problem": {
-      const failed = runs[0] === undefined ? t("personal.agentLine.failed") : t("personal.agentLine.failedBecause", { cause: failureCause(runs[0]) });
-      return { state: "failed", label: firingsHeldUntil === null ? failed : `${failed} · ${heldFiringsPhrase(firingsHeldUntil)}` };
+      const label = runs[0] === undefined ? t("personal.agentLine.failed") : t("personal.agentLine.failedBecause", { cause: failureCause(runs[0]) });
+      return { state: "failed", label };
     }
     case "waiting": {
       if (waitsOnlyForReply) return { state: "idle", label: t("personal.agentLine.idle") };
       return describeWait();
     }
-    default: return { state: "idle", label: firingsHeldUntil === null ? t("personal.agentLine.idle") : heldFiringsPhrase(firingsHeldUntil) };
+    default: return { state: "idle", label: t("personal.agentLine.idle") };
   }
 }
 

@@ -179,7 +179,7 @@ def _state(
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Research",
-        goal="Investigate",
+        instructions="Investigate",
         opened_message_id=MessageId("opened"),
     )
     runs = (

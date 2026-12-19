@@ -95,7 +95,7 @@ def _header_fields(
         definition=AgentDefinition(base_instructions=("Follow the context.",)),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=ContextId("context-1"), goal="Goal"
+                context_id=ContextId("context-1"), instructions="Goal"
             ),
             skills=(),
             timezone_policy=TimezonePolicy(),

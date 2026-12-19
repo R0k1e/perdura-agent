@@ -56,7 +56,7 @@ from perdura.infra.runtime.execution.run_network_admission import RunNetworkAdmi
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.directives import RunActivation
@@ -217,7 +217,7 @@ def _fixture(root: Path, *, durable=False, non_interactive=False):
     coordinator = ContextAdmissionCoordinator()
     ports = NativePorts(context, coordinator)
     admission = RunNetworkAdmission(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         requester_targets=UnexpectedRequesterApprovalTargets(),
         activation=RunActivation(
             file_policy=CurrentFilePolicy(
@@ -226,7 +226,6 @@ def _fixture(root: Path, *, durable=False, non_interactive=False):
                 goal_epoch=context.state.record.permission_goal_epoch,
                 lineage=ContextLineage(nodes=(context.state.record,)),
             ),
-            goal_signature=context.state.record.goal_signature,
             run=run,
             attempt=run.attempt,
             settings=run.configuration.settings,

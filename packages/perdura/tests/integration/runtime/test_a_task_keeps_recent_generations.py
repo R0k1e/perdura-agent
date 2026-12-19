@@ -7,7 +7,11 @@ from pathlib import Path
 import anyio
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_store_outcome,
+)
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -22,14 +26,12 @@ from perdura.infra.persistence.context.layout import context_namespace_root
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     context_namespace_generations_root,
 )
+from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
-    ContextGoalErrorCode,
     IdempotencyKey,
 )
 from perdura.sdk import ContextId as SdkContextId
@@ -54,7 +56,7 @@ _FAIL = execute_python_turn(
 
 def _run_request(task: str) -> ContextCreateRequest:
     return ContextCreateRequest(
-        goal=task,
+        instructions=task,
         spec=ContextCreateSpec(
             model_id=SCRIPTED_MODEL_ID,
             mcp_servers=(),
@@ -62,17 +64,15 @@ def _run_request(task: str) -> ContextCreateRequest:
     )
 
 
-async def _execute_run(client: Client, task: str) -> ContextCompletionReport:
+async def _execute_run(client: Client, store_root: Path, task: str) -> RunOutcome:
     result = await client.contexts.create(
         _run_request(task),
         idempotency_key=IdempotencyKey(f"run:{task}"),
     )
     assert isinstance(result, Success), result
-    result = await wait_for_context_completion(
-        client, SdkContextId(result.unwrap().context_id)
+    return await wait_for_store_outcome(
+        store_root, ContextId(result.unwrap().context_id)
     )
-    assert isinstance(result, Success), result
-    return result.unwrap()
 
 
 def _generation_directories(root: Path) -> tuple[Path, ...]:
@@ -114,10 +114,10 @@ async def test_a_succeeded_run_leaves_its_newest_generation_as_the_head(
                 transport=transport,
                 token=http_app_token(app),
             ) as client:
-                run = await _execute_run(client, "succeed after three markers")
-                assert run.execution_status is ContextExecutionStatus.IDLE, (
-                    run.execution_error
+                run = await _execute_run(
+                    client, store_root, "succeed after three markers"
                 )
+                assert run.status is RunOutcomeStatus.RETURNED, run.error
                 context_id = ContextId(run.context_id)
                 await _wait_for_generation_count(
                     context_namespace_root(store_root, context_id), 1
@@ -149,10 +149,10 @@ async def test_a_failed_run_keeps_the_configured_newest_generations(
                 transport=transport,
                 token=http_app_token(app),
             ) as client:
-                run = await _execute_run(client, "fail after three markers")
-                assert run.execution_error is not None
-                assert run.execution_error.code is ContextGoalErrorCode.RUN_FAILURE, (
-                    run.execution_error
+                run = await _execute_run(client, store_root, "fail after three markers")
+                assert run.error is not None
+                assert run.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED, (
+                    run.error
                 )
                 context_id = ContextId(run.context_id)
                 remaining = await _wait_for_generation_count(
@@ -170,9 +170,7 @@ async def test_a_failed_run_keeps_the_configured_newest_generations(
                 transport=httpx.ASGITransport(app=app),
                 token=http_app_token(app),
             ) as client:
-                reopened = await client.contexts.completion(
-                    SdkContextId(str(context_id))
-                )
+                reopened = await client.contexts.state(SdkContextId(str(context_id)))
                 assert isinstance(reopened, Success), reopened
             remaining_after_open = await _wait_for_generation_count(
                 context_namespace_root(store_root, context_id), 1

@@ -109,7 +109,6 @@ from perdura.primitive.identities import (
 from perdura.sdk import (
     ChannelId,
     Client,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
     MessageRequest,
@@ -599,9 +598,10 @@ async def test_a_connect_is_submitted_by_a_step_that_ends_before_the_servers_gre
             assert _registered_connection_names(state) == []
             assert imap.open_connections == 0
 
-    assert outer_run.unwrap().execution_status is ContextExecutionStatus.IDLE, (
-        outer_run.unwrap().execution_error
-    )
+    assert (
+        context_execution_status(outer_run.unwrap().state)
+        is RuntimeContextExecutionStatus.IDLE
+    ), outer_run.unwrap().error
     assert output == {
         "submitted_type": "EmailConnectHandle",
         "mailbox_type": "EmailHandle",
@@ -694,9 +694,10 @@ async def test_two_handles_for_one_name_make_one_connection_attempt(
                 context="email connect shared-name observation report",
             )
 
-    assert outer_run.unwrap().execution_status is ContextExecutionStatus.IDLE, (
-        outer_run.unwrap().execution_error
-    )
+    assert (
+        context_execution_status(outer_run.unwrap().state)
+        is RuntimeContextExecutionStatus.IDLE
+    ), outer_run.unwrap().error
     assert output["submitted_types"] == ["EmailConnectHandle"] * 2
     assert output["mailbox_types"] == ["EmailHandle"] * 2
     assert len(_connect_operations(child_snapshot)) == 2
@@ -801,9 +802,10 @@ async def test_cancel_closes_every_connection_the_attempt_opened(
                 context="email connect cancel observation report",
             )
 
-    assert outer_run.unwrap().execution_status is ContextExecutionStatus.IDLE, (
-        outer_run.unwrap().execution_error
-    )
+    assert (
+        context_execution_status(outer_run.unwrap().state)
+        is RuntimeContextExecutionStatus.IDLE
+    ), outer_run.unwrap().error
     first = output["first"]
     second = output["second"]
     assert isinstance(first, dict) and isinstance(second, dict)
@@ -947,9 +949,10 @@ async def test_a_real_run_lists_a_mailbox_through_the_tool(
         listing_fetches = _listing_fetch_counts(list(imap.commands))
         read_uids = imap.seen_uids
 
-    assert outer_run.unwrap().execution_status is ContextExecutionStatus.IDLE, (
-        outer_run.unwrap().execution_error
-    )
+    assert (
+        context_execution_status(outer_run.unwrap().state)
+        is RuntimeContextExecutionStatus.IDLE
+    ), outer_run.unwrap().error
     newest_first = list(range(_MAILBOX_SIZE, _MAILBOX_SIZE - 20, -1))
     assert output == {
         "short_page": 5,
@@ -1105,9 +1108,10 @@ async def test_a_real_run_reads_a_body_and_saves_one_attachment(
         ]
         read_uids = imap.seen_uids
 
-    assert outer_run.unwrap().execution_status is ContextExecutionStatus.IDLE, (
-        outer_run.unwrap().execution_error
-    )
+    assert (
+        context_execution_status(outer_run.unwrap().state)
+        is RuntimeContextExecutionStatus.IDLE
+    ), outer_run.unwrap().error
     digest = hashlib.sha256(_QUOTATION).hexdigest()
     assert output["text"] == "Our quotation is attached."
     assert output["html"] == "<p>Our quotation is attached.</p>"

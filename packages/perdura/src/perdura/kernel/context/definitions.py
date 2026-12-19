@@ -91,6 +91,10 @@ from perdura.kernel.context.creation import (
     context_creation_commands,
     context_creation_messages,
 )
+from perdura.kernel.context.delegation import (
+    delegation_command_definitions,
+    delegation_message_definitions,
+)
 from perdura.kernel.context.events.definitions import (
     EventCommandDependencies,
     event_command_definitions,
@@ -140,6 +144,11 @@ from perdura.kernel.context.result_delivered import (
     result_delivered_command_definition,
     result_delivered_message_definition,
 )
+from perdura.kernel.context.routing import (
+    routing_command_definitions,
+    routing_message_definitions,
+    subscription_claim_command_definitions,
+)
 from perdura.kernel.context.scheduling.definitions import (
     schedule_command_definitions,
     schedule_message_definitions,
@@ -169,10 +178,11 @@ from perdura.kernel.context.work.definitions import (
 from perdura.kernel.context.work.publication_commands import (
     publication_message_definitions,
 )
-from perdura.kernel.context.workspace_handoff import (
-    workspace_handoff_command,
-    workspace_handoff_message,
+from perdura.kernel.context.workspace_grants import (
+    workspace_grant_command_definitions,
+    workspace_grant_message_definitions,
 )
+from perdura.kernel.context.workspace_handoff import workspace_handoff_message
 from perdura.kernel.delivery.definitions import (
     DeliveryCommandDependencies,
     DeliveryPolicyResolver,
@@ -717,7 +727,6 @@ def validate_live_operation_permission_origin(
     step = current.step(origin.step_id)
     if (
         (step.context_id, step.run_id) != (origin.context_id, origin.run_id)
-        or current.record.goal_outcome is not None
         or current.record.permission_goal_epoch != origin.goal_epoch
         or run.permission_goal_epoch != origin.goal_epoch
         or current.record.paused
@@ -964,6 +973,7 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *security_message_definitions(),
         *export_message_definitions(),
         *lifecycle_message_definitions(),
+        *workspace_grant_message_definitions(),
         *interaction_message_definitions(),
         *delivery_message_definitions(reduce_context_delivery),
         observation_shown_message_definition(reduce_context_observation),
@@ -981,6 +991,8 @@ def context_message_definitions() -> tuple[MessageDefinition, ...]:
         *code_run_message_definitions(),
         *context_editing_message_definitions(),
         workspace_handoff_message(),
+        *delegation_message_definitions(),
+        *routing_message_definitions(),
         maintained_history_message(),
         *schedule_message_definitions(reduce_context_schedule),
         context_changed_message_definition(reduce_context_observation),
@@ -1053,6 +1065,7 @@ def context_command_definitions(
         *security_command_definitions(),
         *export_command_definitions(),
         *lifecycle_command_definitions(),
+        *workspace_grant_command_definitions(),
         *interaction_command_definitions(validate_context_post_source),
         *delivery_command_definitions(
             DeliveryCommandDependencies(
@@ -1081,8 +1094,10 @@ def context_command_definitions(
         ),
         *schedule_command_definitions(select_context_schedules),
         *code_run_command_definitions(),
+        *delegation_command_definitions(),
+        *routing_command_definitions(),
+        *subscription_claim_command_definitions(),
         *context_editing_command_definitions(),
-        workspace_handoff_command(),
         *event_command_definitions(
             EventCommandDependencies(state_selector=select_context_events)
         ),

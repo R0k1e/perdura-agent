@@ -71,7 +71,7 @@ async def test_public_creation_refuses_execution_priority_before_any_owner_appen
             "/api/v1/contexts",
             headers={"Idempotency-Key": "priority-validation"},
             json={
-                "goal": "Preserve strict public priority",
+                "instructions": "Preserve strict public priority",
                 "spec": {
                     "model_id": "model",
                     "mcp_servers": [],
@@ -86,7 +86,7 @@ async def test_public_creation_refuses_execution_priority_before_any_owner_appen
             owner: await opened.contexts.snapshot(owner) for owner in before_contexts
         } == before_contexts
         valid_request = ContextCreateRequest(
-            goal="Preserve strict public priority",
+            instructions="Preserve strict public priority",
             spec=ContextCreateSpec(model_id=ModelId("model"), mcp_servers=()),
         )
         accepted = await opened.client.post(
@@ -98,7 +98,7 @@ async def test_public_creation_refuses_execution_priority_before_any_owner_appen
         started = accepted.json()
         owner = ContextId(started["context_id"])
         state = await opened.contexts.snapshot(owner)
-        assert state.record.goal == valid_request.goal
+        assert state.record.instructions == valid_request.instructions
         assert set(started) == {"context_id", "channel_id", "message_cursor"}
         committed_instance = opened.instance.state
         replay = await opened.client.post(
@@ -124,7 +124,7 @@ async def test_exact_package_presentations_survive_binding_run_admission_and_rec
     source = tmp_path / "declared-wiki"
     copytree(package.root, source)
     request = ContextCreateRequest(
-        goal="Use the declared memory package",
+        instructions="Use the declared memory package",
         spec=ContextCreateSpec(
             model_id=ModelId("model"), mcp_servers=(), plugins=(source,)
         ),
@@ -161,8 +161,7 @@ async def test_exact_package_presentations_survive_binding_run_admission_and_rec
 @pytest.mark.anyio
 async def test_public_run_start_crosses_application_native_owners_and_sqlite(tmp_path):
     request = ContextCreateRequest(
-        args={"topic": "native"},
-        goal="Perform the work",
+        instructions="Perform the work",
         spec=ContextCreateSpec(
             model_id=ModelId("model"),
             mcp_servers=(),
@@ -181,8 +180,7 @@ async def test_public_run_start_crosses_application_native_owners_and_sqlite(tmp
         assert state.runs == ()
         assert state.record.declarations.settings.default_model_id == ModelId("model")
         assert state.communication.messages == ()
-        assert state.record.goal == request.goal
-        assert state.record.goal_signature.arguments is not None
+        assert state.record.instructions == request.instructions
         before = (opened.instance.state, state)
         replay = await opened.client.post(
             "/api/v1/contexts",
@@ -193,54 +191,6 @@ async def test_public_run_start_crosses_application_native_owners_and_sqlite(tmp
         assert replay.json() == started
         assert opened.instance.state == before[0]
         assert await opened.contexts.snapshot(state.record.context_id) == before[1]
-
-
-@pytest.mark.anyio
-async def test_same_request_reordered_args_retry_after_blob_write_before_admission(
-    tmp_path,
-):
-    first_request = ContextCreateRequest(
-        args={"first": 1, "nested": {"a": 2, "b": 3}},
-        goal="Resume",
-        spec=ContextCreateSpec(
-            model_id=ModelId("model"),
-            mcp_servers=(),
-        ),
-    )
-    retry_request = first_request.model_copy(
-        update={"args": {"nested": {"b": 3, "a": 2}, "first": 1}}
-    )
-    async with native_external_runs(
-        tmp_path, interrupt_before_activation=True
-    ) as opened:
-        first = await opened.client.post(
-            "/api/v1/contexts",
-            headers={"Idempotency-Key": "interrupted-args"},
-            json=first_request.model_dump(mode="json"),
-        )
-        assert first.status_code == 503, first.text
-        child_entry = next(
-            entry
-            for entry in opened.instance.state.contexts.entries
-            if entry.intent.parent_context_id == ContextId("personal")
-        )
-        child = await opened.contexts.snapshot(child_entry.intent.context_id)
-        assert child.runs == ()
-        assert child.record.creation_message_id is None
-        retry = await opened.client.post(
-            "/api/v1/contexts",
-            headers={"Idempotency-Key": "interrupted-args"},
-            json=retry_request.model_dump(mode="json"),
-        )
-        assert retry.status_code == 200, retry.text
-        admitted = await opened.contexts.snapshot(child_entry.intent.context_id)
-        assert admitted.record.creation_message_id is not None
-        assert admitted.runs == ()
-        assert admitted.communication.messages == ()
-        assert (
-            admitted.record.goal_signature.arguments
-            == child.record.goal_signature.arguments
-        )
 
 
 @pytest.mark.anyio
@@ -256,8 +206,7 @@ async def test_full_external_request_commits_one_atomic_conversation_admission(
     reference.mkdir()
     request = ContextCreateRequest.model_validate(
         {
-            "goal": "Deliver a review",
-            "args": {"topic": "native", "options": {"depth": 2}},
+            "instructions": "Deliver a review",
             "spec": {
                 "model_id": "model",
                 "mcp_servers": [],
@@ -286,7 +235,7 @@ async def test_full_external_request_commits_one_atomic_conversation_admission(
         state = await opened.contexts.snapshot(ContextId(response.json()["context_id"]))
         assert state.runs == ()
         assert state.record.title == request.spec.name
-        assert state.record.goal == request.goal
+        assert state.record.instructions == request.instructions
         assert tuple(pin.name for pin in state.record.creation_skills) == ("review",)
         assert len(state.record.declarations.plugin_bindings) == 1
         ambient = tuple(
@@ -355,13 +304,12 @@ async def test_full_external_request_commits_one_atomic_conversation_admission(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("changed", ["args", "task", "history", "im"])
+@pytest.mark.parametrize("changed", ["instructions", "history", "im"])
 async def test_retained_request_refuses_changed_input_before_bootstrap_effects(
     tmp_path, changed
 ):
     request = ContextCreateRequest(
-        args={"topic": "first"},
-        goal="Original",
+        instructions="Original",
         spec=ContextCreateSpec(
             model_id=ModelId("model"),
             mcp_servers=(),
@@ -384,12 +332,8 @@ async def test_retained_request_refuses_changed_input_before_bootstrap_effects(
         before = (opened.instance.state, await opened.contexts.snapshot(owner))
         changed_request = request
         profile = None
-        if changed == "args":
-            changed_request = request.model_copy(
-                update={"args": {"topic": "different"}}
-            )
-        elif changed == "goal":
-            changed_request = request.model_copy(update={"goal": "Different"})
+        if changed == "instructions":
+            changed_request = request.model_copy(update={"instructions": "Different"})
         elif changed == "history":
             changed_request = request.model_copy(
                 update={
@@ -430,7 +374,7 @@ async def test_completed_external_admission_recovers_and_replays_same_sqlite_fac
         "---\nname: review\ndescription: Review.\n---\nReview.\n"
     )
     request = ContextCreateRequest(
-        goal="Recover",
+        instructions="Recover",
         spec=ContextCreateSpec(
             model_id=ModelId("model"),
             mcp_servers=(),
@@ -478,7 +422,7 @@ async def test_interrupted_request_resumes_original_intent_after_parent_revision
     tmp_path,
 ):
     request = ContextCreateRequest(
-        goal="Resume",
+        instructions="Resume",
         spec=ContextCreateSpec(model_id=ModelId("explicit-model"), mcp_servers=()),
     )
     async with native_external_runs(
@@ -542,7 +486,8 @@ async def test_public_context_cancel_preserves_other_contexts_and_replays_its_re
     tmp_path,
 ):
     request = ContextCreateRequest(
-        goal="Root", spec=ContextCreateSpec(model_id=ModelId("model"), mcp_servers=())
+        instructions="Root",
+        spec=ContextCreateSpec(model_id=ModelId("model"), mcp_servers=()),
     )
     async with native_external_runs(tmp_path) as opened:
         created = []
@@ -571,8 +516,7 @@ async def test_public_context_cancel_preserves_other_contexts_and_replays_its_re
         assert after.record.control_action is ContextControlAction.CANCEL
         assert after.record.control_execution_id == execution.invocation.run_id
         assert after.runs == before_owner.runs
-        assert after.record.goal == before_owner.record.goal
-        assert after.record.goal_signature == before_owner.record.goal_signature
+        assert after.record.instructions == before_owner.record.instructions
         assert after.communication.messages == before_owner.communication.messages
         assert await opened.contexts.snapshot(sibling) == before_sibling
         replay = await opened.client.post(
@@ -613,7 +557,7 @@ async def test_skill_only_public_run_opening_facts_do_not_require_mcp(tmp_path):
         "---\nname: public-skill\ndescription: Public skill.\n---\nSkill body.\n"
     )
     request = ContextCreateRequest(
-        goal="List the available skill",
+        instructions="List the available skill",
         spec=ContextCreateSpec(
             model_id=ModelId("model"),
             mcp_servers=(),
@@ -648,7 +592,6 @@ async def test_skill_only_public_run_opening_facts_do_not_require_mcp(tmp_path):
         )
         facts = await FilesystemRunOpeningFacts(capabilities=capabilities)(
             run=run,
-            goal_signature=state.record.goal_signature,
             filesystem=build_context_filesystem_projection(
                 context_id=owner,
                 run_id=run.invocation.run_id,

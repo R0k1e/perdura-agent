@@ -110,7 +110,7 @@ async def _run_until_ended(
             ) as client:
                 started = await client.contexts.create(
                     ContextCreateRequest(
-                        goal=_TASK,
+                        instructions=_TASK,
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("run:reply-park-loop"),

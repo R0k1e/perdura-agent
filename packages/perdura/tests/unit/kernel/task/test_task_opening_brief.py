@@ -89,7 +89,7 @@ def _admitted_state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Opening brief",
-                goal="Preserve the resolved inputs",
+                instructions="Preserve the resolved inputs",
             ),
         )
     )

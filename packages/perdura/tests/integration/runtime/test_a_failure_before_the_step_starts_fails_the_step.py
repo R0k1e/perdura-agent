@@ -14,12 +14,12 @@ from pathlib import Path
 
 import pytest
 import yaml
+from helpers.context_completion import RunOutcomeStatus
 from helpers.queued_inference import ExecutePythonTurn, execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
 from perdura.infra.config.paths import instance_config_path
 from perdura.kernel.execution.models import ErrorCategory, StepError
 from perdura.kernel.run.projections import StepProjection
-from perdura.sdk import ContextExecutionStatus
 
 from tools.perdura_development.scripts.validation.local_launch_contract import (
     LaunchEffect,
@@ -136,9 +136,7 @@ async def test_a_failure_before_the_step_flow_fails_the_step_not_its_deadline(
 ) -> None:
     run = await _run(tmp_path, monkeypatch, _sabotage(sabotage))
 
-    assert run.result.execution_status is ContextExecutionStatus.IDLE, (
-        run.result.execution_error
-    )
+    assert run.result.status is RunOutcomeStatus.RETURNED, run.result.error
     _prepared, victim, final = run.steps()
     error = _failed(victim)
     assert error.category is not ErrorCategory.RESOURCE_EXHAUSTED, error

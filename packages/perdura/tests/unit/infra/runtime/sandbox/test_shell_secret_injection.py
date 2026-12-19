@@ -396,7 +396,7 @@ async def _prepared_shell_context(root: Path, operations):
             context_id=context.context_id,
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
-            goal="Shell secret injection",
+            instructions="Shell secret injection",
         ),
         instance_id=context.instance_id,
     )

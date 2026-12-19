@@ -27,6 +27,7 @@ from typing import TypedDict
 
 import httpx
 import pytest
+from helpers.context_completion import RunOutcomeStatus, run_outcome
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token, open_test_http_client
@@ -492,7 +493,7 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
             ) as client:
                 started_result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="show two images, then wait",
+                        instructions="show two images, then wait",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -511,7 +512,7 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
                         snapshot.runs[-1].phase is RunPhase.WAITING
                         or snapshot.runs[-1].phase
                         in {RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.SUCCEEDED}
-                        or snapshot.record.goal_outcome is not None
+                        or run_outcome(snapshot).status is not RunOutcomeStatus.PENDING
                     ),
                     what="Context execution to reach WAITING",
                 )
@@ -542,7 +543,7 @@ async def test_a_host_opened_again_sends_what_the_first_one_settled(
                         snapshot.runs[-1].phase is RunPhase.SUCCEEDED
                         or snapshot.runs[-1].phase
                         in {RunPhase.FAILED, RunPhase.CANCELLED}
-                        or snapshot.record.goal_outcome is not None
+                        or run_outcome(snapshot).status is not RunOutcomeStatus.PENDING
                     ),
                     what="Context execution to reach SUCCEEDED",
                 )

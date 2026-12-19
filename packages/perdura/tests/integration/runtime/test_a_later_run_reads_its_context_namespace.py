@@ -15,6 +15,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import (
     wait_for_context_state,
@@ -61,10 +62,8 @@ from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.run.models import RunRecord
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     PublicContextControlRequest,
 )
@@ -109,7 +108,7 @@ return {'bound': True}""",
     async with scripted_inference(store_root, monkeypatch, (bind, read)):
         async with open_lane_host(store_root) as host:
             first = await _execute(host, "bind a reducer")
-            assert first.status is ContextGoalStatus.RETURNED, first.error
+            assert first.status is RunOutcomeStatus.RETURNED, first.error
         async with open_lane_host(store_root) as host:
             later, output = await _follow_up(
                 host, str(first.context_id), "Read the value."
@@ -146,7 +145,7 @@ _SUSPEND = execute_python_turn("Waiting.", "await suspend()")
 
 def _request(task: str) -> ContextCreateRequest:
     return ContextCreateRequest(
-        goal=task,
+        instructions=task,
         spec=ContextCreateSpec(
             model_id=SCRIPTED_MODEL_ID,
             mcp_servers=(),
@@ -154,21 +153,23 @@ def _request(task: str) -> ContextCreateRequest:
     )
 
 
-async def _execute(host: LaneHost, task: str) -> ContextCompletionReport:
+async def _execute(host: LaneHost, task: str) -> RunOutcome:
     created = await host.sdk.contexts.create(
         _request(task), idempotency_key=IdempotencyKey(f"context:{task}")
     )
     assert isinstance(created, Success), created
-    context_id = created.unwrap().context_id
-    await wait_for_context_state(
+    return await _outcome(host, str(created.unwrap().context_id))
+
+
+async def _outcome(host: LaneHost, context_id: str) -> RunOutcome:
+    ended = await wait_for_context_state(
         host_server_state(host.app),
         context_id=context_id,
-        predicate=lambda snapshot: snapshot.record.goal_outcome is not None,
-        what="the Context goal outcome",
+        predicate=lambda snapshot: run_outcome(snapshot).status
+        is not RunOutcomeStatus.PENDING,
+        what="the Context's Run to end",
     )
-    result = await host.sdk.contexts.completion(SDKContextId(context_id))
-    assert isinstance(result, Success), result
-    return result.unwrap()
+    return run_outcome(ended)
 
 
 async def _run_ids(host: LaneHost, context_id: str) -> tuple[str, ...]:
@@ -181,11 +182,6 @@ async def _follow_up(
     host: LaneHost, context_id: str, text: str
 ) -> tuple[RunRecord, JsonObject]:
     before = frozenset(await _run_ids(host, context_id))
-    original_goal = (
-        host_server_state(host.app)
-        .services.runtime.resident_state(ContextId(context_id))
-        .record.goal_outcome
-    )
     channel = operator_channel_id(ContextId(context_id))
     posted = await host.http.post(
         f"/api/v1/contexts/{context_id}/channels/{channel}/messages",
@@ -209,8 +205,6 @@ async def _follow_up(
     assert later.phase is RunPhase.SUCCEEDED, (
         later.error.developer.summary if later.error is not None else None
     )
-    if original_goal is not None:
-        assert settled.record.goal_outcome != original_goal
     report = await host.read(
         read_written_json_object,
         ContextId(context_id),
@@ -325,9 +319,9 @@ async def test_a_later_run_reads_what_an_earlier_run_bound(
                 first = await _execute(host, f"bind then {first_outcome}")
                 context_id = str(first.context_id)
                 expected = (
-                    ContextGoalStatus.RETURNED
+                    RunOutcomeStatus.RETURNED
                     if first_outcome == "returned"
-                    else ContextGoalStatus.FAILED
+                    else RunOutcomeStatus.FAILED
                 )
                 assert first.status is expected, first.error
             later, later_report = await _follow_up(
@@ -343,8 +337,8 @@ async def test_a_later_run_reads_what_an_earlier_run_bound(
 _BIND_X = execute_python_turn("Binding x.", "x = 1")
 _CREATE_CHILD = execute_python_turn(
     "Starting a child that reports whether it sees x.",
-    """child = await agents.create("Report whether x is bound.", returns=dict)
-await suspend()""",
+    """child = await agents.create("Report whether x is bound.")
+return {"child_id": str(child.context_id)}""",
 )
 _CHILD_PROBE = execute_python_turn(
     "Reporting whether x is bound.",
@@ -355,14 +349,6 @@ except NameError:
 report = {"seen": seen, "context_id": me.context.context_id}
 return report""",
 )
-_READ_CHILD = execute_python_turn(
-    "Reading the child's report.",
-    "child_report = await child.result()",
-)
-_RETURN_CHILD = execute_python_turn(
-    "Returning the child's report.",
-    "return child_report",
-)
 
 
 @pytest.mark.anyio
@@ -370,24 +356,22 @@ async def test_a_child_context_starts_without_its_parents_namespace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "instance"
-    with GoalRoutedInferenceServer(
-        (_BIND_X, _CREATE_CHILD, _READ_CHILD, _RETURN_CHILD)
-    ) as inference:
-        child_goal = json.dumps('me.goal = "Report whether x is bound."')[1:-1]
-        inference.enqueue_for(child_goal, _CHILD_PROBE)
+    with GoalRoutedInferenceServer((_BIND_X, _CREATE_CHILD)) as inference:
+        child_instructions = json.dumps(
+            'me.instructions = "Report whether x is bound."'
+        )[1:-1]
+        inference.enqueue_for(child_instructions, _CHILD_PROBE)
         await configure_local_provider(store_root, inference.port, monkeypatch)
         async with open_lane_host(store_root) as host:
             parent = await _execute(host, "probe a child")
-            assert parent.status is ContextGoalStatus.RETURNED, parent.error
+            assert parent.status is RunOutcomeStatus.RETURNED, parent.error
             assert isinstance(parent.output, dict)
-            child_id = parent.output["context_id"]
+            child_id = parent.output["child_id"]
             assert isinstance(child_id, str)
             assert child_id != str(parent.context_id)
-            assert parent.output["seen"] is None
-            child = await host.sdk.contexts.result(SDKContextId(child_id))
-            assert isinstance(child, Success), child
-            assert child.unwrap().status is ContextGoalStatus.RETURNED
-            assert child.unwrap().output == parent.output
+            child = await _outcome(host, child_id)
+            assert child.status is RunOutcomeStatus.RETURNED, child.error
+            assert child.output == {"seen": None, "context_id": child_id}
 
 
 _OPEN_HANDLES = execute_python_turn(
@@ -449,7 +433,7 @@ async def test_an_unreadable_head_starts_empty_and_says_why(
     async with scripted_inference(store_root, monkeypatch, (bind, _RETURN_ROWS, probe)):
         async with open_lane_host(store_root) as host:
             first = await _execute(host, "bind and return")
-            assert first.status is ContextGoalStatus.RETURNED, first.error
+            assert first.status is RunOutcomeStatus.RETURNED, first.error
             context_id = str(first.context_id)
             await wait_for_context_state(
                 host_server_state(host.app),
@@ -510,7 +494,7 @@ async def test_the_workspace_and_its_modules_belong_to_the_context(
     ):
         async with open_lane_host(store_root) as host:
             first = await _execute(host, "write a module")
-            assert first.status is ContextGoalStatus.RETURNED, first.error
+            assert first.status is RunOutcomeStatus.RETURNED, first.error
             context_id = str(first.context_id)
             module = (
                 context_workspace_root(store_root, ContextId(context_id))
@@ -531,7 +515,7 @@ _DEFINE_TOTAL = execute_python_turn(
 _RETURN_DEFINED = execute_python_turn(
     "Returning.", 'report = {"defined": True}\nreturn report'
 )
-_RETURN_DEFINED_AFTER_GOAL = execute_python_turn(
+_RETURN_DEFINED_AFTER_FAILURE = execute_python_turn(
     "Finishing the later execution.",
     'report = {"defined": True}\n' + written_report_return(),
 )
@@ -557,7 +541,7 @@ async def test_a_carried_function_shows_its_source(
     ):
         async with open_lane_host(store_root) as host:
             first = await _execute(host, "define a function")
-            assert first.status is ContextGoalStatus.RETURNED, first.error
+            assert first.status is RunOutcomeStatus.RETURNED, first.error
             context_id = str(first.context_id)
             later, later_report = await _follow_up(host, context_id, "Show me total.")
             assert later.phase is RunPhase.SUCCEEDED, later.error
@@ -587,7 +571,7 @@ async def test_removing_the_cache_root_loses_no_state(
     ):
         async with open_lane_host(store_root) as host:
             first = await _execute(host, "print and bind")
-            assert first.status is ContextGoalStatus.RETURNED, first.error
+            assert first.status is RunOutcomeStatus.RETURNED, first.error
         context = ContextId(str(first.context_id))
         stdout = folded_stdout_path(context_shared_root(store_root, context), 0)
         recorded_stdout = stdout.read_bytes() if stdout.exists() else None
@@ -633,11 +617,17 @@ async def test_a_context_keeps_its_newest_two_generations(
     async with scripted_inference(
         store_root,
         monkeypatch,
-        (*_BIND_STEPS, _FAIL, _BIND_STEPS[0], _RETURN_DEFINED_AFTER_GOAL, _READ_MARKER),
+        (
+            *_BIND_STEPS,
+            _FAIL,
+            _BIND_STEPS[0],
+            _RETURN_DEFINED_AFTER_FAILURE,
+            _READ_MARKER,
+        ),
     ):
         async with open_lane_host(store_root) as host:
             first = await _execute(host, "five markers then fail")
-            assert first.status is ContextGoalStatus.FAILED, first.error
+            assert first.status is RunOutcomeStatus.FAILED, first.error
             context = ContextId(str(first.context_id))
             namespace_root = context_namespace_root(store_root, context)
             cache = context_namespace_generations_root(store_root, context)

@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 from helpers.long_context_history import long_context
-from helpers.python_values import encoded_python_value
 from helpers.runtime_context import runtime_context
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.notice.agent_context import (
@@ -68,7 +67,7 @@ def _run() -> RunRecord:
     return run.model_copy(
         update={
             "invocation": run.invocation.model_copy(
-                update={"name": _RUN_NAME, "goal": _RUN_DESCRIPTION}
+                update={"name": _RUN_NAME, "instructions": _RUN_DESCRIPTION}
             ),
             "driver": LlmDriverSpec(
                 model_id="provider/model", description=_RUN_DESCRIPTION
@@ -84,7 +83,9 @@ def _context_plane() -> AgentDataPlaneContext:
         steps_per_run=1,
         messages_per_run=0,
     ).state.record
-    return AgentDataPlaneContext(context_id=record.context_id, goal=record.goal)
+    return AgentDataPlaneContext(
+        context_id=record.context_id, instructions=record.instructions
+    )
 
 
 def _plane() -> AgentDataPlane:
@@ -215,7 +216,7 @@ def test_printed_me_filesystem_paths_still_resolve_on_the_runtime_binding(
         update={
             "started_at": _STARTED_AT,
             "context": portable.context.model_copy(
-                update={"goal": _context_plane().goal}
+                update={"instructions": _context_plane().instructions}
             ),
         }
     )
@@ -235,8 +236,6 @@ def test_printed_me_filesystem_paths_still_resolve_on_the_runtime_binding(
         user_root=workdir,
         workdir=workdir,
         shared=shared,
-        arguments=encoded_python_value({}),
-        return_contract=None,
     )
     me_binding = runtime_namespace.prepare_step_runtime(preparation)
     resolved_paths = {path for path in printed_paths if _resolves(me_binding, path)}
@@ -247,7 +246,7 @@ def test_printed_me_filesystem_paths_still_resolve_on_the_runtime_binding(
     }
     assert resolved_paths == printed_paths
     assert isinstance(me_binding.context, AgentHandle)
-    assert me_binding.context.goal == _context_plane().goal
+    assert me_binding.context.instructions == _context_plane().instructions
     assert me_binding.workspace == workdir
     assert me_binding.agentdir == shared
     assert me_binding.userdir == workdir

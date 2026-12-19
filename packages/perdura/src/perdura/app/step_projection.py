@@ -94,7 +94,6 @@ from perdura.kernel.execution.prompt_composition import (
     estimated_prompt_block_tokens,
     prompt_composition_deltas,
 )
-from perdura.kernel.execution.return_not_taken import is_return_not_taken
 from perdura.kernel.execution.usage import (
     characters_per_token_ratio,
     operation_duration_ms,
@@ -889,7 +888,7 @@ def step_result_status(step: StepProjection) -> DashboardStepResultStatus:
         return DashboardStepResultStatus.ACTIVE
     if terminal.interrupted_before_code:
         return DashboardStepResultStatus.INTERRUPTED
-    if terminal.error is not None and is_return_not_taken(terminal.error):
+    if terminal.error is not None and terminal.error.return_not_taken:
         return DashboardStepResultStatus.PARTIAL
     return DashboardStepResultStatus(terminal.kind.value)
 

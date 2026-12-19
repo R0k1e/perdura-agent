@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import cloudpickle
@@ -13,16 +12,12 @@ import pytest
 from helpers.actor_deadline import actor_test_deadline
 from helpers.builtin_plugins import register_standard_plugins
 from helpers.compound_context_facts import observations
-from helpers.context_definitions import context_commands
-from helpers.long_context_history import long_context
-from helpers.native_creation_scenario import native_creation_scenario
 from helpers.native_handle_result import bind_handle_runtime
 from helpers.native_run_operation_boundary import NativeRunOperationBoundary
 from helpers.prepared_shell_context import (
     recorded_shell_context,
     shell_context_resources,
 )
-from helpers.python_values import python_value_ref
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.shell_runtime import default_shell_runtime_services
 from perdura.abi.execution.context import FilesystemDirectoryPort, StepKernelCtx
@@ -44,7 +39,6 @@ from perdura.abi.execution.sandbox import (
 from perdura.abi.execution.syscall import (
     OperationOutcome,
     OperationPhase,
-    StepOperationOrigin,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
@@ -79,10 +73,8 @@ from perdura.abi.plugin.tool_result import (
     build_plugin_tool_result_definition,
     build_plugin_tool_result_presentation,
 )
-from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.handle_ready import (
-    ContextGoalIdentity,
     HandleCompletionWithError,
     HandleCompletionWithResult,
     HandleReady,
@@ -104,7 +96,6 @@ from perdura.abi.tool.specification import (
     ToolGist,
 )
 from perdura.abi.tool.visible_handles import ChannelHandle
-from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.app.plugin_host.context import PluginContext
 from perdura.app.plugin_host.registry import PluginRegistry
 from perdura.app.recorded_operation import RecordedOperationRecovery
@@ -116,29 +107,17 @@ from perdura.infra.runtime.sandbox.network_egress import host_configured_egress
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.infra.runtime.sandbox.shell_runtime_ports import detect_boundary_violation
 from perdura.infra.runtime.sandbox.syscall_bus import SandboxCtxBus
-from perdura.kernel.config import StepExecutionConfig
-from perdura.kernel.context.definitions import context_message_definitions
-from perdura.kernel.context.goal import (
-    ContextGoalCreator,
-    ContextGoalReturned,
-    ContextGoalSignature,
-)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.execution_identity import derive_run_runtime_identity
 from perdura.kernel.messaging.command import Command
-from perdura.kernel.operation.context_goal_completion import (
-    plan_context_goal_completion,
-)
 from perdura.kernel.operation.handle_ready import (
     HANDLE_READY,
     HandleReadyPresentation,
 )
-from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_REQUEST,
     RecordSyscallRequest,
 )
-from perdura.kernel.syscall.messages import SYSCALL_SUCCEEDED
 from perdura.plugins.builtin.im.session_handle import IMSessionHandle
 from perdura.plugins.builtin.mcp.handles import MCPCallHandle
 from perdura.plugins.builtin.shell.driver import (
@@ -978,13 +957,9 @@ async def test_restart_settles_uncertain_operations_and_tells_the_waiting_owner(
         ),
     )
 
-    async def no_durable_pending_effect(state, operation):
-        assert operation.context_id == state.record.context_id
-        return False
-
-    await RecordedOperationRecovery(
-        _RecoveryRuntime(pending.access), no_durable_pending_effect
-    ).catch_up(pending.operations.context_id)
+    await RecordedOperationRecovery(_RecoveryRuntime(pending.access)).catch_up(
+        pending.operations.context_id
+    )
 
     operations = pending.access.state.operations
     assert operations.require(never_dispatched).outcome is OperationOutcome.TIMED_OUT
@@ -1083,85 +1058,6 @@ def test_handle_ready_projection_is_owner_fact_without_result_or_internal_identi
     }
 
 
-def _goal_completion():
-    state = long_context(runs=1, steps_per_run=1, messages_per_run=0).state
-    (owner,) = state.runs
-    target_id = ContextId("child-context")
-    operation_id = OperationId("context-goal-operation")
-    operation = NativeOperationRecord(
-        host_handle_source_operation_id=None,
-        context_id=state.record.context_id,
-        run_id=owner.invocation.run_id,
-        operation_id=operation_id,
-        origin=StepOperationOrigin(step_id=state.steps[-1].step_id),
-        request=SyscallRequest(
-            name=SyscallName("agents.create"),
-            result_authority=MessageAuthority.RUNTIME,
-            arguments={
-                "identity": ContextGoalIdentity(context_id=target_id).model_dump(
-                    mode="json"
-                )
-            },
-        ),
-        request_message_id=MessageId("context-request"),
-        requested_at=OccurredAt(1),
-        deadline_at=OccurredAt(100),
-        phase=OperationPhase.EXECUTING,
-    )
-    state = state.model_copy(
-        update={"operations": NativeOperationState(operations=(operation,))}
-    )
-    outcome = ContextGoalReturned(
-        message_id=MessageId("goal-returned"),
-        occurred_at=OccurredAt(2),
-        execution_id=RunId("child-execution"),
-        step_id=StepId("child-step"),
-        value=python_value_ref("child-result"),
-    )
-    signature = ContextGoalSignature(
-        creator=ContextGoalCreator(
-            context_id=state.record.context_id,
-            execution_id=owner.invocation.run_id,
-            operation_id=operation_id,
-        )
-    )
-    command = plan_context_goal_completion(target_id, signature, outcome, operation)
-    return state, outcome, operation, command
-
-
-def test_context_goal_outcome_and_result_share_one_durable_operation() -> None:
-    state, target, operation, command = _goal_completion()
-    operation_id = operation.operation_id
-    owner = state.runs[-1]
-    definition = next(
-        item
-        for item in context_commands(
-            StepExecutionConfig(runtime_operation_timeout_seconds=30)
-        )
-        if item.name == command.name
-    )
-    assert definition.authorizer(command.data, state)
-    messages = definition.decision(command.data, state)
-    assert tuple(item.meta.name for item in messages) == (
-        SYSCALL_SUCCEEDED,
-        HANDLE_READY,
-    )
-    definitions = {item.name: item for item in context_message_definitions()}
-    current: BaseModel = state
-    for message in messages:
-        current = definitions[message.meta.name].reducer(current, message)
-    assert isinstance(current, ContextState)
-    ready = HandleReady.model_validate(messages[1].data)
-    assert (ready.context_id, ready.owner_run_id, ready.operation_id) == (
-        state.record.context_id,
-        owner.invocation.run_id,
-        operation_id,
-    )
-    assert current.operations.require(
-        operation_id
-    ).succeeded_result.value == target.value.model_dump(mode="json")
-
-
 @pytest.mark.anyio
 async def test_handle_state_is_obtainable_by_logical_identity() -> None:
     handle = ShellSessionHandle(
@@ -1227,85 +1123,6 @@ def test_tool_result_projection_never_becomes_a_second_fact_authority() -> None:
 
     state = _State()
     assert definition.reducer(state, message) is state
-
-
-def test_context_result_takes_no_argument_in_its_call_or_its_declaration() -> None:
-    """The value is read whole and indexed in Python."""
-
-    declared = next(
-        method for method in AgentHandle.contract.methods if method.name == "result"
-    )
-    get = inspect.getattr_static(AgentHandle, "result")
-
-    assert list(inspect.signature(get.__call__).parameters) == ["self"]
-    assert declared.kernel_ops == frozenset({OperationOperation.RESULT_READ.value})
-
-
-@pytest.mark.anyio
-async def test_context_result_reads_the_exact_goal_completion_and_refuses_keys(
-    tmp_path: Path,
-) -> None:
-    async with native_creation_scenario(tmp_path) as scenario:
-        caller, receipt, signature = await scenario.invoke(scenario.requested())
-        owner = await scenario.opened.contexts.snapshot(caller.context_id)
-        operation = owner.operations.require(caller.operation_id)
-        target = ContextGoalReturned(
-            message_id=MessageId("goal-returned"),
-            occurred_at=OccurredAt(12),
-            execution_id=RunId("child-execution"),
-            step_id=StepId("child-step"),
-            value=python_value_ref("child-result"),
-        )
-        command = plan_context_goal_completion(
-            receipt.context_id, signature, target, operation
-        )
-        await scenario.opened.commands.submit(
-            caller.context_id, command, deadline=actor_test_deadline()
-        )
-        boundary = NativeRunOperationBoundary(tmp_path)
-        boundary.state = await scenario.opened.contexts.snapshot(caller.context_id)
-        boundary.peers = scenario.opened.contexts
-        assert operation.run_id is not None
-        assert isinstance(operation.origin, StepOperationOrigin)
-
-        class ActualPermissionLineage:
-            async def lineage(self, context_id: ContextId):
-                async with scenario.opened.configurations.current_lineage(
-                    context_id
-                ) as lineage:
-                    return lineage
-
-        boundary.template = replace(
-            boundary.template,
-            context_id=operation.context_id,
-            run_id=operation.run_id,
-            step_id=operation.origin.step_id,
-            operation_origin=operation.origin,
-            services=replace(
-                boundary.template.services,
-                instance_state=lambda: scenario.opened.instance.state,
-                live_permissions=ContextLivePermissions(
-                    operation.context_id, ActualPermissionLineage()
-                ),
-            ),
-        )
-        bind_handle_runtime(boundary)
-        sandbox = _ShellSandbox(
-            _driver(_ExternalShellFactory()),
-            context_id=operation.context_id,
-            run_id=operation.run_id,
-            workdir=tmp_path,
-            boundary=boundary,
-        )
-        set_sandbox_ctx(sandbox)
-        handle = AgentHandle(**receipt.model_dump())
-
-        value = await handle.result()
-
-        assert value == target.value.model_dump(mode="json")
-        assert handle.result_state is ResultState.COMPLETED
-        with pytest.raises(TypeError):
-            await handle.result(key="answer")
 
 
 @pytest.mark.anyio

@@ -47,7 +47,11 @@ from perdura.infra.runtime.execution.task_environment_cache import remove_tree
 from perdura.primitive.identities import RequestId
 from perdura.sdk import Client
 
-from helpers.http_app import create_test_http_app, test_operator_http
+from helpers.http_app import (
+    create_test_http_app,
+    known_test_client,
+    test_operator_http,
+)
 from helpers.permissions_preview import run_permissions_preview
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -209,15 +213,17 @@ async def open_lane_host(
                 ) as raw,
                 Client.connect(BASE_URL, transport=transport, token=token) as sdk,
             ):
+                known = known_test_client(sdk, store_root)
                 marker = test_operator_http.set(raw)
                 try:
-                    yield LaneHost(
-                        app=app,
-                        http=raw,
-                        sdk=sdk,
-                        store_root=store_root,
-                        liveness=liveness,
-                    )
+                    with known:
+                        yield LaneHost(
+                            app=app,
+                            http=raw,
+                            sdk=sdk,
+                            store_root=store_root,
+                            liveness=liveness,
+                        )
                 finally:
                     test_operator_http.reset(marker)
     except BaseException as error:
@@ -241,14 +247,15 @@ async def open_served_lane_host(store_root: Path) -> AsyncIterator[LaneHost]:
                     async with Client.connect(base_url, token=token) as sdk:
                         marker = test_operator_http.set(raw)
                         try:
-                            yield LaneHost(
-                                app=app,
-                                http=raw,
-                                sdk=sdk,
-                                store_root=store_root,
-                                base_url=base_url,
-                                liveness=liveness,
-                            )
+                            with known_test_client(sdk, store_root):
+                                yield LaneHost(
+                                    app=app,
+                                    http=raw,
+                                    sdk=sdk,
+                                    store_root=store_root,
+                                    base_url=base_url,
+                                    liveness=liveness,
+                                )
                         finally:
                             test_operator_http.reset(marker)
     except BaseException as error:
@@ -372,6 +379,7 @@ class WorkerHostLane:
             sdk = await clients.enter_async_context(
                 Client.connect(hosted.base_url, token=token)
             )
+            clients.enter_context(known_test_client(sdk, hosted.store_root))
         except BaseException:
             await clients.aclose()
             raise

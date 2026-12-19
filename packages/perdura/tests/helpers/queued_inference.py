@@ -887,6 +887,8 @@ class QueuedInferenceServer:
                 )
                 if isinstance(content, int):
                     self.send_error(content, "test provider failure")
+                    if not outer._responses:
+                        outer.all_scripted_responses_sent.set()
                     return
                 if isinstance(content, ProviderRefusal):
                     body = json.dumps(content.body).encode()
@@ -895,6 +897,8 @@ class QueuedInferenceServer:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
+                    if not outer._responses:
+                        outer.all_scripted_responses_sent.set()
                     return
                 if isinstance(content, OutputLimitTurn):
                     if self.path.rstrip("/").endswith("/responses"):

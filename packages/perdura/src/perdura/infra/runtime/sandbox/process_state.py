@@ -12,7 +12,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import IO, Any, overload
 
-from perdura.abi.execution.canonical_code import ReturnNotTaken
 from perdura.abi.execution.file_content_capture import (
     DEFAULT_WRITE_CAPTURE_THRESHOLD_BYTES,
     FileContentCapture,
@@ -118,12 +117,6 @@ class SubmissionScope:
     Both `return` and suspend() unwind through a BaseException the Agent may
     legally catch, so neither verdict can travel by the raise alone.
     A body that ends normally with this set ends the way it says here.
-    """
-    step_return_refusals: tuple[ReturnNotTaken, ...] = ()
-    """Why each `return` of the running block is not taken, in source order.
-
-    Read from the block's tree before it ran. Empty for a block whose
-    returns the tree admits.
     """
     step_assert_executed: bool = False
     step_show_operations: int = 0
@@ -329,7 +322,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
     current_step_index = _Scoped[StepSeq | None]()
     recent_syscalls = _Scoped[deque[RecordedSyscall]]()
     step_verdict = _Scoped[RecordedStepVerdict | None]()
-    step_return_refusals = _Scoped[tuple[ReturnNotTaken, ...]]()
     step_assert_executed = _Scoped[bool]()
     step_show_operations = _Scoped[int]()
     current_deadline_at = _Scoped[float | None]()
@@ -406,7 +398,6 @@ class SandboxProcessContext(SandboxSubprocessResources):
         self._step_operation_ordinal = first_operation_ordinal - 1
         self._step_invocation_ordinal = 0
         self.step_verdict = None
-        self.step_return_refusals = ()
         self.step_show_operations = 0
         self.recent_syscalls.clear()
         self._tool_invocation.set(None)

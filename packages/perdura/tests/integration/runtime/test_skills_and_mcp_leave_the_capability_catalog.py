@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcome, wait_for_context_completion
 from helpers.http_app import read_test_context_step_context, read_test_context_steps
 from helpers.mcp_fixture import running_mcp_fixture
 from helpers.queued_inference import SCRIPTED_MODEL_ID, execute_python_turn
@@ -26,6 +26,7 @@ from helpers.tool_sandbox_lane_support import (
     scripted_agent_host,
 )
 from mcp.server.fastmcp import FastMCP
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import (
     ObjectPermissionRuleDraft,
@@ -34,13 +35,12 @@ from perdura.abi.plugin.permission import (
     PluginCatalogPermissionObject,
 )
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     IdempotencyKey,
     PermissionLevel,
 )
@@ -136,10 +136,10 @@ async def _execute(
     plugins: Sequence[Path],
     servers: Sequence[MCPServerConfig],
     permissions: PermissionRulesDraft | None = None,
-) -> ContextCompletionReport:
+) -> RunOutcome:
     result = await client.contexts.create(
         ContextCreateRequest(
-            goal=task,
+            instructions=task,
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=tuple(servers),
@@ -156,13 +156,11 @@ async def _execute(
     )
     assert isinstance(completed, Success), completed
     run = completed.unwrap()
-    assert run.execution_status is ContextExecutionStatus.IDLE, run.execution_error
+    assert context_execution_status(run.state) is ContextExecutionStatus.IDLE, run.error
     return run
 
 
-async def _first_step_context(
-    store_root: Path, run: ContextCompletionReport
-) -> JsonObject:
+async def _first_step_context(store_root: Path, run: RunOutcome) -> JsonObject:
     steps = await read_test_context_steps(store_root, ContextId(run.context_id))
     assert steps
     context = await read_test_context_step_context(

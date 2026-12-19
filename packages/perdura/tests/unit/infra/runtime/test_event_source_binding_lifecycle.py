@@ -59,7 +59,7 @@ class _Runtime:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Watch lifecycle",
-            goal="Release native resources",
+            instructions="Release native resources",
         )
         run_id = RunId("watch-lifecycle-run")
         run = RunRecord(

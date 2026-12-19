@@ -43,7 +43,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import interaction_response_for, message_by_id
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.permissions import note_allow_once, note_task_grants
+from perdura.kernel.context.permissions import note_allow_once, note_workspace_grants
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import MessageId
 
@@ -222,7 +222,7 @@ async def finish_posted_approvals(
             if decision is ApprovalDecision.APPROVE
         ),
     )
-    note_task_grants(
+    note_workspace_grants(
         tuple(
             entry
             for decision, _termination, entries in answered.values()

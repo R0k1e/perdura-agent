@@ -105,7 +105,7 @@ def _step_facts(root: Path, context_id: ContextId) -> list[tuple[str, dict]]:
 async def _create(host: LaneHost) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Do the work in two Steps",
+            instructions="Do the work in two Steps",
             spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey("between-steps"),

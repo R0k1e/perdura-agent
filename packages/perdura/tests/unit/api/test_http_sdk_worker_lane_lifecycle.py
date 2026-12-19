@@ -331,7 +331,7 @@ async def test_a_finished_test_leaves_its_contexts_closed(
         started = await first.http.post(
             "/api/v1/contexts",
             json={
-                "goal": "Return a short acknowledgement",
+                "instructions": "Return a short acknowledgement",
                 "spec": {"model_id": "gpt-4o-mini", "mcp_servers": []},
             },
             headers=headers("lane-settlement-create", "lane-settlement-create"),
@@ -412,7 +412,7 @@ async def test_cleanup_waits_for_children_before_parent_and_preserves_personal_r
                     "parent_context_id": parent,
                     "layer": layer,
                     "title": context_id,
-                    "goal": "",
+                    "instructions": "",
                     "lifecycle": "open",
                     "revision": 0,
                     "availability": "available",

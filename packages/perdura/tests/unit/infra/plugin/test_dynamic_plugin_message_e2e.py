@@ -213,7 +213,7 @@ def _state() -> ContextState:
             parent_context_id=None,
             layer=AgentRole.PERSONAL,
             title="Weather",
-            goal="Forecast",
+            instructions="Forecast",
             opened_message_id=MessageId("opened"),
         ),
     )

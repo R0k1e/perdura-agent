@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import RunOutcomeStatus, wait_for_context_completion
 from helpers.http_app import open_test_http_client
 from helpers.queued_inference import (
     execute_python_turn,
@@ -20,12 +20,7 @@ from helpers.queued_inference import (
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.primitive.identities import ContextId
-from perdura.sdk import (
-    ContextCreateRequest,
-    ContextCreateSpec,
-    ContextGoalStatus,
-    IdempotencyKey,
-)
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from perdura.sdk import ContextId as SDKContextId
 from returns.result import Success
 
@@ -127,7 +122,7 @@ async def test_a_step_measures_real_elapsed_time(
             lower = _host_clocks()
             created_result = await client.contexts.create(
                 ContextCreateRequest(
-                    goal="measure elapsed time",
+                    instructions="measure elapsed time",
                     spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("run:measure-elapsed-time"),
@@ -141,7 +136,7 @@ async def test_a_step_measures_real_elapsed_time(
 
             run = result.unwrap()
 
-            assert run.status is ContextGoalStatus.RETURNED, run.error
+            assert run.status is RunOutcomeStatus.RETURNED, run.error
 
             upper = _host_clocks()
             readings = await read_written_json_object(

@@ -10,7 +10,9 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.builtin_plugins import builtin_plugin_module
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+)
 from helpers.conversation_runs import post_directed_message
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
@@ -227,7 +229,7 @@ await item.complete()
     + written_report_return(return_value=None),
 )
 _CANCEL = execute_python_turn(
-    "Cancel the pending activation and read its terminal outcome.",
+    "Cancel the pending activation, read its outcome and queue another send.",
     """await activation.cancel()
 try:
     await activation
@@ -236,19 +238,13 @@ except Exception:
 else:
     report = {"cancelled_get_failed": False}
 await item.complete()
+conversation = next(session for session in await profile.sessions() if session.session_id == "oc_interrupted")
+followup = await conversation.send("Delivery after cancellation.")
 """
     + written_report_return(return_value=None),
 )
-_CLOSE = execute_python_turn(
-    "Finish the Goal after the interruption report has been observed.", "return True"
-)
-_CLOSE_WITH_FOLLOWUP = execute_python_turn(
-    "Finish the report and queue another send through the same delivery observer.",
-    """conversation = next(session for session in await profile.sessions() if session.session_id == "oc_interrupted")
-followup = await conversation.send("Delivery after cancellation.")
-return True
-""",
-)
+
+_CLOSE = execute_python_turn("End the work after the activation settled.", "return")
 
 
 def _activation(state: ContextState) -> OperationRecord | None:
@@ -267,7 +263,7 @@ async def _start_parked_activation(
 ) -> ContextId:
     created = await host.sdk.contexts.create(
         ContextCreateRequest(
-            goal="Connect a controlled IM profile across a delivery interruption.",
+            instructions="Connect a controlled IM profile across a delivery interruption.",
             spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
         ),
         idempotency_key=IdempotencyKey("im-delivery-interruption"),
@@ -494,7 +490,7 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
     async with scripted_inference(
         root,
         monkeypatch,
-        (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT, _CANCEL, _CLOSE_WITH_FOLLOWUP),
+        (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT, _CANCEL),
     ):
         async with open_lane_host(root) as host:
             try:
@@ -541,8 +537,8 @@ async def test_cancelling_a_pending_activation_cannot_be_overwritten_by_a_late_a
                     final.operations.require(evidence.operation_id).outcome
                     is OperationOutcome.CANCELLED
                 )
-                result = await wait_for_context_result(
-                    host.sdk, SdkContextId(str(context_id))
+                result = await wait_for_store_completion(
+                    host.store_root, SdkContextId(str(context_id))
                 )
                 assert isinstance(result, Success), result
                 report = await read_written_json_object(
@@ -572,7 +568,7 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
 ) -> None:
     root = tmp_path / f"restart-{cut}"
     async with scripted_inference(
-        root, monkeypatch, (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT, _REPORT, _CLOSE)
+        root, monkeypatch, (_SETUP, _STAGE, _ACTIVATE, _RETAINED_INPUT, _REPORT)
     ):
         evidence = _CrashEvidence.model_validate_json(
             await kill_host_at_cut(_host_at_delivery_cut, root, cut)
@@ -606,8 +602,8 @@ async def test_restart_uses_the_committed_delivery_outcome_without_resending(
                 else DeliveryPhase.ABANDONED
             )
             assert delivery.completed_attempts == 1
-            result = await wait_for_context_result(
-                host.sdk, SdkContextId(str(evidence.context_id))
+            result = await wait_for_store_completion(
+                host.store_root, SdkContextId(str(evidence.context_id))
             )
             assert isinstance(result, Success), result
             report = await read_written_json_object(

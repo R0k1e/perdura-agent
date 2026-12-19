@@ -474,7 +474,6 @@ async def test_public_graceful_cancel_settles_the_step_and_keeps_its_generation(
         )
         assert run.phase is RunPhase.CANCELLED
         assert run.error is None
-        assert state.record.goal_outcome is None
         assert runtime.closed.is_set()
         assert runtime.dumps == 1
         assert len(run.step_ids) == 1
@@ -607,7 +606,7 @@ async def test_public_graceful_cancel_records_one_run_cancellation_fact(
 
 
 async def test_public_cancel_does_not_change_a_succeeded_run(tmp_path: Path) -> None:
-    """A Context control preserves the goal outcome and settled execution."""
+    """A Context control preserves the succeeded Run and its Steps."""
 
     async with native_external_runs(tmp_path) as opened:
         context_id, run_id = await _create_context_with_pending_execution(
@@ -655,11 +654,10 @@ async def test_public_cancel_does_not_change_a_succeeded_run(tmp_path: Path) -> 
         succeeded = await opened.contexts.snapshot(context_id)
         assert succeeded.run(run_id).phase is RunPhase.SUCCEEDED
 
-        await _cancel_context(opened, context_id, key="cancel-after-goal-return")
+        await _cancel_context(opened, context_id, key="cancel-after-run-return")
         cancelled = await opened.contexts.snapshot(context_id)
         assert cancelled.runs == succeeded.runs
         assert cancelled.steps == succeeded.steps
-        assert cancelled.record.goal_outcome == succeeded.record.goal_outcome
         assert cancelled.record.control_action is ContextControlAction.CANCEL
         assert cancelled.record.control_execution_id is None
         assert (

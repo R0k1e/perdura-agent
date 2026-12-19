@@ -167,7 +167,7 @@ async def test_a_queued_plugin_copy_cannot_publish_after_observed_instance_loss(
                         "/api/v1/contexts",
                         headers={"Idempotency-Key": "root-loss:seed-context"},
                         json={
-                            "goal": "finish",
+                            "instructions": "finish",
                             "spec": {
                                 "model_id": "fake-model",
                                 "mcp_servers": [],

@@ -266,7 +266,7 @@ async def test_recovery_step_retains_what_code_history_did_not_evict() -> None:
             ),
             data_plane=AgentDataPlane(
                 context=AgentDataPlaneContext(
-                    context_id=current.record.context_id, goal="Work"
+                    context_id=current.record.context_id, instructions="Work"
                 ),
                 skills=(),
                 code_history=rendered_code_history,

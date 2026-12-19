@@ -273,7 +273,6 @@ class NativeIMRuntime:
             ),
             im_admission=RunGatewaySessionAdmission(
                 RunActivation(
-                    goal_signature=self.context.record.goal_signature,
                     run=run,
                     attempt=run.attempt,
                     settings=run.configuration.settings,

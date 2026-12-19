@@ -90,7 +90,7 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.runtime.execution.code_run_sandbox import ResidentCodeRunExecutor
 from perdura.infra.runtime.execution.python_value_syscall import (
-    PythonValueSandboxSyscallArgumentNormalizer,
+    IdentitySandboxSyscallArgumentNormalizer,
 )
 from perdura.infra.runtime.execution.recorded_syscall_dispatcher import (
     RecordedSandboxSyscallDispatcher,
@@ -128,7 +128,7 @@ from perdura.kernel.context.code_run_state import (
     ContextInferenceOrigin,
 )
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.handle_registry import HandleClassRegistry
 from perdura.kernel.execution.inference_prompt import render_inference_prompt
@@ -1298,7 +1298,7 @@ def _code_run_context(
     async def binding() -> CodeRunContextBinding:
         return CodeRunContextBinding(
             context_id=context_id,
-            goal="",
+            instructions="",
             workspace=root,
             agentdir=root,
             userdir=root,
@@ -1411,7 +1411,7 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 "/api/v1/contexts",
                 headers={"Idempotency-Key": "sandbox-invoice-handoff"},
                 json={
-                    "goal": "Invoices",
+                    "instructions": "Invoices",
                     "spec": {"model_id": "model", "mcp_servers": []},
                 },
             )
@@ -1420,16 +1420,12 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
             sandbox.bind_python_value_repository(values)
             sandbox.set_syscall_handler(
                 RecordedSandboxSyscallDispatcher(
-                    goal_grants=GoalApprovalGrants(),
+                    approval_grants=HostApprovalGrants(),
                     context_id=owner,
                     run_id=None,
                     access=contexts,
                     executor=GatedSend(),
-                    argument_normalizer=PythonValueSandboxSyscallArgumentNormalizer(
-                        repository=values,
-                        transfer_reader=sandbox,
-                        clock=lambda: OccurredAt(time.time()),
-                    ),
+                    argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
                     visible_tool_owner=lambda _: None,
                     result_authority=lambda _: MessageAuthority.RUNTIME,
                     hook_registry=RuntimeHookRegistry(),
@@ -1720,7 +1716,14 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 "Still working",
                 "Curated.",
             ]
-            settlement, judgment, maintenance = state.code_runs.settled
+            # The two released CodeRuns run at once, so either may settle first.
+            *released_runs, maintenance = state.code_runs.settled
+            (settlement,) = (
+                item
+                for item in released_runs
+                if item.claim.code_run_id == receipt.code_run_id
+            )
+            (judgment,) = (item for item in released_runs if item is not settlement)
             assert maintenance.outcome is CodeRunOutcome.SUCCEEDED, maintenance.detail
             assert maintenance.value_excerpt == repr(
                 "The invoice is still under review."

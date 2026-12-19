@@ -20,7 +20,6 @@ from perdura.abi.notice.agent_context import (
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindowMode
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.code_history_compaction import (
@@ -62,6 +61,7 @@ from perdura.kernel.execution.namespace_observation import (
     StepNamespaceObservation,
 )
 from perdura.kernel.execution.namespace_transport import encode_generation
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.execution.step_namespace_generations import (
     PublishedStepNamespaceGenerations,
     WithdrawnStepNamespaceGenerations,
@@ -280,7 +280,7 @@ def _directive(
     step_index: int = 3,
 ) -> ExecuteCommittedStep:
     return ExecuteCommittedStep(
-        goal_signature=ContextGoalSignature(),
+        layer=AgentRole.WORKSPACE,
         run=_run_record(run_id),
         attempt=AttemptOrdinal(attempt),
         step_id=StepId(f"step-{step_index}"),
@@ -316,7 +316,7 @@ def _run_record(run_id: str) -> RunRecord:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Context",
-        goal="Run goal",
+        instructions="Run goal",
         responsible_endpoint_id=context_endpoint_id(context_id),
     )
     lineage = ContextLineage(nodes=(record,))
@@ -362,7 +362,7 @@ async def test_adapter_executes_only_the_bound_run_attempt() -> None:
     assert report.exit.kind is StepExitKind.COMPLETED
     assert runtime.executions == [
         CommittedStepExecution(
-            goal_signature=_directive().goal_signature,
+            layer=AgentRole.WORKSPACE,
             run=_run_record("run-1"),
             attempt=AttemptOrdinal(2),
             step_id=StepId("step-3"),
@@ -718,6 +718,61 @@ async def test_step_after_recovery_counts_against_the_restored_generation_not_em
     assert runtime.restored == [recovered_payload]
 
 
+class _StoppedRestoreRuntime(_Runtime):
+    async def restore_namespace(
+        self,
+        payload: bytes,
+        source_step_terminal_message_id: MessageId,
+        *,
+        expected_step_terminal_message_id: MessageId,
+        environment_replaced: bool,
+    ) -> None:
+        del payload, source_step_terminal_message_id
+        del expected_step_terminal_message_id, environment_replaced
+        raise StepInterruptedByHostStop("the host stop ended the sandbox start")
+
+
+@pytest.mark.anyio
+async def test_a_host_stop_during_restore_is_not_a_failed_generation() -> None:
+    reference = NamespaceGenerationRef(
+        step_terminal_message_id=MessageId("step-started-0:terminal"),
+        manifest_sha256=NamespaceManifestChecksum("2" * 64),
+    )
+    runtime = _StoppedRestoreRuntime()
+    observer = _CheckpointObserver()
+    executor = build_committed_step_executor(
+        context_id=ContextId("context-1"),
+        run_id=RunId("run-1"),
+        attempt=AttemptOrdinal(2),
+        runtime=runtime,
+        generations=PublishedStepNamespaceGenerations(
+            context_id=ContextId("context-1"),
+            run_id=RunId("run-1"),
+            generation_store=_CheckpointStore(
+                restored=NamespaceGenerationRead(
+                    reference=reference, payload=b"generation"
+                )
+            ),
+            generation_observer=observer,
+            recovery_generations=(
+                NamespaceLineageEntry(
+                    run_id=RunId("run-1"),
+                    step_id=StepId("step-0"),
+                    generation=reference,
+                ),
+            ),
+        ),
+    )
+
+    with pytest.raises(StepInterruptedByHostStop):
+        await executor.execute(
+            _directive(step_index=1), execution_deadline=create_local_deadline(60.0)
+        )
+
+    assert observer.failures == []
+    assert runtime.executions == []
+
+
 @pytest.mark.anyio
 async def test_step_counts_every_change_it_lists_not_only_additions() -> None:
     kept = resident_variable("ns.kept", estimated_bytes=8)
@@ -756,7 +811,7 @@ async def test_step_counts_every_change_it_lists_not_only_additions() -> None:
 
 def test_adapter_contract_has_no_session_driver_or_persistence_capability() -> None:
     assert set(CommittedStepExecution.model_fields) == {
-        "goal_signature",
+        "layer",
         "run",
         "attempt",
         "step_id",

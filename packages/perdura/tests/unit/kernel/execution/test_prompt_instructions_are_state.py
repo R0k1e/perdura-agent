@@ -142,7 +142,7 @@ def _context(
         ),
         data_plane=AgentDataPlane(
             context=AgentDataPlaneContext(
-                context_id=_run().invocation.context_id, goal="Goal"
+                context_id=_run().invocation.context_id, instructions="Goal"
             ),
             skills=skills,
             contributions=contributions,

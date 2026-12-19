@@ -13,6 +13,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     scripted_inference,
 )
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
@@ -47,7 +48,7 @@ async def test_a_receipt_counts_every_step_its_item_served(
         async with open_lane_host(tmp_path / "instance") as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
-                    goal="Sample the reading three times.",
+                    instructions="Sample the reading three times.",
                     spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=()),
                 ),
                 idempotency_key=IdempotencyKey("timed-samples"),
@@ -57,9 +58,10 @@ async def test_a_receipt_counts_every_step_its_item_served(
             state = await wait_for_context_state(
                 host_server_state(host.app),
                 context_id=ContextId(context_id),
-                predicate=lambda snapshot: snapshot.record.goal_outcome is not None
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and snapshot.runs[-1].phase is RunPhase.SUCCEEDED
                 and all(item.phase.is_terminal for item in snapshot.work.items),
-                what="the sampling item and the workspace goal to finish",
+                what="the sampling item and the workspace's Run to finish",
             )
             (item,) = (item.work_item_id for item in state.work.items)
             assert len(state.steps) == len(_TURNS)

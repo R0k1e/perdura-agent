@@ -58,7 +58,7 @@ def source(
             parent_context_id=None if parent is None else ContextId(parent),
             layer=AgentRole.WORKSPACE if parent is None else AgentRole.CHILD,
             title=title,
-            goal="Goal",
+            instructions="Goal",
             lifecycle=lifecycle,
             revision=0,
             availability=DashboardContextAvailability.AVAILABLE,

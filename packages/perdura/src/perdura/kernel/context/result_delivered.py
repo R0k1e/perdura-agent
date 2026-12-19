@@ -1,10 +1,8 @@
-"""Tell Personal that a workspace it opened delivered a result.
+"""Tell an Agent that a workspace or child Agent it created delivered a result.
 
-A workspace delivers a result by completing a WorkItem with files. The goal
-outcome reaches Personal through its `workspace.open` readiness; a delivered
-result is a separate fact, and the workspace may keep working after it. This
-notice names that result to Personal, in the execution that opened the
-workspace, as the readiness does.
+An Agent delivers a result by completing a WorkItem with files, and it may keep
+working after that. This notice names the result to the Agent that created it,
+in the execution that did so.
 """
 
 from __future__ import annotations
@@ -62,7 +60,7 @@ class DeliveredResultFile(BaseModel):
 
 
 class ContextResultDelivered(BaseModel):
-    """A result the workspace `context_id` delivered, told to its opener."""
+    """A result the Agent `context_id` delivered, told to its creator."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -103,7 +101,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     operation = context.operations.require(delivered.operation_id)
     if operation.run_id != delivered.owner_run_id:
         raise ValueError(
-            "A delivered result is told to the execution that opened the workspace"
+            "A delivered result is told to the execution that created its Agent"
         )
     return (
         Message(
@@ -170,7 +168,7 @@ def _payload(message: Message, location: str) -> ContextResultDelivered:
 def _handle_name(
     payload: ContextResultDelivered, context: AgentViewContext
 ) -> str | None:
-    """The public path of the workspace's AgentHandle, when one is bound."""
+    """The public path of that Agent's AgentHandle, when one is bound."""
 
     return next(
         (

@@ -480,9 +480,13 @@ def denied_permission_request(
     context_id: ContextId,
     goal_epoch: int,
     requirement: PermissionRequirement,
+    ended_at: OccurredAt | None,
     subscription_id: SubscriptionId | None = None,
 ) -> PostedCommunicationMessage | None:
-    """An explicit refusal for exactly this object and level in the current goal.
+    """An explicit refusal for exactly this object and level in the current work.
+
+    ``ended_at`` is the record's ``refusals_ended_at``: a refusal of a request
+    posted up to then no longer answers a new one.
 
     ``subscription_id`` selects the cards that subscription raised; without
     it, only the cards a Run raised.
@@ -496,6 +500,7 @@ def denied_permission_request(
             or content.subscription_id != subscription_id
             or not isinstance(content.request, ApprovalRequest)
             or content.request.goal_epoch != goal_epoch
+            or (ended_at is not None and posted.occurred_at <= ended_at)
         ):
             continue
         if not any(

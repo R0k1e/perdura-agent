@@ -21,6 +21,10 @@ and recovers provisioning idempotently. A child starts with an empty
 namespace and its own context. Creation carries no work, arguments or return
 shape.
 
+Code opens a workspace without a folder. A folder needs the person's answer on
+a card, which a CodeRun cannot ask for yet, so `workspace.open(folder=...)` is
+refused there with that reason; the person opens the folder instead.
+
 Instructions say who the Agent is and what it is responsible for. They are
 the head of the standing context section, written only by the creator (the
 person, Personal or the parent Agent) and never settled. A revision is an
@@ -256,7 +260,7 @@ reported as that limit, whatever kept failing.
 
 With the asynchronous runtime, every queued Run is one inference over one
 Inbox input: a message, a CodeRun settlement or reminder, a Handle or child
-result, a goal revision, or the Context opening. No queued Run falls back to
+result, an instructions revision, or the Context opening. No queued Run falls back to
 a Step. An inference is a tool loop. A turn that calls no tool ends the
 inference: `inference.reply_recorded` (an `InferenceEnded`) settles the Run,
 consumes its input and keeps the turn's text as one of the Context's latest

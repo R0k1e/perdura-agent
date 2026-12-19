@@ -20,6 +20,7 @@ from perdura.abi.plugin.events import (
     EventSubscriptionOrigin,
     EventSubscriptionStatus,
     FileEventSource,
+    MessageEventSource,
     RuntimeEventSourceSpec,
     SubscriptionName,
     TimerAtSource,
@@ -50,6 +51,7 @@ from perdura.abi.tool.definition import (
     tool_contract,
 )
 from perdura.abi.tool.handle import BaseHandle, HandleTool
+from perdura.abi.tool.object_reference import waited_identity
 from perdura.abi.tool.registration import builtin_handle, builtin_tool
 from perdura.abi.tool.specification import (
     CallableExecutionKind,
@@ -369,7 +371,7 @@ class SubscribeTool(Tool):
         signature=(
             "await events.subscribe(source: TimerAtSource | TimerCronSource | "
             "TimerEverySource | WebhookEventSource | FileEventSource | "
-            "WorkItemEventSource, action: Callable[[dict], Awaitable[object]] | "
+            "WorkItemEventSource | MessageEventSource, action: Callable[[dict], Awaitable[object]] | "
             "None = None, *, notify: str = 'on_failure', name: str | None = None) "
             "-> EventSubscriptionHandle"
         ),
@@ -458,12 +460,37 @@ class WorkItemSourceTool(_ConstructorTool):
         "work_item",
         "events.source.work_item(work_item: WorkItemHandle | str) -> WorkItemEventSource",
         "Fire once when this Context's WorkItem completes, fails or is cancelled.",
-        availability=AVAILABLE,
     )
 
     def __call__(self, work_item: object) -> WorkItemEventSource:
         work_item_id = getattr(work_item, "work_item_id", work_item)
         return WorkItemEventSource.model_validate({"work_item_id": work_item_id})
+
+
+@builtin_tool(module="events.source")
+class MessageSourceTool(_ConstructorTool):
+    contract = _constructor_contract(
+        "messages",
+        "events.source.messages(*, channel: str | None = None, sender: str | None = None, reply_to: object | None = None) -> MessageEventSource",
+        "The messages this Agent receives whose channel id, sender endpoint id "
+        "or replied-to message equal the given values (a card or message Handle "
+        "or its id for reply_to). A matching message runs the action instead of "
+        "waking you; raise NeedsDecision in the action to hand it to you.",
+        availability=AVAILABLE,
+    )
+
+    def __call__(
+        self,
+        *,
+        channel: str | None = None,
+        sender: str | None = None,
+        reply_to: object | None = None,
+    ) -> MessageEventSource:
+        return MessageEventSource(
+            channel=channel,
+            sender=sender,
+            reply_to=None if reply_to is None else waited_identity(reply_to),
+        )
 
 
 @builtin_tool(module="events.source.timer")
@@ -765,6 +792,7 @@ __all__ = [
     "FileWatchSourceTool",
     "ListSubscriptionsTool",
     "ListWebhookEndpointsTool",
+    "MessageSourceTool",
     "RegisterWebhookEndpointTool",
     "RemoveWebhookEndpointTool",
     "SubscribeTool",

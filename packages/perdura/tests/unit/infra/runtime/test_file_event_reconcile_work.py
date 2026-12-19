@@ -203,7 +203,7 @@ def _record() -> ContextRecord:
         parent_context_id=None,
         layer=AgentRole.PERSONAL,
         title="Watch fixture",
-        goal="Reconcile actual held file sources",
+        instructions="Reconcile actual held file sources",
     )
 
 

@@ -63,7 +63,6 @@ def run_rebind_authority(
         )
     return RunRebindAuthority(
         run=run,
-        goal_signature=state.record.goal_signature,
         attempt=run.attempt,
         settings=run.configuration.settings,
         sandbox=file_policy.lineage.sandbox,

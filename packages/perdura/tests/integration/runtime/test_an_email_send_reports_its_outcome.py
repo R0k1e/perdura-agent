@@ -19,7 +19,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    wait_for_store_completion,
+)
 from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
@@ -35,7 +38,6 @@ from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.primitive.identities import ContextId as RuntimeContextId
 from perdura.sdk import (
     ChannelId,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
     MessageRequest,
@@ -121,8 +123,8 @@ async def _send_and_record(
                 imap_port=imap.port, smtp_port=smtp.port, recipients=(_TO, _CC)
             ),
         ) as (_state, started, _observe, client):
-            configured = await wait_for_context_completion(
-                client, ContextId(started.context_id)
+            configured = await wait_for_store_completion(
+                tmp_path / "instance", ContextId(started.context_id)
             )
             assert isinstance(configured, Success), configured
             directed = await client.channels.send_message(
@@ -133,12 +135,12 @@ async def _send_and_record(
             )
             assert isinstance(directed, Success), directed
             await inference.await_script_consumed()
-            finished = await wait_for_context_completion(
-                client, ContextId(started.context_id)
+            finished = await wait_for_store_completion(
+                tmp_path / "instance", ContextId(started.context_id)
             )
             assert isinstance(finished, Success), finished
-            assert finished.unwrap().execution_status is ContextExecutionStatus.IDLE, (
-                finished.unwrap().execution_error
+            assert finished.unwrap().status is RunOutcomeStatus.RETURNED, (
+                finished.unwrap().error
             )
             report = await read_written_json_object(
                 tmp_path / "instance",

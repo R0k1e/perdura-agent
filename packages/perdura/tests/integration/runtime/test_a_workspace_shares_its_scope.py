@@ -1,9 +1,13 @@
 """Workspace capabilities traverse real Agent execution and HTTP read models."""
 
+import json
 from pathlib import Path
 
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import (
+    wait_for_store_completion,
+    wait_for_store_outcome,
+)
 from helpers.conversation_runs import converse, permitted_personal_context
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
@@ -49,14 +53,15 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
             '(me.workspace / "brief.txt").write_text("shared brief")\n'
             'await wiki.write("shared.md", "insight", "Workspace note", "isolation-marker workspace", description="Workspace shared evidence")\n'
             'result_item = await work.create("Publish result", refs=[me.context], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "workspace.md").write_text("Root deliverable")\nawait result_item.complete(title="Workspace result", files=[str(me.agentdir / "workspace.md")])\n'
-            'child = await agents.create("Delegate within this workspace", args=me.context.args, returns=dict)\nawait suspend()',
+            'child = await agents.create(me.instructions)\nreturn {"child_id": str(child.context_id)}',
         ),
         execute_python_turn(
             "Delegate one level deeper.",
-            'grandchild = await agents.create("Use the workspace scope", args=me.context.args, returns=dict)\nawait suspend()',
+            'grandchild = await agents.create(me.instructions)\nreturn {"grandchild_id": str(grandchild.context_id)}',
         ),
         execute_python_turn(
             "Read shared evidence and refuse unrelated scopes.",
+            "import json\n"
             "from pathlib import Path\n"
             'brief = (me.workspace / "brief.txt").read_text()\n'
             '(me.workspace / "answer.txt").write_text("descendant answer")\n'
@@ -70,7 +75,7 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
             "Update the shown workspace memory and refuse unrelated scopes.",
             'memory_file.write_text(before.replace("isolation-marker workspace", "isolation-marker updated"))\n'
             "denied = []\n"
-            'for path in me.context.args["unrelated"]:\n'
+            'for path in json.loads(me.instructions)["unrelated"]:\n'
             "    try:\n"
             "        Path(path).read_text()\n"
             "    except PermissionError as refusal:\n"
@@ -79,31 +84,16 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
             'result_item = await work.create("Publish result", refs=[me.context], done_when="The result is published.")\nawait result_item.start()\n(me.agentdir / "descendant.md").write_text(brief)\nawait result_item.complete(title="Descendant result", files=[str(me.agentdir / "descendant.md")])\n'
             'report = {"context_id": str(me.context.context_id), "brief": brief, "memory": note["content"], "hits": [hit["context_id"] for hit in hits], "denied": denied, "fresh_namespace": "x" not in globals(), "own_directory": me.agentdir != me.workspace}\nreturn report',
         ),
-        execute_python_turn(
-            "Return the descendant observation.",
-            "report = await grandchild.result()\n"
-            'report["child_id"] = str(me.context.context_id)',
-        ),
-        execute_python_turn("Return the descendant report.", "return report"),
-        execute_python_turn(
-            "Read the descendant writes at the workspace root.",
-            "report = await child.result()\n"
-            'report["answer"] = (me.workspace / "answer.txt").read_text()\n'
-            'updated = await wiki.read((me.workspace / "memory") / "shared.md")\n'
-            'report["updated"] = updated["content"]',
-        ),
-        execute_python_turn("Return the workspace report.", "return report"),
     )
     async with scripted_inference(store_root, monkeypatch, turns):
         async with open_lane_host(store_root) as host:
             personal_id = await permitted_personal_context(host)
             await converse(host, personal_id, "Keep Personal evidence separate")
 
-            async def create(key: str, args: dict[str, list[str]]):
+            async def create(key: str, instructions: str):
                 created = await host.sdk.contexts.create(
                     ContextCreateRequest(
-                        goal=key,
-                        args=args,
+                        instructions=instructions,
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -114,7 +104,7 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
                 )
                 assert isinstance(created, Success), created
                 context_id = SdkContextId(created.unwrap().context_id)
-                result = await wait_for_context_result(host.sdk, context_id)
+                result = await wait_for_store_completion(host.store_root, context_id)
                 if not isinstance(result, Success):
                     snapshot = host_server_state(
                         host.app
@@ -139,7 +129,7 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
                     )
                 return context_id.root, result.unwrap()
 
-            sibling_id, sibling = await create("workspace-sibling", {})
+            sibling_id, sibling = await create("workspace-sibling", "workspace-sibling")
             assert sibling.output is True, sibling
             unrelated = [
                 str(
@@ -156,15 +146,28 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
                 ),
             ]
             workspace_id, outcome = await create(
-                "workspace-sharing", {"unrelated": unrelated}
+                "workspace-sharing", json.dumps({"unrelated": unrelated})
             )
-            assert outcome.output is not None, outcome
-            report = outcome.output
-            assert isinstance(report, dict), report
+            assert isinstance(outcome.output, dict), outcome
+            child_id = outcome.output["child_id"]
+            assert isinstance(child_id, str), outcome
+            child = await wait_for_store_outcome(store_root, ContextId(child_id))
+            assert isinstance(child.output, dict), child
+            grandchild_id = child.output["grandchild_id"]
+            assert isinstance(grandchild_id, str), child
+            descendant = await wait_for_store_outcome(
+                store_root, ContextId(grandchild_id)
+            )
+            report = descendant.output
+            assert isinstance(report, dict), descendant
             assert report["brief"] == "shared brief"
-            assert report["answer"] == "descendant answer"
             assert report["memory"] == "isolation-marker workspace"
-            assert report["updated"] == "isolation-marker updated"
+            shared_memory = (
+                context_workspace_root(store_root, ContextId(workspace_id))
+                / "memory"
+                / "shared.md"
+            )
+            assert "isolation-marker updated" in shared_memory.read_text()
             assert set(report["hits"]) == {workspace_id, personal_id}
             assert report["denied"] == unrelated
             assert report["fresh_namespace"] is True
@@ -178,7 +181,7 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
             assert rolled_up["workspace_context_id"] == workspace_id
             assert {item["context_id"] for item in rolled_up["sources"]} == {
                 workspace_id,
-                report["child_id"],
+                child_id,
                 descendant_id,
             }
             assert {
@@ -187,7 +190,7 @@ async def test_descendants_share_workspace_bytes_memory_and_results_but_not_othe
                 (workspace_id, "Workspace result"),
                 (descendant_id, "Descendant result"),
             }
-            for member in (workspace_id, report["child_id"]):
+            for member in (workspace_id, child_id):
                 workspace_results = await host.http.get(
                     f"/ui-api/v1/contexts/{member}/workspace-results"
                 )

@@ -13,7 +13,7 @@ from perdura.primitive.identities import ContextId
 def empty_agent_data_plane() -> AgentDataPlane:
     return AgentDataPlane(
         context=AgentDataPlaneContext(
-            context_id=ContextId("context-test"), goal="Test"
+            context_id=ContextId("context-test"), instructions="Test"
         ),
         skills=(),
         timezone_policy=TimezonePolicy(),

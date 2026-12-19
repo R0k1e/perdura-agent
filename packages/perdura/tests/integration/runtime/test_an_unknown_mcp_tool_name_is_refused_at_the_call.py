@@ -26,8 +26,8 @@ import anyio
 import httpx
 import pytest
 from helpers.context_completion import (
-    wait_for_context_completion,
-    wait_for_context_result,
+    RunOutcomeStatus,
+    wait_for_store_completion,
 )
 from helpers.grounded_work_prelude import CLOSE_GROUNDED_WORK_PROGRAM, grounded_programs
 from helpers.host_state import host_server_state
@@ -74,7 +74,6 @@ from perdura.sdk import (
     ContextCreated,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     IdempotencyKey,
     InteractionIntent,
     InteractionReply,
@@ -210,7 +209,7 @@ async def _create_mcp_context(
         created = (
             await client.contexts.create(
                 ContextCreateRequest(
-                    goal="call tools on the configured MCP server",
+                    instructions="call tools on the configured MCP server",
                     spec=ContextCreateSpec(
                         model_id=SCRIPTED_MODEL_ID, mcp_servers=[declaration]
                     ),
@@ -264,12 +263,12 @@ async def _observe(
             created, _rule = await _create_mcp_context(
                 client, operator, inference, declaration, scenario.key
             )
-            result = await wait_for_context_completion(
-                client, SDKContextIdentity(created.context_id)
+            result = await wait_for_store_completion(
+                store_root, SDKContextIdentity(created.context_id)
             )
             assert isinstance(result, Success), result
             run = result.unwrap()
-            assert run.status is ContextGoalStatus.RETURNED, run
+            assert run.status is RunOutcomeStatus.RETURNED, run
             state = await read_test_context_state(store_root, ContextId(run.context_id))
             requests = [
                 json.loads(line)
@@ -566,8 +565,8 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
             idempotency_key="mcp-session-restored",
         )
         await _resume_catalog(client, created, third, "mcp-close-restored")
-        result = await wait_for_context_result(
-            client, SDKContextIdentity(created.context_id)
+        result = await wait_for_store_completion(
+            store_root, SDKContextIdentity(created.context_id)
         )
         if not isinstance(result, Success):
             snapshot = await read_test_context_state(
@@ -589,7 +588,7 @@ async def test_owned_mcp_catalog_reads_use_the_registered_session(
                 )
             )
         run = result.unwrap()
-        assert run.status is ContextGoalStatus.RETURNED, run
+        assert run.status is RunOutcomeStatus.RETURNED, run
         report = json_object(run.output, context="MCP current object permissions")
     assert report["before"] == {"allowed": True, "names": ["echo", "reveal"]}
     assert report["blocked_catalog"] == report["before"]

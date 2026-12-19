@@ -68,7 +68,7 @@ def _record(context_id: str, parent: str | None, rules, *, epoch: int = 0):
         context_id=ContextId(context_id),
         parent_context_id=None if parent is None else ContextId(parent),
         layer=AgentRole.WORKSPACE,
-        goal="Use the recorded object",
+        instructions="Use the recorded object",
         permission_goal_epoch=epoch,
         declarations=ContextDeclarations(
             permissions=PermissionConfiguration(rules=tuple(rules))

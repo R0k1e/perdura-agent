@@ -68,7 +68,6 @@ from perdura.kernel.context.change import (
     WorkChangeLine,
     WorkChangeTransition,
 )
-from perdura.kernel.context.goal import ContextGoalCreator, ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.scheduling.models import ScheduleState
 from perdura.kernel.context.state import ContextState
@@ -263,15 +262,8 @@ class _Access(NativeRunOperationBoundary):
             context_id=ContextId("child-context"),
             parent_context_id=_CONTEXT_ID,
             layer=AgentRole.WORKSPACE,
-            goal="Await the next result",
+            instructions="Await the next result",
             opened_message_id=MessageId("child-opened"),
-            goal_signature=ContextGoalSignature(
-                creator=ContextGoalCreator(
-                    context_id=_CONTEXT_ID,
-                    execution_id=_RUN_ID,
-                    operation_id=_AWAITED_OPERATION_ID,
-                )
-            ),
         )
         self.peers = ChildSnapshots(ContextState(record=child_record))
         entries = tuple(
@@ -283,8 +275,7 @@ class _Access(NativeRunOperationBoundary):
                     operation_id=operation_id,
                     source_context_id=source_context,
                     source_run_id=source_run,
-                    goal=record.goal,
-                    goal_signature=record.goal_signature,
+                    instructions=record.instructions,
                     initial_responsible=responsible_descriptor(record.context_id),
                     initial_declarations=record.declarations,
                     parent_endpoint=responsible_descriptor(_CONTEXT_ID)
@@ -894,11 +885,9 @@ def _prepared_mailbox_item(visible: AgentVisibleMessage) -> RuntimeMailboxItem:
             shared=Path("/sandbox/shared"),
             user_root=Path("/sandbox"),
             started_at=OccurredAt(1),
-            arguments=None,
-            return_contract=None,
             context=StepContextBinding(
                 revision=ContextRevision(context_id=_CONTEXT_ID, revision=0),
-                goal="Observe work",
+                instructions="Observe work",
             ),
             mailbox=(visible,),
             mailbox_handle_bindings=(

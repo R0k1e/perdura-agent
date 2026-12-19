@@ -14,6 +14,11 @@ from pathlib import Path
 
 import anyio
 import pytest
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_store_outcome,
+)
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
@@ -27,11 +32,8 @@ from helpers.served_http_app import serve_http_app
 from helpers.subprocess_environment import host_subprocess_environment
 from helpers.wire_recording_origin import WireRecordingOrigin
 from perdura.abi.json import JsonObject
-from perdura.sdk import (
-    ContextCompletionReport,
-    ContextCreateRequest,
-    ContextGoalStatus,
-)
+from perdura.primitive.identities import ContextId
+from perdura.sdk import ContextCreateRequest
 from pydantic import TypeAdapter
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.requests import Request
@@ -129,12 +131,15 @@ _READ_RESPONSE = execute_python_turn(
 )
 
 
-def _submitted_completion(
+async def _submitted_completion(
+    root: Path,
     completed: subprocess.CompletedProcess[bytes],
     observed: list[tuple[str, str, bytes]],
-) -> ContextCompletionReport:
+) -> RunOutcome:
+    """The CLI states its creation receipt; the Run then ends on the Host."""
+
     assert completed.returncode == 0, completed.stderr.decode("utf-8")
-    report = ContextCompletionReport.model_validate_json(completed.stdout)
+    receipt = TypeAdapter(JsonObject).validate_json(completed.stdout)
     creations = [
         body
         for method, path, body in observed
@@ -144,11 +149,10 @@ def _submitted_completion(
     submitted = ContextCreateRequest.model_validate_json(creations[0])
     # A permission-rule draft is not a creation field.
     assert "permissions" not in submitted.spec.model_dump(mode="json")
-    assert any(
-        method == "GET" and path == f"/api/v1/contexts/{report.context_id}/completion"
-        for method, path, _body in observed
-    ), observed
-    assert report.status is ContextGoalStatus.RETURNED, report
+    report = await wait_for_store_outcome(
+        root / "instance", ContextId(str(receipt["context_id"]))
+    )
+    assert report.status is RunOutcomeStatus.RETURNED, report
     return report
 
 
@@ -180,7 +184,7 @@ async def test_exact_permission_draft_reaches_the_real_http_provider(
             observed,
         ):
             completed = await _run_cli(tmp_path, base_url, credential, ())
-        report = _submitted_completion(completed, observed)
+            report = await _submitted_completion(tmp_path, completed, observed)
         output = TypeAdapter(JsonObject).validate_python(report.output)
         assert output == {"provider_reached": True, "status_code": 200}
         request = origin.only_request_for("/page")

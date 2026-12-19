@@ -15,7 +15,6 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.agent_failure import FailureClause, stated_text_sentence
 from perdura.abi.execution.context import StepKernelCtx
 from perdura.abi.execution.context_operations import (
-    CONTEXT_CREATION_OPERATIONS,
     ContextCaller,
 )
 from perdura.abi.execution.deadline import LocalDeadline
@@ -29,7 +28,6 @@ from perdura.abi.execution.native_admission import NativeOperationAdmission
 from perdura.abi.execution.network import NetworkDestinationRequirement
 from perdura.abi.execution.plugin_operations import PluginRequest
 from perdura.abi.execution.python_value import (
-    HandleResultRef,
     PythonValueRef,
 )
 from perdura.abi.execution.run_owned_operations import (
@@ -52,21 +50,18 @@ from perdura.abi.execution.search_admission import (
     SearchAdmission,
     SearchImplementationPin,
 )
-from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
     OperationAuthorizationState,
     OperationOrigin,
     OperationOutcome,
     OperationPhase,
     OperationRecord,
-    RecordedSyscallSuccess,
     SyscallError,
     SyscallErrorCategory,
     SyscallErrorCode,
     SyscallName,
     SyscallRequest,
     SyscallResult,
-    recorded_failure_outcome,
 )
 from perdura.abi.execution.verified_route import (
     AdmissionLease,
@@ -174,7 +169,6 @@ from perdura.abi.plugin.web_search_configuration import PreparedWebSearchService
 from perdura.abi.resource_attachment import ResourceAttachment, SubmittedResource
 from perdura.abi.tool.handle_ready import (
     HandleCompletion,
-    HandleIdentityKind,
     HandleOperationSubmission,
     HandlePublicIdentity,
     IMActivationDelivery,
@@ -265,7 +259,6 @@ from perdura.kernel.communication.message_commands import (
 )
 from perdura.kernel.context.definitions import validate_live_operation_permission_origin
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.goal import ContextGoalReturned
 from perdura.kernel.context.permissions import (
     resolve_context_permissions,
 )
@@ -276,22 +269,14 @@ from perdura.kernel.execution.file_shown_messages import (
     SHOW_FILE_SHOWN,
     PublishFileShown,
 )
-from perdura.kernel.execution.models import StepTerminalKind
 from perdura.kernel.execution.namespace_state import StepRuntimeMailboxHandleBinding
 from perdura.kernel.execution.observation_shown_messages import (
     SHOW_OBSERVATION,
     PublishObservationShown,
 )
-from perdura.kernel.execution.python_value import (
-    PythonValueProducer,
-    PythonValueProducerId,
-    PythonValueProducerKind,
-    PythonValueSlot,
-)
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.messaging.message_log import AppendReceipt
-from perdura.kernel.operation.context_goal_completion import context_goal_terminal
 from perdura.kernel.operation.handle_terminal_command import (
     handle_completion_command,
     handle_public_identity,
@@ -300,8 +285,6 @@ from perdura.kernel.operation.records import (
     NativeOperationRecord,
     project_operation_result,
 )
-from perdura.kernel.run.commands import RunReturn
-from perdura.kernel.run.messages import STEP_EXIT_RECORDED, StepExitRecorded
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_CANCELLED,
     RECORD_SYSCALL_EXECUTION_STARTED,
@@ -442,7 +425,6 @@ class _PreparedOperationResult(BaseModel):
     operation_id: OperationId
     owner_context_id: ContextId
     owner_run_id: RunId | None
-    returned_source_operation_id: OperationId | None
     settle_seconds: float | None
 
 
@@ -2529,14 +2511,9 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             value is not None
             for value in (owner_context_id, owner_run_id, source_operation_id)
         ):
-            if (
-                owner_context_id is None
-                or owner_run_id is None
-                or source_operation_id is None
-            ):
-                raise ContextAccessDenied(
-                    "Run-returned Handle is missing exact owner provenance"
-                )
+            raise ContextAccessDenied(
+                "A Handle another Context returned has no readable result"
+            )
         read = self._context_read_requirement()
         await self._require_permissions_held(
             (read,), ownership=(read,), reason="Read the actual Handle owner metadata"
@@ -2544,9 +2521,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
         prepared = _PreparedOperationResult(
             call_operation_id=self.operation_id,
             operation_id=OperationId(identity.strip()),
-            owner_context_id=owner_context_id or self.context_id,
-            owner_run_id=owner_run_id,
-            returned_source_operation_id=source_operation_id,
+            owner_context_id=self.context_id,
+            owner_run_id=None,
             settle_seconds=_settle_seconds(arguments),
         )
         record = await self._operation_result_target_held(state, prepared)
@@ -2571,17 +2547,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     ) -> OperationRecord:
         self.coordinator.require_held()
         target_state = state
-        if prepared.returned_source_operation_id is not None:
-            if prepared.owner_run_id is None:
-                raise ContextAccessDenied("Returned Handle has no exact owner Run")
-            target_state = await self._returned_handle_owner_state(
-                state,
-                operation_id=prepared.operation_id,
-                owner_context_id=prepared.owner_context_id,
-                owner_run_id=prepared.owner_run_id,
-                source_operation_id=prepared.returned_source_operation_id,
-            )
-        elif prepared.owner_context_id != self.context_id:
+        if prepared.owner_context_id != self.context_id:
             raise ContextAccessDenied(
                 "Foreign Handle has no recorded returned provenance"
             )
@@ -2598,18 +2564,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
             raise ContextAccessDenied(
                 "Operation result is outside the exact returned Handle owner"
             )
-        spec = await self._require_result_handle_availability_held(
-            state, target_state, record
-        )
-        if prepared.returned_source_operation_id is not None:
-            source = state.operations.require(prepared.returned_source_operation_id)
-            if source.result is None:
-                raise ContextAccessDenied("Returned Handle has no retained result")
-            returned = HandleResultRef.model_validate(source.result.value)
-            if returned.handle_type != spec.handle_type:
-                raise ContextAccessDenied(
-                    "Returned Handle type differs from its actual native producer"
-                )
+        await self._require_result_handle_availability_held(state, target_state, record)
         return record
 
     async def _require_result_handle_availability_held(
@@ -2652,8 +2607,7 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                     "Host Handle has no exact registered producer contract"
                 ) from error
         else:
-            await self._require_context_goal_source_held(record)
-            spec = registry.resolve_native_handle_spec(HandleIdentityKind.CONTEXT_GOAL)
+            raise ContextAccessDenied("Operation is not a Host-produced result Handle")
         reader = spec.result_reader()
         caller_configuration = caller_state.run(self.run_id).configuration
         role = caller_configuration.layer
@@ -2665,43 +2619,6 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
                 "Handle result is not available to this caller and actual owner"
             )
         return spec
-
-    async def _require_context_goal_source_held(self, record: OperationRecord) -> None:
-        if record.request.name not in CONTEXT_CREATION_OPERATIONS:
-            raise ContextAccessDenied("Operation is not a Host-produced result Handle")
-        identity = (record.context_id, record.run_id, record.operation_id)
-        directory = self.services.instance_state().contexts
-        entry = next(
-            (
-                item
-                for item in directory.entries
-                if item.intent.source_operation_identity == identity
-            ),
-            None,
-        )
-        if entry is None:
-            if record.phase is OperationPhase.SETTLED and any(
-                item.source_operation_identity == identity for item in directory.deleted
-            ):
-                return
-            raise ContextAccessDenied("Context Handle has no actual provisioning owner")
-        if record.phase is OperationPhase.SETTLED:
-            return
-        # The child's goal creator is its current record.
-        child = await self.contexts.current(entry.intent.context_id)
-        creator = child.record.goal_signature.creator
-        if (
-            creator is None
-            or (
-                creator.context_id,
-                creator.execution_id,
-                creator.operation_id,
-            )
-            != identity
-        ):
-            raise ContextAccessDenied(
-                "Context Handle differs from its actual child goal"
-            )
 
     async def _authorized_operation_result_held(
         self, prepared: _PreparedOperationResult
@@ -2761,216 +2678,8 @@ class RunOwnedOperationExecutor(PreparedEffectAdmission):
     async def _project_settled_operation_result(
         self, prepared: _PreparedOperationResult, record: OperationRecord
     ) -> JsonValue:
-        current = await self._current_child_goal_result_held(prepared, record)
-        if current is not None:
-            result, child_id = current
-            return await self._project_returned_operation_result(
-                result, source_context_id=child_id
-            )
-        return await self._project_returned_operation_result(
-            project_operation_result(record),
-            source_context_id=prepared.owner_context_id,
-        )
-
-    async def _current_child_goal_result_held(
-        self, prepared: _PreparedOperationResult, record: OperationRecord
-    ) -> tuple[JsonValue, ContextId] | None:
-        """A settled child's current outcome, read through the creator's operation.
-
-        A child that reopened and settled again states its newer outcome, read
-        with the one goal-to-result mapping that settled the operation first. A
-        child without an outcome now -- working again, or closed -- leaves the
-        recorded result; a returned Handle value keeps the recorded transfer.
-        """
-
-        if (
-            record.outcome is None
-            or prepared.owner_context_id != self.context_id
-            or record.request.name not in CONTEXT_CREATION_OPERATIONS
-        ):
-            return None
-        identity = (record.context_id, record.run_id, record.operation_id)
-        entry = next(
-            (
-                item
-                for item in self.services.instance_state().contexts.entries
-                if item.intent.source_operation_identity == identity
-            ),
-            None,
-        )
-        if entry is None:
-            return None
-        # The child's goal outcome is its current record, so reading it
-        # loads none of the child's history.
-        child = await self.contexts.current(entry.intent.context_id)
-        outcome = child.record.goal_outcome
-        if outcome is None or (
-            isinstance(outcome, ContextGoalReturned)
-            and not isinstance(outcome.value, PythonValueRef)
-        ):
-            return None
-        status, payload, _ = context_goal_terminal(outcome)
-        if isinstance(payload, SyscallResult):
-            return (
-                RecordedSyscallSuccess(result=payload).model_dump(mode="json"),
-                entry.intent.context_id,
-            )
-        return (
-            recorded_failure_outcome(status, payload).model_dump(mode="json"),
-            entry.intent.context_id,
-        )
-
-    async def _returned_handle_owner_state(
-        self,
-        source_state: ContextState,
-        *,
-        operation_id: OperationId,
-        owner_context_id: ContextId,
-        owner_run_id: RunId,
-        source_operation_id: OperationId,
-    ) -> ContextState:
-        source_operation = source_state.operations.get(source_operation_id)
-        if (
-            source_operation is None
-            or source_operation.context_id != self.context_id
-            or source_operation.request.name not in CONTEXT_CREATION_OPERATIONS
-            or source_operation.outcome is not OperationOutcome.SUCCEEDED
-            or source_operation.result is None
-        ):
-            raise ContextAccessDenied(
-                "Run-returned Handle has no successful source Run operation"
-            )
-        try:
-            returned = HandleResultRef.model_validate(source_operation.result.value)
-        except ValueError as error:
-            raise ContextAccessDenied(
-                "Source Run operation did not return a typed Handle"
-            ) from error
-        returned_identity = {field.name: field.value for field in returned.identity}
-        if (
-            returned.owner_context_id != owner_context_id
-            or returned.owner_run_id != owner_run_id
-            or returned_identity.get("operation_id") != str(operation_id)
-        ):
-            raise ContextAccessDenied(
-                "Returned Handle owner does not match its recorded source result"
-            )
-        owner_state = (
-            source_state
-            if owner_context_id == self.context_id
-            else await self.contexts.snapshot(owner_context_id)
-        )
-        creator = owner_state.record.goal_signature.creator
-        if (
-            creator is None
-            or creator.context_id != self.context_id
-            or creator.execution_id != source_operation.run_id
-            or creator.operation_id != source_operation_id
-            or owner_state.record.goal_signature.return_contract is None
-            or not await self._has_committed_handle_return(owner_state, returned)
-        ):
-            raise ContextAccessDenied(
-                "Returned Handle does not belong to this child Context goal"
-            )
-        owner_operation = owner_state.operations.get(operation_id)
-        if (
-            owner_operation is None
-            or owner_operation.context_id != owner_context_id
-            or owner_operation.run_id != owner_run_id
-        ):
-            raise ContextAccessDenied(
-                "Returned Handle operation is outside its exact child Run"
-            )
-        return owner_state
-
-    async def _has_committed_handle_return(
-        self, owner_state: ContextState, returned: HandleResultRef
-    ) -> bool:
-        self.coordinator.require_held()
-        # A later wake clears the current goal outcome. Its exact committed
-        # Step exit still distinguishes a real return from an admitted value
-        # whose RunReturn was subsequently downgraded to RunContinue.
-        for step in reversed(owner_state.steps):
-            terminal = step.terminal
-            if (
-                step.context_id != owner_state.record.context_id
-                or step.mode is not StepMode.NORMAL
-                or terminal is None
-                or terminal.kind is not StepTerminalKind.COMPLETED
-                or terminal.output is None
-                or terminal.output.value != returned
-                or step.terminal_message_id is None
-            ):
-                continue
-            positioned = await self.contexts.get_message(
-                owner_state.record.context_id, step.terminal_message_id
-            )
-            if positioned is None:
-                continue
-            _, _, message = positioned
-            fact = message.data
-            if (
-                message.meta.name == STEP_EXIT_RECORDED
-                and message.meta.id == step.terminal_message_id
-                and message.meta.at == step.terminal_at
-                and isinstance(fact, StepExitRecorded)
-                and fact.context_id == owner_state.record.context_id
-                and fact.run_id == step.run_id
-                and fact.step_id == step.step_id
-                and fact.attempt == step.attempt
-                and fact.terminal == terminal
-                and fact.phase is RunPhase.SUCCEEDED
-                and isinstance(fact.transition, RunReturn)
-                and fact.transition.value == returned
-            ):
-                return True
-        return False
-
-    async def _project_returned_operation_result(
-        self,
-        result: JsonValue,
-        *,
-        source_context_id: ContextId,
-    ) -> JsonValue:
-        if source_context_id == self.context_id or not isinstance(result, dict):
-            return result
-        try:
-            outcome = RecordedSyscallSuccess.model_validate(result)
-        except ValueError:
-            return result
-        raw_value = outcome.result.value
-        if not isinstance(raw_value, dict) or frozenset(raw_value) != frozenset(
-            {"python_value_id"}
-        ):
-            return result
-        reference = PythonValueRef.model_validate(raw_value)
-        source = FilesystemPythonValueRepository(
-            context_store_root(self.instance_root, source_context_id)
-        )
-        target = FilesystemPythonValueRepository(
-            context_store_root(self.instance_root, self.context_id)
-        )
-        producer = PythonValueProducer(
-            kind=PythonValueProducerKind.OPERATION,
-            producer_id=PythonValueProducerId(str(self.operation_id)),
-        )
-        copied = await to_thread.run_sync(
-            partial(
-                target.copy_from,
-                source,
-                reference,
-                producer=producer,
-                slot=PythonValueSlot.CODE_RETURN_VALUE,
-                created_at=self.clock(),
-            )
-        )
-        return outcome.model_copy(
-            update={
-                "result": outcome.result.model_copy(
-                    update={"value": copied.model_dump(mode="json")}
-                )
-            }
-        ).model_dump(mode="json")
+        del prepared
+        return project_operation_result(record)
 
     async def _wait_for_operation(
         self,

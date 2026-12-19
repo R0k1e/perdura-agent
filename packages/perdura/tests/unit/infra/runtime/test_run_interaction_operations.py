@@ -40,7 +40,7 @@ from perdura.kernel.communication.interaction_commands import (
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.communication.queries import interaction_response_for
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.permissions import GoalApprovalGrants, bind_allow_once_goal
+from perdura.kernel.context.permissions import HostApprovalGrants, bind_approval_grants
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
@@ -507,8 +507,8 @@ async def test_one_uncovered_vector_has_one_card_and_one_answer_grants_each_targ
     assert len(set(refused.value.request_message_ids)) == 1
     request_id = refused.value.request_message_ids[0]
     await _approval_answer(context, request_id, ApprovalDecision.APPROVE)
-    grants = GoalApprovalGrants()
-    with bind_allow_once_goal(
+    grants = HostApprovalGrants()
+    with bind_approval_grants(
         grants, str(context.context_id), context.state.record.permission_goal_epoch
     ):
         _remember_allow_once(context, request_id, grants)
@@ -619,8 +619,8 @@ async def test_allow_once_permits_a_repeat_without_a_stored_rule(tmp_path):
     context, _, interactions = families(tmp_path)
     request = await _missing(interactions)
     await _approval_answer(context, request, ApprovalDecision.APPROVE)
-    grants = GoalApprovalGrants()
-    with bind_allow_once_goal(
+    grants = HostApprovalGrants()
+    with bind_approval_grants(
         grants, str(context.context_id), context.state.record.permission_goal_epoch
     ):
         _remember_allow_once(context, request, grants)

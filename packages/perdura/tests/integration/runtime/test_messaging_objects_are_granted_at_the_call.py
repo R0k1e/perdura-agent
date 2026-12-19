@@ -187,13 +187,16 @@ async def _answer(
     assert answered.status_code == 200, answered.text
 
 
-async def _goal(host: LaneHost, owner: str, goal: str, key: str) -> None:
+async def _instruct(host: LaneHost, owner: str, instructions: str, key: str) -> None:
     path = f"/ui-api/v1/contexts/{owner}"
     current = await host.http.get(path)
     assert current.status_code == 200, current.text
     response = await host.http.patch(
         path,
-        json={"expected_revision": current.json()["revision"], "goal": goal},
+        json={
+            "expected_revision": current.json()["revision"],
+            "instructions": instructions,
+        },
         headers=headers(key, key),
     )
     assert response.status_code == 200, response.text
@@ -289,7 +292,7 @@ async def _start_host(
         if line.startswith("data: ")
     ]
     assert statuses and statuses[-1]["state"] == "completed", statuses
-    await _goal(host, owner, goal, "object-goal")
+    await _instruct(host, owner, goal, "object-goal")
     return owner
 
 
@@ -317,7 +320,7 @@ def _once_script():
     )
 
 
-async def test_an_all_object_grant_asks_for_the_account_and_allow_once_ends_with_its_goal(
+async def test_an_all_object_grant_asks_for_the_account_and_a_recipient_grant_lasts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with (
@@ -385,21 +388,20 @@ async def test_an_all_object_grant_asks_for_the_account_and_allow_once_ends_with
                     lambda: len(smtp.accepted_messages) == 2, what="second"
                 )
 
-                await _goal(host, owner, "Keep the mailbox, revised.", "object-revised")
+                await _instruct(
+                    host, owner, "Keep the mailbox, revised.", "object-revised"
+                )
                 await _continue(host, owner, "object-revised-send")
-                again = await _until(
+                await _parked(
                     host,
                     owner,
-                    lambda state: len(_cards(state)) == 3
-                    and _cards(state)[-1].content.request.waits_for_decision,
-                    "the revised goal asks again",
+                    2,
+                    "revised instructions send without a card",
+                    after=second,
                 )
-                assert len(smtp.accepted_messages) == 2
-                asked_objects = {
-                    item.object for item in _requirements(_cards(again)[-1])
-                }
-                assert recipient.object in asked_objects
-                assert second.runs
+                await smtp.until(
+                    lambda: len(smtp.accepted_messages) == 3, what="revised"
+                )
 
 
 @local_launch_effect(

@@ -58,7 +58,7 @@ from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.infra.runtime.sandbox.held_filesystem_view import NativeFilesystemViews
 from perdura.kernel.actor.state import InstanceState
 from perdura.kernel.config import ResidencyConfig
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.primitive.identities import OccurredAt
 
 
@@ -93,6 +93,7 @@ class ContextExecutionAuthorities:
     provisioning: ContextProvisioningService
     exports: ContextExportReads
     operations: ContextHostOperations
+    creation: ContextAgentCreation
     submission_files: ContextSubmissionFileAccess
     filesystem_views: NativeFilesystemViews
     file_sources: FileWatchAuthority
@@ -130,7 +131,7 @@ def compose_context_execution_authorities(
     folders: WorkspaceFolderPolicy,
     clock: Callable[[], OccurredAt],
     deadline: Callable[[], LocalDeadline],
-    goal_grants: GoalApprovalGrants,
+    approval_grants: HostApprovalGrants,
 ) -> ContextExecutionAuthorities:
     filesystems = CurrentRunFilesystem(
         contexts=contexts,
@@ -148,7 +149,7 @@ def compose_context_execution_authorities(
         instance,
         filesystem_views,
         profile,
-        goal_grants,
+        approval_grants,
     )
     files = ContextSubmissionFileAccess(
         access=access,
@@ -170,6 +171,17 @@ def compose_context_execution_authorities(
         subscribe=contexts.subscribe,
     )
     workspace_deletion = WorkspaceDeletionSlot()
+    creation = ContextAgentCreation(
+        access=access,
+        configurations=configurations,
+        coordinator=coordinator,
+        provisioning=provisioning,
+        directory=lambda: instance().contexts,
+        folders=folders,
+        models=lambda: tuple(
+            str(model.model_id) for model in instance().settings.models
+        ),
+    )
     operations = ContextHostOperations(
         instance=PersonalInstanceAdministration(
             runtime=instance_runtime,
@@ -206,20 +218,7 @@ def compose_context_execution_authorities(
         ),
         access=access,
         coordinator=coordinator,
-        runs=ContextAgentCreation(
-            access=access,
-            configurations=configurations,
-            coordinator=coordinator,
-            provisioning=provisioning,
-            directory=lambda: instance().contexts,
-            resources=resources,
-            files=files,
-            instance_root=instance_root,
-            folders=folders,
-            models=lambda: tuple(
-                str(model.model_id) for model in instance().settings.models
-            ),
-        ),
+        runs=creation,
         reads=ContextAgentReads(
             access=access,
             messages=contexts,
@@ -265,6 +264,7 @@ def compose_context_execution_authorities(
         provisioning=provisioning,
         exports=exports,
         operations=operations,
+        creation=creation,
         submission_files=files,
         filesystem_views=filesystem_views,
         file_sources=file_sources,

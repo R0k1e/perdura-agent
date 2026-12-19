@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 from helpers.communication_state import operator_channel_state
 from helpers.context_execution import bind_responsible, read_responsible
-from helpers.python_values import encoded_python_value, python_value_ref
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
@@ -33,7 +32,6 @@ from perdura.infra.runtime.python_value_repository import (
 )
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.filesystem import build_context_filesystem_projection
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
@@ -45,7 +43,6 @@ from perdura.kernel.execution.python_value import (
     PythonValueProducerId,
     PythonValueProducerKind,
     PythonValueSlot,
-    PythonValueUnavailable,
 )
 from perdura.kernel.run.models import RunInvocation, RunRecord
 from perdura.kernel.run.projections import StepProjection
@@ -85,8 +82,7 @@ def _state(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Context",
-                goal="Ship it",
-                goal_signature=ContextGoalSignature(arguments=arguments_ref),
+                instructions="Ship it",
             ),
             communication=operator_channel_state(str(context_id)),
         )
@@ -148,7 +144,7 @@ def _execution(run_id: RunId, arguments_ref: PythonValueRef) -> CommittedStepExe
         arguments_ref=arguments_ref,
     )
     return CommittedStepExecution(
-        goal_signature=state.record.goal_signature,
+        layer=AgentRole.WORKSPACE,
         run=state.run(run_id),
         attempt=AttemptOrdinal(1),
         step_id=StepId("step-1"),
@@ -158,7 +154,7 @@ def _execution(run_id: RunId, arguments_ref: PythonValueRef) -> CommittedStepExe
             definition=AgentDefinition(base_instructions=("Read source.",)),
             data_plane=AgentDataPlane(
                 context=AgentDataPlaneContext(
-                    context_id=state.record.context_id, goal="Read"
+                    context_id=state.record.context_id, instructions="Read"
                 ),
                 skills=(),
                 timezone_policy=TimezonePolicy(),
@@ -239,8 +235,7 @@ def test_resolver_binds_explicit_context_plan(
     )
     preparation = resolver.resolve(execution)
 
-    assert preparation.context.goal == "Ship it"
-    assert preparation.arguments == encoded_python_value({})
+    assert preparation.context.instructions == "Ship it"
     assert len(preparation.work_item_bindings) == 1
     binding = preparation.work_item_bindings[0]
     assert binding.public_name == "read_source"
@@ -313,40 +308,3 @@ def test_the_complete_runtime_projects_the_active_work_items_it_reads(
     preparation = resolver.resolve(_execution(run_id, arguments_ref))
 
     assert preparation.active_work_item_ids != ()
-
-
-def test_resolver_raises_when_the_arguments_blob_is_missing(
-    tmp_path: Path,
-) -> None:
-    """PVB-001: BoundStepRuntimePreparationResolver still raises; the
-    executor turns that into the typed Run failure."""
-
-    run_id = RunId("run-1")
-    context_id = ContextId("context-1")
-    arguments_ref = python_value_ref(str(run_id), "arguments")
-    resolver = BoundStepRuntimePreparationResolver(
-        access=_Access(
-            _state(
-                run_id=run_id,
-                context_id=context_id,
-                phase=WorkPhase.READY,
-                arguments_ref=arguments_ref,
-            )
-        ),
-        context_id=context_id,
-        instance_root=tmp_path,
-        filesystem=build_context_filesystem_projection(
-            user_namespace=FilesystemNamespace.TASK,
-            user_owner_context_id=context_id,
-            context_id=context_id,
-            run_id=run_id,
-            roots=context_filesystem_roots(tmp_path, context_id),
-            user_root=(context_filesystem_roots(tmp_path, context_id)).workspace,
-        ),
-        shown_root_index_grants=_no_shown,
-    )
-
-    with pytest.raises(PythonValueUnavailable) as captured:
-        resolver.resolve(_execution(run_id, arguments_ref))
-
-    assert captured.value.python_value_id == arguments_ref.python_value_id

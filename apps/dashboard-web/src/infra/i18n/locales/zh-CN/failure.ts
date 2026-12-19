@@ -44,7 +44,6 @@ export const zhCNFailure = {
   },
   connectionRecovery: "请确认 Perdura 正在运行且当前连接可达，然后重试。远程连接还需检查两台设备上的 Tailscale。",
   connectionDetails: "连接详情",
-  goalDetails: "目标失败详情",
   httpStatus: "HTTP {status}",
   contentTypeLabel: "Content-Type:",
   allowedMethodsLabel: "Allow:",

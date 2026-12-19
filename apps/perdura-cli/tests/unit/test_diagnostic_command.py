@@ -166,7 +166,10 @@ def test_diagnose_keeps_message_order_and_newest_utf8_log_tail(
     root = tmp_path / "instance"
     for context_id in ("context-a", "context-b"):
         seed_message_log(
-            root, context_id=context_id, run_ids=("run-a", "run-b"), goal=context_id
+            root,
+            context_id=context_id,
+            run_ids=("run-a", "run-b"),
+            instructions=context_id,
         )
     log_root = root / "_instance" / "logs"
     log_root.mkdir(parents=True)
@@ -306,7 +309,7 @@ def test_diagnose_public_boundary_keeps_jsonl_valid_after_redaction(tmp_path, ca
     context_id, run_id = ContextId("logical/context"), RunId("same-run")
     goal = r"browser_session=\"step-1\""
     seed_message_log(
-        store_root, context_id=str(context_id), run_id=str(run_id), goal=goal
+        store_root, context_id=str(context_id), run_id=str(run_id), instructions=goal
     )
     identity = derive_run_runtime_identity(context_id, run_id, 1)
     runtime_root = context_runtime_artifacts_root(store_root, context_id)

@@ -120,7 +120,7 @@ async def test_workspace_archive_and_restore_from_the_directory(
 
                     started_result = await sdk.contexts.create(
                         ContextCreateRequest(
-                            goal="Archive this workspace from the directory and restore it.",
+                            instructions="Archive this workspace from the directory and restore it.",
                             spec=ContextCreateSpec(
                                 model_id="fake-model",
                                 mcp_servers=[],

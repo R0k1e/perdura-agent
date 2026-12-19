@@ -44,7 +44,7 @@ from perdura.kernel.context.filesystem import (
     build_context_filesystem_projection,
 )
 from perdura.kernel.context.models import ContextRecord
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
@@ -253,7 +253,7 @@ def _state() -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Research",
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("opened"),
             ),
         )
@@ -286,7 +286,6 @@ async def test_factory_composes_one_native_recorded_runtime(tmp_path: Path) -> N
             goal_epoch=state.record.permission_goal_epoch,
             lineage=ContextLineage(nodes=(state.record,)),
         ),
-        goal_signature=state.record.goal_signature,
         run=state.runs[0],
         attempt=AttemptOrdinal(1),
         settings=state.runs[0].configuration.settings,
@@ -302,7 +301,7 @@ async def test_factory_composes_one_native_recorded_runtime(tmp_path: Path) -> N
         ).workspace,
     )
     factory = RecordedLiveStepExecutionFactory(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         settlement_timeout_seconds=5.0,
         access=_Access(state),
         input_provider_factory=factories.step_input,

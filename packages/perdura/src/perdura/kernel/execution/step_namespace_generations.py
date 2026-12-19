@@ -52,6 +52,7 @@ from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
     is_dead_residency_error,
 )
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.run.commands import RunContinue
 from perdura.kernel.run.generation_recovery import read_latest_namespace_generation
 from perdura.primitive.identities import ContextId, MessageId, RunId, StepId
@@ -176,6 +177,9 @@ class PublishedStepNamespaceGenerations:
                 expected_step_terminal_message_id=expected,
                 environment_replaced=self._environment_replaced,
             )
+        except StepInterruptedByHostStop:
+            # The stop ended the restore; the generation itself did not fail.
+            raise
         except Exception as error:
             self._generation_observer.publish(
                 NamespaceGenerationFailure(

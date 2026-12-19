@@ -6,7 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_result
+from helpers.context_completion import wait_for_store_completion
 from helpers.http_app import create_test_http_app, http_app_token
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from perdura.kernel.communication.context_opening import operator_channel_id
@@ -76,15 +76,15 @@ async def test_context_channel_reply_thread_and_summary_survive_host_restart(
             ):
                 started = await sdk.contexts.create(
                     ContextCreateRequest(
-                        goal="Open a Context channel for a reply thread.",
+                        instructions="Open a Context channel for a reply thread.",
                         spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
                     ),
                     idempotency_key=IdempotencyKey("context-reply-thread-run"),
                 )
                 assert isinstance(started, Success), started
                 context_id = ContextId(started.unwrap().context_id)
-                completed = await wait_for_context_result(
-                    sdk, RemoteContextId(str(context_id))
+                completed = await wait_for_store_completion(
+                    store_root, RemoteContextId(str(context_id))
                 )
                 assert isinstance(completed, Success), completed
                 channel_id = ChannelId(str(operator_channel_id(context_id)))

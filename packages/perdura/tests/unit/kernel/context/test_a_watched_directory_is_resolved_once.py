@@ -16,7 +16,7 @@ from perdura.abi.plugin.events import FileWatchDirectoryMissing
 from perdura.abi.plugin.permission import FilesystemPermissionObject
 from perdura.infra.runtime.file_watch_authority import FileWatchAuthority
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.plugins.builtin.events.events import FileWatchSourceTool
 
 
@@ -44,7 +44,7 @@ async def _watch_context(
             instance=lambda: scenario.opened.instance.state,
             views=scenario.views,
             profile=watch_storage_profile(scenario.root),
-            goal_grants=GoalApprovalGrants(),
+            approval_grants=HostApprovalGrants(),
         )
         try:
             yield ctx, authority

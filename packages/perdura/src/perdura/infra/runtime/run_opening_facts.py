@@ -11,7 +11,6 @@ from typing import Protocol
 
 from perdura.infra.runtime.sandbox.workdir_traversal import walk_workdir
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
-from perdura.kernel.context.goal import ContextGoalSignature
 from perdura.kernel.execution.capability_listing import RunBoundCapabilityListing
 from perdura.kernel.execution.input_listing import RunInputListing
 from perdura.kernel.execution.opening_facts import RunOpeningFacts
@@ -31,7 +30,6 @@ class FilesystemRunOpeningFacts:
         self,
         *,
         run: RunRecord,
-        goal_signature: ContextGoalSignature,
         filesystem: ContextFilesystemProjection,
     ) -> RunOpeningFacts:
         if (filesystem.context_id, filesystem.run_id) != (
@@ -41,9 +39,7 @@ class FilesystemRunOpeningFacts:
             raise ValueError("Opening facts require the exact admitted Run filesystem")
         snapshot = walk_workdir(str(filesystem.workdir))
         return RunOpeningFacts(
-            inputs=RunInputListing(
-                input_resource_ids=tuple(str(item) for item in goal_signature.inputs)
-            ),
+            inputs=RunInputListing(),
             workdir=bound_workdir_listing(
                 files=snapshot.files.keys(),
                 directories=snapshot.directories,

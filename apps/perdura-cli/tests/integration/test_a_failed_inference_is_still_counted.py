@@ -15,7 +15,11 @@ from zipfile import ZipFile
 import anyio
 import httpx
 import pytest
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcome,
+    RunOutcomeStatus,
+    wait_for_context_completion,
+)
 from helpers.http_app import create_test_http_app, open_test_http_client
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from perdura.cli.composition.trajectory import run_trajectory_export
@@ -23,11 +27,9 @@ from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.security.api_token import InstanceApiToken
 from perdura.sdk import (
     Client,
-    ContextCompletionReport,
     ContextCreated,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextExecutionStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -77,12 +79,11 @@ async def _allow_two_attempts_without_waiting(store_root: Path) -> None:
     assert response.status_code == 200, response.text
 
 
-async def _run(
-    client: Client, task: str
-) -> tuple[ContextCreated, ContextCompletionReport]:
+async def _run(client: Client, task: str) -> tuple[ContextCreated, RunOutcome]:
     created = await client.contexts.create(
         ContextCreateRequest(
-            goal=task, spec=ContextCreateSpec(model_id="fake-model", mcp_servers=())
+            instructions=task,
+            spec=ContextCreateSpec(model_id="fake-model", mcp_servers=()),
         ),
         idempotency_key=IdempotencyKey(f"context:{task}"),
     )
@@ -142,10 +143,8 @@ async def test_every_provider_call_a_task_made_is_in_its_usage(
             )
         assert inference.request_count == 5
 
-    assert retried.execution_status is ContextExecutionStatus.IDLE, (
-        retried.execution_error
-    )
-    assert failed.execution_status is ContextExecutionStatus.FAILED
+    assert retried.status is RunOutcomeStatus.RETURNED, retried.error
+    assert failed.status is RunOutcomeStatus.FAILED
 
     retried_files = await _export(store_root, retried_context, tmp_path / "retried.zip")
     retried_usage = json.loads(retried_files["canonical/usage.json"])

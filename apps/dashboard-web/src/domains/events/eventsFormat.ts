@@ -44,6 +44,7 @@ export type EventActionKind = "wake" | "code";
 type TimerSource = Extract<EventSource, { schedule: string }>;
 type WebhookSource = Extract<EventSource, { endpoint_id: string }>;
 type FileSource = Extract<EventSource, { paths: string[] }>;
+type MessageSource = Extract<EventSource, { kind?: "message" }>;
 type FunctionAction = NonNullable<EventAction>;
 
 export type EventActivity = DashboardEventActivityListResponseOutput[number];
@@ -171,6 +172,7 @@ const SOURCE_KIND_KEY: Readonly<Record<EventSourceKind, TranslationKey>> =
     webhook: "events.sourceKind.webhook",
     file: "events.sourceKind.file",
     work_item: "events.sourceKind.workItem",
+    message: "events.sourceKind.message",
   });
 
 const ACTION_KIND_KEY: Readonly<Record<EventActionKind, TranslationKey>> =
@@ -209,24 +211,12 @@ export const SUBSCRIPTION_STATUS_TONE: Readonly<Record<DashboardContextEventOutp
     cancelled: "neutral",
   });
 
-/** What admits the work a settled goal's held firings wait for: Try again, or a message. */
-export function heldFiringsPhrase(until: "retry" | "message"): string {
-  return until === "retry" ? t("personal.agentLine.firingsHeldRetry") : t("personal.agentLine.firingsHeldMessage");
-}
-
-/**
- * A subscription's state as the Automatic runs tab and its detail state it.
- * While the settled goal holds its firings an active one admits no work, so it
- * states the hold and until what, and no next fire.
- */
-export function presentedSubscription<T extends { status: DashboardContextEventOutput["status"]; source: EventSource; next_fire_at?: number | null }>(rule: T, heldUntil: "retry" | "message" | null): { tone: StatusTone; label: string; rule: T } {
-  if (heldUntil === null || rule.status !== "active") {
-    const label = rule.status === "exhausted" && "work_item_id" in rule.source
-      ? t("events.subscriptionStatus.oneShotFired")
-      : subscriptionStatusLabel(rule.status);
-    return { tone: SUBSCRIPTION_STATUS_TONE[rule.status], label, rule };
-  }
-  return { tone: "wait", label: heldFiringsPhrase(heldUntil), rule: { ...rule, next_fire_at: null } };
+/** A subscription's state as the Automatic runs tab and its detail state it. */
+export function presentedSubscription<T extends { status: DashboardContextEventOutput["status"]; source: EventSource }>(rule: T): { tone: StatusTone; label: string } {
+  const label = rule.status === "exhausted" && "work_item_id" in rule.source
+    ? t("events.subscriptionStatus.oneShotFired")
+    : subscriptionStatusLabel(rule.status);
+  return { tone: SUBSCRIPTION_STATUS_TONE[rule.status], label };
 }
 
 function timerSide(source: TimerSource, nextFireAt: number | null | undefined): RuleSide {
@@ -372,8 +362,18 @@ function fileSide(source: FileSource): RuleSide {
   };
 }
 
+function messageSide(source: MessageSource): RuleSide {
+  const matched = [
+    ...(source.channel == null ? [] : [{ label: t("events.source.channelLabel"), value: source.channel, verbatim: true }]),
+    ...(source.sender == null ? [] : [{ label: t("events.source.senderLabel"), value: source.sender, verbatim: true }]),
+    ...(source.reply_to == null ? [] : [{ label: t("events.source.replyToLabel"), value: source.reply_to, verbatim: true }]),
+  ];
+  return { kind: sourceKindLabel("message"), headline: t("events.source.messageHeadline"), detail: matched };
+}
+
 /**
  * The same side with every fact the headline already stated dropped from its
+
  * detail. The row states the headline; an expansion that repeats it verbatim
  * makes the reader read one fact twice to discover the second copy adds
  * nothing. Only exact equality is dropped — a headline that embeds a value in a
@@ -407,7 +407,10 @@ export function sourceKindOf(source: EventSource): EventSourceKind {
   if ("paths" in source) {
     return "file";
   }
-  return "work_item_id" in source ? "work_item" : "timer";
+  if ("work_item_id" in source) {
+    return "work_item";
+  }
+  return "schedule" in source ? "timer" : "message";
 }
 
 export function describeSource(event: Pick<RuleFact, "source" | "next_fire_at">): RuleSide {
@@ -422,7 +425,11 @@ export function describeSource(event: Pick<RuleFact, "source" | "next_fire_at">)
     const kind = sourceKindLabel("work_item");
     return { kind, headline: t("events.source.workItemEnds", { id: source.work_item_id }), detail: [] };
   }
+  if (!("schedule" in source)) {
+    return withoutRestatedDetail(messageSide(source));
+  }
   return withoutRestatedDetail(timerSide(source, event.next_fire_at));
+
 }
 
 /**

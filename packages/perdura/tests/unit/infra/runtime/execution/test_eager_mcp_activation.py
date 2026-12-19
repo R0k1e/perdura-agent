@@ -15,7 +15,7 @@ from typing import ClassVar
 
 import pytest
 from helpers.declared_waker_fixtures import CONTEXT_ID, RUN_ID, state_with_active_step
-from helpers.python_values import encoded_python_value, python_value_ref
+from helpers.python_values import python_value_ref
 from perdura.abi.context import ContextRevision
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.driver_spec import DriverKind, LlmDriverSpec
@@ -50,6 +50,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.provider import ModelCompletion, ModelToolCall, UsageMetrics
 from perdura.abi.plugin.runtime_settings import MCPServerConfig
+from perdura.abi.tool.availability import AgentRole
 from perdura.infra.runtime.execution.eager_mcp_activation import (
     EagerMcpConfigShapeError,
     activate_eager_mcp_servers,
@@ -58,8 +59,7 @@ from perdura.infra.runtime.execution.eager_mcp_activation import (
 from perdura.infra.runtime.execution.live_step_execution import LiveAgentStepExecution
 from perdura.infra.runtime.registration import RuntimeDriverRegistry
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
-from perdura.kernel.context.goal import ContextGoalCreator
-from perdura.kernel.context.permissions import GoalApprovalGrants
+from perdura.kernel.context.permissions import HostApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
 from perdura.kernel.execution.directives import StepExecutionReport
@@ -95,8 +95,6 @@ from perdura.primitive.identities import (
     EndpointId,
     MessageId,
     OccurredAt,
-    OperationId,
-    RunId,
     RuntimeComponentId,
     StepId,
     StepSeq,
@@ -498,7 +496,7 @@ async def test_eager_public_name_sanitizes_server_names(
 
 def _execution(
     *,
-    source_run_id: str | None = None,
+    layer: AgentRole = AgentRole.WORKSPACE,
     step_index: StepSeq | None = None,
 ) -> CommittedStepExecution:
     state = state_with_active_step()
@@ -515,18 +513,7 @@ def _execution(
     )
     resolved_step_index = StepSeq(0) if step_index is None else step_index
     return CommittedStepExecution(
-        goal_signature=state.record.goal_signature.model_copy(
-            update={
-                "arguments": python_value_ref("run-fixture"),
-                "creator": None
-                if source_run_id is None
-                else ContextGoalCreator(
-                    context_id=ContextId("parent-context"),
-                    execution_id=RunId(source_run_id),
-                    operation_id=OperationId("create-child"),
-                ),
-            }
-        ),
+        layer=layer,
         run=run,
         attempt=AttemptOrdinal(1),
         step_id=state.steps[0].step_id,
@@ -535,7 +522,9 @@ def _execution(
         agent_context=AgentContext(
             definition=AgentDefinition(base_instructions=("Do the task.",)),
             data_plane=AgentDataPlane(
-                context=AgentDataPlaneContext(context_id=CONTEXT_ID, goal="Research"),
+                context=AgentDataPlaneContext(
+                    context_id=CONTEXT_ID, instructions="Research"
+                ),
                 skills=(),
                 timezone_policy=TimezonePolicy(),
             ),
@@ -585,10 +574,8 @@ class _PreparationResolver:
             workdir=Path("/job/task"),
             shared=Path("/job/shared"),
             started_at=OccurredAt(9.5),
-            arguments=encoded_python_value({}),
-            return_contract=None,
             context=StepContextBinding(
-                goal="Research",
+                instructions="Research",
                 revision=ContextRevision(context_id=context_id, revision=0),
             ),
             mailbox=execution.agent_context.visible_messages,
@@ -684,7 +671,7 @@ def _runtime(
     execution: CommittedStepExecution,
 ) -> LiveAgentStepExecution:
     return LiveAgentStepExecution(
-        goal_grants=GoalApprovalGrants(),
+        approval_grants=HostApprovalGrants(),
         run=execution.run,
         handle_classes=HandleClassRegistry(),
         input_resolver=_InputResolver(_completion()),
@@ -784,10 +771,10 @@ async def test_later_step_of_the_root_run_never_triggers_eager_activation() -> N
 
 
 @pytest.mark.anyio
-async def test_a_delegated_runs_first_step_never_triggers_eager_activation() -> None:
+async def test_a_child_contexts_first_step_never_triggers_eager_activation() -> None:
     kernel = _kernel(connect=[{"session_id": "session-abc"}], list_=[[]])
     sandbox = _Sandbox()
-    execution = _execution(source_run_id="parent-run")
+    execution = _execution(layer=AgentRole.CHILD)
     runtime = _runtime(sandbox, kernel, execution)
 
     await _run(runtime, execution)

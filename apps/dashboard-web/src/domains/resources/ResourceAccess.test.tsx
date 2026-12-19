@@ -36,7 +36,7 @@ async function render(grants: ContextResourceGrantOutput[] = [], failures = 0, r
   const patches: Array<{ url: string; body: unknown; key: string | null }> = [];
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).endsWith("/workspaces") && directoryFailure) return Response.json({ detail: "Directory unavailable" }, { status: 503 });
-    if (String(input).endsWith("/workspaces")) return Response.json({ observed_at: 1, items: ["reader", "source"].map((context_id) => ({ context_id, title: context_id === "reader" ? "Reader work" : "Source work", availability: "available", goal: "", lifecycle: "open", layer: "workspace", parent_context_id: null, revision: 1 })) });
+    if (String(input).endsWith("/workspaces")) return Response.json({ observed_at: 1, items: ["reader", "source"].map((context_id) => ({ context_id, title: context_id === "reader" ? "Reader work" : "Source work", availability: "available", instructions: "", lifecycle: "open", layer: "workspace", parent_context_id: null, revision: 1 })) });
     if (init?.method === "PATCH") {
       const rawBody: unknown = JSON.parse(String(init.body));
       const body = ContextResourceGrantsPatchRequest.parse(rawBody);

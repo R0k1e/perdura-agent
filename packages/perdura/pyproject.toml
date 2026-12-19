@@ -56,6 +56,7 @@ dependencies = [
     "packaging>=26.0",
     "opentelemetry-exporter-otlp-proto-grpc>=1.45.2",
     "pypdfium2>=5.13.0",
+    "jsonschema>=4.26.0",
     "pillow>=13.0.0",
     "greenback>=1.2",
     "trafilatura>=2.0.0",

@@ -49,7 +49,7 @@ def _state(sections: ContextSections) -> ContextState:
                 parent_context_id=None,
                 layer=AgentRole.WORKSPACE,
                 title="Research",
-                goal="Read the sources and report.",
+                instructions="Read the sources and report.",
                 responsible_endpoint_id=None,
                 declarations=ContextDeclarations(
                     settings=ExecutionSettings(user_timezone="UTC")

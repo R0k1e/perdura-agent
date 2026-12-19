@@ -50,7 +50,7 @@ def _recorded_workspace(
                 parent_context_id=None,
                 layer=AgentRole.PERSONAL,
                 title="Work",
-                goal="",
+                instructions="",
                 opened_message_id=MessageId("opened"),
             ),
         )

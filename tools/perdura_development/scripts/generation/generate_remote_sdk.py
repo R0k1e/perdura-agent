@@ -43,9 +43,7 @@ TRANSPORT_SCHEMA_DIGEST_PLACEHOLDER = "__PUBLIC_OPENAPI_SHA256__"
 HTTP_METHODS = frozenset({"delete", "get", "patch", "post", "put"})
 EXTERNAL_JSON_SCHEMA_REFERENCES = frozenset(
     {
-        "#/components/schemas/pydantic__types__JsonValue",
-        "#/components/schemas/JsonValue-Input",
-        "#/components/schemas/perdura__primitive__json__JsonValue-Output",
+        "#/components/schemas/JsonValue",
     }
 )
 EXTERNAL_JSON_SCHEMA_NAMES = tuple(
@@ -80,7 +78,7 @@ DISCRIMINATOR_ENUM_AUTHORITIES = (
     ("DriverKind", ("llm",)),
     ("EventActivityKind", ("fired", "source_rejected")),
     ("EventExecutionKind", ("code", "wake")),
-    ("EventSourceKind", ("file", "timer", "webhook", "work_item")),
+    ("EventSourceKind", ("file", "message", "timer", "webhook", "work_item")),
     ("TimerScheduleKind", ("at", "cron", "every")),
     (OwnerScopeKind.__name__, tuple(member.value for member in OwnerScopeKind)),
     (

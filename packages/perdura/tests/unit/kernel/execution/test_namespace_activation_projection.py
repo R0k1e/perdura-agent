@@ -15,7 +15,6 @@ from tempfile import TemporaryDirectory
 
 import pytest
 from helpers.long_context_history import LONG_CONTEXT_ID, long_context
-from helpers.python_values import encoded_python_value
 from helpers.resource_authorities import NO_RESOURCE_AUTHORITIES
 from helpers.run_canonical_code import CanonicalStateReader
 from helpers.runtime_context import runtime_context
@@ -117,8 +116,6 @@ def _preparation(
         user_root=workdir,
         workdir=workdir,
         shared=workdir / "shared",
-        arguments=encoded_python_value({"topic": "risk"}),
-        return_contract=None,
     )
     payload = preparation.model_dump(mode="python")
     payload.update(overrides)

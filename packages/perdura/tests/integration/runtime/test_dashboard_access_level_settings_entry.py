@@ -13,7 +13,11 @@ from tempfile import TemporaryDirectory
 import httpx
 import pytest
 from fastapi import FastAPI
-from helpers.context_completion import wait_for_context_completion
+from helpers.context_completion import (
+    RunOutcomeStatus,
+    run_outcome,
+    wait_for_context_completion,
+)
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_app import create_test_http_app, http_app_token
@@ -35,7 +39,6 @@ from perdura.sdk import (
     Client,
     ContextCreateRequest,
     ContextCreateSpec,
-    ContextGoalStatus,
     ContextId,
     IdempotencyKey,
 )
@@ -86,7 +89,7 @@ async def _patch_then_run(
 
     started_result = await client.contexts.create(
         ContextCreateRequest(
-            goal="read the sandbox and report it",
+            instructions="read the sandbox and report it",
             spec=ContextCreateSpec(
                 model_id=SCRIPTED_MODEL_ID,
                 mcp_servers=(),
@@ -99,7 +102,8 @@ async def _patch_then_run(
     observed = await wait_for_context_state(
         host_server_state(app),
         context_id=started.context_id,
-        predicate=lambda state: state.record.goal_outcome is not None
+        predicate=lambda state: run_outcome(state).status
+        is not RunOutcomeStatus.PENDING
         or any(
             isinstance(message.content, InteractionRequestContent)
             and isinstance(message.content.request, ApprovalRequest)
@@ -133,7 +137,7 @@ async def _patch_then_run(
     result = await wait_for_context_completion(client, ContextId(started.context_id))
     assert isinstance(result, Success), result
     run = result.unwrap()
-    assert run.status is ContextGoalStatus.RETURNED, run.error
+    assert run.status is RunOutcomeStatus.RETURNED, run.error
     return {
         "effective_value": sandbox_field["effective_value"],
         "report": await read_written_json_object(

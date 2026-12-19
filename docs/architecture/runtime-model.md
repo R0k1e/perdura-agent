@@ -229,6 +229,17 @@ An inference claims every pending input atomically when it starts.
 A result the `code` tool already returned inline to the model counts as
 claimed and does not wake again.
 
+Four edges follow from these rules rather than adding new ones. An Operation
+that settles while no coroutine awaits it reaches the model through the
+settlement of the CodeRun that started it, not as an input of its own.
+Closing an Agent settles none of its WorkItems: they stay open, come back
+when it reopens, and a delegator awaiting one keeps waiting until the owner
+settles it or the delegator cancels it. The Agent's instructions are its
+opening brief; creation posts no separate opening message. A delegation's
+identity derives from the delegating call, so a replayed call reuses the
+same WorkItem; the Runtime never re-delegates failed work, and delegating
+again is the delegator's decision.
+
 The consecutive no-progress ceiling (`kernel/run/no_progress.py`, default 5)
 counts CodeRuns per source: one chain per subscription, and one chain per
 submitting inference for model-submitted code. A settlement makes progress
@@ -416,6 +427,9 @@ driver that still owes it. The Context stays closing until a later close
 confirms the removal and the live release. One release failure does not skip
 the others. A dispatch in progress gets the existing bounded settlement
 opportunity.
+A Step whose model request, sandbox start or sandbox preparation the Host stop
+ends has no outcome: its Step and Run stay open, no recovery attempt is spent,
+and the next start recovers the Step as it recovers one lost with its process.
 A process lost before settlement leaves interrupted CodeRuns for recovery,
 never a fabricated terminal result.
 
