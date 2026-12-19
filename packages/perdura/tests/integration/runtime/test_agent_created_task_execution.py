@@ -149,7 +149,7 @@ path_report = {
 _HANDLE_RESULT_CHILD = execute_python_turn(
     "Starting the shell invocation to hand back.",
     """session = await shell.new_session()
-background = await session.spawn(["true"])""",
+background = await session.spawn(["true"]).handle()""",
 )
 
 # KEEP: child Context consumes this turn; the Resource Handle is its return contract.
@@ -168,7 +168,7 @@ handle_report = {
     "exit_code": spawn_result["exit_code"],
 }
 local_session = await shell.new_session()
-local_handle = await local_session.spawn(["true"])
+local_handle = await local_session.spawn(["true"]).handle()
 local_result = await local_handle
 receiver_type_report = {
     "uses_callers_admitted_class": type(returned_handle) is type(local_handle),

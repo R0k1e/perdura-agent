@@ -100,7 +100,7 @@ _ECHOED = "hello"
 _ATTEMPT = """
 async def attempt(server, tool, *args, **arguments):
     try:
-        handle = server.call(tool, *args, **arguments)
+        handle = await server.call(tool, *args, **arguments).handle()
     except Exception as exc:
         return {"refused_at_call": True, "is_type_error": type(exc) is TypeError}
     try:

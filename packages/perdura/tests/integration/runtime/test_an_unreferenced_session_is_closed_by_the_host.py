@@ -74,7 +74,7 @@ _OPENS_A_SESSION_AND_DIES = execute_python_turn(
     "Opening a session, starting a command, then losing the process.",
     """import os, signal
 lost = await shell.new_session()
-job = lost.spawn(["sleep", "300"], timeout=600)
+job = await lost.spawn(["sleep", "300"], timeout=600).handle()
 os.kill(os.getpid(), signal.SIGKILL)""",
 )
 

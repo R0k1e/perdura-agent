@@ -113,7 +113,7 @@ def _request_program(url: str) -> ExecutePythonTurn:
         "Request the exact endpoint and retain a structured refusal if denied.",
         "from perdura.abi.execution.syscall import OperationFailed\n"
         "try:\n"
-        f"    requested = web.request('GET', {url!r}, params={{'probe': 'exact'}})\n"
+        f"    requested = await web.request('GET', {url!r}, params={{'probe': 'exact'}}).handle()\n"
         "except OperationFailed as failure:\n"
         "    refusal_report = {'provider_reached': False, 'refusal': failure.error.model_dump(mode='json')}\n"
         "else:\n"

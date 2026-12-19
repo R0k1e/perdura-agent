@@ -1,16 +1,12 @@
-"""A web.request start returns inside INLINE; get() parks on a stalled origin.
+"""A web.request start returns at once while its origin stalls.
 
-SYSCALL-GUARD-002/003/005 used `web.fetch` as the production EXTERNAL HTTP
-stall. After `web.request` became a Handle, start is INLINE and HTTP runs in
-the background. These runs prove that Handle contract through one real Run
-against the public host.
+SYSCALL-GUARD-002/003 used `web.fetch` as the production EXTERNAL HTTP stall.
+After `web.request` became a Handle, the call submits and HTTP runs in the
+background. This Run proves that Handle contract against the public host.
 
 The one test double is the LLM provider endpoint and the origin the Web tool
 reaches: both are true external edges. The origin never answers, which is what
-The one test double is the LLM provider endpoint and the origin the Web tool
-reaches: both are true external edges. The origin never answers, which is what
-a stalled request is. One Host serves two Runs against that origin: one Step
-starts two requests and goes on, and one reads a request before it is ready.
+a stalled request is. One Step starts two requests and goes on.
 """
 
 from __future__ import annotations
@@ -139,8 +135,8 @@ second = web.request(
 )
 later = await skill.list()
 report = {{
-    "first": type(first).__name__,
-    "second": type(second).__name__,
+    "first": type(await first.handle()).__name__,
+    "second": type(await second.handle()).__name__,
     "later_ran": later is not None,
 }}
 from pathlib import Path
