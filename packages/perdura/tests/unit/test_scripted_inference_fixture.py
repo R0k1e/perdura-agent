@@ -244,6 +244,23 @@ def test_the_script_reports_when_it_has_been_consumed() -> None:
     assert server.exhausted_requests == 0
 
 
+@pytest.mark.parametrize(
+    "refused_turn", [400, queued_inference.ProviderRefusal(400, {"error": {}})]
+)
+def test_a_script_that_ends_in_a_refusal_is_consumed(
+    refused_turn: int | queued_inference.ProviderRefusal,
+) -> None:
+    """A refusal spends its turn, so a driver must not wait for another."""
+    with QueuedInferenceServer(("first", refused_turn)) as server:
+        assert _post_turn(server.port, "start")[0] == 200
+        assert not server.all_scripted_responses_sent.is_set()
+
+        assert _post_turn(server.port, "again")[0] == 400
+        assert server.all_scripted_responses_sent.wait(
+            RUNTIME_OBSERVATION_BUDGET_SECONDS
+        )
+
+
 @pytest.mark.anyio
 async def test_awaiting_the_consumed_script_returns_once_the_last_turn_is_served() -> (
     None

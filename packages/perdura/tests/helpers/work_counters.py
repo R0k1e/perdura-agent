@@ -9,6 +9,7 @@ once per record) and calls of one named filesystem method.
 
 from __future__ import annotations
 
+import gc
 import sys
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
@@ -40,6 +41,10 @@ def counting_executed_lines() -> Iterator[ExecutedLineCount]:
     on one line, so a scan over every retained record costs at least one
     count per record whether or not it calls a function. That is what makes
     this a measure of work rather than of calls.
+
+    Automatic garbage collection is held off while counting. A collection runs
+    the Python finalizers of whatever cycles earlier tests left behind, in the
+    middle of the counted operation and as part of its count.
     """
 
     count = ExecutedLineCount()
@@ -57,6 +62,8 @@ def counting_executed_lines() -> Iterator[ExecutedLineCount]:
 
     monitoring.use_tool_id(_COUNTING_TOOL_ID, "perdura-work-counter")
     token = _ACTIVE_COUNT.set(count)
+    collects_automatically = gc.isenabled()
+    gc.disable()
     try:
         monitoring.register_callback(_COUNTING_TOOL_ID, monitoring.events.LINE, _line)
         monitoring.register_callback(_COUNTING_TOOL_ID, monitoring.events.JUMP, _jump)
@@ -76,6 +83,8 @@ def counting_executed_lines() -> Iterator[ExecutedLineCount]:
     finally:
         monitoring.free_tool_id(_COUNTING_TOOL_ID)
         _ACTIVE_COUNT.reset(token)
+        if collects_automatically:
+            gc.enable()
 
 
 def executed_lines(operation: Callable[[], object]) -> int:
