@@ -782,7 +782,7 @@ export const fixtureApi: ApiClient = {
       (!firstRun && (global || item.context_id === id)) &&
       (query.since == null || item.recorded_at >= query.since) &&
       (query.until == null || item.recorded_at < query.until) &&
-      (query.filter === "all" || query.filter === "work" || query.filter === "replies" && item.kind === "inference_returned" && item.trigger === "message" && !item.produced || query.filter === "briefing" && (item.kind === "result_submission" || item.kind === "inference_returned" || item.kind === "code_run_outcome" || item.kind === "interaction_request" || item.kind === "interaction_response" || item.kind === "work_change" && ["work.started", "work.completed", "work.cancelled"].includes(item.message_name)) || query.filter === "code_runs" && ["code_run", "code_run_outcome"].includes(item.kind) || query.filter === "results" && item.kind === "result_submission" || query.filter === "decisions" && item.kind.startsWith("interaction_") || query.filter === "plan" && item.kind === "work_change" || query.filter === "events" && item.kind.startsWith("event_"))
+      (query.filter === "all" || query.filter === "work" || query.filter === "inferences" && item.kind === "inference_returned" || query.filter === "replies" && item.kind === "inference_returned" && item.trigger === "message" && !item.produced || query.filter === "briefing" && (item.kind === "result_submission" || item.kind === "inference_returned" || item.kind === "code_run_outcome" || item.kind === "interaction_request" || item.kind === "interaction_response" || item.kind === "work_change" && ["work.started", "work.completed", "work.cancelled"].includes(item.message_name)) || query.filter === "code_runs" && ["code_run", "code_run_outcome"].includes(item.kind) || query.filter === "results" && item.kind === "result_submission" || query.filter === "decisions" && item.kind.startsWith("interaction_") || query.filter === "plan" && item.kind === "work_change" || query.filter === "events" && item.kind.startsWith("event_"))
     ).sort((left, right) => right.recorded_at - left.recorded_at);
     const cursor = query.cursor;
     const offset = global && cursor !== null && cursor !== undefined && typeof cursor !== "string"
@@ -792,9 +792,9 @@ export const fixtureApi: ApiClient = {
     const last = pageItems.at(-1);
     const sources = firstRun ? [] : [...new Set(["supplier", ...items.map(item => item.context_id)])].filter(contextId => workspaceOwners === null || workspaceOwners.has(contextId)).map(context_id => ({ context_id, high_water: Math.max(activity.source_high_water, ...items.filter(item => item.context_id === context_id).map(item => item.source_seq)) }));
     const next = global && offset + limit < items.length && last !== undefined
-      ? { before: { context_id: last.context_id, recorded_at: last.recorded_at, source_seq: last.source_seq }, filter: query.filter, projection_version: 3, workspace_id: workspaceId, since: query.since, until: query.until, sources } : null;
+      ? { before: { context_id: last.context_id, recorded_at: last.recorded_at, source_seq: last.source_seq }, filter: query.filter, projection_version: 4, workspace_id: workspaceId, since: query.since, until: query.until, sources } : null;
     data = global
-      ? { filter: query.filter, items: pageItems, next_cursor: next, ordering: "recorded_time_desc", projection_version: 3, sources }
+      ? { filter: query.filter, items: pageItems, next_cursor: next, ordering: "recorded_time_desc", projection_version: 4, sources }
       : { ...activity, context_id: id, creation_evidence: !includesCreation ? "not_applicable" : creationUnavailable ? "unavailable" : "available", source_high_water: id === "supplier" || overviewReview ? activity.source_high_water : workspaceCreation.length, filter: query.filter, items: pageItems, next_cursor: offset + limit < items.length ? `fixture-page-${offset + limit}` : null };
   }
   else if (path.endsWith("/plugins/catalog")) data = valid("DashboardPluginCatalogView", DashboardPluginCatalogView, { packages: [], bindings: { instance: [] } });

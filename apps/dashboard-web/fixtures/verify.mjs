@@ -1274,11 +1274,12 @@ try {
  await page.getByRole("dialog").getByText(planGoal,{exact:true}).waitFor();
  const planPreview=JSON.parse(new URL(page.url()).searchParams.get("preview"));
  check(width+" Activity plan change opens exact owned detail",await page.getByRole("dialog").getByText(planGoal,{exact:true}).count()===1 && new URL(page.url()).searchParams.get("context")==="supplier" && planPreview.focus.workItemId==="supplier-plan-12" && planPreview.target.contextId==="supplier");
- const planCodeRun=page.getByRole("dialog").getByRole("button",{name:/代码运行 4.*计算到货/});
+ const planCodeRun=page.getByRole("dialog").getByRole("button",{name:/计算到货/});
  await planCodeRun.waitFor();check(width+" plan no raw evidence",await page.locator('[role="dialog"] pre,[role="dialog"] details').count()===0);await capture("plan");
  await planCodeRun.click();await page.locator(".code-run-detail .code-block").first().waitFor();await capture("code_run");
 
  await go(supplierActivity);await center();await page.locator(".records-feed").waitFor();
+ await page.locator(".records-type").last().click();
  const runRow = page.locator(".records-run").first();
  const runOrigin = page.url();
  await runRow.click();
@@ -1298,6 +1299,7 @@ try {
  await runDialog.waitFor({ state: "hidden" });
  check(width+" browser Back returns from the preview to Activity", page.url() === runOrigin);
 
+ await page.locator(".records-type").first().click();await page.locator(".records-row[data-kind=creation]").waitFor();
  check(width+" workspace Activity starts at newest with one page wheel",await page.locator(".product-page").evaluate(node=>node.scrollTop===0 && [...node.querySelectorAll("*")].every(child=>!(/auto|scroll/.test(getComputedStyle(child).overflowY) && child.scrollHeight>child.clientHeight+1))));
  const activityTimes=await page.locator(".records-entry > .records-row > time").evaluateAll(nodes=>nodes.map(node=>Date.parse(node.getAttribute("datetime"))));
  check(width+" activity presentation is newest first",activityTimes.length>1 && activityTimes.every((at,index)=>index===0 || at<=activityTimes[index-1]));
