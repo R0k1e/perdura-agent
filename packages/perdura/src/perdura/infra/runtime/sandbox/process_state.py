@@ -320,7 +320,13 @@ class SandboxSubprocessResources:
     Importing a module opens files here, and none of them is a source an
     Agent's conclusion rests on.
     """
-    _write_capture_suppressed: bool = False
+    _capture_suppression: ContextVar[bool] = field(
+        default_factory=lambda: ContextVar(
+            "perdura_write_capture_suppressed", default=False
+        ),
+        repr=False,
+        compare=False,
+    )
     """True only while `_sandboxed_rmtree` is running its own real removal.
 
     `shutil.rmtree`'s own implementation removes each file and the directory
@@ -628,6 +634,19 @@ class SandboxProcessContext(SandboxSubprocessResources):
             real_open=self._real_open_for_write_capture,
             real_stat=self._real_stat_for_write_capture,
         )
+
+    @property
+    def _write_capture_suppressed(self) -> bool:
+        """Whether this thread and task is inside one of its own internal calls.
+
+        Another thread's internal call must neither hide what Agent code does
+        here nor restore its own earlier value over this one.
+        """
+        return self._capture_suppression.get()
+
+    @_write_capture_suppressed.setter
+    def _write_capture_suppressed(self, value: bool) -> None:
+        self._capture_suppression.set(value)
 
     def write_capture_active(self) -> bool:
         """Whether the current call should ledger a captured write.

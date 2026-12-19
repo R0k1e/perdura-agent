@@ -591,18 +591,16 @@ async def test_code_that_read_more_than_is_recorded_cannot_be_cited_whole(
         tmp_path,
         monkeypatch,
         (
+            code_tool_turn("Open the folder.", _READ_BILL),
+            "Opened.",
             code_tool_turn(
                 "Read many files.",
-                "from pathlib import Path\n"
-                "for index in range(1100):\n"
-                "    Path(f'{index}.txt').write_text(str(index))\n"
-                "    Path(f'{index}.txt').read_text()\n"
-                "None",
+                "for index in range(1100):\n    Path(f'{index}.txt').read_text()\nNone",
             ),
             "Read.",
             code_tool_turn(
                 "Act on all of it, then on one file.",
-                "scan = next(e for e in me.context.tail if e['kind'] == 'settlement')\n"
+                "scan = [e for e in me.context.tail if e['kind'] == 'settlement'][-1]\n"
                 + _open("all", "[scan]")
                 + "\nwhole = seen.split()[0]\n"
                 + _open("last", "['1099.txt']")
@@ -613,9 +611,53 @@ async def test_code_that_read_more_than_is_recorded_cannot_be_cited_whole(
     ):
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
+            await converse(host, context, "Open the folder")
+            folder = _bill(await _settled(host, context, 1)).parent
+            for index in range(1100):
+                (folder / f"{index}.txt").write_text(str(index))
             await converse(host, context, "Read them all")
-            await _settled(host, context, 1)
+            read = await _settled(host, context, 2)
+            _value(read.code_runs.settled[-1])
             await converse(host, context, "Act on them")
-            state = await _settled(host, context, 2)
+            state = await _settled(host, context, 3)
             assert _value(state.code_runs.settled[-1]) == "['refused', 'done']"
             assert _goals(state) == ["last"]
+
+
+@pytest.mark.anyio
+async def test_a_read_is_recorded_while_another_thread_resolves_a_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Resolving a path probes the file system without reading a source.
+
+    Only the thread that resolves it is exempt from the record.
+    """
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Read beside a thread that resolves a path.",
+                "import os, threading\n"
+                "resolving, finish = threading.Event(), threading.Event()\n"
+                "class Held:\n"
+                "    def __fspath__(self):\n"
+                "        resolving.set()\n"
+                "        finish.wait()\n"
+                "        return '.'\n"
+                "resolver = threading.Thread(\n"
+                "    target=os.path.realpath, args=(Held(),), daemon=True)\n"
+                "resolver.start()\n"
+                "resolving.wait()\n" + _READ_BILL + "\nfinish.set()\nresolver.join()",
+            ),
+            "Read.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Read the bill")
+            state = await _settled(host, context, 1)
+            _value(state.code_runs.settled[-1])
+            assert [Path(read.source).name for read in _reads(state)] == ["bill.txt"]
