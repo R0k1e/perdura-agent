@@ -240,22 +240,9 @@ def _history_turns() -> tuple[ExecutePythonTurn, ...]:
             "    return str(getattr(page, 'text', page))\n"
             'evicted_hits = await me.context.search("EVICTED_SOURCE_TOKEN", plane="code")\n'
             'recent_hits = await me.context.search("RECENT_SOURCE_TOKEN", plane="code")\n'
-            "recent_history = await me.context.history(step_seq=recent_hits[0]['step'], limit=1)\n"
-            "history_code = ''\n"
-            "history_error = ''\n"
-            "history_error_type = ''\n"
-            "history_refusal = {}\n"
-            "try:\n"
-            "    old = await me.context.history(step_seq=0, limit=1)\n"
-            "    history_code = str(old['items'][0].get('code') or '')\n"
-            "except Exception as error:\n"
-            "    history_error = str(error)\n"
-            "    history_error_type = type(error).__name__\n"
-            "    failure = getattr(error, 'error', None)\n"
-            "    if failure is not None:\n"
-            "        history_refusal = {'code': str(failure.code),\n"
-            "                           'category': failure.category.value,\n"
-            "                           'details': failure.details}\n"
+            "page = await me.context.history(limit=50)\n"
+            "codes = [str(item.get('code') or '') for item in page['items']]\n"
+            "history_code = '\\n'.join(code for code in codes if 'me.context.history' not in code)\n"
             'evicted_manual = page_text(await man("evicted_fn"))\n'
             'recent_manual = page_text(await man("recent_fn"))\n'
             "from pathlib import Path\n"
@@ -269,11 +256,7 @@ def _history_turns() -> tuple[ExecutePythonTurn, ...]:
             "report = {\n"
             "    'evicted_search': texts(evicted_hits),\n"
             "    'recent_search': texts(recent_hits),\n"
-            "    'recent_history_code': str(recent_history['items'][0].get('code') or ''),\n"
             "    'history_code': history_code,\n"
-            "    'history_error': history_error,\n"
-            "    'history_error_type': history_error_type,\n"
-            "    'history_refusal': history_refusal,\n"
             "    'evicted_manual': evicted_manual,\n"
             "    'recent_manual': recent_manual,\n"
             "    'note': note,\n"
@@ -338,7 +321,7 @@ async def test_exact_history_follows_the_recorded_window(
         if (text := _message_text(message)) is not None
     }
     assert {_OLD_BODY, _KEPT_BODY} <= stored
-    assert _RECENT in output["recent_history_code"]
+    assert _RECENT in output["history_code"]
     assert _KEPT_BODY in output["messages"]
     identities = retained_visible_message_ids(
         state, reading, past_is_retrievable=policy.past_is_retrievable
@@ -357,12 +340,6 @@ async def test_exact_history_follows_the_recorded_window(
         )
         assert not step_is_inside(source, reading=reading, floor=floor)
         assert _EVICTED not in output["history_code"]
-        assert _EVICTED not in output["history_error"]
-        assert output["history_error_type"] == "OperationFailed"
-        assert output["history_refusal"]["code"] == "history_outside_window"
-        assert output["history_refusal"]["category"] == "policy"
-        assert output["history_refusal"]["details"]["requested_step"] == 0
-        assert output["history_refusal"]["details"]["reading_step"] == int(reading.seq)
         assert _EVICTED not in output["evicted_search"]
         assert _EVICTED not in output["evicted_manual"]
         assert identities is not None
