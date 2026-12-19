@@ -371,10 +371,10 @@ Releases use the accepted public commit.
    mise exec -- uv run python apps/dashboard-desktop/scripts/desktop_release.py verify-version --tag vX.Y.Z
    ```
 
-2. Require successful public CI on the exact candidate commit, including
-   static, unit, integration, compatibility, and source-install checks. Retain
-   that commit and its CI URL and validation artifacts. Review the release
-   notes and complete any additional maintainer records before publication.
+2. Run the repository's local final gate on the exact candidate. Retain the
+   candidate commit and validation receipt. Hosted CI can provide additional
+   evidence and continues to follow the contribution workflow. Review the
+   release notes and complete the local installation acceptance before publication.
 3. With approval to publish, create the annotated tag on that accepted public
    commit and push that tag explicitly:
 
@@ -401,42 +401,35 @@ Releases use the accepted public commit.
    the Instance lock. It builds a sealed Task environment when no model
    is configured for the smoke. The JSON result names the commit, asset, SHA-256, and
    installed Runtime smoke result. Only `tagged: true` is suitable for release;
-   an untagged build is a rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
-   and carries verified license material and notices.
+   an untagged build is a rehearsal. The App is ad-hoc signed without Developer ID notarization, bundles its own
+   Runtime, and carries verified license material and notices.
    The bundled Runtime preserves files listed in the retained distributions'
    wheel records so the installed Host can construct sealed Task environments.
-5. Create a **draft** GitHub Release for the tag. Use the changelog entry as
-   its description, attach `Perdura_X.Y.Z_aarch64.dmg`, and include
-   its SHA-256, exact commit, CI URL, supported platforms, unsigned-app status,
-   and links to the [installation instructions](../../README.md).
-6. Before announcement, validate the candidate on a macOS account without a
-   prior Perdura installation or development toolchain: compare the disk
-   image's checksum, copy the app to Applications, follow the README's
-   quarantine step, configure a real model, and complete a first Task. Quit
-   the app and confirm its Runtime releases the port and instance lock.
-   Rehearse the source path by cloning the tag, running `./scripts/install.sh`,
-   starting the Host, and completing a Task. Retain OS/hardware, checksum,
-   startup time, Task/result, and setup/completion evidence with the release
-   records; the build smoke alone does not establish installation acceptance.
-   **Desktop install smoke** also accepts `asset_source: candidate` and the
-   reviewed tag. Its first job builds the tagged DMG and saves the image and
-   build receipt as temporary Actions artifacts. Its separate installation job
-   checks the same image's SHA-256, runs the installed Runtime and verifies
-   shutdown. To retest those bytes on a fresh runner, pass the build's run ID
-   as `candidate_run` and its recorded digest as `sha256`. The install job
-   verifies the prior receipt against the tag and the image before mounting.
-   Use the downloaded artifact's recorded SHA-256 if attaching that
-   image to the draft by hand.
-7. Review and publish the Release. Run the read-only **Desktop install smoke**
-   workflow with `asset_source: published`, the tag and digest to check the uploaded image on
-   a fresh runner. To also verify the first Task there, supply the OpenAI model
-   as the workflow's `model` input and configure a dedicated
-   `PERDURA_RELEASE_OPENAI_API_KEY` Actions secret. The installed Runtime uses
-   that key only for the temporary Instance and the workflow retains the
-   checked Task result. Download the published asset, compare
-   its checksum, and repeat the installation acceptance against those actual
-   uploaded bytes. Confirm the repository, tag, installation links, and asset
-   are publicly accessible before announcing the release.
+5. Validate the exact DMG locally on Apple Silicon. Verify its SHA-256, copy
+   Perdura to an isolated Applications directory, and start the installed
+   Runtime with a fresh Instance. Exercise model setup and complete a
+   known-answer first Task with a local test provider or a configured
+   provider. Quit and confirm the port and Instance lock are released.
+   Rehearse the source path from the tagged checkout through the local source
+   install check or by installing and starting a fresh Instance with
+   `./scripts/install.sh`. Retain OS and hardware, source commit, DMG checksum,
+   startup time, Task result and shutdown evidence. A separate macOS account
+   and hosted model credential are optional.
+6. Create a **draft** GitHub Release for the tag. Use the changelog entry as
+   its description and attach `Perdura_X.Y.Z_aarch64.dmg`. List its SHA-256,
+   exact commit, supported platforms, signing and notarization status, and
+   [installation instructions](../../README.md#install). Link any hosted
+   verification for the candidate. Verify that the uploaded asset matches
+   the locally tested digest before publishing the Release.
+7. After publication, verify that the repository, tag, installation links and
+   asset are publicly accessible. Download the published asset and verify
+   its SHA-256 against the local acceptance record. The optional
+   **Desktop install smoke** workflow accepts `asset_source: candidate` to build
+   and verify the tagged image or `asset_source: published` to independently
+   check the uploaded asset. To exercise a model on the runner, supply its
+   `model` input and configure `PERDURA_RELEASE_OPENAI_API_KEY`. To retest a
+   candidate on a fresh runner without rebuilding, supply `candidate_run` and
+   its recorded `sha256`.
 
 ### Upgrade and rollback
 
