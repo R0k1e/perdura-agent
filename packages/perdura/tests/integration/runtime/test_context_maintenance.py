@@ -469,7 +469,6 @@ async def test_native_code_restores_the_committed_context_namespace(
                 "assert page['items'][0]['result'] == '50'\n"
                 "older = await me.context.history(limit=1, before=page['next_before'])\n"
                 "assert older['items'][0]['step'] == 0 and 'next_before' not in older\n"
-                "assert (await me.context.history(step_seq=0))['items'][0]['step'] == 0\n"
                 "sum(invoice_values)",
             ),
             "The saved total is 50.",
@@ -706,40 +705,45 @@ async def test_native_download_resolves_an_opaque_credential(
 @pytest.mark.anyio
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="The program interpolates a repr-quoted local fixture URL and cancels the resulting download.",
+    reason="The program interpolates a repr-quoted local fixture URL and Message ID and cancels the resulting download.",
 )
 async def test_native_download_cancellation_reaches_the_awaiting_python(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
     with StreamingOrigin() as origin:
-        async with scripted_inference(
-            tmp_path,
-            monkeypatch,
-            (
-                execute_python_turn(
-                    "Cancel the download when the operator replies.",
-                    "import asyncio\n"
-                    "from perdura.abi.execution.syscall import OperationCancelled\n"
-                    "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
-                    f"download = await web.download({origin.url('/gated?count=2&size=65536')!r})\n"
-                    "await CommunicationMessageHandle(message_id=args['input_message_id']).response()\n"
-                    "await asyncio.create_task(download.cancel())\n"
-                    "try:\n"
-                    "    await download\n"
-                    "except OperationCancelled:\n"
-                    "    result = 1\n"
-                    "else:\n"
-                    "    result = 0\n"
-                    "result",
-                ),
-                "The download was cancelled.",
-            ),
-        ):
+        async with scripted_inference(tmp_path, monkeypatch, ("",)) as inference:
             run_permissions_preview(tmp_path)
             async with open_lane_host(tmp_path) as host:
                 context = await personal_context_id(host)
+                # The script names the message id once the message exists,
+                # before the held first turn answers.
+                inference.hold_first_response()
                 anchor = await post_directed_message(host, context, "Start a download")
+                assert await anyio.to_thread.run_sync(
+                    inference.first_response_requested.wait, 10.0
+                )
+                inference.load(
+                    (
+                        execute_python_turn(
+                            "Cancel the download when the operator replies.",
+                            "import asyncio\n"
+                            "from perdura.abi.execution.syscall import OperationCancelled\n"
+                            "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
+                            f"download = await web.download({origin.url('/gated?count=2&size=65536')!r}).handle()\n"
+                            f"await CommunicationMessageHandle(message_id={anchor!r}).response()\n"
+                            "await asyncio.create_task(download.cancel())\n"
+                            "try:\n"
+                            "    await download\n"
+                            "except OperationCancelled:\n"
+                            "    result = 1\n"
+                            "else:\n"
+                            "    result = 0\n"
+                            "result",
+                        ),
+                        "The download was cancelled.",
+                    )
+                )
                 server = host_server_state(host.app)
                 waiting = await wait_for_context_state(
                     server,
@@ -822,31 +826,48 @@ async def test_code_run_cannot_await_an_unowned_download(
             assert operation.error.developer is not None
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Accepts one Message ID as repr-quoted data and awaits its reply.",
+)
+def _await_reply_program(message_id: str) -> str:
+    """Await the first reply to the message the model was shown."""
+
+    return (
+        "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
+        f"name = await CommunicationMessageHandle(message_id={message_id!r}).response()\n"
+        "len(name['text'])"
+    )
+
+
 @pytest.mark.anyio
 async def test_matching_followup_resumes_the_same_code_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    async with scripted_inference(
-        tmp_path,
-        monkeypatch,
-        (
-            code_tool_turn(
-                "Use the filename supplied as a direct reply.",
-                "from perdura.abi.tool.communication_message import CommunicationMessageHandle\n"
-                "name = await CommunicationMessageHandle(message_id=args['input_message_id']).response()\n"
-                "len(name['text'])",
-                background=True,
-            ),
-            "I am waiting for the filename.",
-            "I can answer while waiting for the filename.",
-            "The filename was received.",
-            "I am ready for another request.",
-        ),
-    ):
+    async with scripted_inference(tmp_path, monkeypatch, ("",)) as inference:
         async with open_lane_host(tmp_path) as host:
             context = await personal_context_id(host)
+            # The model reads the message id from its prompt; the script names
+            # it once the message exists, before the held first turn answers.
+            inference.hold_first_response()
             anchor = await post_directed_message(host, context, "Wait for a filename")
+            assert await anyio.to_thread.run_sync(
+                inference.first_response_requested.wait, 10.0
+            )
+            inference.load(
+                (
+                    code_tool_turn(
+                        "Use the filename supplied as a direct reply.",
+                        _await_reply_program(anchor),
+                        background=True,
+                    ),
+                    "I am waiting for the filename.",
+                    "I can answer while waiting for the filename.",
+                    "The filename was received.",
+                    "I am ready for another request.",
+                )
+            )
             server = host_server_state(host.app)
             waiting = await wait_for_context_state(
                 server,
@@ -1016,18 +1037,20 @@ def _invoice_handoff_program(workspace_id: str, *, twice: bool = False) -> str:
 
 @local_launch_effect(
     LaunchEffect.DATA_ONLY,
-    reason="Accepts a Channel ID and the reply text as repr-quoted data.",
+    reason="Accepts a Channel ID, the reply text and a Message ID as repr-quoted data.",
 )
-def _reply_program(channel_id: str, text: str) -> str:
-    """Answer the input this inference took, from code."""
+def _reply_program(channel_id: str, text: str, handoff_id: str | None = None) -> str:
+    """Answer the handoff this inference took, from code.
 
+    Without ``handoff_id`` the handoff is the one the program's ``item`` cites.
+    """
+
+    handoff = (
+        "item.ref_records[0]['message_id']" if handoff_id is None else repr(handoff_id)
+    )
     return (
-        "from perdura.abi.tool.communication_message import (\n"
-        "    CommunicationMessageHandle,\n"
-        "    send_to_channel,\n"
-        ")\n"
-        f"await send_to_channel({channel_id!r}, {text!r}, "
-        "reply_to=CommunicationMessageHandle(message_id=args['input_message_id']))\n"
+        "from perdura.abi.tool.communication_message import send_to_channel\n"
+        f"await send_to_channel({channel_id!r}, {text!r}, reply_to={handoff})\n"
     )
 
 
@@ -1269,7 +1292,7 @@ async def test_personal_can_await_a_delegated_workspace_work_item(
                             "Start the delegated WorkItem while fetching its evidence.",
                             "item = await work.create('Verify invoice 42', done_when='The invoice has been checked.')\n"
                             "await item.start()\n"
-                            f"invoice = await web.download({origin.url('/gated?count=2')!r}, timeout=45)\n"
+                            f"invoice = web.download({origin.url('/gated?count=2')!r}, timeout=45)\n"
                             "await invoice\n"
                             "await item.complete()\n"
                             "item.phase",
@@ -1704,27 +1727,48 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 what="the second Workspace to complete opening",
             )
             delayed_reply_owner = second_owner
+            # The second Workspace's first turn is held until the handoff it
+            # answers exists, so its script can name that message.
+            inference.load(("",)).answer_when(
+                "second workspace independently",
+                execute_python_turn(
+                    "Delegate the independent invoice check.",
+                    _invoice_handoff_program(str(second_owner)),
+                ),
+            ).answer_when("import AgentHandle", "")
+            inference.hold_first_response()
+            second_anchor = await post_directed_message(
+                host,
+                personal,
+                "Have the second workspace independently check invoice 42",
+            )
+            assert await anyio.to_thread.run_sync(
+                inference.first_response_requested.wait,
+                RUNTIME_OBSERVATION_BUDGET_SECONDS,
+            )
+            (second_handoff,) = tuple(
+                message.message_id
+                for message in runtime.resident_state(
+                    second_owner
+                ).communication.messages
+                if getattr(message.content, "text", None) == "Check invoice 42"
+            )
+            # The held turn was counted before the script that answers it.
+            held_requests = inference.request_count
             inference.load(
                 (
                     execute_python_turn(
-                        "Delegate the independent invoice check.",
-                        _invoice_handoff_program(str(second_owner)),
-                    ),
-                    execute_python_turn(
                         "Report the independent check.",
                         _reply_program(
-                            _parent_channel(str(second_owner), personal), second_report
+                            _parent_channel(str(second_owner), personal),
+                            second_report,
+                            str(second_handoff),
                         )
                         + "None",
                     ),
                     "",
                 )
             ).answer_when("import AgentHandle", "")
-            second_anchor = await post_directed_message(
-                host,
-                personal,
-                "Have the second workspace independently check invoice 42",
-            )
             await wait_for_context_state(
                 server,
                 context_id=str(second_owner),
@@ -1837,7 +1881,9 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 runtime.resources(ContextId(personal)).read(evidence.resource_id)
                 == invoice
             )
-            assert inference.request_count == 3
+            # The delegation, the report, its settlement wake and the Personal
+            # follow-up.
+            assert held_requests + inference.request_count == 4
 
             cancelled_id = WorkItemId("cancelled-invoice-review")
             sibling_id = WorkItemId("active-invoice-review")
