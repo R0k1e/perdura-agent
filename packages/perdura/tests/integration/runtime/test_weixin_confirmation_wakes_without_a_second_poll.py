@@ -89,7 +89,7 @@ _PARK_AFTER_SETTLE = execute_python_turn(
     "Start Weixin setup, ask to be told when it ends, and park.",
     """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
 challenge = await setup_handle
-settlement = setup_handle.settle()
+settlement = await setup_handle.settle().handle()
 import json
 from pathlib import Path
 (Path(me.agentdir) / f"step-report-{me.step}.json").write_text(
@@ -143,7 +143,7 @@ _CANCEL_DURING_STARTUP = execute_python_turn(
     "Start setup and cancel from the Step that owns its pending Handle.",
     """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
 await setup_handle
-settlement = setup_handle.settle()
+settlement = await setup_handle.settle().handle()
 """
     + COMPUTE_UNTIL_RELEASED
     + """
