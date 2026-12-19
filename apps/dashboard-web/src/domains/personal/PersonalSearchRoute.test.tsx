@@ -123,7 +123,7 @@ it("labels an incomplete miss and refreshes only when requested", async () => {
 it("shows four groups in the order received, highlights the query and reveals the rest of a group", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   useWorkspaceStore.setState({ searchOpen: true, searchQuery: "hacker news" });
-  const workspace = { context_id: "hn", at: 3000, title: "Hacker News front page", goal: "Keep the Hacker News front page fresh.", work_item_count: 2 };
+  const workspace = { context_id: "hn", at: 3000, title: "Hacker News front page", instructions: "Keep the Hacker News front page fresh.", work_item_count: 2 };
   const item = (id: string, title: string, at: number, phase: string) => ({ context_id: "hn", at, work_item_id: id, title, phase, workspace_title: "Hacker News front page" });
   const message = (id: string, at: number, sender: string, conversation: string | null) => ({ context_id: conversation === null ? "personal" : "hn", at, channel_id: "conversation", message_id: id, excerpt: `Message ${id} about Hacker News`, sender, sender_name: "Perdura", conversation_title: conversation });
   const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {

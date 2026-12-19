@@ -28,7 +28,7 @@ function group(
 }
 
 function context(contextId: string): DashboardContextDirectoryItemViewOutput {
-  return { waits_only_for_reply: false, layer: "workspace", availability: "available", context_id: contextId, title: contextId, goal: "", lifecycle: "open", parent_context_id: null, revision: 1, pending_request_count: 0, failed_run_count: 0 };
+  return { waits_only_for_reply: false, layer: "workspace", availability: "available", context_id: contextId, title: contextId, instructions: "", lifecycle: "open", parent_context_id: null, revision: 1, pending_request_count: 0, failed_run_count: 0 };
 }
 
 function runSummary(

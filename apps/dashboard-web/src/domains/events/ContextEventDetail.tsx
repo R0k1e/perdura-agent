@@ -17,7 +17,6 @@ import { AppDialog } from "@/primitives/dialog/AppDialog";
 import { ConfirmDialog } from "@/primitives/dialog/ConfirmDialog";
 import { EventRecentRuns } from "./EventRecentRuns";
 import { ContextQueryView, SourceUnavailable } from "@/domains/personal/ContextQueryView";
-import { useContextProgressQuery } from "@/domains/personal/contextQueries";
 import { useContextEvents, useContextEventActivity } from "./eventsQueries";
 import { EventFireRow } from "./EventFireRow";
 import { useResumeSubscription } from "./useResumeSubscription";
@@ -46,7 +45,6 @@ export function ContextEventDetail({ target, eventId, activityId, onNavigate, on
   const { api } = useConnectionApi(target.connectionId);
   const client = useQueryClient();
   const events = useContextEvents(api, target);
-  const heldUntil = useContextProgressQuery(api, { ...target, runId: null }).data?.firings_held_until ?? null;
   const activity = useContextEventActivity(api, target, eventId, activityId !== null);
   const [confirming, setConfirming] = useState(false);
   const resume = useResumeSubscription(api, target, eventId);
@@ -61,8 +59,8 @@ export function ContextEventDetail({ target, eventId, activityId, onNavigate, on
     {api === null ? <SourceUnavailable /> : <ContextQueryView connectionId={target.connectionId} query={events}>{(rules) => {
       const rule = rules.find((candidate) => candidate.event_id === eventId);
       if (rule === undefined) return <p role="status">{t("personal.eventUnavailable")}</p>;
-      const status = presentedSubscription(rule, heldUntil);
-      const schedule = triggerScheduleFacts(status.rule);
+      const status = presentedSubscription(rule);
+      const schedule = triggerScheduleFacts(rule);
       const record = sourceRecordFields(rule);
       const readiness = sourceReadinessNote(rule);
       return <Grid as="article" columns="single" gap="loose" className="personal-event-detail">

@@ -185,9 +185,9 @@ export function useContextStateQuery(api: ApiClient | null, target: ContextTarge
 }
 
 
-export function viewWorkspaceTitle(item?: Readonly<{ context_id: string; title?: string | null; goal?: string | null }>): string {
+export function viewWorkspaceTitle(item?: Readonly<{ context_id: string; title?: string | null; instructions?: string | null }>): string {
   if (item?.title?.trim() && item.title !== item.context_id) return item.title;
-  return item?.goal?.trim() || t("personal.unknownWorkSource");
+  return item?.instructions?.trim() || t("personal.unknownWorkSource");
 }
 
 /**

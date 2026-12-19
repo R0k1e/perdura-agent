@@ -15,7 +15,7 @@ vi.mock("@/app/useConnectionApi", async () => {
 });
 
 const app = (context_id: string, name: string): DashboardContextApplicationViewOutput => ({ unseen: false, context_id, run_id: null, id: `context:${context_id}:plugin:${name}`, title: name, src: `/bridge/v1/contexts/token/${context_id}/plugins/${name}/dashboard/index.html`, content_revision: 1, icon: null, plugin_name: name, plugin_version: "1.0.0", bridge: null, unavailable_reason: null });
-const source = (context_id: string, title: string | null, availability: "available" | "unavailable" = "available") => ({ waits_only_for_reply: false, context_id, parent_context_id: "personal", layer: "workspace" as const, title, goal: null, lifecycle: availability === "available" ? "open" as const : null, revision: availability === "available" ? 1 : null, availability, cursor: null });
+const source = (context_id: string, title: string | null, availability: "available" | "unavailable" = "available") => ({ waits_only_for_reply: false, context_id, parent_context_id: "personal", layer: "workspace" as const, title, instructions: null, lifecycle: availability === "available" ? "open" as const : null, revision: availability === "available" ? 1 : null, availability, cursor: null });
 
 async function render(view: DashboardApplicationListViewOutput) {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;

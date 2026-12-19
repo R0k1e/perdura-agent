@@ -11,6 +11,8 @@ import {
   formatInterval,
   formatTimestamp,
   outcomeClassOf,
+  sourceKindLabel,
+  sourceKindOf,
   sourceRecordFields,
   subscriptionStatusLabel,
   triggerExecutionSummary,
@@ -301,6 +303,19 @@ describe("describeSource", () => {
 
     expect(new Set(kinds).size).toBe(3);
     expect(kinds.every((kind) => kind.length > 0)).toBe(true);
+  });
+
+  // A message source has no schedule; it is told apart from a timer and keeps
+  // only the fields it matches on.
+  it("names a message source and keeps the fields it matches in detail", () => {
+    const rule = event({ source: { kind: "message", channel: "operator", sender: null, reply_to: "approval-card" } });
+    const source = describeSource(rule);
+
+    expect(sourceKindOf(rule.source)).toBe("message");
+    expect(source.kind).toBe(sourceKindLabel("message"));
+    expect(source.kind).not.toBe(sourceKindLabel("timer"));
+    expect(source.detail.map((field) => field.value)).toEqual(["operator", "approval-card"]);
+    expect(triggerTitle(rule)).toBe(sourceKindLabel("message"));
   });
 });
 

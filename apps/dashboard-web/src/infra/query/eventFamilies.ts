@@ -13,7 +13,7 @@ export const FAMILY_READS: Readonly<Record<string, readonly string[]>> = {
   steps: ["receipt-period", "run", "summary", "receipts", "observability:usage", "observability:traces"],
   conversation: ["receipt-period", "conversation", "summary", "receipts", "channels", "channel-messages", "channel-reply-thread", "history", "personal", "personal-delegations", "observability:message-history"],
   attention: ["attention"],
-  results: ["receipt-period", "results", "workspace-results", "result", "resource", "goal-result", "receipts"],
+  results: ["receipt-period", "results", "workspace-results", "result", "resource", "receipts"],
   progress: ["receipt-period", "progress", "activity", "summary", "receipts", "personal-delegations"],
   applications: ["applications"],
   files: ["files"],

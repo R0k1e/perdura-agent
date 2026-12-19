@@ -107,7 +107,7 @@ it.each([Locale.EN, Locale.ZH_CN])("folds only adjacent same-day conversation re
   setLocale(locale);
   try {
     const reply = (name: string, at: number, produced = false, trigger: "message" | "schedule" = "message"): Item => ({
-      ...step(name, name, 0, at), kind: "goal_returned", run_title: name, trigger, produced, result_count: produced ? 2 : 0,
+      ...step(name, name, 0, at), kind: "run_returned", run_title: name, trigger, produced, result_count: produced ? 2 : 0,
     });
     hooks.runs.mockReturnValue({ data: { items: [] } });
     hooks.activity.mockReturnValue(query([
@@ -121,7 +121,7 @@ it.each([Locale.EN, Locale.ZH_CN])("folds only adjacent same-day conversation re
     const groups = [...container.querySelectorAll<HTMLButtonElement>(".records-row--group")];
     expect(groups).toHaveLength(2);
     expect(container.querySelectorAll('[data-kind="step"]')).toHaveLength(2);
-    expect(container.querySelectorAll('[data-kind="goal_returned"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[data-kind="run_returned"]')).toHaveLength(3);
     expect(groups[0]?.textContent).toContain(t("personal.records.replyCount", { count: 2 }));
     expect(memberRows()).toHaveLength(0);
     await act(async () => groups[0]?.click());

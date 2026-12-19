@@ -26,7 +26,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 const target = { connectionId: "remote", contextId: "w", runId: null };
 const run = { context_id: "w", run_id: "run", name: "Report", phase: "succeeded" as const, admitted_at: 1, started_at: 1, settled_at: 2, wait_reason: null, failure: null };
 const progress = (overrides: Partial<DashboardContextProgressViewOutput> = {}): DashboardContextProgressViewOutput => ({ context_id: "w", observed_at: 9, cursor: "c", continuation_conditions: [], waits_only_for_reply: false, runs: [run], work_items: [], pending_requests: [], plan_counts: null, attention_run_id: null, ...overrides });
-const summary = (overrides: Partial<DashboardContextSummaryViewOutput> = {}): DashboardContextSummaryViewOutput => ({ context_id: "w", cursor: "c", observed_at: 9, goal_status: "returned", created_at: 100, originating_requests: [], outcome_at: 4000, elapsed_seconds: 3900, active_seconds: 600, waiting_on_person_seconds: 300, step_count: 9, request_count: 1, open_request_count: 0, input_tokens: 48_000, output_tokens: 6_000, cost_basis: "estimated", cost: 0.41, ...overrides });
+const summary = (overrides: Partial<DashboardContextSummaryViewOutput> = {}): DashboardContextSummaryViewOutput => ({ context_id: "w", cursor: "c", observed_at: 9, created_at: 100, originating_requests: [], outcome_at: 4000, elapsed_seconds: 3900, active_seconds: 600, waiting_on_person_seconds: 300, step_count: 9, request_count: 1, open_request_count: 0, input_tokens: 48_000, output_tokens: 6_000, cost_basis: "estimated", cost: 0.41, ...overrides });
 const result = { unseen: false, context_id: "w", source_context_id: "w", source_run_id: "run", result_id: "res", title: "Mismatches", resources: [{ resource_id: "r", name: "q3.md", media_type: "text/markdown" }], primary_resource_id: "r", work_item_id: null, version: 2, committed_at: 50 };
 const delivery = (entry: DashboardContextResultViewOutput) => item("result_submission", {
   title: entry.title, version: entry.version, result: entry, work_item_id: entry.work_item_id,
@@ -246,7 +246,7 @@ it("shows four figures directly below the title on waiting and delivered receipt
 
 it("shows an unanswered approval in the stamp and offers its response control", async () => {
   const fact = item("interaction_request", { title: "Write a file?", request_kind: "approval", permissions: [], channel_id: "operator", current_handling: "awaiting_response" });
-  const view = await open({ rows: [fact], sum: summary({ goal_status: "pending", open_request_count: 1, outcome_at: null }) });
+  const view = await open({ rows: [fact], sum: summary({ open_request_count: 1, outcome_at: null }) });
   expect(stamp(view)).toBe("ask");
   expect(view.container.querySelector("header dl")?.querySelectorAll("dd")).toHaveLength(4);
   expect(view.container.querySelector('ol button[data-tone="ask"]')).not.toBeNull();
@@ -275,7 +275,7 @@ it("says a job no Step measured is not measured and its cost unknown instead of 
 
 it("states a finally failed job as not finished with its cause", async () => {
   const failed = { ...run, phase: "failed" as const, failure: "x", failure_cause: "environment_failed" as const };
-  const view = await open({ prog: progress({ runs: [failed], attention_run_id: "run" }), sum: summary({ goal_status: "failed", outcome_at: 4000 }), status: "failed" });
+  const view = await open({ prog: progress({ runs: [failed], attention_run_id: "run" }), sum: summary({ outcome_at: 4000 }), status: "failed" });
   expect(stamp(view)).toBe("bad");
   expect(view.container.querySelector(".receipt-why")?.textContent).toBe(t("personal.runFailure.cause.environment_failed"));
   await view.done();

@@ -52,7 +52,7 @@ describe("connected personal product shell", () => {
     client.setQueryData(queryKeys.contextDirectory("remote"), { items: [{ context_id: "existing", title: "Existing workspace", availability: "available", layer: "workspace", parent_context_id: "personal", lifecycle: "open", revision: 1 }] });
     const writes: { url: string; body: unknown }[] = [];
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, options) => {
-      if (options?.method === "POST") { writes.push({ url: String(input), body: JSON.parse(String(options.body)) }); return Response.json({ context_id: "created", layer: "workspace", parent_context_id: "personal", title: "Source review", title_source: "manual", goal: "", lifecycle: "open", revision: 1, responsible: null, application_count: 0, cursor: "1", observed_at: 1 }); }
+      if (options?.method === "POST") { writes.push({ url: String(input), body: JSON.parse(String(options.body)) }); return Response.json({ context_id: "created", layer: "workspace", parent_context_id: "personal", title: "Source review", title_source: "manual", instructions: "", lifecycle: "open", revision: 1, responsible: null, application_count: 0, cursor: "1", observed_at: 1 }); }
       return Response.json({ items: [] });
     });
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
@@ -69,7 +69,7 @@ describe("connected personal product shell", () => {
       await act(async () => root.render(<QueryClientProvider client={client}><NoticeStoreProvider><PersonalProductShell conversation={() => <textarea defaultValue="Retained draft" />}><p>Populated Home</p></PersonalProductShell></NoticeStoreProvider></QueryClientProvider>));
       expect(document.querySelector("[role=dialog] input")).toBe(name);
       await act(async () => document.querySelector("[role=dialog] form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-      expect(writes).toEqual([{ url: "https://remote.example/ui-api/v1/contexts", body: { name: "Source review", goal: "" } }]);
+      expect(writes).toEqual([{ url: "https://remote.example/ui-api/v1/contexts", body: { name: "Source review", instructions: "" } }]);
       await act(async () => { await vi.waitFor(() => expect(navigation.openContext).toHaveBeenCalledWith({ connectionId: "remote", contextId: "created", runId: null }, "progress"), untilObserved); });
     } finally { await act(async () => root.unmount()); container.remove(); client.clear(); vi.restoreAllMocks(); workspace.activeCenterKind = "work"; activeConnection.id = "remote"; }
   });
@@ -102,7 +102,7 @@ describe("connected personal product shell", () => {
     const target = { connectionId: "remote", contextId: "work", runId: null };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
     client.setQueryData(queryKeys.personalContext("remote"), { context_id: "personal", title: "Perdura", responsible: null });
-    client.setQueryData(queryKeys.contextDetail("remote", "work"), { context_id: "work", layer: "workspace", parent_context_id: "personal", title: "Ticker", goal: "Tick", lifecycle: "open", revision: 1, responsible: null, application_count: 0, cursor: "1", observed_at: 1 });
+    client.setQueryData(queryKeys.contextDetail("remote", "work"), { context_id: "work", layer: "workspace", parent_context_id: "personal", title: "Ticker", instructions: "Tick", lifecycle: "open", revision: 1, responsible: null, application_count: 0, cursor: "1", observed_at: 1 });
     client.setQueryData(queryKeys.contextProgress("remote", "work"), { ...PROGRESS, context_id: "work", cursor: "1", waits_only_for_reply: false, ...recorded });
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ items: [] }))));
     const container = document.createElement("div"); document.body.append(container); const root = createRoot(container);
@@ -123,7 +123,7 @@ describe("connected personal product shell", () => {
     const previousTarget = workspace.selectedContextTarget;
     workspace.selectedContextTarget = { connectionId: "remote", contextId: "named-work", runId: null };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-    const detail = { context_id: "named-work", layer: "workspace", parent_context_id: "personal", title: "Personal", goal: "Keep the supplied title", lifecycle: "open", revision: 1, responsible: null, application_count: 0, cursor: "1", observed_at: 1 };
+    const detail = { context_id: "named-work", layer: "workspace", parent_context_id: "personal", title: "Personal", instructions: "Keep the supplied title", lifecycle: "open", revision: 1, responsible: null, application_count: 0, cursor: "1", observed_at: 1 };
     client.setQueryData(queryKeys.personalContext("remote"), { context_id: "personal", title: "Perdura", responsible: null });
     client.setQueryData(queryKeys.contextDetail("remote", "named-work"), detail);
     client.setQueryData(queryKeys.contextProgress("remote", "named-work"), { ...PROGRESS, runs: [] });
@@ -153,7 +153,7 @@ describe("connected personal product shell", () => {
       await choose("Personal");
       expect(title()).toBe("Personal");
       await act(async () => { client.setQueryData(queryKeys.contextDetail("remote", "named-work"), { ...detail, title: " ", revision: 2 }); });
-      await act(async () => { await vi.waitFor(() => expect(title()).toBe(detail.goal), untilObserved); });
+      await act(async () => { await vi.waitFor(() => expect(title()).toBe(detail.instructions), untilObserved); });
       workspace.selectedContextTarget = { connectionId: "remote", contextId: "personal", runId: null };
       client.setQueryData(queryKeys.contextDetail("remote", "personal"), { ...detail, context_id: "personal", layer: "personal", parent_context_id: null, title: "Current title" });
       await act(async () => root.render(view()));
@@ -284,7 +284,7 @@ it("retains a known workspace name while visibly marking its unavailable state",
   activeConnection.id = "remote"; workspace.activeCenterKind = "home";
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const key = queryKeys.contextDirectory("remote");
-  const item = { context_id: "known-work", layer: "workspace", parent_context_id: "personal", title: "Research", goal: "Review sources", lifecycle: "open", revision: 1, availability: "available" };
+  const item = { context_id: "known-work", layer: "workspace", parent_context_id: "personal", title: "Research", instructions: "Review sources", lifecycle: "open", revision: 1, availability: "available" };
   client.setQueryData(queryKeys.personalContext("remote"), { context_id: "personal", responsible: null });
   client.setQueryData(key, { items: [item] });
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ items: [] }));
@@ -293,7 +293,7 @@ it("retains a known workspace name while visibly marking its unavailable state",
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><NoticeStoreProvider><PersonalProductShell conversation={() => <p>Conversation</p>}><p>Home</p></PersonalProductShell></NoticeStoreProvider></QueryClientProvider>));
     client.setQueryData(queryKeys.contextDetail("remote", "known-work"), { ...item, cursor: "cached", observed_at: 1, application_count: 0, responsible: null });
-    await act(async () => { client.setQueryData(key, { items: [{ ...item, title: null, goal: null, lifecycle: null, revision: null, availability: "unavailable" }] }); });
+    await act(async () => { client.setQueryData(key, { items: [{ ...item, title: null, instructions: null, lifecycle: null, revision: null, availability: "unavailable" }] }); });
     await vi.waitFor(() => expect(container.querySelector(".personal-workspace-unavailable")?.textContent).toBe("Unavailable"), untilObserved);
     expect(container.querySelector(".personal-workspace-name")?.textContent).toBe("Research");
     expect(container.querySelector(".personal-sidebar-pins .sidebar-row-marker svg")).not.toBeNull();

@@ -21,11 +21,11 @@ vi.mock("@/app/useConnectionApi", async () => {
 });
 
 const workspace = (context_id: string, title: string, lifecycle: "open" | "closed"): DashboardContextDirectoryItemViewOutput =>
-  ({ context_id, title, lifecycle, layer: "workspace", parent_context_id: null, goal: null, revision: 1, availability: "available", waits_only_for_reply: false });
+  ({ context_id, title, lifecycle, layer: "workspace", parent_context_id: null, instructions: null, revision: 1, availability: "available", waits_only_for_reply: false });
 const workspaces = [{ ...workspace("first", "Research", "open"), descendant_context_ids: ["child"] }, workspace("other", "Operations", "open"), workspace("archived", "Old work", "closed")];
 const item = (context_id: string, goal: string, outcome: DashboardReceiptRowOutput["outcome"], created_at: number): DashboardReceiptRowOutput => ({
   context_id, work_item_id: goal, goal, outcome, phase: "active", pending_requests: [], results: [], unseen: false, unread_message_count: 0, version: 0,
-  summary: { context_id, cursor: "1", observed_at: 60, goal_status: "pending", originating_requests: [], created_at, outcome_at: null,
+  summary: { context_id, cursor: "1", observed_at: 60, originating_requests: [], created_at, outcome_at: null,
     elapsed_seconds: 10, active_seconds: 5, waiting_on_person_seconds: 0, step_count: 1, request_count: 0, open_request_count: 0,
     input_tokens: 16, output_tokens: 5, cost_basis: "estimated", cost: 0.01 },
 });
@@ -40,7 +40,7 @@ async function render({ personal = { steps: 0, seconds: 0 } }: { personal?: { st
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   // The workspace directory never lists Personal; the page learns it from the Personal Context read.
   client.setQueryData(queryKeys.contextDirectory("remote"), { observed_at: 60, items: workspaces });
-  client.setQueryData(queryKeys.personalContext("remote"), { context_id: "personal", layer: "personal", parent_context_id: null, title: null, goal: "", lifecycle: "open", revision: 1, cursor: "1", observed_at: 60, application_count: 0, responsible: null });
+  client.setQueryData(queryKeys.personalContext("remote"), { context_id: "personal", layer: "personal", parent_context_id: null, title: null, instructions: "", lifecycle: "open", revision: 1, cursor: "1", observed_at: 60, application_count: 0, responsible: null });
   const rows = [
     item("first", "Timer check", "waiting", 20),
     item("child", "Waiting on approval", "needs_you", 25),

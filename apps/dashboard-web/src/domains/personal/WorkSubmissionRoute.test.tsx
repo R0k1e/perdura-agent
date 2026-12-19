@@ -59,16 +59,16 @@ describe("committed submission review", () => {
     setLocale(locale);
     const runtimeDefaultEndpointName = "Assistant";
     const workspaceName = "Price watch";
-    const goal = "Watch daily prices for all the listed suppliers and record each change. ".repeat(15);
+    const instructions = "Watch daily prices for all the listed suppliers and record each change. ".repeat(15);
     const submission = (source: string) => ({ context_id: source, result_id: `from-${source}`, source_context_id: source, source_run_id: "run", title: "Weekly report", resources: [{ resource_id: "report", name: "report.pdf", media_type: "application/pdf" }], primary_resource_id: null, work_item_id: "item", version: 1, committed_at: 1 });
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
       const path = new URL(String(input)).pathname;
       if (path.endsWith("/personal-context")) return Response.json({ context_id: "personal", responsible: null });
-      if (path.endsWith("/workspaces")) return Response.json({ observed_at: 1, items: [{ context_id: "workspace", title: workspaceName, title_is_fallback: false, goal, layer: "workspace", parent_context_id: "personal", lifecycle: "open", revision: 1, availability: "available" }] });
+      if (path.endsWith("/workspaces")) return Response.json({ observed_at: 1, items: [{ context_id: "workspace", title: workspaceName, title_is_fallback: false, instructions, layer: "workspace", parent_context_id: "personal", lifecycle: "open", revision: 1, availability: "available" }] });
       const source = path.split("/contexts/")[1]?.split("/")[0] ?? "";
       if (path.endsWith("/progress")) return Response.json({ context_id: source, cursor: "1", observed_at: 1, pending_requests: [], runs: [], plan_counts: null, attention_run_id: null, continuation_conditions: [], work_items: [] });
       if (path.includes("/results/")) return Response.json({ context_id: source, cursor: "1", observed_at: 1, submission: submission(source), versions: [] });
-      return Response.json({ context_id: source, layer: "workspace", parent_context_id: null, title: "Watch prices", goal: "Watch prices", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: { endpoint_id: `context:${source}`, display_name: runtimeDefaultEndpointName, role: "Workspace agent", driver: { model_id: null, description: "" } } });
+      return Response.json({ context_id: source, layer: "workspace", parent_context_id: null, title: "Watch prices", instructions: "Watch prices", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: { endpoint_id: `context:${source}`, display_name: runtimeDefaultEndpointName, role: "Workspace agent", driver: { model_id: null, description: "" } } });
     });
     vi.spyOn(globalThis, "fetch").mockImplementation(createDashboardTestFetch(fetch));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -81,7 +81,7 @@ describe("committed submission review", () => {
       await act(async () => root.render(dialog("workspace")));
       await act(async () => { await vi.waitFor(() => expect(head()).toContain(workspaceName), untilObserved); });
       expect(head()).not.toContain(runtimeDefaultEndpointName);
-      expect(head()).not.toContain(goal);
+      expect(head()).not.toContain(instructions);
       await act(async () => root.render(dialog("personal")));
       await act(async () => { await vi.waitFor(() => expect(head()).toContain(personalAgent), untilObserved); });
       expect(head()).not.toContain(runtimeDefaultEndpointName);

@@ -71,14 +71,14 @@ function WorkHead({ api, target, context, directory, unavailable, stoppedReason 
   const root = receipts[0]?.data?.totals;
   const pages = receipts.flatMap(read => read.data === undefined ? [] : [read.data]);
   const agentStatus = useHeaderAgentStatus(target, progress.data, context.lifecycle);
-  const [editing, setEditing] = useState<"title" | "goal" | null>(null);
+  const [editing, setEditing] = useState<"title" | "instructions" | null>(null);
   const open = context.lifecycle === "open";
-  // The Personal Agent's goal is its internal system instruction, not a description for the reader.
+  // The Personal Agent's instructions are its internal system instruction, not a description for the reader.
   const personal = context.layer === "personal";
   const title = viewWorkspaceTitle(context);
   const actionsAnchor = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLElement | null>(null);
-  const openEditor = (field: "title" | "goal", close: () => void) => {
+  const openEditor = (field: "title" | "instructions", close: () => void) => {
     menuTrigger.current = actionsAnchor.current?.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? null;
     close();
     setEditing(field);
@@ -100,10 +100,10 @@ function WorkHead({ api, target, context, directory, unavailable, stoppedReason 
     actions={<div ref={actionsAnchor}><WorkspaceActionMenu target={target} title={title} lifecycle={context.lifecycle}
       before={close => open && !personal && target.runId === null ? <Grid columns="implicit" gap="tight" className="personal-work-action-list">
         <Button role="menuitem" variant="row" onClick={() => openEditor("title", close)}><PencilSimple size={16} aria-hidden="true" />{t("personal.renameWork")}</Button>
-        <Button role="menuitem" variant="row" onClick={() => openEditor("goal", close)}><NotePencil size={16} aria-hidden="true" />{t("personal.editGoal")}</Button>
+        <Button role="menuitem" variant="row" onClick={() => openEditor("instructions", close)}><NotePencil size={16} aria-hidden="true" />{t("personal.editInstructions")}</Button>
       </Grid> : null}
       after={close => open ? <ContextControls api={api} target={target} onAction={close} /> : null} /></div>}>
-    {personal ? <div className="personal-progress-goal"><p>{t("personal.personalAgentDescription")}</p></div> : context.goal.trim() === "" ? null : <div className="personal-progress-goal"><WorkMetadataText field="goal" text={context.goal} /></div>}
+    {personal ? <div className="personal-progress-goal"><p>{t("personal.personalAgentDescription")}</p></div> : context.instructions.trim() === "" ? null : <div className="personal-progress-goal"><WorkMetadataText field="instructions" text={context.instructions} /></div>}
     {root !== undefined ? <WorkFigures layout="summary" totals={summaryTotals(workspaceTotals(root, pages.map(page => page.totals)))} /> : null}
   </PageHead>{editing === null ? null : <WorkMetadataDialog key={editing} api={api} target={target} document={context} field={editing} onClose={() => setEditing(null)} returnFocusRef={menuTrigger} />}</div>;
 }

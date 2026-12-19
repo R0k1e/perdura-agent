@@ -36,7 +36,7 @@ export function stoppedRunId(runs: readonly Pick<DashboardRunSummaryViewOutput, 
 export function finalStops(items: readonly ActivityItem[], stoppedRunOf: (contextId: string) => string | null): ReadonlySet<ActivityItem> {
   const newest = new Map<string, number>();
   for (const item of items) {
-    if (item.kind !== "step_outcome" && item.kind !== "goal_returned" && item.kind !== "step") continue;
+    if (item.kind !== "step_outcome" && item.kind !== "run_returned" && item.kind !== "step") continue;
     const key = JSON.stringify([item.context_id, item.run_id]);
     newest.set(key, Math.max(newest.get(key) ?? 0, item.source_seq));
   }
@@ -70,7 +70,7 @@ export function jobRecord(items: readonly ActivityItem[], stoppedRunOf: (context
   };
   for (const item of ordered) {
     // Every Step has its own fact; the outcome facts only add what a Step ended with.
-    if (item.kind === "goal_returned" || (item.kind === "step_outcome" && !stops.has(item))) continue;
+    if (item.kind === "run_returned" || (item.kind === "step_outcome" && !stops.has(item))) continue;
     if (item.kind === "step") {
       if (stoppedSteps.has(item.step_id)) continue;
       const wake = item.run_wake_message_id ?? null;

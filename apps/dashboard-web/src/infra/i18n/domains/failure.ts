@@ -69,7 +69,6 @@ export const failure = {
   },
   connectionRecovery: "Check that Perdura is running and this connection is reachable, then retry. For a remote connection, check Tailscale on both devices.",
   connectionDetails: "Connection details",
-  goalDetails: "Goal failure details",
   httpStatus: "HTTP {status}",
   contentTypeLabel: "Content-Type:",
   allowedMethodsLabel: "Allow:",

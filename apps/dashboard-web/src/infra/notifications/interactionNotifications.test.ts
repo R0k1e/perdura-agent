@@ -166,7 +166,7 @@ describe("interaction notification coordinator", () => {
 
 describe("attention arrivals", () => {
   it("states pending requests and unread alerts as one kind of arrival", () => {
-    const source = { waits_only_for_reply: false, context_id: "context-1", parent_context_id: null, layer: "workspace", title: "Release automation", goal: null, lifecycle: null, revision: null, availability: "available" } as const;
+    const source = { waits_only_for_reply: false, context_id: "context-1", parent_context_id: null, layer: "workspace", title: "Release automation", instructions: null, lifecycle: null, revision: null, availability: "available" } as const;
     const arrivals = attentionArrivals("local", {
       observed_at: 1, failed_runs: [], submissions: [], sources: [source],
       pending_requests: [{ context_id: "context-1", channel_id: "channel-1", message_id: "interaction-1", title: "Approve publication", description: "Publish package", permissions: [], asked_at: 1 }],

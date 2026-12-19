@@ -147,7 +147,7 @@ it("words every state, tier and label of the inventory in Chinese, leaving only 
       ],
     };
     const context = (id: string, title: string, lifecycle: "open" | "closed" | null, availability: "available" | "unavailable") =>
-      ({ context_id: id, title, goal: null, lifecycle, availability, layer: "workspace", parent_context_id: null, revision: 1, waits_only_for_reply: false }) as DashboardContextDirectoryItemViewOutput;
+      ({ context_id: id, title, instructions: null, lifecycle, availability, layer: "workspace", parent_context_id: null, revision: 1, waits_only_for_reply: false }) as DashboardContextDirectoryItemViewOutput;
     const contexts = [context("ctx-open", "Supplier review", "open", "available"), context("ctx-closed", "Release notes", "closed", "available"), context("ctx-lost", "Imported pages", null, "unavailable")];
     const names = contexts.map((entry) => entry.title ?? "");
     await act(async () => root.render(<>

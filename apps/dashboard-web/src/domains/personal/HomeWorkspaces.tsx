@@ -137,7 +137,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
       : request !== undefined ? [t(request.permissions.length === 0 ? "personal.receipt.awaitingAnswer" : "personal.receipt.awaitingApproval"), approvalTitle(request.title, request.permissions)].join(" · ")
       : activity === "failed" ? status.label
       : activity === "working" && current?.work != null ? [t("personal.agentLine.working"), current.work.goal].join(" · ")
-      : (activity === "waiting" || activity === "idle") && timer !== null && item.firings_held_until == null ? t("personal.waitingForTimerAt", { at: timer })
+      : (activity === "waiting" || activity === "idle") && timer !== null ? t("personal.waitingForTimerAt", { at: timer })
       : activity === "waiting" && current?.work != null ? [status.label, current.work.goal].join(" · ")
       : activity === "idle" && results.length > 0 ? [t("personal.receiptDirectory.states.delivered"), formatAbsoluteInstant(results[0].committed_at)].join(" · ")
       : status.label;
@@ -169,8 +169,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
   const pausedIds = new Set(paused.map(row => row.item.context_id));
   const idle = active.filter(row => !waitingIds.has(row.item.context_id) && !workingIds.has(row.item.context_id) && !pausedIds.has(row.item.context_id))
     .sort((left, right) => (right.current?.updated_at ?? right.item.created_at ?? 0) - (left.current?.updated_at ?? left.item.created_at ?? 0));
-  // Held firings admit no work until the person acts, so they have no next time to list.
-  const triggers = active.filter(row => row.item.firings_held_until == null).flatMap(row => (row.current?.triggers ?? []).flatMap(trigger => trigger.next_fire_at == null ? [] : [{ row, trigger, at: trigger.next_fire_at }]))
+  const triggers = active.flatMap(row => (row.current?.triggers ?? []).flatMap(trigger => trigger.next_fire_at == null ? [] : [{ row, trigger, at: trigger.next_fire_at }]))
     .sort((left, right) => left.at - right.at);
   const expandedId = expanded === null || waitingIds.has(expanded ?? "") ? expanded : waiting[0]?.item.context_id;
   const unreadDeliveries = rows.reduce((sum, row) => sum + row.newDeliveries, 0);
@@ -219,7 +218,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
         detail={<Text role="metadata"><time dateTime={new Date(at * 1000).toISOString()}>{formatAbsoluteInstant(at)}</time>{[period(trigger.source)].filter(Boolean).map(value => ` · ${value}`)}</Text>}
         meta={null} onOpen={() => onNavigate(row.target, "triggers")} />)} />
       <HomeBlock block="idle" preview rows={idle.map(row => <DetailActionRow key={row.item.context_id} title={<WorkspaceName title={row.title} tone="neutral" />}
-        detail={row.item.firings_held_until != null ? <Text role="metadata">{row.status.label}</Text> : row.current?.updated_at == null ? null : <Text role="metadata">{t("personal.homeNow.updated", { at: formatAbsoluteInstant(row.current.updated_at) })}</Text>}
+        detail={row.current?.updated_at == null ? null : <Text role="metadata">{t("personal.homeNow.updated", { at: formatAbsoluteInstant(row.current.updated_at) })}</Text>}
         meta={row.current === undefined ? null : <>{formatSpanTotal(row.current.totals.active_seconds)}<br />{workCost(row.current.totals).value}</>} onOpen={row.open} />)} />
     </>}
   </Grid>;

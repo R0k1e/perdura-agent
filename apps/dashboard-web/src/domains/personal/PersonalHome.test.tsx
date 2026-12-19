@@ -20,7 +20,7 @@ it.each([false, true])("converges local multi-query read failures into one notic
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const submission = { context_id: "healthy", source_context_id: null, source_run_id: null, result_id: "report", title: "Healthy report", primary_resource_id: null, resources: [{ resource_id: "report-resource", name: "report.md" }], work_item_id: "work", version: 1, committed_at: 1 };
   if (retained) {
-    client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 1, items: [{ context_id: "healthy", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Healthy workspace", goal: "Read evidence", lifecycle: "open", revision: 1 }] });
+    client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 1, items: [{ context_id: "healthy", layer: "workspace", parent_context_id: "personal", availability: "available", title: "Healthy workspace", instructions: "Read evidence", lifecycle: "open", revision: 1 }] });
     client.setQueryData(queryKeys.contextAttention("local"), { observed_at: 1, sources: [], pending_requests: [], alerts: [], failed_runs: [], submissions: [{ ...submission, title: "Latest attention report", unseen: true }] });
 
   }
@@ -49,7 +49,7 @@ it("lists a workspace waiting on a timer in the block its filter counts, with th
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const unnamed = "abcdef0123456789".repeat(4);
   const workspace = (title: string, extra: Partial<DashboardContextDirectoryItemViewOutput> = {}): DashboardContextDirectoryItemViewOutput => ({
-    context_id: title, title: `${title} desk`, goal: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
+    context_id: title, title: `${title} desk`, instructions: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
   });
   const run = { context_id: "Timer", run_id: unnamed, name: unnamed, admitted_at: 20, phase: "waiting" as const };
   const items = [
@@ -108,16 +108,16 @@ it.each([[Locale.EN, "Telegram", "飞书"], [Locale.ZH_CN, "飞书", "Telegram"]
   } finally { await act(async () => root.unmount()); setLocale(previousLocale); }
 });
 
-it("lists a workspace whose work failed as waiting for the person, counted as attention counts it, with its held timer not scheduled", async () => {
+it("lists a workspace whose work failed as waiting for the person, counted as attention counts it", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const failedRun = { context_id: "Recurring", run_id: "failed", name: "Tick", admitted_at: 30, phase: "failed" as const, failure_cause: "model_request_failed" as const };
   const workspace = (title: string, extra: Partial<DashboardContextDirectoryItemViewOutput> = {}): DashboardContextDirectoryItemViewOutput => ({
-    context_id: title, title: `${title} desk`, goal: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
+    context_id: title, title: `${title} desk`, instructions: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
   });
   const items = [
     workspace("Quiet"),
-    workspace("Recurring", { latest_run: failedRun, failed_run_count: 1, next_timer_fire_at: 300, firings_held_until: "retry" }),
+    workspace("Recurring", { latest_run: failedRun, failed_run_count: 1, next_timer_fire_at: 300 }),
   ];
   const totals = { active_seconds: 10, step_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };
   client.setQueryData(queryKeys.homeDirectory("local"), { observed_at: 40, items, home: [{
@@ -132,9 +132,7 @@ it("lists a workspace whose work failed as waiting for the person, counted as at
     await vi.waitFor(() => expect(container.querySelector("[data-home-block=waiting]")?.textContent).toContain("Recurring desk"), untilObserved);
     const waiting = container.querySelector("[data-home-block=waiting]");
     expect(waiting?.querySelector(".status-dot")?.classList.contains("is-danger")).toBe(true);
-    expect(waiting?.textContent).toContain(t("personal.agentLine.firingsHeldRetry"));
     expect(container.querySelector("[data-home-block=idle]")?.textContent).not.toContain("Recurring desk");
-    expect(container.querySelector("[data-home-block=next]")).toBeNull();
     const chip = [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.startsWith(t("personal.receiptDirectory.states.waitingOnYou")));
     expect(chip?.textContent).toBe(`${t("personal.receiptDirectory.states.waitingOnYou")} 1`);
     await act(async () => waiting?.querySelector<HTMLButtonElement>("li button")?.click());
@@ -148,7 +146,7 @@ it.each([Locale.EN, Locale.ZH_CN])("lists a paused workspace as paused in %s, no
   setLocale(locale);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const workspace = (title: string, extra: Partial<DashboardContextDirectoryItemViewOutput> = {}): DashboardContextDirectoryItemViewOutput => ({
-    context_id: title, title: `${title} desk`, goal: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
+    context_id: title, title: `${title} desk`, instructions: `Handle ${title} work`, revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false, ...extra,
   });
   const items = [
     workspace("Quiet"),
@@ -174,7 +172,7 @@ it("reads a Chinese interval schedule naturally under Next", async () => {
   setLocale(Locale.ZH_CN);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const items: DashboardContextDirectoryItemViewOutput[] = [{
-    context_id: "Ticker", title: "定时器", goal: "每 45 秒提醒", revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false,
+    context_id: "Ticker", title: "定时器", instructions: "每 45 秒提醒", revision: 1, lifecycle: "open", layer: "workspace", availability: "available", parent_context_id: "personal", waits_only_for_reply: false,
     latest_run: { context_id: "Ticker", run_id: "tick", name: "Tick", admitted_at: 20, phase: "waiting" }, next_timer_fire_at: 300,
   }];
   const totals = { active_seconds: 1, step_count: 1, input_tokens: 0, output_tokens: 0, cost: 0, cost_basis: "billed", received_count: 0, answered_count: 0 };

@@ -36,7 +36,7 @@ describe("personal sidebar destinations", () => {
 it("opens the canonical workspace directory from its heading", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div"), root = createRoot(container), open = vi.fn(), navigate = vi.fn();
-  const item = { waits_only_for_reply: false, layer: "workspace", parent_context_id: null, goal: "Deliver a report", revision: 1, availability: "available" } as const;
+  const item = { waits_only_for_reply: false, layer: "workspace", parent_context_id: null, instructions: "Deliver a report", revision: 1, availability: "available" } as const;
   try {
     await act(async () => root.render(<PersonalSidebar brand="Perdura" brandAction={null} active="home" activeTarget={null} labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[]} onNavigate={navigate} onOpenWork={open} footer={null} connectionId="remote" personalContextId="personal" entries={[{ ...item, layer: "personal", context_id: "personal", title: "Personal", lifecycle: "open" }, { ...item, context_id: "root-work", title: "Top-level workspace", lifecycle: "open" }, { ...item, context_id: "old-work", title: "Archived workspace", lifecycle: "closed" }]} />));
     const group = container.querySelector(".personal-sidebar-pins");
@@ -53,7 +53,7 @@ it("opens the canonical workspace directory from its heading", async () => {
 it("marks ordinary and pinned workspaces current only for the exact connection and Context", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div"), root = createRoot(container);
-  const item = { waits_only_for_reply: false, context_id: "same-context", title: "Ordinary workspace", parent_context_id: null, layer: "workspace", goal: "Goal", revision: 1, availability: "available", lifecycle: "open" } as const;
+  const item = { waits_only_for_reply: false, context_id: "same-context", title: "Ordinary workspace", parent_context_id: null, layer: "workspace", instructions: "Goal", revision: 1, availability: "available", lifecycle: "open" } as const;
   const render = (connectionId: string, pinnedHere: boolean) => <PersonalSidebar brand="Perdura" brandAction={null} active={null} activeTarget={{ connectionId, contextId: "same-context" }} labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[{ connectionId: pinnedHere ? "remote" : "other", contextId: "same-context", title: "Pinned workspace" }]} connectionId="remote" personalContextId="personal" entries={[item]} onNavigate={vi.fn()} onOpenWork={vi.fn()} footer={null} />;
   try {
     await act(async () => root.render(render("remote", false)));
@@ -77,7 +77,7 @@ it("names an unavailable workspace without claiming it is idle and preserves its
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div"), root = createRoot(container), openWork = vi.fn();
   try {
-    await act(async () => root.render(<PersonalSidebar brand="Perdura" brandAction={null} active={null} activeTarget={null} labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[]} connectionId="remote" entries={[{ waits_only_for_reply: false, layer: "workspace", context_id: "opaque-owner", parent_context_id: null, availability: "unavailable", title: null, goal: null, lifecycle: null, revision: null }]} onNavigate={vi.fn()} onOpenWork={openWork} footer={null} />));
+    await act(async () => root.render(<PersonalSidebar brand="Perdura" brandAction={null} active={null} activeTarget={null} labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[]} connectionId="remote" entries={[{ waits_only_for_reply: false, layer: "workspace", context_id: "opaque-owner", parent_context_id: null, availability: "unavailable", title: null, instructions: null, lifecycle: null, revision: null }]} onNavigate={vi.fn()} onOpenWork={openWork} footer={null} />));
     const row = container.querySelector<HTMLButtonElement>(".personal-sidebar-pins .sidebar-row");
     expect(row?.querySelector(".personal-workspace-name")?.textContent).toBe("Work source");
     expect(row?.querySelector(".personal-workspace-unavailable")?.textContent).toBe("Unavailable");
@@ -113,7 +113,7 @@ it.each([
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div"), root = createRoot(container);
   const run = { context_id: "work", run_id: "run", name: "Run", phase, admitted_at: 1, started_at: 1, settled_at: null, failure: null, wait_reason: null };
-  const item = { waits_only_for_reply: false, context_id: "work", title: "Work", parent_context_id: null, layer: "workspace", goal: "Goal", revision: 1, availability: "available", lifecycle: "open", pending_request_count: pending, failed_run_count: phase === "failed" ? 1 : 0, latest_run: run } as const;
+  const item = { waits_only_for_reply: false, context_id: "work", title: "Work", parent_context_id: null, layer: "workspace", instructions: "Goal", revision: 1, availability: "available", lifecycle: "open", pending_request_count: pending, failed_run_count: phase === "failed" ? 1 : 0, latest_run: run } as const;
   try {
     await act(async () => root.render(<PersonalSidebar brand="Perdura" brandAction={null} active={null} activeTarget={null} labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[]} entries={[item]} connectionId="remote" personalContextId="personal" onNavigate={vi.fn()} onOpenWork={vi.fn()} footer={null} />));
     expect(container.querySelector(`.personal-sidebar-pins .status-dot.${marker}`)).not.toBeNull();
@@ -129,7 +129,7 @@ it.each([
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div"), root = createRoot(container);
   const run = { context_id: "work", run_id: "run", name: "Run", phase, admitted_at: 1, started_at: 1, settled_at: null, failure: null, wait_reason: null };
-  const item = { waits_only_for_reply: false, context_id: "work", title: "Work", parent_context_id: null, layer: "workspace", goal: "Goal", revision: 1, availability: "available", lifecycle: "open", pending_request_count: 0, failed_run_count: phase === "failed" ? 1 : 0, latest_run: run, next_timer_fire_at: next, unread_count: 0, first_unread: null } as const;
+  const item = { waits_only_for_reply: false, context_id: "work", title: "Work", parent_context_id: null, layer: "workspace", instructions: "Goal", revision: 1, availability: "available", lifecycle: "open", pending_request_count: 0, failed_run_count: phase === "failed" ? 1 : 0, latest_run: run, next_timer_fire_at: next, unread_count: 0, first_unread: null } as const;
   try {
     await act(async () => root.render(<PersonalSidebar brand="Perdura" brandAction={null} active={null} activeTarget={null} labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[]} entries={[item]} connectionId="remote" personalContextId="personal" onNavigate={vi.fn()} onOpenWork={vi.fn()} footer={null} />));
     expect(container.querySelector(".personal-sidebar-pins .personal-sidebar-timer") !== null).toBe(clock);
@@ -140,7 +140,7 @@ it.each([
 it("marks a workspace with unread messages from its directory entry and opens it at the first one", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div"), root = createRoot(container), openWork = vi.fn();
-  const read = { waits_only_for_reply: false, context_id: "unread", title: "Unread work", parent_context_id: null, layer: "workspace", goal: "Goal", revision: 1, availability: "available", pending_request_count: 0, lifecycle: "open", unread_count: 0, first_unread: null } as const;
+  const read = { waits_only_for_reply: false, context_id: "unread", title: "Unread work", parent_context_id: null, layer: "workspace", instructions: "Goal", revision: 1, availability: "available", pending_request_count: 0, lifecycle: "open", unread_count: 0, first_unread: null } as const;
   const unread = { ...read, unread_count: 2, first_unread: { channel_id: "operator", message_id: "first-unread" } } as const;
   const fetch = vi.spyOn(globalThis, "fetch");
   const render = (item: typeof read | typeof unread) => root.render(<PersonalSidebar brand="Perdura" brandAction={null} active={null} activeTarget={null} connectionId="local" entries={[item]} labels={{ search: "Search", home: "Home", work: "Work", settings: "Settings" }} pinnedLabel="Pinned" pins={[{ connectionId: "local", contextId: "unread", title: "Unread work" }]} onNavigate={vi.fn()} onOpenWork={openWork} footer={null} />);

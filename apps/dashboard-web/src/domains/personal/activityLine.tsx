@@ -156,7 +156,7 @@ export function activityLine(item: ActivityItem): ActivityLineParts {
       return { lead: t("personal.stepNumber", { number: stepNumber(item.step_seq) }), ...(item.intent_summary == null ? {} : { subject: t("failure.agentNote", { note: item.intent_summary }) }), ...(ended === undefined ? {} : { meta: ended }) };
     }
     case "step_outcome": return item.terminal.interrupted ? interruptedLine(item.step_seq) : { lead: t(item.terminal.kind === "cancelled" ? "personal.activityLine.stepStopped" : "personal.activityLine.stepFailed", { number: stepNumber(item.step_seq) }), ...(item.terminal.kind === "cancelled" ? {} : { meta: stepFailureReason(item.terminal.error) }) };
-    case "goal_returned": return {
+    case "run_returned": return {
       lead: t("personal.activityLine.finished"),
       subject: item.run_title,
       after: ` · ${item.result_count > 0 ? t("personal.activityLine.resultCount", { count: item.result_count }) : t(`personal.activityLine.trigger.${item.trigger}`)}`,
