@@ -78,7 +78,6 @@ from perdura.kernel.context.commands import (
 )
 from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.conversation_projection import (
-    code_reply_owns_input,
     conversation_candidate_runs,
     conversation_origin_was_admitted,
     is_completed_blocking_approval_reply,
@@ -328,8 +327,7 @@ class ContextConversationDispatcher:
                         item.source_message_id
                     ).sender_endpoint_id
                     != context_endpoint_id(context_id)
-                    and item.assigned_run_id is None
-                    and not item.claimed
+                    and item.unowned
                     and not conversation_origin_was_admitted(
                         state,
                         RunCommunicationOrigin(
@@ -407,7 +405,7 @@ class ContextConversationDispatcher:
                     )
                 state = await self._contexts.current(context_id)
             for pending in state.conversation_inputs:
-                if pending.channel_id is None or pending.assigned_run_id is not None:
+                if pending.channel_id is None or not pending.unowned:
                     continue
                 if state.communication.posted_message(
                     pending.source_message_id
@@ -419,11 +417,7 @@ class ContextConversationDispatcher:
                     for item in current.conversation_inputs
                     if item.message_id == pending.message_id
                 )
-                if (
-                    actual.channel_id is None
-                    or actual.assigned_run_id is not None
-                    or actual.claimed
-                ):
+                if actual.channel_id is None or not actual.unowned:
                     continue
                 previous_runs = tuple(
                     str(delivery.run_id)
@@ -432,9 +426,7 @@ class ContextConversationDispatcher:
                     )
                 )
                 posted = current.communication.posted_message(actual.source_message_id)
-                if is_completed_blocking_approval_reply(
-                    current, posted
-                ) or code_reply_owns_input(current, posted):
+                if is_completed_blocking_approval_reply(current, posted):
                     continue
                 candidates = conversation_candidate_runs(current, posted)
                 if len(candidates) > 1 or (

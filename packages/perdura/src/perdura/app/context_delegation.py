@@ -58,7 +58,6 @@ from perdura.kernel.communication.models import (
 from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.commands import ContextCommandRefused
 from perdura.kernel.context.conversation import ContextConversationInput
-from perdura.kernel.context.conversation_projection import code_reply_owns_input
 from perdura.kernel.context.delegation import (
     RECEIVE_DELEGATION,
     RECORD_DELEGATION,
@@ -682,18 +681,10 @@ class ContextDelegations:
         operator = operator_channel_id(personal_id)
         person = dashboard_endpoint_id(personal_id)
         for pending in personal.conversation_inputs:
-            if (
-                pending.channel_id != operator
-                or pending.assigned_run_id is not None
-                or pending.claimed
-            ):
+            if pending.channel_id != operator or not pending.unowned:
                 continue
             posted = personal.communication.posted_message(pending.source_message_id)
-            if (
-                posted.sender_endpoint_id != person
-                or posted.reply_to is None
-                or code_reply_owns_input(personal, posted)
-            ):
+            if posted.sender_endpoint_id != person or posted.reply_to is None:
                 continue
             record = self._route_of(personal, posted)
             if record is None:
@@ -871,14 +862,10 @@ class ContextDelegations:
             return
         own = context_endpoint_id(context_id)
         for pending in state.conversation_inputs:
-            if (
-                pending.channel_id is None
-                or pending.assigned_run_id is not None
-                or pending.claimed
-            ):
+            if pending.channel_id is None or not pending.unowned:
                 continue
             posted = state.communication.posted_message(pending.source_message_id)
-            if posted.sender_endpoint_id == own or code_reply_owns_input(state, posted):
+            if posted.sender_endpoint_id == own:
                 continue
             value = MessageEventValue(
                 id=posted.message_id,

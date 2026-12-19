@@ -264,6 +264,20 @@ class ResolvedContext(BaseModel):
         return reading
 
 
+def resolved_secrets(lineage: ContextLineage) -> tuple[ResolvedSecret, ...]:
+    """What each secret name means to the leaf: the nearest statement decides."""
+
+    secrets: dict[SecretName, ResolvedSecret] = {}
+    for node, revision in zip(lineage.nodes, lineage.revisions, strict=True):
+        for binding in node.declarations.secret_bindings:
+            secrets[binding.name] = ResolvedSecret(
+                name=binding.name, binding=binding, origin=revision
+            )
+        for name in node.declarations.disabled_secrets:
+            secrets[name] = ResolvedSecret(name=name, binding=None, origin=revision)
+    return tuple(secrets[name] for name in sorted(secrets))
+
+
 def resolve_context(
     lineage: ContextLineage,
     *,
@@ -282,7 +296,6 @@ def resolve_context(
     if isinstance(defaults, ResolvedSettings):
         scopes.update({name: defaults.origin.get(name) for name in values})
     plugins: dict[PluginName, ResolvedPlugin] = {}
-    secrets: dict[SecretName, ResolvedSecret] = {}
     permission_scopes: list[ResolvedPermissionDeclarations] = []
     for node, revision in zip(lineage.nodes, lineage.revisions, strict=True):
         declarations = node.declarations
@@ -305,12 +318,6 @@ def resolve_context(
             )
         for name in declarations.disabled_plugins:
             plugins[name] = ResolvedPlugin(name=name, binding=None, origin=revision)
-        for binding in declarations.secret_bindings:
-            secrets[binding.name] = ResolvedSecret(
-                name=binding.name, binding=binding, origin=revision
-            )
-        for name in declarations.disabled_secrets:
-            secrets[name] = ResolvedSecret(name=name, binding=None, origin=revision)
 
     for name, override in (("sandbox", run_sandbox), ("approval", run_approval)):
         if override is not None:
@@ -342,5 +349,5 @@ def resolve_context(
             for name, origin in origins.items()
         ),
         plugins=tuple(plugins[name] for name in sorted(plugins)),
-        secrets=tuple(secrets[name] for name in sorted(secrets)),
+        secrets=resolved_secrets(lineage),
     )

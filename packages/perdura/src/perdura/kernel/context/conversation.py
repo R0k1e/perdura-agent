@@ -46,6 +46,12 @@ class ContextConversationInput(BaseModel):
     def claimed(self) -> bool:
         return self.claimed_by is not None
 
+    @property
+    def unowned(self) -> bool:
+        """Whether no Run holds this input and no consumer took it."""
+
+        return self.assigned_run_id is None and self.claimed_by is None
+
 
 class RunCommunicationOrigin(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

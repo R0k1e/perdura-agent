@@ -290,6 +290,11 @@ class CodeRunSettlement(BaseModel):
     claimed_message_id: MessageId | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Answers that came for waits this CodeRun lost with its process. The
+    # inference that reads this settlement reads them with it.
+    unread_answers: tuple[MessageId, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     value_excerpt: str | None = None
     # What the code left in me.context, against what it read; the Context
     # applies it at settlement and keeps it in its own fact, not here.

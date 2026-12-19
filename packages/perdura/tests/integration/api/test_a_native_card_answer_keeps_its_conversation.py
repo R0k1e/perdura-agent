@@ -5,7 +5,6 @@ every kind of card a CodeRun can ask, through the HTTP requests the Dashboard
 sends, and the conversation is read back before and after a Host restart.
 """
 
-import threading
 from pathlib import Path
 
 import anyio
@@ -15,17 +14,18 @@ from helpers.conversation_runs import (
     personal_context_id,
     post_directed_message,
 )
+from helpers.holding_inference import HELD_TURN, HoldingInference
 from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import (
     QueuedInferenceServer,
-    ScriptedTurn,
     code_tool_turn,
     configure_local_provider,
     execute_python_turn,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
+from perdura.abi.tool.communication_message import AWAIT_MESSAGE_REPLY
 from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import InteractionRequestContent
 from perdura.kernel.context.code_run_state import CodeRunOutcome
@@ -100,24 +100,6 @@ _CARDS: tuple[tuple[str, dict[str, object], dict[str, object]], ...] = (
         {"count": 2},
     ),
 )
-
-_HELD = "I will wait for the answer."
-
-
-class _HoldingInference(QueuedInferenceServer):
-    """Keeps the inference that asks for the held turn open until released."""
-
-    def __init__(self, *responses: ScriptedTurn) -> None:
-        super().__init__(responses)
-        self.holding = threading.Event()
-        self.release = threading.Event()
-
-    def _select_response(self) -> ScriptedTurn:
-        turn = super()._select_response()
-        if turn == _HELD:
-            self.holding.set()
-            self.release.wait(RUNTIME_OBSERVATION_BUDGET_SECONDS)
-        return turn
 
 
 def _quiet(state: ContextState) -> bool:
@@ -217,27 +199,25 @@ async def test_every_card_is_answered_and_its_conversation_loads_after_a_restart
                     what=f"the code that asked card {index} to end",
                 )
                 run = settled.code_runs.settled[-1]
-                # Storing a secret changes the Context's declarations, which
-                # decides by itself whether running code may continue.
-                if card != _SECRET or "rejected" in answer:
-                    assert run.outcome is CodeRunOutcome.SUCCEEDED, (
-                        run.traceback or run.detail
-                    )
+                assert run.outcome is CodeRunOutcome.SUCCEEDED, (
+                    run.traceback or run.detail
+                )
                 await _conversation(host, context)
             before = await _conversation(host, context)
+            # Each card was awaited, so its code is the one consumer and no
+            # inference was opened for an answer.
             for identity in answers:
                 for row in _deliveries(before[identity]):
                     assert row["phase"] == "consumed"
-                    # Whichever Run held the answer, the receiver it names is
-                    # the inference that took exactly this answer.
-                    receiver = next(
-                        run
-                        for run in settled.runs
-                        if run.invocation.operation_id == row["inference_operation_id"]
-                    )
-                    origin = receiver.invocation.communication_origin
-                    assert origin is not None
-                    assert origin.message_id == identity
+                    assert "inference_operation_id" not in row
+                    claim = row["claimed_by"]
+                    assert isinstance(claim, dict)
+                    assert claim["kind"] == "code"
+            assert not {
+                str(origin.message_id)
+                for run in settled.runs
+                if (origin := run.invocation.communication_origin) is not None
+            }.intersection(answers)
 
         async with open_lane_host(tmp_path) as host:
             after = await _conversation(host, context)
@@ -281,9 +261,9 @@ async def test_a_message_sent_during_an_inference_names_what_took_it(
     kind: str | None,
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    with _HoldingInference(
+    with HoldingInference(
         code_tool_turn("Ask for the file.", _asking_program(kind), background=True),
-        _HELD,
+        HELD_TURN,
         *(["Noted."] * 6),
     ) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
@@ -300,8 +280,12 @@ async def test_a_message_sent_during_an_inference_names_what_took_it(
                 context_id=context,
                 predicate=lambda state: _question(state) is not None
                 and (
-                    kind == "code"
-                    or any(not run.claimed_inline for run in state.code_runs.settled)
+                    any(
+                        operation.request.name == AWAIT_MESSAGE_REPLY
+                        for operation in state.unsettled_operations()
+                    )
+                    if kind == "code"
+                    else any(not run.claimed_inline for run in state.code_runs.settled)
                 ),
                 what="the question to be asked",
             )
@@ -316,7 +300,9 @@ async def test_a_message_sent_during_an_inference_names_what_took_it(
             assert posted.status_code == 200, posted.text
             reply = MessageId(posted.json()["message_id"])
             (held,) = _deliveries((await _conversation(host, context))[reply])
-            assert held["phase"] == "pending"
+            # Awaiting code takes the message as it arrives; anything else
+            # decides when the inference in flight has ended.
+            assert held["phase"] == ("consumed" if kind == "code" else "pending")
             inference.release.set()
             await wait_for_context_state(
                 server,
