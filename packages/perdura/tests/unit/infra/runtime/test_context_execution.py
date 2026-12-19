@@ -141,7 +141,9 @@ from perdura.kernel.context.metadata_commands import (
 from perdura.kernel.context.models import (
     ContextDeclarations,
 )
+from perdura.kernel.context.received_message import ContextMessageReceived
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
+from perdura.kernel.context.routing import DeliveryBasis
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
 from perdura.kernel.context.work.models import (
@@ -3452,6 +3454,22 @@ async def test_a_follow_up_under_a_delegated_request_reaches_its_workspace(
         item = workspace.work.require(delegated[_FIRST_ANCHOR])
         assert item.delegation is not None
         assert copy.reply_to == item.delegation.request_message_id
+        receipt = await opened.contexts.get_message(first, routed.message_id)
+        assert receipt is not None
+        assert isinstance(receipt[2].data, ContextMessageReceived)
+        routing = receipt[2].data.routing
+        assert routing is not None
+        assert (
+            routing.source_context_id,
+            routing.target_context_id,
+            routing.basis,
+            routing.delegation_id,
+        ) == (
+            _OWNER,
+            first,
+            DeliveryBasis.REPLY_CHAIN,
+            item.delegation.delegation_id,
+        )
         assert not any(
             received.source_message_id == follow_up
             for received in (await opened.contexts.current(second)).conversation_inputs

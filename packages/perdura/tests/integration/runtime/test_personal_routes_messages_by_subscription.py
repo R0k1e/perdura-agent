@@ -18,12 +18,15 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import (
+    SCRIPTED_MODEL_ID,
     QueuedInferenceServer,
     execute_python_turn,
     scripted_inference,
 )
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
+from returns.result import Success
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
@@ -58,12 +61,22 @@ async def test_twenty_messages_claimed_by_a_subscription_wake_personal_once_for_
     async with scripted_inference(
         tmp_path,
         monkeypatch,
-        (
-            execute_python_turn("File my mail as it arrives.", _SUBSCRIBE),
-            "Mail filing is on.",
-        ),
+        ("The supplier Workspace is ready.",),
     ) as inference:
         async with open_lane_host(tmp_path) as host:
+            created = await host.sdk.contexts.create(
+                ContextCreateRequest(
+                    instructions="Answer for the supplier contracts",
+                    spec=ContextCreateSpec(model_id=SCRIPTED_MODEL_ID, mcp_servers=[]),
+                ),
+                idempotency_key=IdempotencyKey("supplier-contracts"),
+            )
+            assert isinstance(created, Success), created
+            await _requests_settle(inference)
+            inference.enqueue_response(
+                execute_python_turn("File my mail as it arrives.", _SUBSCRIBE)
+            )
+            inference.enqueue_response("Mail filing is on.")
             context = await personal_context_id(host)
             await post_directed_message(host, context, "Please file my mail.")
             subscribed = await wait_for_context_state(
@@ -124,3 +137,7 @@ async def test_twenty_messages_claimed_by_a_subscription_wake_personal_once_for_
             woken = str(inference.received_payloads[-1]["messages"])
             assert "This mail is marked urgent" in woken
             assert "the server is down" in woken
+            # The prompt lists the Workspace, and the mail routed past the
+            # model since its last turn.
+            assert created.unwrap().context_id in woken
+            assert str(claimed[-1].source_message_id) in woken
