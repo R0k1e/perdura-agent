@@ -1218,8 +1218,7 @@ requested_arguments = {{
     "timeout": {timeout!r},
 }}
 try:
-    handle = await getattr(shell, requested_operation)(**requested_arguments)
-    result = await handle
+    result = await getattr(shell, requested_operation)(**requested_arguments)
     observation_report = {{"exit_code": result["exit_code"], "stdout": result["stdout"]}}
 except OperationFailed as error:
     assert error.error.code == "object_permission_denied", error
