@@ -96,7 +96,11 @@ def _correct_and_send(channel: str) -> str:
     reason="Creates one WorkItem, with its goal as quoted data.",
 )
 def _open(goal: str, based_on: str) -> str:
-    return _attempt(f"work.create({goal!r}, done_when='seen', based_on={based_on})")
+    return _attempt(
+        # An item left open would have the Runtime remind the Agent of it.
+        f"(await work.create({goal!r}, done_when='seen', based_on={based_on}))"
+        ".cancel(note='seen')"
+    )
 
 
 @local_launch_effect(
@@ -323,6 +327,9 @@ async def test_a_changed_instruction_stops_what_rested_on_it(
             "The instructions changed.",
             code_tool_turn("Finish.", complete),
             "Stopped.",
+            # The Runtime reminds an idle Agent of the item it left open.
+            "It waits.",
+            "It still waits.",
         ),
     ):
         async with open_lane_host(tmp_path) as host:
@@ -380,6 +387,8 @@ async def test_a_replaced_template_stops_the_delivery_built_from_it(
                 + deliver,
             ),
             "Delivered.",
+            # The Runtime may remind the Agent of the item it left open first.
+            "It is delivered.",
         ),
     ):
         async with open_lane_host(tmp_path) as host:
