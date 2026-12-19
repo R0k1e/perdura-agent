@@ -21,6 +21,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStopPoint,
     CodeRunSubmission,
 )
+from perdura.kernel.context.context_sections import ContextEdit
 from perdura.kernel.execution.namespace_state import (
     CodeRunContextBinding,
     CodeRuntimePreparation,
@@ -35,10 +36,6 @@ from perdura.kernel.execution.python_value import (
 )
 from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
-)
-from perdura.kernel.run.maintenance_round import (
-    MAINTENANCE_HISTORY_LIMIT,
-    MaintenanceEdit,
 )
 from perdura.primitive.identities import ContextId, OccurredAt
 from pydantic import ValidationError
@@ -105,20 +102,35 @@ class ResidentCodeRunExecutor:
                 detail=f"The sandbox process stopped while this CodeRun ran: {error}",
                 stopped_at=self._process.code_run_positions().get(token),
             )
-        tails = {"stdout_tail": result.stdout_tail, "stderr_tail": result.stderr_tail}
+        edit: ContextEdit | None = None
+        notes: tuple[str, ...] = ()
+        if result.context_edit is not None:
+            try:
+                edit = ContextEdit.model_validate(result.context_edit)
+            except ValidationError:
+                notes = (
+                    "me.context held something other than lists of entry dicts, "
+                    "so its edits did not apply.",
+                )
         if result.exit is CodeRunExit.NEEDS_DECISION and result.decision is not None:
             return CodeRunSettlement(
                 claim=claim,
                 outcome=CodeRunOutcome.NEEDS_DECISION,
                 decision=result.decision,
-                **tails,
+                stdout_tail=result.stdout_tail,
+                stderr_tail=result.stderr_tail,
+                context_edit=edit,
+                context_notes=notes,
             )
         if result.exit is CodeRunExit.CANCELLED:
             return CodeRunSettlement(
                 claim=claim,
                 outcome=CodeRunOutcome.CANCELLED,
                 detail=submission.cancel_reason or result.detail,
-                **tails,
+                stdout_tail=result.stdout_tail,
+                stderr_tail=result.stderr_tail,
+                context_edit=edit,
+                context_notes=notes,
             )
         if result.exit is not CodeRunExit.SUCCEEDED:
             line = result.failed_line
@@ -135,52 +147,10 @@ class ResidentCodeRunExecutor:
                         line=line, text=_source_line(submission.canonical_code, line)
                     )
                 ),
-                **tails,
-            )
-        if submission.maintenance_input is not None:
-            projection = result.value_projection
-            entries = None if projection is None else projection.value
-            if submission.maintenance_input.edit is not None:
-                try:
-                    edit = MaintenanceEdit.model_validate(entries)
-                except ValidationError:
-                    return CodeRunSettlement(
-                        claim=claim,
-                        outcome=CodeRunOutcome.FAILED,
-                        detail="Maintenance must return standing_context and history entry lists.",
-                    )
-                if len(edit.history) > MAINTENANCE_HISTORY_LIMIT:
-                    return CodeRunSettlement(
-                        claim=claim,
-                        outcome=CodeRunOutcome.FAILED,
-                        detail="Maintenance output exceeds the editable history page.",
-                    )
-                return CodeRunSettlement(
-                    claim=claim,
-                    outcome=CodeRunOutcome.SUCCEEDED,
-                    maintenance_output=submission.maintenance_input.model_copy(
-                        update={"edit": edit}
-                    ),
-                )
-            if (
-                not isinstance(entries, list)
-                or len(entries) > 128
-                or any(
-                    not isinstance(entry, str) or len(entry) > 24000
-                    for entry in entries
-                )
-            ):
-                return CodeRunSettlement(
-                    claim=claim,
-                    outcome=CodeRunOutcome.FAILED,
-                    detail="Maintenance must return a list of history strings.",
-                )
-            return CodeRunSettlement(
-                claim=claim,
-                outcome=CodeRunOutcome.SUCCEEDED,
-                maintenance_output=submission.maintenance_input.model_copy(
-                    update={"entries": tuple(entries)}
-                ),
+                stdout_tail=result.stdout_tail,
+                stderr_tail=result.stderr_tail,
+                context_edit=edit,
+                context_notes=notes,
             )
         value = result.value
         if isinstance(value, PythonValueGraph):
@@ -201,7 +171,10 @@ class ResidentCodeRunExecutor:
             outcome=CodeRunOutcome.SUCCEEDED,
             result=value,
             value_excerpt=result.value_excerpt,
-            **tails,
+            stdout_tail=result.stdout_tail,
+            stderr_tail=result.stderr_tail,
+            context_edit=edit,
+            context_notes=notes,
         )
 
 

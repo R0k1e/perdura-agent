@@ -16,6 +16,7 @@ from typing import Any
 
 from perdura.abi.execution.file_write_capture import CapturedFileWrite
 from perdura.abi.execution.python_value import HandleResultRef
+from perdura.abi.json import JsonObject
 from perdura.kernel.context.code_run_state import (
     OUTPUT_TAIL_CHARS,
     TRACEBACK_CHARS,
@@ -60,6 +61,9 @@ class SandboxCodeRunResult:
     stdout_tail: str
     stderr_tail: str
     file_writes: tuple[CapturedFileWrite, ...]
+    # What the code left in me.context against what it read; None when it
+    # did not read me.context or changed nothing.
+    context_edit: JsonObject | None = None
 
 
 def parse_code_run_result(
@@ -110,6 +114,9 @@ def parse_code_run_result(
         stderr_tail=str(msg.get("stderr_tail") or "")[-OUTPUT_TAIL_CHARS:],
         file_writes=tuple(
             CapturedFileWrite.model_validate(item) for item in raw_writes
+        ),
+        context_edit=(
+            msg["context_edit"] if isinstance(msg.get("context_edit"), dict) else None
         ),
     )
 

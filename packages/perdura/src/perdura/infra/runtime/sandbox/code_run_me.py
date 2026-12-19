@@ -16,10 +16,17 @@ from perdura.abi.json import JsonObject
 from perdura.abi.tool.agent_handle import AgentHandle
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.object_reference import OBJECT_GET, ResolvedObject
+from perdura.infra.runtime.sandbox.code_run_context import (
+    CONTEXT_READ,
+    MAINTAIN,
+    CodeRunContext,
+    ContextHolder,
+)
 from perdura.infra.runtime.sandbox.context_handles import (
     build_dashboard_handle,
     build_parent_channel_handle,
 )
+from perdura.infra.runtime.sandbox.process_state import CURRENT_SUBMISSION_SCOPE
 from perdura.kernel.execution.handle_registry import resolve_declared_handle_class
 from perdura.kernel.execution.namespace_state import (
     CodeRunContextBinding,
@@ -49,7 +56,26 @@ class CodeRunMe:
         self._binding = binding
 
     @property
-    def context(self) -> AgentHandle:
+    def context_id(self) -> str:
+        return str(self._binding.context_id)
+
+    @property
+    def context(self) -> CodeRunContext:
+        """This CodeRun's own copy of the context lists, read on first use."""
+
+        scope = CURRENT_SUBMISSION_SCOPE.get()
+        run = None if scope is None else scope.code_run
+        if not isinstance(run, ContextHolder):
+            raise RuntimeError("me.context is read inside a CodeRun")
+        if run.context is None:
+            run.context = CodeRunContext(
+                _JSON_OBJECT.validate_python(
+                    greenback.await_(get_sandbox_ctx().sys_call(CONTEXT_READ, {}))
+                )
+            )
+        return run.context
+
+    def _agent(self) -> AgentHandle:
         handle = resolve_declared_handle_class("AgentHandle").model_validate(
             {"context_id": self._binding.context_id, "goal": self._binding.goal}
         )
@@ -89,13 +115,32 @@ class CodeRunMe:
         limit: int = 20,
         before: str | None = None,
         work_item_id: str | None = None,
+        refs: list[str] | tuple[str, ...] | None = None,
     ) -> JsonObject:
-        """This Context's exact history, newest first, as ``me.context.history``."""
+        """This Context's exact records.
 
-        page = await self.context.history(
+        With ``refs`` -- the ``sources`` of context entries -- the records
+        those ids name; otherwise recorded execution, newest first.
+        """
+
+        if refs:
+            return _JSON_OBJECT.validate_python(
+                await get_sandbox_ctx().sys_call(
+                    ContextHostOperation.HISTORY.value,
+                    {"context_id": self.context_id, "refs": [str(ref) for ref in refs]},
+                )
+            )
+        page = await self._agent().history(
             limit=limit, before=before, work_item_id=work_item_id
         )
         return _JSON_OBJECT.validate_python(page)
+
+    async def maintain(self, reason: str) -> JsonObject:
+        """Ask for Maintenance; it starts once this Context is free."""
+
+        return _JSON_OBJECT.validate_python(
+            await get_sandbox_ctx().sys_call(MAINTAIN, {"reason": reason})
+        )
 
     async def capabilities(self) -> JsonObject:
         """The Plugins and applications this Context can use now."""

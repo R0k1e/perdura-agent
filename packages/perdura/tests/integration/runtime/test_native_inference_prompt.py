@@ -75,12 +75,11 @@ async def test_a_later_inference_sees_the_names_an_earlier_code_run_wrote(
             (settled,) = state.code_runs.settled
             await converse(host, context, "What is the total?")
             later = _user_contents(inference.received_payloads[-1])
-            (row,) = [
-                line for line in later.splitlines() if line.startswith("invoice_total")
-            ]
+            writer = f"{settled.claim.code_run_id} (Total the invoices)"
+            (row,) = [line for line in later.splitlines() if writer in line]
+            assert row.startswith("invoice_total")
             assert "42" in row
             assert str(settled.claim.code_run_id).startswith("r_")
-            assert f"{settled.claim.code_run_id} (Total the invoices)" in row
 
 
 @pytest.mark.anyio

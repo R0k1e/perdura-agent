@@ -67,9 +67,10 @@ names = [
 ]
 
 [[group]]
-reason = "Agent-facing Handle tools: nested HandleTool classes the Handle surface discovers by introspection"
+reason = "Agent-facing tools: nested HandleTool classes the Handle surface discovers by introspection, and `me` methods only model code calls"
 names = [
   "packages/perdura-abi/src/perdura/abi/tool/agent_handle.py:revise",
+  "packages/perdura/src/perdura/infra/runtime/sandbox/code_run_me.py:maintain",
   "packages/perdura/src/perdura/plugins/builtin/email/tool.py:download_attachment",
   "packages/perdura/src/perdura/plugins/builtin/im/im.py:activate_for_context",
 ]

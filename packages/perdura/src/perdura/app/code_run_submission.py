@@ -40,7 +40,6 @@ from perdura.kernel.messaging.idempotency import (
     message_id_forms,
 )
 from perdura.kernel.messaging.message_log import AppendReceipt, PositionedMessage
-from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -324,7 +323,7 @@ async def submit_model_code(
     completion: ModelCompletion,
     inference_origin: ContextInferenceOrigin | None = None,
     conversation_anchor: MessageId | None = None,
-    maintenance_input: MaintainedContextHistory | None = None,
+    maintenance: bool = False,
     occurred_at: OccurredAt,
     admission_deadline: LocalDeadline,
     turn: int | None = None,
@@ -352,11 +351,6 @@ async def submit_model_code(
         raise ValueError(parsed.error or "Code submission requires executable Python")
 
     arguments: dict[str, object] = {}
-    if maintenance_input is not None:
-        if maintenance_input.edit is None:
-            arguments = {"history": list(maintenance_input.entries)}
-        else:
-            arguments = maintenance_input.edit.model_dump(mode="json")
     command_id = _inference_submission_id(context_id, inference_id, turn)
     code_run_id = code_run_id_forms(command_id)[0]
     awaited_inline = turn is not None and args.wait_seconds > 0
@@ -386,7 +380,7 @@ async def submit_model_code(
                     awaited_inline=awaited_inline,
                     inference_turn=turn,
                     inference_origin=inference_origin,
-                    maintenance_input=maintenance_input,
+                    maintenance=maintenance,
                     conversation_reply_to=conversation_anchor,
                 ),
             ),

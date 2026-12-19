@@ -95,7 +95,6 @@ from perdura.kernel.context.events.registration import action_program
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalSignature
-from perdura.kernel.context.maintenance_history import prepare_maintenance_history
 from perdura.kernel.context.python_value_retention import (
     code_run_result_refs,
     retained_python_value_refs,
@@ -993,11 +992,10 @@ class ContextRunLoop:
         )
         if input_id is None:
             return None
-        if is_idle_maintenance(invocation):
-            if prepare_maintenance_history(state) is None:
-                return None
-        elif not state.inbox.has_frame(input_id) and not state.is_opening_input(
-            input_id
+        if (
+            not is_idle_maintenance(invocation)
+            and not state.inbox.has_frame(input_id)
+            and not state.is_opening_input(input_id)
         ):
             return None
         return ContextInferenceOrigin(
@@ -1005,6 +1003,27 @@ class ContextRunLoop:
             operation_id=invocation.operation_id,
             input_message_id=input_id,
         )
+
+    async def _end_interrupted_maintenance(self) -> None:
+        """Fail a Maintenance inference the last stop cut off after an edit.
+
+        Its staged revision is discarded whole, as any unfinished one is, and
+        what asked for it stays recorded. Maintenance that staged nothing yet
+        simply starts over.
+        """
+
+        state = await self._contexts.current(self.context_id)
+        for run in state.runs:
+            if run.phase is RunPhase.QUEUED and state.context_sections.staged_edits_of(
+                run.invocation.run_id
+            ):
+                await self._fail(
+                    run,
+                    RuntimeError(
+                        "The Host stopped during this Maintenance; its edits were "
+                        "discarded"
+                    ),
+                )
 
     async def _dispatch_context_inference(
         self,
@@ -2106,6 +2125,7 @@ class ContextRunLoop:
                             stopped_at=positions.get(str(claim.claim_id)),
                         )
                     )
+            await self._end_interrupted_maintenance()
             async with anyio.create_task_group() as group:
                 self._group = group
                 group.start_soon(self._watch, subscription)

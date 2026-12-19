@@ -102,6 +102,7 @@ from perdura.app.context_actor_access import (
 from perdura.app.context_agent_reads import context_execution_history
 from perdura.app.context_capabilities import ContextCapabilitiesQuery
 from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
+from perdura.app.context_maintenance import request_maintenance
 from perdura.app.interaction_use_cases import (
     agent_interaction_request_lifecycle,
     interaction_request_lifecycle,
@@ -150,6 +151,7 @@ from perdura.infra.runtime.execution.run_interaction_operations import (
 from perdura.infra.runtime.python_value_repository import (
     FilesystemPythonValueRepository,
 )
+from perdura.infra.runtime.sandbox.code_run_context import CONTEXT_READ, MAINTAIN
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -188,6 +190,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunStopPoint,
     CodeRunSubmission,
 )
+from perdura.kernel.context.context_editing import context_view
 from perdura.kernel.context.conversation_projection import pending_code_reply
 from perdura.kernel.context.events.commands import (
     first_event_timer_due,
@@ -637,6 +640,30 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=resolved.model_dump(mode="json"))
             )
+        if request.name in {CONTEXT_READ, MAINTAIN}:
+            try:
+                if not isinstance(origin, CodeRunOperationOrigin):
+                    raise PermissionError("me.context requires a CodeRun claim")
+                if request.name == CONTEXT_READ:
+                    value = await self._read_context(origin, operation_id)
+                else:
+                    reason = (
+                        request.arguments.get("reason")
+                        if isinstance(request.arguments, dict)
+                        else None
+                    )
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ValueError("me.maintain(reason) takes a reason")
+                    value = await self._request_maintenance(
+                        reason, origin, operation_id, deadline
+                    )
+            except (PermissionError, ValueError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=value))
         if request.name == ContextHostOperation.HISTORY:
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
@@ -1432,6 +1459,55 @@ class ContextCodeEffects:
             view = await self.capabilities.read_held(state)
         return view.model_dump(mode="json")
 
+    async def _read_context(
+        self, origin: CodeRunOperationOrigin, operation_id: OperationId
+    ) -> JsonObject:
+        """The four lists this CodeRun's ``me.context`` starts from."""
+
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.snapshot(self.context_id)
+            _require_live_code_run_operation(state, origin, operation_id)
+            submission = state.code_runs.running_submission(origin.claim_message_id)
+            inference = None if submission is None else submission.inference_origin
+            maintenance_run = (
+                inference.run_id
+                if submission is not None
+                and submission.maintenance
+                and inference is not None
+                else None
+            )
+            view = context_view(
+                state, maintenance_run=maintenance_run, now=runtime.clock()
+            )
+            return validate_json_object_projection(
+                view.reading(), location="me.context"
+            )
+
+    async def _request_maintenance(
+        self,
+        reason: str,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> JsonObject:
+        runtime = self.runtime
+        async with runtime.coordinator.hold():
+            state = await runtime.contexts.snapshot(self.context_id)
+            _require_live_code_run_operation(state, origin, operation_id)
+        request_id = MessageId(
+            derive_intent_digest("context.maintenance.request", str(operation_id))
+        )
+        await request_maintenance(
+            runtime.contexts,
+            context_id=self.context_id,
+            request_id=request_id,
+            reason=reason,
+            occurred_at=runtime.clock(),
+            deadline=deadline,
+        )
+        return {"requested": True, "reason": reason.strip()}
+
     async def _read_agent_history(
         self,
         request: ContextHistoryRequest,
@@ -1493,6 +1569,7 @@ class ContextCodeEffects:
                 step_seq=request.step_seq,
                 before=request.before,
                 work_item_id=request.work_item_id,
+                refs=request.refs,
             )
             return page.response(request.context_id)
 
@@ -2077,13 +2154,13 @@ class _ResidentCodeRuns:
         settlement = await self._execute(submission, claim)
         namespace = None
         async with self._commit:
-            if (
-                submission.maintenance_input is None
-                # A cancelled CodeRun was stopped because its authority, goal or
-                # operator said so; what it bound is not committed.
-                and settlement.outcome
-                not in {CodeRunOutcome.INTERRUPTED, CodeRunOutcome.CANCELLED}
-            ):
+            # A cancelled CodeRun was stopped because its authority, goal or
+            # operator said so; what it bound is not committed. Maintenance
+            # code curates the context and binds nothing for the Agent.
+            if not submission.maintenance and settlement.outcome not in {
+                CodeRunOutcome.INTERRUPTED,
+                CodeRunOutcome.CANCELLED,
+            }:
                 current = await self._contexts.current(self._owner)
                 command_id = code_run_settlement_command_id(claim.claim_id)
                 reference, _ = await self._publication.publish(

@@ -38,6 +38,7 @@ from loguru import logger
 from perdura.abi.tool.handle import BaseHandle
 from perdura.abi.tool.submitted_handle import CURRENT_SUBMISSIONS, SubmittedHandle
 from perdura.infra.runtime.sandbox.blob_store import read_shm
+from perdura.infra.runtime.sandbox.code_run_context import CodeRunContext, ContextHolder
 from perdura.infra.runtime.sandbox.code_run_me import CodeRunMe
 from perdura.infra.runtime.sandbox.code_run_protocol import (
     CODE_RUN_POSITIONS_FILE,
@@ -113,7 +114,7 @@ class _TailBuffer(io.TextIOBase):
 
 
 @dataclass
-class CodeRunTask:
+class CodeRunTask(ContextHolder):
     """The live state of one CodeRun inside the sandbox."""
 
     token: str
@@ -126,6 +127,8 @@ class CodeRunTask:
     main: asyncio.Task[None] | None = None
     cancel_requested: bool = False
     submissions: list[SubmittedHandle] = field(default_factory=list)
+    # This CodeRun's own copy of me.context, read on first use.
+    context: CodeRunContext | None = None
 
     def line_text(self, line: int) -> str | None:
         if 1 <= line <= len(self.source_lines):
@@ -557,6 +560,12 @@ async def _run(
     except Exception as error:
         logger.opt(exception=error).warning("CodeRun closing bookkeeping failed")
         report["file_writes"] = []
+    if run.context is not None:
+        try:
+            report["context_edit"] = run.context.edit()
+        except Exception as error:
+            logger.opt(exception=error).warning("me.context edit was unreadable")
+            report["context_edit"] = {"invalid": True}
     report["stdout_tail"] = run.stdout.text
     report["stderr_tail"] = run.stderr.text
     ctx.last_settled_code_run = StepId(run.token)
