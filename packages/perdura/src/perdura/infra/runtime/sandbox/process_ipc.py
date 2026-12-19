@@ -819,7 +819,9 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
     )
 
 
-def _handle_syscall_wait_abandoned(proc: SandboxProcess, msg: dict[str, Any]) -> None:
+def _handle_syscall_wait_abandoned(
+    proc: SandboxProcess, msg: dict[str, object]
+) -> None:
     abandoned = proc._abandoned_waits.get(str(msg.get("operation_id")))
     if abandoned is not None:
         abandoned.set()
