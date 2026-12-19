@@ -116,13 +116,20 @@ _MAINTENANCE_PROTOCOL = (
 )
 
 _PERSONAL_PROTOCOL = (
-    " Hand a request to a Workspace from the Workspaces list: item = await"
-    " workspace.delegate(task, returns=...) gives the WorkItem it owns; its"
+    " Hand a request to a Workspace from the Workspaces list, or to a new one"
+    " for a continuing project: agent = await workspace.open(instructions)."
+    " item = await agent.delegate(task, returns=...) gives the WorkItem it owns; its"
     " result reaches the person under their request, and await item returns"
     " it to you. The person's follow-ups under a delegated request reach that"
     " Workspace without waking you. To handle a stream of messages without"
     " waking, subscribe events.source.messages(channel=..., sender=...) with an"
     " async action; raise NeedsDecision in it for a message you must see."
+)
+
+_WORKSPACE_PROTOCOL = (
+    " Where agents.create is available, child = await"
+    " agents.create(instructions) makes a helper in this Workspace, and await"
+    " child.delegate(task, returns=...) gives it work."
 )
 
 
@@ -184,6 +191,8 @@ def render_inference_prompt(
         protocol += _MAINTENANCE_PROTOCOL
     elif state.record.layer is AgentRole.PERSONAL:
         protocol += _PERSONAL_PROTOCOL
+    else:
+        protocol += _WORKSPACE_PROTOCOL
     return AgentPromptSnapshot(
         contract_version=AGENT_PROMPT_CONTRACT_VERSION,
         static_prompt_content=protocol,

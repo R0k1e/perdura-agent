@@ -14,6 +14,7 @@ from perdura.abi.context import ContextLifecycle
 from perdura.abi.execution.agent_failure import OperationRefused
 from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context_operations import (
+    ContextCreateOptions,
     ContextDelegateRequest,
     ContextHistoryRequest,
     ContextHostOperation,
@@ -130,6 +131,7 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_shared_blob_owners_root,
 )
+from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
 from perdura.infra.runtime.context_execution import (
     ExecuteCodeRun,
     SettleCodeRunCallback,
@@ -399,6 +401,10 @@ _TIMER_SOURCES = (TimerAtSource, TimerEverySource, TimerCronSource)
 # the CodeRun path watches. File and webhook sources stay on the Step path.
 _CODE_RUN_EVENT_MODULES = frozenset({"events", "events.source.timer"})
 
+_CREATION_OPERATIONS = frozenset(
+    {ContextHostOperation.CREATE.value, ContextHostOperation.OPEN.value}
+)
+
 _SUBSCRIPTION_CONTROLS = frozenset(
     {EventOperation.LIST, EventOperation.CANCEL, EventOperation.RESUME}
 )
@@ -532,6 +538,7 @@ class ContextCodeEffects:
     downloads: "WebDownloadDriver"
     network: TaskEgressAuthority
     capabilities: ContextCapabilitiesQuery
+    creation: ContextAgentCreation
 
     async def execute(
         self,
@@ -584,6 +591,16 @@ class ContextCodeEffects:
             return RecordedSyscallSuccess(
                 result=SyscallResult(value=_work_item_value(item))
             )
+        if request.name in _CREATION_OPERATIONS:
+            try:
+                created = await self._create_agent(request, origin, operation_id)
+            except (OSError, ValueError, LookupError) as refusal:
+                return RecordedSyscallFailure(
+                    error=normalize_vfs_error(
+                        refusal, type(self).__name__, operation_id=operation_id
+                    )
+                )
+            return RecordedSyscallSuccess(result=SyscallResult(value=created))
         if request.name == ChannelOperation.SEND.value:
             try:
                 if not isinstance(origin, CodeRunOperationOrigin):
@@ -937,6 +954,25 @@ class ContextCodeEffects:
             "text": intent.text,
             "reply_to_message_id": intent.reply_to_message_id,
         }
+
+    async def _create_agent(
+        self,
+        request: SyscallRequest,
+        origin: OperationOrigin,
+        operation_id: OperationId,
+    ) -> JsonObject:
+        operation = ContextHostOperation(str(request.name))
+        options = ContextCreateOptions.model_validate(request.arguments)
+        async with self.runtime.coordinator.hold():
+            state = await self.conversations.require_code_operation_held(
+                self.context_id, origin, operation_id, operation
+            )
+            receipt = await self.creation.create_from_code_held(
+                state, options, operation, operation_id=operation_id
+            )
+        return validate_json_object_projection(
+            receipt.model_dump(mode="json"), location="Agent creation receipt"
+        )
 
     def _attacher(self, files: tuple[str, ...], target_id: ContextId) -> Attach | None:
         """Copy the files a message from this Agent carries into its receiver."""
@@ -2235,6 +2271,7 @@ class ContextCodeRuntimeFactory:
     runtime: ContextPythonRuntimeFactory
     conversations: ContextConversationDispatcher
     capabilities: ContextCapabilitiesQuery
+    creation: ContextAgentCreation
 
     async def workspace_routes(
         self, personal_id: ContextId
@@ -2322,7 +2359,13 @@ class ContextCodeRuntimeFactory:
             native_tools = tuple(
                 tool
                 for tool in tools
-                if (tool.module, tool.name) in {("work", "create"), ("web", "download")}
+                if (tool.module, tool.name)
+                in {
+                    ("work", "create"),
+                    ("web", "download"),
+                    ("agents", "create"),
+                    ("workspace", "open"),
+                }
                 or tool.module in _CODE_RUN_EVENT_MODULES
                 or (tool.module, tool.name)
                 in {("events.source", "work_item"), ("events.source", "messages")}
@@ -2407,6 +2450,7 @@ class ContextCodeRuntimeFactory:
                     downloads,
                     network,
                     self.capabilities,
+                    self.creation,
                 ),
                 argument_normalizer=IdentitySandboxSyscallArgumentNormalizer(),
                 visible_tool_owner=lambda tool_name: registry.resolve_visible_tool_result_owner(

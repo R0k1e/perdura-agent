@@ -574,7 +574,7 @@ class ContextConversationDispatcher:
         receiver_id = request.context_id
 
         async def admit() -> tuple[ContextState, ContextId]:
-            state = await self._require_code_operation(
+            state = await self.require_code_operation_held(
                 context_id, origin, operation_id, ContextHostOperation.SEND
             )
             if (
@@ -665,7 +665,7 @@ class ContextConversationDispatcher:
         """Delegate the task one CodeRun operation asked for."""
 
         async def admit() -> tuple[tuple[ContextState, CodeRunClaim], ContextId | None]:
-            state = await self._require_code_operation(
+            state = await self.require_code_operation_held(
                 context_id, origin, operation_id, ContextHostOperation.DELEGATE
             )
             operation = state.current_operations.require(operation_id)
@@ -763,7 +763,7 @@ class ContextConversationDispatcher:
             return None
         return posted.message_id
 
-    async def _require_code_operation(
+    async def require_code_operation_held(
         self,
         context_id: ContextId,
         origin: OperationOrigin,

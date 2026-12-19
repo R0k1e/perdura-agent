@@ -21,6 +21,10 @@ and recovers provisioning idempotently. A child starts with an empty
 namespace and its own context. Creation carries no work, arguments or return
 shape.
 
+Code opens a workspace without a folder. A folder needs the person's answer on
+a card, which a CodeRun cannot ask for yet, so `workspace.open(folder=...)` is
+refused there with that reason; the person opens the folder instead.
+
 Instructions say who the Agent is and what it is responsible for. They are
 the head of the standing context section, written only by the creator (the
 person, Personal or the parent Agent) and never settled. A revision is an

@@ -93,6 +93,7 @@ class ContextExecutionAuthorities:
     provisioning: ContextProvisioningService
     exports: ContextExportReads
     operations: ContextHostOperations
+    creation: ContextAgentCreation
     submission_files: ContextSubmissionFileAccess
     filesystem_views: NativeFilesystemViews
     file_sources: FileWatchAuthority
@@ -170,6 +171,17 @@ def compose_context_execution_authorities(
         subscribe=contexts.subscribe,
     )
     workspace_deletion = WorkspaceDeletionSlot()
+    creation = ContextAgentCreation(
+        access=access,
+        configurations=configurations,
+        coordinator=coordinator,
+        provisioning=provisioning,
+        directory=lambda: instance().contexts,
+        folders=folders,
+        models=lambda: tuple(
+            str(model.model_id) for model in instance().settings.models
+        ),
+    )
     operations = ContextHostOperations(
         instance=PersonalInstanceAdministration(
             runtime=instance_runtime,
@@ -206,17 +218,7 @@ def compose_context_execution_authorities(
         ),
         access=access,
         coordinator=coordinator,
-        runs=ContextAgentCreation(
-            access=access,
-            configurations=configurations,
-            coordinator=coordinator,
-            provisioning=provisioning,
-            directory=lambda: instance().contexts,
-            folders=folders,
-            models=lambda: tuple(
-                str(model.model_id) for model in instance().settings.models
-            ),
-        ),
+        runs=creation,
         reads=ContextAgentReads(
             access=access,
             messages=contexts,
@@ -262,6 +264,7 @@ def compose_context_execution_authorities(
         provisioning=provisioning,
         exports=exports,
         operations=operations,
+        creation=creation,
         submission_files=files,
         filesystem_views=filesystem_views,
         file_sources=file_sources,

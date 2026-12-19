@@ -3,8 +3,7 @@
 A real Host runs a Workspace and its child on the CodeRun path; the model's
 turns are scripted. The child completes the one task it was given and goes
 idle, so Perdura closes it while its Workspace stays open. The next task its
-parent delegates reopens it with the names its earlier code bound. The child is
-created on the Step runtime, which is where `agents.create` is bound today.
+parent delegates reopens it with the names its earlier code bound.
 """
 
 from pathlib import Path
@@ -27,11 +26,6 @@ from perdura.kernel.context.work.records import WorkPhase
 from perdura.primitive.identities import ContextId
 from perdura.sdk import ContextCreateRequest, ContextCreateSpec, IdempotencyKey
 from returns.result import Success
-
-from tools.perdura_development.scripts.validation.local_launch_contract import (
-    LaunchEffect,
-    local_launch_effect,
-)
 
 pytestmark = pytest.mark.contract_family("runtime.context")
 
@@ -77,25 +71,13 @@ def _closed_after(tasks: int):
     return closed
 
 
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Only the repr-quoted id of the already created child is inserted into the fixed delegation programs.",
-)
 @pytest.mark.anyio
 async def test_a_task_reopens_the_child_perdura_closed_with_its_variables(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with DelegatedWorkInference(
-        execute_python_turn(
-            "Create a helper.", "await agents.create('helper-' + 'opening')\nreturn"
-        ),
-        tasks=_TASKS,
-    ) as inference:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    with DelegatedWorkInference("Ready.", tasks=_TASKS) as inference:
         await configure_local_provider(tmp_path, inference.port, monkeypatch)
-        # The Step runtime creates the child; the CodeRun runtime takes it over.
-        inference.answer_when(
-            "helper-opening", execute_python_turn("Nothing to do yet.", "return")
-        )
         async with open_lane_host(tmp_path) as host:
             created = await host.sdk.contexts.create(
                 ContextCreateRequest(
@@ -110,29 +92,23 @@ async def test_a_task_reopens_the_child_perdura_closed_with_its_variables(
                 host_server_state(host.app),
                 context_id=workspace_id,
                 predicate=_settled,
-                what="the Workspace to create its helper",
+                what="the Workspace to finish opening",
             )
-            child_id = _child_of(host, workspace_id)
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=child_id,
-                predicate=_settled,
-                what="the helper's opening execution",
+            hand_first = (
+                "helper = await agents.create('Keep numbers')\n"
+                "item = await helper.delegate('keep-' + 'first')\n"
+                "print(await item)"
             )
-
-        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-        async with open_lane_host(tmp_path) as host:
-            for tasks, (message, task) in enumerate(
-                (("begin-keeping", "first"), ("go-again", "second")), start=1
+            hand_second = (
+                "item = await helper.delegate('keep-' + 'second')\nprint(await item)"
+            )
+            for tasks, (message, program) in enumerate(
+                (("begin-keeping", hand_first), ("go-again", hand_second)), start=1
             ):
                 # The joined task marker appears only in the child's requests.
                 inference.answer_when(
                     message,
-                    execute_python_turn(
-                        "Hand the number to the helper.",
-                        f"item = await me.get({child_id!r}).delegate('keep-' + {task!r})\n"
-                        "print(await item)",
-                    ),
+                    execute_python_turn("Hand the number to the helper.", program),
                 )
                 for _ in range(4):
                     inference.enqueue_response("Done.")
@@ -143,6 +119,7 @@ async def test_a_task_reopens_the_child_perdura_closed_with_its_variables(
                     predicate=_returned(tasks),
                     what=f"task {tasks} to return to the Workspace",
                 )
+                child_id = _child_of(host, workspace_id)
                 child = await wait_for_context_state(
                     host_server_state(host.app),
                     context_id=child_id,

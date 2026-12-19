@@ -1842,6 +1842,7 @@ async def _open_instance_runtime_capabilities(
                                 python_runtime.configurations,
                                 dashboard_url=dashboard_url,
                             ),
+                            context.execution_authorities.creation,
                         )
                         if code_runtime
                         else None

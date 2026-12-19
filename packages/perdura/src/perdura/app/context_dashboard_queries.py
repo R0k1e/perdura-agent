@@ -2293,7 +2293,7 @@ class ContextDashboardQueries:
         """Whether an Agent's call, not a person, created this Context."""
 
         entry = (await self._port.directory(call)).entry(state.record.context_id)
-        return entry is not None and entry.intent.source_run_id is not None
+        return entry is not None and entry.intent.source_context_id is not None
 
     async def _originating_requests(
         self, call: BoundaryCallContext, state: ContextState
