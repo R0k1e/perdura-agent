@@ -491,8 +491,8 @@ def _browser_wait_program(port: int) -> ExecutePythonTurn:
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-page_event = page.wait_for_event("load")
-dom_change = await page.locator("#late").wait_for(state="visible")
+page_event = await page.wait_for_event("load").handle()
+dom_change = await page.locator("#late").wait_for(state="visible").handle()
 wait_handle_types = [type(item).__name__ for item in [page_event, dom_change]]
 await suspend()""",
     )
@@ -562,8 +562,7 @@ async def test_public_browser_event_and_dom_waits_use_handle_ready_and_work_wait
 
 # PAGE- and LOCATOR-CONDITION-WAIT-IS-A-HANDLE, CONDITION-WAIT-RETURNS-NO-LIVE-
 # OBJECT, CONDITION-WAIT-POLLING and CONDITION-WAIT-SURVIVES-NAVIGATION: both
-# condition waits started from Agent code, parked on with work.wait, and read
-# with get() in the next Step. The through-case clicks `Add` on the page its
+# condition waits started from Agent code and awaited in the next Step. The through-case clicks `Add` on the page its
 # wait is pending on, so the third item exists only if that click ran while
 # the wait was pending.
 # KEEP: named_wake — wait then suspend(); the next Provider turn is a new Step.
@@ -575,15 +574,15 @@ report = None
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-items_wait = page.wait_for_function(
+items_wait = await page.wait_for_function(
     '(n) => document.querySelectorAll("li").length > n'
     ' && [...document.querySelectorAll("li")].map(e => e.textContent)',
     arg=2,
-)
+).handle()
 await page.get_by_role("button", name="Add").click()
 status_wait = await page.locator("#status").wait_for_function(
     "(el, want) => el.textContent === want", arg="done"
-)
+).handle()
 await page.evaluate("window.rerender(300)")
 condition_handle_types = [type(item).__name__ for item in [items_wait, status_wait]]
 await suspend()""",
@@ -604,7 +603,7 @@ reload_wait = await watch.wait_for_function(
     '() => {{ const after = document.querySelector("#after");'
     ' return after && after.textContent; }}',
     polling=100,
-)
+).handle()
 await watch.evaluate("sessionStorage.setItem('reloaded', '1')")
 await watch.reload()
 node_wait = page.wait_for_function("() => document.body")
@@ -774,20 +773,20 @@ def _delivered_waits_program(port: int):
 session = await browser.create()
 page = await session.new_page()
 await page.goto(page_url)
-load_wait = page.wait_for_load_state()
-await page.locator("#never").wait_for(timeout=300)
-await page.wait_for_function("() => document.querySelector('#ready') !== null")
-await page.locator("#ready").wait_for_function("(el) => el.textContent === 'ready'")
-await page.locator("#ready").wait_for(state="visible")
-await page.wait_for_url(page_url)
-await page.wait_for_function("() => window.late", polling=100)
-await page.locator("#late").wait_for_function("(el) => el.textContent === 'late'")
-await page.locator("#late").wait_for(state="visible")
-await page.wait_for_url("**/held.html#later")
+load_wait = await page.wait_for_load_state().handle()
+await page.locator("#never").wait_for(timeout=300).handle()
+await page.wait_for_function("() => document.querySelector('#ready') !== null").handle()
+await page.locator("#ready").wait_for_function("(el) => el.textContent === 'ready'").handle()
+await page.locator("#ready").wait_for(state="visible").handle()
+await page.wait_for_url(page_url).handle()
+await page.wait_for_function("() => window.late", polling=100).handle()
+await page.locator("#late").wait_for_function("(el) => el.textContent === 'late'").handle()
+await page.locator("#late").wait_for(state="visible").handle()
+await page.wait_for_url("**/held.html#later").handle()
 slow = await session.new_page()
 await slow.goto("http://0.0.0.0:{port}/slow.html", wait_until="commit")
-await slow.wait_for_load_state("load")
-await slow.wait_for_event("load")
+await slow.wait_for_load_state("load").handle()
+await slow.wait_for_event("load").handle()
 await slow.evaluate("fetch('/release-slow-image').then(response => response.text())")
 await page.evaluate("window.makeLate()")
 await slow.evaluate(
@@ -798,8 +797,8 @@ await page.evaluate("new Promise(r => setTimeout(r, 400))")
 await page.evaluate("fetch('/waits-settled').then(response => response.text())")
 # Observe default and unlimited deadlines without leaving their intentionally
 # unsatisfied waits alive to wake a new Run after the final report.
-default_wait = await page.locator("#never").wait_for()
-zero_wait = await page.locator("#never").wait_for(timeout=0)
+default_wait = await page.locator("#never").wait_for().handle()
+zero_wait = await page.locator("#never").wait_for(timeout=0).handle()
 await session.close()
 observation_report = {{
     "default_wait": str(default_wait.operation_id),
@@ -1478,7 +1477,7 @@ try:
     await page.get_by_role("button", name="Late").click()
 except BaseException as exc:
     late_error = str(exc)
-late_wait = await page.get_by_role("button", name="Late").wait_for()
+late_wait = await page.get_by_role("button", name="Late").wait_for().handle()
 await suspend()""",
     )
 
@@ -1496,29 +1495,20 @@ clicks_after_fresh_click = await page.evaluate("window.clicks.join(',')")""",
 
 # WAIT-TIMEOUT-DEFAULTS-TO-PLAYWRIGHTS and
 # BROWSER-PW-003-DURABLE-TIMEOUT-ZERO-IS-PLAYWRIGHTS-NO-LIMIT: a wait with no
-# named timeout, and one with timeout=0, outlive the Agent's own one-second
-# WorkItem wait, stay pending, and complete when their button appears -- well
-# inside Playwright's default for the first.
-# KEEP: named_wake — work.wait timeout parks; the next Provider turn is a new Step.
+# named timeout, and one with timeout=0, are still pending a second after they
+# start, and complete when their button appears -- well inside Playwright's
+# default for the first.
 _BUDGET_WAIT_UNBOUNDED_PROGRAM = execute_python_turn(
-    "Waiting without a bound, and parking for one second only.",
-    """import time
-
-oversized_wait = await page.get_by_role("button", name="Never").wait_for(timeout=300000)
-oversized_error = type(oversized_wait).__name__
-zero_wait = await page.get_by_role("button", name="Eventually").wait_for(timeout=0)
-unbounded_wait = await page.get_by_role("button", name="Eventually").wait_for()
-unbounded_parked_at = time.time()
-await suspend()""",
-)
-
-# KEEP: named_wake — the unbounded wait parks again; the next Provider turn is a new Step.
-# Each pending Handle is read in turn before making its button appear.
-_BUDGET_AFTER_EXPIRY_PROGRAM = execute_python_turn(
-    "Finding the unbounded wait still pending, then making its button appear.",
+    "Waiting without a bound, finding the waits still pending, then making their button appear.",
     """import asyncio
 import time
 
+oversized_wait = await page.get_by_role("button", name="Never").wait_for(timeout=300000).handle()
+oversized_error = type(oversized_wait).__name__
+zero_wait = await page.get_by_role("button", name="Eventually").wait_for(timeout=0).handle()
+unbounded_wait = await page.get_by_role("button", name="Eventually").wait_for().handle()
+unbounded_parked_at = time.time()
+await asyncio.sleep(1)
 unbounded_woke_after = time.time() - unbounded_parked_at
 
 
@@ -1536,13 +1526,7 @@ async def read_pending(wait):
 unbounded_after_expiry = await read_pending(unbounded_wait)
 zero_after_expiry = await read_pending(zero_wait)
 await page.evaluate("window.appear('eventually', 'Eventually', 300)")
-await suspend()""",
-)
-
-# KEEP: named_wake — unbounded wait parks; this Step reads the settled Handle.
-_BUDGET_UNBOUNDED_RESULT_PROGRAM = execute_python_turn(
-    "Reading the unbounded wait after its button appeared.",
-    """unbounded_result = await unbounded_wait
+unbounded_result = await unbounded_wait
 zero_result = await zero_wait""",
 )
 
@@ -1551,7 +1535,7 @@ zero_result = await zero_wait""",
 # KEEP: named_wake — explicit wait parks; the next Provider turn is a new Step.
 _BUDGET_WAIT_EXPLICIT_PROGRAM = execute_python_turn(
     "Waiting two seconds for a button that never appears.",
-    """explicit_wait = await page.get_by_role("button", name="Never").wait_for(timeout=2000)
+    """explicit_wait = await page.get_by_role("button", name="Never").wait_for(timeout=2000).handle()
 await suspend()""",
 )
 
@@ -1583,7 +1567,7 @@ await scenario_work.complete()
     + written_report_return("report"),
 )
 
-_BUDGET_PROGRAM_COUNT = GROUNDED_WORK_PRELUDE_STEPS + 8
+_BUDGET_PROGRAM_COUNT = GROUNDED_WORK_PRELUDE_STEPS + 6
 
 
 def _set_step_deadline(store_root: Path, seconds: int) -> None:
@@ -1622,8 +1606,6 @@ async def _browser_step_budget_observation(
                 _BUDGET_ACTIONS_PROGRAM,
                 _BUDGET_AFTER_LATE_WAIT_PROGRAM,
                 _BUDGET_WAIT_UNBOUNDED_PROGRAM,
-                _BUDGET_AFTER_EXPIRY_PROGRAM,
-                _BUDGET_UNBOUNDED_RESULT_PROGRAM,
                 _BUDGET_WAIT_EXPLICIT_PROGRAM,
                 _BUDGET_EXPLICIT_RESULT_PROGRAM,
             ),
@@ -1737,9 +1719,8 @@ async def test_a_durable_wait_outlives_the_agents_own_wait_until_its_timeout(
 ) -> None:
     report = await _observed_browser_step_budget(module_temp_root, monkeypatch)
 
-    # work.wait's own one-second expiry woke the Agent while the wait it named
-    # stayed pending; a later work.wait on the same Handle woke when the button
-    # appeared, which it did not do at the wait's start.
+    # A second after it started the wait is still pending; it completes when
+    # the button appears, which it did not do at the wait's start.
     unbounded_woke_after = report["unbounded_woke_after"]
     assert isinstance(unbounded_woke_after, float)
     assert unbounded_woke_after >= 1
