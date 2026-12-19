@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from math import isfinite
 from typing import Literal, Protocol
 
@@ -112,6 +113,7 @@ from perdura.kernel.context.permissions import escalation_item, object_covers
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.run.task_grants import refusal_stands
 from perdura.primitive.identities import ChannelId, EndpointId, MessageId
 from pydantic import (
     BaseModel,
@@ -872,7 +874,7 @@ class RunInteractionOperations:
                 state.communication,
                 context_id=self.context.context_id,
                 goal_epoch=state.record.permission_goal_epoch,
-                ended_at=state.record.refusals_ended_at,
+                stands=partial(refusal_stands, state),
                 requirement=requirement,
             )
             if posted is None:
@@ -1030,7 +1032,7 @@ def honor_denied_answers(
             state.communication,
             context_id=state.record.context_id,
             goal_epoch=state.record.permission_goal_epoch,
-            ended_at=state.record.refusals_ended_at,
+            stands=partial(refusal_stands, state),
             requirement=requirement,
         )
         if posted is None:

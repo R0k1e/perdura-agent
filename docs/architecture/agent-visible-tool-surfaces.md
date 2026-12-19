@@ -995,6 +995,9 @@ facts remain execution evidence rather than a second approval authority.
 A workspace answer is durable state of the requesting Context for its later
 calls and wakes, whatever its instructions say, until the Context closes. An
 Allow once answer is held until one Operation takes it and is never copied. Always allow is the instance list.
+A refusal answers the work that asked: it holds until that code has settled and
+an Inference that could read its result has ended. After that, the same thing
+may be asked again.
 An Agent cannot edit the sandbox mode, the approval
 policy, the network switch, or an always-allow entry, and a textual reply is
 not authorization.

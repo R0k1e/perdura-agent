@@ -37,6 +37,7 @@ from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.workspace_grants import inherited_workspace_grants
 from perdura.kernel.instance.context_provisioning import ContextDirectory
 from perdura.kernel.messaging.idempotency import derive_intent_digest
+from perdura.kernel.run.task_grants import refusal_stands
 from perdura.primitive.identities import (
     ContextId,
     InstanceId,
@@ -217,7 +218,6 @@ class ContextAgentCreation:
 
         (requirement,) = request.requirements
         communication = source.communication
-        ended_at = source.record.refusals_ended_at
         pending: MessageId | None = None
         answered = False
         for card in context_approval_cards(
@@ -239,7 +239,7 @@ class ContextAgentCreation:
                 if self._directory().context_for_source(identity) is None:
                     return card.message_id
             elif card.message_id == awaited or (
-                not answered and (ended_at is None or card.occurred_at > ended_at)
+                not answered and refusal_stands(source, card)
             ):
                 # The newest answer stands until the work that asked has ended.
                 raise PermissionDeniedError(

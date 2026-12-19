@@ -13,6 +13,7 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import LaneHost, headers, open_lane_host
 from helpers.queued_inference import code_tool_turn, scripted_inference
+from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.abi.plugin.permission import (
     WORKSPACE_FOLDER_RESOURCE,
@@ -268,4 +269,61 @@ async def test_a_folder_card_is_answered_and_used_after_a_host_restart(
             assert interrupted.outcome is CodeRunOutcome.INTERRUPTED
             assert opened.outcome is CodeRunOutcome.SUCCEEDED, opened.traceback
             assert [item.message_id for item in _cards(settled)] == [card.message_id]
+            assert _folder_workspaces(host, personal_id) == [str(project.resolve())]
+
+
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the repr-quoted path of the test's own folder is inserted into the fixed program.",
+)
+@pytest.mark.anyio
+async def test_a_refused_folder_may_be_asked_again_for_the_next_request(
+    tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    instance = tmp_path / "instance"
+    opening = f"await workspace.open('Keep the notes', folder={str(project)!r})"
+    async with scripted_inference(
+        instance,
+        monkeypatch,
+        (
+            code_tool_turn("Open the folder.", opening, background=True),
+            "I asked about the folder.",
+            "The folder was refused.",
+            code_tool_turn("Ask for the folder again.", opening, background=True),
+            "I asked about the folder again.",
+            "It is open.",
+        ),
+    ) as inference:
+        inference.answer_when(_OPENING, "I keep the notes.")
+        async with open_lane_host(instance) as host:
+            server = host_server_state(host.app)
+            personal_id = await personal_context_id(host)
+            await post_directed_message(host, personal_id, "Work in my project")
+            refused = await _wait_for_card(host, personal_id, asked=1)
+            await _answer(host, personal_id, refused, decision="deny")
+            await wait_for_context_state(
+                server,
+                context_id=personal_id,
+                predicate=lambda state: len(state.runs) == 2
+                and all(run.phase is RunPhase.SUCCEEDED for run in state.runs),
+                what="the Agent to answer the refusal",
+            )
+            await post_directed_message(host, personal_id, "You may use it now")
+            asked = await wait_for_context_state(
+                server,
+                context_id=personal_id,
+                predicate=lambda state: len(_cards(state)) == 2
+                or len(state.code_runs.settled) == 2,
+                what="the next request to ask for the folder again",
+            )
+            (card,) = _open_cards(asked)
+            await _answer(host, personal_id, card, decision="approve")
+            settled = await wait_for_context_state(
+                server,
+                context_id=personal_id,
+                predicate=lambda state: len(state.code_runs.settled) == 2,
+                what="the approved folder to be opened",
+            )
+            assert settled.code_runs.settled[-1].outcome is CodeRunOutcome.SUCCEEDED
             assert _folder_workspaces(host, personal_id) == [str(project.resolve())]
