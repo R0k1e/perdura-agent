@@ -110,7 +110,7 @@ _SCRIPTED_CONFIRMATION_REQUEST_CODE = execute_python_turn(
     'Confirm booking',
     'Book the selected room.',
 )
-confirmation_result = await handle.get()
+confirmation_result = await handle
 report = {
     'resumed_after_confirmation': True,
     'confirmed': confirmation_result['confirmed'],
