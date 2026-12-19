@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@tanstack/react-query", () => ({
+  useMutation: () => ({ error: null, isPending: false, mutate: vi.fn() }),
   useQueryClient: () => ({ invalidateQueries: vi.fn(), setQueryData: vi.fn() }),
   useQuery: () => ({ data: { context_id: "child-context", run_id: null, revision: 7, lineage: [], config: mocks.configurationData() }, isPending: false, error: null, refetch: vi.fn() }),
 }));
@@ -78,6 +79,7 @@ vi.mock("./pluginRouteQueries", () => ({
     isError: true,
     isLoading: false,
   }),
+  usePluginDependencyQuery: () => ({ data: undefined }),
   usePluginAssetQuery: () => ({
     data: undefined,
     isError: false,

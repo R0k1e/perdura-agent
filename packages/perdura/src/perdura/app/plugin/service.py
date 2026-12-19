@@ -24,6 +24,7 @@ from perdura.contracts.dashboard.plugins import (
     DashboardIMTestResultView,
     DashboardPluginCatalogView,
     DashboardPluginConfigView,
+    DashboardPluginDependencyView,
     DashboardPluginDetailView,
     DashboardPluginOptionsCatalogView,
     DashboardPluginPackageExport,
@@ -173,6 +174,22 @@ class PluginApplicationService(Protocol):
         name: str,
         version: str,
     ) -> Result[DashboardPluginDetailView, BoundaryError]: ...
+
+    async def dashboard_plugin_dependencies(
+        self,
+        context: BoundaryCallContext,
+        runtime: PluginCatalogRuntime,
+        name: str,
+        version: str,
+    ) -> Result[DashboardPluginDependencyView, BoundaryError]: ...
+
+    async def dashboard_install_dependencies(
+        self,
+        context: MutationCallContext,
+        runtime: PluginCatalogRuntime,
+        name: str,
+        version: str,
+    ) -> Result[DashboardPluginDependencyView, BoundaryError]: ...
 
     async def dashboard_plugin_asset(
         self,

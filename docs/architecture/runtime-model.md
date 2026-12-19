@@ -397,7 +397,8 @@ provider waits end from then on. The HTTP server records the reason beside the
 Instance lock (`<instance>.restart.json`), stops through the ordinary
 shutdown, and the Host process exits with `HOST_RESTART_EXIT_STATUS` (75).
 `perdura start` then starts a new Host, whose restart recovery settles the
-CodeRuns the stopped Host left. A new condition joins by reporting to the same
+CodeRuns the stopped Host left. A finished Plugin dependency installation
+restarts the Host through the same clock. A new condition joins by reporting to the same
 clock; nothing restarts a broker, reopens a lost root or rebuilds the actor
 inside one Host.
 
