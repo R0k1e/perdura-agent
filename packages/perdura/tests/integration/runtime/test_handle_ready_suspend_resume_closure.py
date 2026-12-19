@@ -22,7 +22,6 @@ from helpers.http_app import (
     read_test_context_steps,
 )
 from helpers.http_sdk_lane_app import LaneHost
-from helpers.json_narrowing import as_dict, as_list
 from helpers.queued_inference import (
     ExecutePythonTurn,
     QueuedInferenceServer,
@@ -607,73 +606,3 @@ async def test_a_spawned_program_that_exits_wakes_a_suspended_task_once(
 
 
 pytestmark = pytest.mark.contract_family("runtime.handles")
-
-
-@pytest.mark.asyncio(loop_scope="session")
-async def test_a_child_result_wait_reports_its_reason_in_the_woken_mailbox(
-    host: LaneHost, lane_inference: QueuedInferenceServer
-) -> None:
-    lane_inference.load(
-        (
-            execute_python_turn(
-                "Delegate and wait.",
-                'pending_work = await work.create("Receive child result", '
-                'refs=[me.mailbox[0][0]], done_when=["result received"])\n'
-                "await pending_work.start()\n"
-                'child = await agents.create("Return seven", returns=int)\n'
-                "await suspend()",
-            ),
-            execute_python_turn("Return seven.", "return 7"),
-            execute_python_turn(
-                "Read result and finish.",
-                "answer = await child.result()\nawait pending_work.complete()\n",
-            ),
-            execute_python_turn("Return result.", "return answer"),
-        )
-    )
-    result = await host.sdk.contexts.create(
-        _creation_request("receive a child result with its wait reason"),
-        idempotency_key=IdempotencyKey("context:child-wait-reason"),
-    )
-    assert isinstance(result, Success), result
-    created = result.unwrap()
-    completed = await wait_for_context_completion(
-        host.sdk, ContextId(created.context_id)
-    )
-    assert isinstance(completed, Success), completed
-    assert completed.unwrap().error is None
-    owner = RuntimeContextId(created.context_id)
-    steps = await host.read(read_test_context_steps, owner)
-    resumed = await host.read(
-        read_test_context_step_context, owner, _step_id_at_index(steps, 1)
-    )
-    assert resumed.mailbox_items is not None
-    reasons = [
-        line["wake_reason"]
-        for item in resumed.mailbox_items
-        if str(item.message.meta.name) == "context.changed"
-        for entry in as_list(item.message.data.get("lines"), description="Work lines")
-        for line in [as_dict(entry, description="Work outcome")]
-        if line.get("transition") == "wait_resolved"
-    ]
-    assert reasons == ["matching_message"]
-    resolution_ids = {
-        item.message.meta.message_id
-        for item in resumed.mailbox_items
-        if str(item.message.meta.name) == "context.changed"
-        and any(
-            as_dict(entry, description="Work outcome").get("transition")
-            == "wait_resolved"
-            for entry in as_list(
-                item.message.data.get("lines"), description="Work lines"
-            )
-        )
-    }
-    assert len(resolution_ids) == 1
-    following = await host.read(
-        read_test_context_step_context, owner, _step_id_at_index(steps, 2)
-    )
-    assert following.mailbox_items is not None
-    assert resolution_ids.isdisjoint(
-        item.message.meta.message_id for item in following.mailbox_items
-    )

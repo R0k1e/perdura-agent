@@ -145,7 +145,7 @@ _BEGIN_SETUP = execute_python_turn(
     """setup_handle = comms.weixin.setup.begin(name="main", scope="context")
 challenge = await setup_handle
 setup_report = {
-    "handle_type": type(setup_handle).__name__,
+    "handle_type": type(await setup_handle.handle()).__name__,
     "session_id": setup_handle.session_id,
     "challenge_status": challenge["status"],
     "challenge_session_id": challenge["session_id"],
