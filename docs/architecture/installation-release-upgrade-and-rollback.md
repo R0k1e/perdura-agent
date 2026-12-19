@@ -392,10 +392,19 @@ Releases use the accepted public commit.
    mise exec -- npm --workspace perdura-dashboard-desktop run release:desktop -- --tag vX.Y.Z
    ```
 
-   The JSON build result names the commit, asset, SHA-256, and Runtime smoke
-   result. Only `tagged: true` is suitable for release; an untagged build is a
-   rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
+   The builder attaches the final disk image read-only, verifies its license
+   material, and copies the App to a temporary Applications directory. After
+   detaching, it checks that Runtime links remain relative and resolve inside
+   the installation. It checks the bundle version and runs the authenticated
+   Runtime smoke from the copy. It uses the Host's bound loopback address,
+   closes its standard-input lifeline, and checks that it exits and releases
+   the Instance lock. It builds a sealed Task environment when no model
+   is configured for the smoke. The JSON result names the commit, asset, SHA-256, and
+   installed Runtime smoke result. Only `tagged: true` is suitable for release;
+   an untagged build is a rehearsal. The app is unsigned and not notarized, bundles its own Runtime,
    and carries verified license material and notices.
+   The bundled Runtime preserves files listed in the retained distributions'
+   wheel records so the installed Host can construct sealed Task environments.
 5. Create a **draft** GitHub Release for the tag. Use the changelog entry as
    its description, attach `Perdura_X.Y.Z_aarch64.dmg`, and include
    its SHA-256, exact commit, CI URL, supported platforms, unsigned-app status,
@@ -409,7 +418,22 @@ Releases use the accepted public commit.
    starting the Host, and completing a Task. Retain OS/hardware, checksum,
    startup time, Task/result, and setup/completion evidence with the release
    records; the build smoke alone does not establish installation acceptance.
-7. Review and publish the Release, then download the published asset, compare
+   **Desktop install smoke** also accepts `asset_source: candidate` and the
+   reviewed tag. Its first job builds the tagged DMG and saves the image and
+   build receipt as temporary Actions artifacts. Its separate installation job
+   checks the same image's SHA-256, runs the installed Runtime and verifies
+   shutdown. To retest those bytes on a fresh runner, pass the build's run ID
+   as `candidate_run` and its recorded digest as `sha256`. The install job
+   verifies the prior receipt against the tag and the image before mounting.
+   Use the downloaded artifact's recorded SHA-256 if attaching that
+   image to the draft by hand.
+7. Review and publish the Release. Run the read-only **Desktop install smoke**
+   workflow with `asset_source: published`, the tag and digest to check the uploaded image on
+   a fresh runner. To also verify the first Task there, supply the OpenAI model
+   as the workflow's `model` input and configure a dedicated
+   `PERDURA_RELEASE_OPENAI_API_KEY` Actions secret. The installed Runtime uses
+   that key only for the temporary Instance and the workflow retains the
+   checked Task result. Download the published asset, compare
    its checksum, and repeat the installation acceptance against those actual
    uploaded bytes. Confirm the repository, tag, installation links, and asset
    are publicly accessible before announcing the release.
@@ -432,7 +456,11 @@ actions and require the repository's explicit approval flow.
 
 [`perdura.cli.version_switch`](../../apps/perdura-cli/src/perdura/cli/version_switch.py)
 runs one transaction for `perdura update` and `perdura update --rollback` on a
-source checkout and the selected Instance:
+source checkout and the selected Instance. An update with matching installed
+version and Dashboard identities can finish before the transaction if a
+read-only Git remote observation confirms that the configured upstream branch
+is exactly the unchanged local HEAD, the Instance lock is free and no
+unfinished snapshot exists. Otherwise the switch uses the existing transaction:
 
 1. It begins only while no Host holds the Instance. Under the Instance lock it
    takes the upgrade snapshot owned by
@@ -441,12 +469,13 @@ source checkout and the selected Instance:
    copied through the SQLite backup API, with the commit to return to.
 2. It moves the checkout, a fast-forward pull for an update or a keeping reset
    to the recorded previous commit for a rollback, and reruns the source
-   installer. When the pull leaves the commit unchanged and the Dashboard
-   bundle is compatible, it drops the snapshot and stops. A missing or
-   incompatible Dashboard bundle triggers a reinstall at the same revision
-   even when the release lookup does not offer a newer version. A same-revision
-   repair preserves the previous-version ref. The update check also reports a
-   local Dashboard incompatibility.
+   installer. When the pull leaves the commit unchanged, the Dashboard bundle
+   is compatible and the installed product version matches the source
+   manifest, it drops the snapshot and stops. An incompatible or missing
+   Dashboard bundle or a stale installed version triggers a reinstall at the
+   same revision even when the release lookup does not offer a newer version.
+   A same-revision repair preserves the previous-version ref. The update check
+   also reports a local Dashboard incompatibility or installed version mismatch.
 3. It runs the installed `.venv-production` launcher's
    `perdura start --check-and-stop --port 0` on the Instance, holding its
    standard-input lifeline. The installed Host first checks that its Dashboard
@@ -481,9 +510,10 @@ app or source checkout has opened the store, an older app is refused by the
 storage generation gate rather than rolled back.
 
 The Runtime answers product update-summary queries from its last successful
-GitHub release lookup or its last failure for the respective intervals
-declared in `infra/update_surface.py`. `perdura update` runs in its own process and looks up GitHub directly
-once per run.
+GitHub release lookup for six hours and from its last failed lookup for at
+least 15 minutes. A rate-limit response can extend the wait to honor GitHub's
+`Retry-After` and exhausted quota reset headers. `perdura update` runs in its
+own process and looks up GitHub directly once per run.
 
 The Runtime applies the same identity-first rule when handing a Host release to
 a recovered Context: the source-checkout or installed-release seed records the

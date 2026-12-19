@@ -8,21 +8,15 @@ Download `Perdura_<version>_aarch64.dmg` from the
 check it against the SHA-256 in the release notes. The app carries its own
 Perdura Runtime, so nothing else needs to be installed.
 
-The app is not signed or notarized, so macOS blocks it after download. Copy
-**Perdura** to Applications, then clear the download quarantine in a terminal
-and open it:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Perdura.app
-open /Applications/Perdura.app
-```
+For releases identified as signed and notarized, open the DMG, drag **Perdura**
+to **Applications**, then open **Perdura** from Applications.
 
 Then connect a model in the Dashboard setup and send a starter from Home, as in
 the [Quickstart](../../QUICKSTART.md). The app uses the same `~/.perdura`
 instance as a source install, which admits one Runtime at a time. Its Runtime
 listens on `127.0.0.1:8765`, not on the 8420 that `perdura start` uses by
 default. The app has no automatic updater: to update, quit it and replace it
-with the next release's app, then repeat the `xattr` command. Quitting the app
+with the next release's app. Quitting the app
 stops its Runtime.
 
 ## Developer notes
@@ -96,3 +90,21 @@ Build prerequisites, release checks, and manual upload are described in the
 - The app has no updater. The Dashboard's update dialog tells the user to
   download the next release.
 - Native frontend assets are staged under `src-tauri/target/native-frontend`.
+
+### Public macOS distribution
+
+The local build applies an ad-hoc signature after all resources have been
+installed. For a public build set `PERDURA_MACOS_SIGNING_IDENTITY` to the
+Developer ID Application identity and `PERDURA_MACOS_NOTARY_PROFILE` to an
+existing `notarytool` keychain profile. The builder signs native Runtime
+code and the completed App, signs and notarizes the final DMG, staples its
+ticket and verifies the installed App through Gatekeeper.
+
+For the GitHub candidate build enable `public_distribution` on **Desktop
+install smoke**. Configure the repository variable
+`PERDURA_MACOS_SIGNING_IDENTITY` and the secrets
+`PERDURA_MACOS_CERTIFICATE` (base64-encoded PKCS#12),
+`PERDURA_MACOS_CERTIFICATE_PASSWORD`, `PERDURA_MACOS_NOTARY_KEY` (PEM),
+`PERDURA_MACOS_NOTARY_KEY_ID` and `PERDURA_MACOS_NOTARY_ISSUER`.
+Use the resulting exact DMG SHA-256 and its public distribution smoke
+evidence when reviewing the release.

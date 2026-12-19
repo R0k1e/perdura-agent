@@ -3,6 +3,7 @@
 import json
 from collections.abc import Callable
 from hashlib import sha256
+from typing import Protocol
 
 from perdura.abi.context import ContextControlAction, ContextLifecycle
 from perdura.abi.execution.deadline import LocalDeadline
@@ -40,6 +41,7 @@ from perdura.kernel.context.conversation import RunCommunicationOrigin
 from perdura.kernel.context.conversation_projection import (
     conversation_candidate_runs,
     conversation_origin_was_admitted,
+    is_completed_blocking_approval_reply,
 )
 from perdura.kernel.context.definitions import (
     ADMIT_CONVERSATION_RUN,
@@ -47,16 +49,19 @@ from perdura.kernel.context.definitions import (
     ASSIGN_CONVERSATION_INPUT,
 )
 from perdura.kernel.context.execution_input import (
+    WakeReadinessEvidence,
     holds_input_to_judge,
     pending_context_event_origins,
     pending_context_wake_deliveries,
+    prove_read_readiness,
+    settled_goal_holds_all_pending_input,
 )
 from perdura.kernel.context.received_message import (
     RECEIVE_CONTEXT_MESSAGE,
     ContextMessageReceived,
     ReceiveContextMessage,
 )
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import ContextState, CurrentContextState
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.definition_installation import (
@@ -67,6 +72,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_intent_digest,
     derive_message_id,
 )
+from perdura.kernel.operation.records import NativeOperationState
 from perdura.kernel.run.final_failure import awaits_system_recovery
 from perdura.kernel.run.inbox_models import RunInboxFrame
 from perdura.kernel.run.maintenance_round import (
@@ -78,6 +84,7 @@ from perdura.primitive.idempotency import IdempotencyKey
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
+    LogPosition,
     MessageId,
     OccurredAt,
     OperationId,
@@ -86,11 +93,27 @@ from perdura.primitive.identities import (
 )
 
 
+class ContextWakeActorPort(ContextCommandActorPort, Protocol):
+    async def read_result_read_evidence(
+        self,
+        context_id: ContextId,
+        through: LogPosition,
+        operation_ids: frozenset[OperationId],
+    ) -> NativeOperationState: ...
+
+    async def read_child_readiness_operations(
+        self,
+        context_id: ContextId,
+        through: LogPosition,
+        operation_ids: frozenset[OperationId],
+    ) -> NativeOperationState: ...
+
+
 class ContextConversationDispatcher:
     def __init__(
         self,
         *,
-        contexts: ContextCommandActorPort,
+        contexts: ContextWakeActorPort,
         definitions: Callable[[ContextId], EffectiveMessageDefinitionRegistry],
         commands: ContextCommandAdmission,
         configurations: ContextRuntimeQueries,
@@ -127,28 +150,44 @@ class ContextConversationDispatcher:
                 await self._configurations.require_context_access_held(context_id)
             except ContextAccessDenied:
                 return
-            if holds_input_to_judge(state):
-                # A restarted Context opens with current state; deciding
-                # whether its pending input wakes it reads its history.
-                state = await self._contexts.snapshot(context_id)
             if not any(
                 run.phase in MUTATING_RUN_PHASES | {RunPhase.QUEUED}
                 for run in state.runs
             ):
+                settled_holds_input = settled_goal_holds_all_pending_input(state)
+                readiness: WakeReadinessEvidence | None = None
+                if (
+                    not settled_holds_input
+                    and isinstance(state, CurrentContextState)
+                    and holds_input_to_judge(state)
+                ):
+                    readiness = await prove_read_readiness(
+                        state,
+                        self._contexts.read_result_read_evidence,
+                        self._contexts.read_child_readiness_operations,
+                    )
+                    if readiness is None:
+                        state = await self._contexts.snapshot(context_id)
                 conversations = {
                     item.message_id
                     for item in state.conversation_inputs
                     if item.channel_id is not None
                 }
                 triggered = {run.invocation.wake_message_id for run in state.runs}
-                eligible = {
-                    item.message_id: item
-                    for item in pending_context_wake_deliveries(
-                        state, self._definitions(context_id)
-                    )
-                    if not state.inbox.has_consumed(item.message_id)
-                    and item.message_id not in conversations | triggered
-                }
+                eligible = (
+                    {}
+                    if settled_holds_input
+                    else {
+                        item.message_id: item
+                        for item in pending_context_wake_deliveries(
+                            state,
+                            self._definitions(context_id),
+                            readiness=readiness,
+                        )
+                        if not state.inbox.has_consumed(item.message_id)
+                        and item.message_id not in conversations | triggered
+                    }
+                )
                 wake = min(
                     eligible.values(), key=lambda item: int(item.position), default=None
                 )
@@ -280,6 +319,8 @@ class ContextConversationDispatcher:
                     )
                 )
                 posted = current.communication.posted_message(actual.source_message_id)
+                if is_completed_blocking_approval_reply(current, posted):
+                    continue
                 candidates = conversation_candidate_runs(current, posted)
                 if len(candidates) > 1 or (
                     not candidates
@@ -447,7 +488,7 @@ class ContextConversationDispatcher:
                 continue
             _, version, source_message = positioned
             for receiver_id in targets:
-                receiver = await self._contexts.snapshot(receiver_id)
+                receiver = await self._contexts.current(receiver_id)
                 if receiver.record.lifecycle is not ContextLifecycle.OPEN or any(
                     item.source_context_id == source_context_id
                     and item.source_message_id == posted.message_id

@@ -538,11 +538,16 @@ async def test_both_streams_are_read_while_the_command_runs_and_in_arrival_order
                 "-c",
                 f"echo o1; {gate.wait_command}; echo e1 >&2; {gate.wait_command}; "
                 f"echo o2; {gate.wait_command}; printf 'e2\\n\\n' >&2; "
-                f"printf open; {gate.wait_command}",
+                f"{gate.wait_command}; printf open; {gate.wait_command}",
             ),
             None,
         )
-        for stdout, stderr in (("o1", ""), ("o1", "e1"), ("o1\no2", "e1")):
+        for stdout, stderr in (
+            ("o1", ""),
+            ("o1", "e1"),
+            ("o1\no2", "e1"),
+            ("o1\no2", "e1\ne2\n"),
+        ):
             async with asyncio.timeout(RUNTIME_OBSERVATION_BUDGET_SECONDS):
                 while (running.output().stdout, running.output().stderr) != (
                     stdout,

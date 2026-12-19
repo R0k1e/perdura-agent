@@ -9,6 +9,7 @@ from collections.abc import Callable
 from typing import Protocol
 
 from perdura.abi.execution.deadline import LocalDeadline
+from perdura.abi.execution.syscall import OperationRecord
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.kernel.context.goal import ContextGoalCreator, ContextGoalOutcome
@@ -31,12 +32,16 @@ from perdura.kernel.operation.context_goal_completion import (
     plan_context_goal_restatement,
 )
 from perdura.kernel.run.models import RunRecord
-from perdura.primitive.identities import CommandId, ContextId
+from perdura.primitive.identities import CommandId, ContextId, OperationId
 
 
 class GoalCompletionSnapshots(Protocol):
     async def snapshot(self, context_id: ContextId) -> ContextState: ...
     async def current(self, context_id: ContextId) -> ContextState: ...
+
+    async def read_goal_creator_operation(
+        self, context_id: ContextId, operation_id: OperationId
+    ) -> OperationRecord: ...
 
 
 class GoalCompletionCommands(Protocol):
@@ -78,8 +83,9 @@ class ContextGoalCompletion:
                 await self._tell_deliveries(target, creator, run)
             if target.record.goal_outcome is None:
                 return
-            source = await self._contexts.snapshot(creator.context_id)
-            operation = source.operations.require(creator.operation_id)
+            operation = await self._contexts.read_goal_creator_operation(
+                creator.context_id, creator.operation_id
+            )
             if operation.outcome is not None:
                 # Settled at an earlier outcome: a reopened child that settled
                 # again restates its readiness with the newer outcome. The

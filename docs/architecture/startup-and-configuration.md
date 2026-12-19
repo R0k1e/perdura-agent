@@ -48,6 +48,14 @@ supervisor ends. Only the child writes the Host log; it holds the Instance
 lock, so the lock holder's pid is the Host's. Only the first start opens a
 browser.
 
+`perdura --instance <path> stop` requests a graceful stop from the selected
+Instance's live CLI supervisor. The supervisor holds a separate sidecar lock
+for its whole lifetime, including startup and restart backoff. The command
+checks the supervisor's process identity, waits for its exit, and verifies
+that the supervisor lock and the Host's Instance lock are released. A
+running Host from an older build may require stopping it from its original
+launcher.
+
 A restarted Host stamps its process identity on the record, and so does the
 first supervised Host started after supervision stopped. `perdura status` and
 the Host health report (`runtime.restart`) state the record while that process
@@ -91,6 +99,9 @@ The CLI root reads one command declaration table. Selecting a command, its
 nested help or its completion resolves that command's existing Typer definition
 through CLI composition resolution; root help constructs no command implementation
 or SDK client. Remote SDK transport resolves when a command connects.
+The supervisor and Dashboard attachment resolve the CLI startup composition.
+The HTTP serving composition loads in the Host process and when
+`--check-and-stop` opens an Instance directly.
 Local CLI connections acquire the Instance operator token from its owner-only
 file; an explicit remote connection requires `--api-token-file`. The owner can
 locate that file with `perdura api-token path` and replace its credential with

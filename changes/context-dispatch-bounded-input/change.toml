@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "context-dispatch-bounded-input"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete measured reductions of Host stalls in pending input dispatch."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized completing measured startup and Host responsiveness fixes and verifying behavior on the live Instance."
+
+[change.contract]
+version = 1
+approved_base = "b3b1d6061aa0c7ad5518b3fdcbbc93ef00b22b95" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The scheduler avoids full Context history when a settled goal has no reopening input or when canonical delivery and wake rules can use scoped readiness evidence."
+acceptance = ["A settled goal with pending timer and readiness items keeps them without reading history.", "A posted external message or goal revision still reopens a settled goal.", "Already read, first child outcome, restated child outcome, and later readiness preserve canonical delivery and wake behavior.", "Unproven input and unsupported frames preserve the existing fallback."]
+
+[change.contract.autonomy]
+allowed = ["Implement and verify the bounded dispatcher path and its behavior on equivalent histories"]
+requires_confirmation = ["Rewrite or remove production history"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Use the existing settled-goal gate before loading delivery history and give canonical readiness decisions the scoped Operation facts they actually require."

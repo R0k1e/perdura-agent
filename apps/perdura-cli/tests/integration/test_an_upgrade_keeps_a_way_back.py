@@ -35,6 +35,7 @@ from perdura import __main__ as cli_entrypoint
 from perdura.abi.execution.process_environment import PERDURA_DASHBOARD_PORT_ENV
 from perdura.app.update_models import GuidedUpgradePlan, ProductUpdateSummary
 from perdura.cli import app as cli
+from perdura.cli import version_switch
 from perdura.cli.composition import status as cli_status
 from perdura.cli.composition import update as cli_update
 from perdura.cli.version_switch import PREVIOUS_VERSION_REF
@@ -111,7 +112,7 @@ from pathlib import Path
 from perdura.infra.persistence.message_log.sqlite import SQLiteMessageLog
 from perdura.abi.notice.message_definition import MessageScope
 
-original_open = SQLiteMessageLog.open
+original_open = SQLiteMessageLog.open_with_state
 
 async def refuse_to_open(cls, path, **kwargs):
     if kwargs.get("scope") is MessageScope.CONTEXT:
@@ -119,7 +120,7 @@ async def refuse_to_open(cls, path, **kwargs):
         raise RuntimeError("fixture Context definitions are unavailable")
     return await original_open(path, **kwargs)
 
-SQLiteMessageLog.open = classmethod(refuse_to_open)
+SQLiteMessageLog.open_with_state = classmethod(refuse_to_open)
 
 from perdura.__main__ import main
 
@@ -234,7 +235,7 @@ def source_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SourceFix
         publisher,
         {
             ".gitignore": ".venv-production/\n",
-            "packages/perdura/pyproject.toml": "[project]\nname = 'fixture'\nversion = '0.0.0'\n",
+            "packages/perdura/pyproject.toml": "[project]\nname = 'perdura'\nversion = '1.0.0'\n",
             "scripts/install.sh": _INSTALLER,
             "launcher": _WORKING_LAUNCHER,
         },
@@ -371,6 +372,30 @@ def test_a_confirmed_upgrade_drops_its_snapshot_and_rollback_returns(
     assert _stored_ceiling(source_fixture.instance) == _OBSERVATION_WINDOW_CEILING
 
 
+def test_current_upstream_skips_snapshot_and_installer(
+    source_fixture: SourceFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(cli_update, "installed_dashboard_issue", lambda: None)
+    launcher = source_fixture.checkout / ".venv-production/bin/perdura"
+    launcher.write_text("# Installed launcher identity\n", encoding="utf-8")
+
+    async def snapshot_is_unneeded(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("A confirmed no-op must not take an Instance snapshot.")
+
+    monkeypatch.setattr(version_switch, "take_upgrade_snapshot", snapshot_is_unneeded)
+
+    assert _update(source_fixture) == 0
+    assert "already current; nothing to reinstall" in capsys.readouterr().out
+    assert launcher.read_text(encoding="utf-8") == "# Installed launcher identity\n"
+    assert (
+        _git(source_fixture.checkout, "rev-parse", "HEAD")
+        == source_fixture.old_revision
+    )
+    assert _recorded_previous_version(source_fixture.checkout) is None
+
+
 def test_a_stale_dashboard_is_reinstalled_at_the_same_revision(
     source_fixture: SourceFixture,
     monkeypatch: pytest.MonkeyPatch,
@@ -408,6 +433,42 @@ def test_a_stale_dashboard_is_reinstalled_at_the_same_revision(
         == source_fixture.old_revision
     )
     assert _stored_ceiling(source_fixture.instance) == _OBSERVATION_WINDOW_CEILING
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+
+def test_a_stale_installed_version_is_reinstalled_at_the_same_revision(
+    source_fixture: SourceFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    revision = _git(source_fixture.checkout, "rev-parse", "HEAD")
+    launcher = source_fixture.checkout / ".venv-production/bin/perdura"
+    launcher.write_text(_REFUSING_LAUNCHER, encoding="utf-8")
+    summary = cli_update.build_cli_product_update_summary(
+        current_backend_version="1.0.0"
+    )
+    monkeypatch.setattr(
+        cli_update,
+        "build_cli_product_update_summary",
+        lambda **_kwargs: summary.model_copy(
+            update={
+                "current_product_version": "0.9.0",
+                "latest_product_version": "2.0.0",
+                "status": ProductUpdateStatus.AVAILABLE,
+            }
+        ),
+    )
+    monkeypatch.setattr(cli_update, "installed_dashboard_issue", lambda: None)
+
+    assert _update(source_fixture, "--check") == 1
+    assert "the source checkout declares 1.0.0" in capsys.readouterr().out
+    assert launcher.read_text(encoding="utf-8") == _REFUSING_LAUNCHER
+    assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
+
+    assert _update(source_fixture) == 0
+    assert launcher.read_text(encoding="utf-8") == _WORKING_LAUNCHER
+    assert _git(source_fixture.checkout, "rev-parse", "HEAD") == revision
+    assert _recorded_previous_version(source_fixture.checkout) is None
     assert not instance_upgrade_snapshot_root(source_fixture.instance).exists()
 
 

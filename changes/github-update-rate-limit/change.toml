@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "github-update-rate-limit"
+
+[change.source]
+kind = "human_direction"
+summary = "Resolve the release check diagnostics and retry behavior for GitHub HTTP 403."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized finishing the Perdura update flow and investigating its GitHub 403 failures."
+
+[change.contract]
+version = 1
+approved_base = "29445def288300a89c45b4790d4ede18afedaee0" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The running Host respects GitHub's rate-limit retry window for release checks and exposes actionable diagnostics."
+acceptance = ["A rate-limited 403 or 429 is reported without an immediate retry.", "Repeated requests in the same Host hold the failure for at least the normal interval and the valid GitHub retry window.", "Unclassified HTTP failures, transient errors, and healthy release lookup preserve existing behavior."]
+
+[change.contract.autonomy]
+allowed = ["Adjust and validate the existing release lookup and its Host cache"]
+requires_confirmation = ["Change how a release is published or an update is installed"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read Retry-After and rate-limit reset headers from the existing response and apply the resulting delay to the shared Host lookup."

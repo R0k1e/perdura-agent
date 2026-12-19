@@ -399,6 +399,11 @@ exact-Context export and does not take a subtree.
 
 Subtree membership is read from the committed Instance MessageLog (`<instance>/_instance/db/domain.db`) through `read_committed_context_directory`, which recovers the canonical `ContextDirectory` and uses its parent links. Layout builders then open `<instance>/contexts/<sha256(context_id)>/domain.db`. The selector does not search private instance files and does not infer containment from physical placement. Each selected store is accepted only when `require_context_store_owner` agrees that the recovered Context matches that directory entry's context, parent, provisioning message, and opened acknowledgement. Exact Context and Instance exports do not apply that directory check. A descendant that disagrees is unreadable: it stays in `selection` with its canonical parent edge, its Messages are omitted, and `evidence_status` is `partial`. A root that disagrees fails the export. A missing or unreadable canonical directory, a root that is not a live directory member, or a root store that cannot be read fails the export instead of guessing a store from the filesystem, and that subtree error archive records `evidence_status` `partial`. Exact Context and Instance error archives keep `evidence_status` `complete`. A selected descendant whose store is missing, unreadable, or identity-mismatched remains in `manifest.json` `selection` with its parent edge and `store_readable: false`; collector diagnostics name that gap and `evidence_status` is `partial`. Readable selected Contexts stay in the archive, including canonical failure, wait, and operation ids already recorded in their Messages. Closed Context stores remain readable and are included when their identity matches. The archive does not copy a raw database or a credential file.
 
+Trace queries finish fetching on the SQLite connection thread so an interrupted
+Dashboard request cannot leave a cursor retaining an old snapshot. The trace
+writer limits reused WAL allocation to 4 MiB once SQLite can reset it.
+A pinned snapshot may temporarily keep the WAL larger.
+
 Every valid scope uses `manifest.json`, optional `host.log`, `messages.jsonl`,
 `runtime-evidence.json`, optional `sandbox-profiles.json`, optional
 `core-dumps.json`, optional `diagnostics.jsonl`, and optional `spans.jsonl`.

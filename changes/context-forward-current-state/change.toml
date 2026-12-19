@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "context-forward-current-state"
+
+[change.source]
+kind = "human_direction"
+summary = "Complete production-measured startup and Host responsiveness fixes."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized completing measured startup and Host responsiveness fixes and verifying behavior on the live Instance."
+
+[change.contract]
+version = 1
+approved_base = "eff1cf8c6bf11b2a860fb902e414b4cf9c86bb3b" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Directed message forwarding can determine the receiver lifecycle and prior delivery without promoting receiver history."
+acceptance = ["Forwarding still admits a first directed message and preserves the reply and wake path.", "An already forwarded message stays deduplicated and a closed receiver is still skipped.", "The production fixed-cursor replay and Host readiness remain valid after delivery."]
+
+[change.contract.autonomy]
+allowed = ["Use the existing Context current-state read and verify message forwarding and production responsiveness."]
+requires_confirmation = ["Rewrite or remove production history."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Read the receiver lifecycle and persisted conversation inputs through the current-state port."

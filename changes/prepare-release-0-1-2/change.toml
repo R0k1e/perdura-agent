@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "prepare-release-0-1-2"
+
+[change.source]
+kind = "human_direction"
+summary = "Prepare the cumulative startup, update and installation release."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-16
+statement = "Authorized preparing the cumulative patch release and reviewing its announcement and installation evidence."
+
+[change.contract]
+version = 1
+approved_base = "d1a63558bac2818257ea723d421aef138d1f3d74" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The cumulative release has a consistent, reviewable 0.1.2 source candidate."
+acceptance = ["All four Python packages, the native desktop manifest, and desktop bundle metadata agree with the candidate tag.", "Python and Cargo lockfiles and dependency license verification agree with the version change.", "The changelog describes the reviewed patch contents and version."]
+
+[change.contract.autonomy]
+allowed = ["Prepare the version manifests, locks, release metadata and changelog without touching the earlier Release or tag."]
+requires_confirmation = ["Change an existing release tag or publish an unverified release."]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Stage the reviewed patch release version and check its package, desktop, and license metadata."

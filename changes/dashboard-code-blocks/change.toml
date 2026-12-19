@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "dashboard-code-blocks"
+
+[change.source]
+kind = "human_direction"
+summary = "Wrap and fold long code in messages and file previews."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized the confirmed Dashboard code block readability improvement."
+
+[change.contract]
+version = 1
+approved_base = "56a49df229e109687db00c8abe7f8a49f105d904" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "File previews and message code blocks share wrap and fold controls for long code."
+acceptance = ["Keep the existing per-browser wrap preference.", "Offer expansion only while code exceeds the preview height.", "Copy the full unmodified source and keep short blocks compact.", "Inspect wide and compact browser captures."]
+
+[change.contract.autonomy]
+allowed = ["Implement the confirmed code-block UI and validate isolated Dashboard captures"]
+requires_confirmation = ["Change confirmation-card presentation"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reuse CodeBlock for Markdown fences and enable folding in the requested readers."

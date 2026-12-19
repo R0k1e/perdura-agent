@@ -19,6 +19,7 @@ from perdura.cli.compositions import (
     RUN_APPLICATION_HOST,
     RUN_STATUS,
     START_APPLICATION_HOST,
+    STOP_APPLICATION_HOST,
     UPDATE_SUMMARY,
 )
 from perdura.cli.context import CliDependencies, CliInvocationFactory
@@ -240,6 +241,12 @@ def start_command(
     )
 
 
+@app.command("stop")
+def stop_command(context: typer.Context) -> int:
+    """Stop the Host supervisor for this Instance and wait for shutdown."""
+    return _dependencies(context).compositions.resolve(STOP_APPLICATION_HOST)()
+
+
 @app.command("status")
 def status_command(
     context: typer.Context,
@@ -287,6 +294,8 @@ def resolve_cli_update_plan() -> CliUpdatePlan | None:
 def _print_update_summary(
     summary: ProductUpdateSummary,
     plan: CliUpdatePlan | None,
+    *,
+    needs_repair: bool,
 ) -> None:
     print(f"Current version: {summary.current_product_version}")
     if summary.latest_product_version is not None:
@@ -298,19 +307,22 @@ def _print_update_summary(
     print(f"Latest version: {latest_version}")
     print(f"Status: {summary.status}")
     print(summary.detail)
-    if summary.status in {
-        ProductUpdateStatus.UNKNOWN,
-        ProductUpdateStatus.UNPUBLISHED,
-    }:
+    has_upgrade = summary.status is ProductUpdateStatus.AVAILABLE
+    if not has_upgrade and not needs_repair:
         return
     if plan is None:
         print("Chosen path: guided-upgrade")
         return
     print(f"Chosen path: {plan.label}")
-    print(plan.summary)
+    pull_steps = (shlex.join(plan.checkout.pull_command()),) if has_upgrade else ()
+    print(
+        plan.summary
+        if has_upgrade
+        else "Repair the installed checkout at its current revision."
+    )
     steps = (
-        "Snapshot this Instance's stores; a running Host must be stopped first.",
-        shlex.join(plan.checkout.pull_command()),
+        "For a change or repair, stop any running Host and snapshot this Instance's stores.",
+        *pull_steps,
         shlex.join(plan.checkout.install_command()),
         "Start the installed version on this Instance and open every Context. If "
         "any step fails, restore the snapshot and reinstall the previous commit.",
@@ -344,23 +356,27 @@ def run_update(
         current_backend_version=current_version,
     )
     plan = resolve_cli_update_plan()
-    _print_update_summary(summary, plan)
-    issue = (
-        dependencies.compositions.resolve(DASHBOARD_INSTALLATION_CHECK)()
-        if plan is not None
-        else None
+    issues = (
+        ()
+        if plan is None
+        else tuple(
+            issue
+            for issue in (
+                plan.checkout.installed_version_issue(summary.current_product_version),
+                dependencies.compositions.resolve(DASHBOARD_INSTALLATION_CHECK)(),
+            )
+            if issue is not None
+        )
     )
-    if issue is not None:
+    _print_update_summary(summary, plan, needs_repair=bool(issues))
+    for issue in issues:
         typer.echo(f"Local installation: {issue}")
     if check_only:
-        if summary.status in (
-            ProductUpdateStatus.AVAILABLE,
-            ProductUpdateStatus.UP_TO_DATE,
-        ):
+        if summary.status is ProductUpdateStatus.AVAILABLE:
             _print_guided_upgrade(summary.guided_upgrade)
-        return int(summary.status is ProductUpdateStatus.UNKNOWN or issue is not None)
+        return int(summary.status is ProductUpdateStatus.UNKNOWN or bool(issues))
     pull_release = summary.status is ProductUpdateStatus.AVAILABLE
-    if not pull_release and issue is None:
+    if not pull_release and not issues:
         return int(summary.status is ProductUpdateStatus.UNKNOWN)
     if plan is None:
         _print_guided_upgrade(summary.guided_upgrade)
@@ -371,7 +387,7 @@ def run_update(
         plan.checkout,
         instance_root=dependencies.store_root,
         switch=VersionSwitch.UPDATE if pull_release else VersionSwitch.REPAIR,
-        repair_dashboard=issue is not None,
+        repair_installation=bool(issues),
     )
 
 

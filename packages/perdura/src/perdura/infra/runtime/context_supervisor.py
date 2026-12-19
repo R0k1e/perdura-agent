@@ -14,6 +14,7 @@ import anyio
 from anyio import to_thread
 from anyio.abc import TaskGroup, TaskStatus
 from loguru import logger
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.notice.message import (
     Message,
     MessageAuthority,
@@ -24,6 +25,7 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.notice.message_history import MessageHistoryPage
 from perdura.abi.notice.message_name import MessageName
 from perdura.abi.observability import ContextOwnerFailure, ContextUnavailableCause
+from perdura.abi.plugin.permission import ObjectPermissionRule
 from perdura.abi.runtime_diagnostics import (
     RUNTIME_DIAGNOSTIC_SUMMARY_MAX_CHARS,
     RuntimeDiagnosticCode,
@@ -34,14 +36,22 @@ from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
     known_context_entry,
     ready_context_entry,
+    require_context_metadata_owner,
     require_context_store_owner,
 )
+from perdura.app.context_builtin_upgrade import ContextBuiltinSnapshot
 from perdura.app.receipt_buckets import ReceiptBuckets
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
     context_resources_root,
     context_store_path,
+)
+from perdura.infra.persistence.message_log.current_state_record import (
+    CurrentStateRecordMissing,
+    read_current_state_partitions,
+    read_current_state_record,
+    read_result_read_records,
 )
 from perdura.infra.persistence.message_log.projection import ProjectionBasis
 from perdura.infra.persistence.message_log.sqlite import (
@@ -73,9 +83,24 @@ from perdura.kernel.context.current_state import (
     assemble_current_context_state,
     plan_context_state_commit,
     plan_initial_context_state,
+    read_context_metadata,
+)
+from perdura.kernel.context.current_state_contracts import (
+    CONTEXT_DEFINITION_PIN,
+    CONTEXT_METADATA,
+    CONTEXT_OPERATION,
+    CONTEXT_PERMISSION_RULE,
+    CONTEXT_PLUGIN_BINDING,
+    CONTEXT_PLUGIN_CONFIGURATION,
+    CONTEXT_PLUGIN_DISABLEMENT,
+    CONTEXT_STEP,
 )
 from perdura.kernel.context.definitions import OPEN_CONTEXT
-from perdura.kernel.context.models import ContextRecord, retain_definition_pins
+from perdura.kernel.context.models import (
+    ContextMetadata,
+    ContextRecord,
+    retain_definition_pins,
+)
 from perdura.kernel.context.plugin_commands import UpgradeContextBuiltinPlugins
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.state import ContextState, CurrentContextState
@@ -84,7 +109,10 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectoryEntry,
     ContextProvisioningPhase,
 )
-from perdura.kernel.messaging.actor_current_state import ActorStateOwnerId
+from perdura.kernel.messaging.actor_current_state import (
+    ActorStateOwnerId,
+    actor_state_record_key,
+)
 from perdura.kernel.messaging.command import (
     ActorScope,
     Command,
@@ -116,8 +144,10 @@ from perdura.kernel.messaging.presentation_registry import (
     MessageGuideContributionRegistry,
 )
 from perdura.kernel.operation.deadline import LocalDeadline, create_local_deadline
+from perdura.kernel.operation.records import NativeOperationRecord, NativeOperationState
 from perdura.kernel.operation.stop_clock import SharedStopClock
 from perdura.kernel.resource.models import ResourceScope, ResourceState
+from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import (
     CommandId,
@@ -125,7 +155,9 @@ from perdura.primitive.identities import (
     LogPosition,
     MessageId,
     OccurredAt,
+    OperationId,
     RuntimeComponentId,
+    StepId,
 )
 from pydantic import ValidationError
 from returns.result import Failure
@@ -248,6 +280,7 @@ class ContextSupervisor:
         self._task_group: TaskGroup | None = None
         self._opened_once = False
         self._history_loads: dict[ContextId, int] = {}
+        self._history_load_slots = anyio.Semaphore(1)
 
     def _shutdown_limit(self) -> float:
         """Seconds left for this owner on the shared stop clock.
@@ -430,6 +463,137 @@ class ContextSupervisor:
         """
         return (await self._owner(self._entry(context_id))).state
 
+    async def read_startup_lifecycle(self, context_id: ContextId) -> ContextLifecycle:
+        """Read the recorded lifecycle for startup reconciliation without opening an owner."""
+        self._group()
+        entry = self._entry(context_id)
+        opening = self._open_locks.setdefault(context_id, anyio.Lock())
+        async with opening:
+            if context_id in self._quiescing:
+                raise ContextRuntimeUnavailableError(context_id)
+            if context_id in self._unavailable:
+                raise self._unavailable_error(context_id) from self._unavailable[
+                    context_id
+                ]
+            actor = self._actors.get(context_id)
+            if actor is not None:
+                return actor.state.record.lifecycle
+            try:
+                materialization = await to_thread.run_sync(
+                    partial(
+                        read_current_state_partitions,
+                        context_store_path(self._instance_root, context_id),
+                        scope=MessageScope.CONTEXT,
+                        partitions=(CONTEXT_METADATA.partition,),
+                    )
+                )
+                metadata = read_context_metadata(materialization)
+                require_context_metadata_owner(metadata, entry)
+            except Exception as error:
+                self._quarantine(context_id, error, _OwnerFailurePhase.OPENING)
+                raise self._unavailable_error(context_id) from error
+            return metadata.lifecycle
+
+    async def read_goal_creator_operation(
+        self, context_id: ContextId, operation_id: OperationId
+    ) -> NativeOperationRecord:
+        await self._owner(self._entry(context_id))
+        try:
+            record = await to_thread.run_sync(
+                partial(
+                    read_current_state_record,
+                    context_store_path(self._instance_root, context_id),
+                    scope=MessageScope.CONTEXT,
+                    owner_id=ActorStateOwnerId(str(context_id)),
+                    partition=CONTEXT_OPERATION.partition,
+                    record_key=actor_state_record_key(str(operation_id)),
+                )
+            )
+        except CurrentStateRecordMissing as error:
+            raise LookupError(
+                f"No creator Operation with operation_id={operation_id!r}"
+            ) from error
+        operation = CONTEXT_OPERATION.decode_record(record)
+        if operation.context_id != context_id:
+            raise ValueError("Creator Operation belongs to another Context")
+        return operation
+
+    async def read_replay_step(
+        self, context_id: ContextId, step_id: StepId
+    ) -> StepProjectionFacts:
+        await self._owner(self._entry(context_id))
+        record = await to_thread.run_sync(
+            partial(
+                read_current_state_record,
+                context_store_path(self._instance_root, context_id),
+                scope=MessageScope.CONTEXT,
+                owner_id=ActorStateOwnerId(str(context_id)),
+                partition=CONTEXT_STEP.partition,
+                record_key=actor_state_record_key(str(step_id)),
+            )
+        )
+        step = CONTEXT_STEP.decode_record(record)
+        if step.context_id != context_id:
+            raise ValueError("Replay Step belongs to another Context")
+        return step
+
+    async def read_result_read_evidence(
+        self,
+        context_id: ContextId,
+        through: LogPosition,
+        operation_ids: frozenset[OperationId],
+    ) -> NativeOperationState:
+        await self._owner(self._entry(context_id))
+        records = await to_thread.run_sync(
+            partial(
+                read_result_read_records,
+                context_store_path(self._instance_root, context_id),
+                owner_id=ActorStateOwnerId(str(context_id)),
+                through=through,
+                operation_ids=operation_ids,
+            )
+        )
+        operations = tuple(
+            CONTEXT_OPERATION.decode_record(record) for record in records
+        )
+        if any(operation.context_id != context_id for operation in operations):
+            raise ValueError("Result read evidence belongs to another Context")
+        return NativeOperationState(operations=operations)
+
+    async def read_child_readiness_operations(
+        self,
+        context_id: ContextId,
+        through: LogPosition,
+        operation_ids: frozenset[OperationId],
+    ) -> NativeOperationState:
+        await self._owner(self._entry(context_id))
+        path = context_store_path(self._instance_root, context_id)
+
+        def read() -> NativeOperationState:
+            operations = []
+            for operation_id in sorted(operation_ids):
+                try:
+                    record = read_current_state_record(
+                        path,
+                        scope=MessageScope.CONTEXT,
+                        owner_id=ActorStateOwnerId(str(context_id)),
+                        partition=CONTEXT_OPERATION.partition,
+                        record_key=actor_state_record_key(str(operation_id)),
+                    )
+                    operation = CONTEXT_OPERATION.decode_record(record)
+                except ValueError:
+                    # Let the canonical complete-state path handle unavailable evidence.
+                    return NativeOperationState()
+                if (
+                    record.last_changed_position > through
+                    or operation.context_id != context_id
+                ):
+                    return NativeOperationState()
+                operations.append(operation)
+            return NativeOperationState(operations=tuple(operations))
+
+        return await to_thread.run_sync(read)
+
     def history_loads(self, context_id: ContextId) -> int:
         """How many times this Host loaded the Context's history.
 
@@ -460,6 +624,65 @@ class ContextSupervisor:
         return await self._logs[context_id].message_positions(
             identities, through=through
         )
+
+    async def read_builtin_snapshot(
+        self, context_id: ContextId
+    ) -> ContextBuiltinSnapshot:
+        self._group()
+        entry = self._entry(context_id)
+        materialization = await to_thread.run_sync(
+            partial(
+                read_current_state_partitions,
+                context_store_path(self._instance_root, context_id),
+                scope=MessageScope.CONTEXT,
+                partitions=(
+                    CONTEXT_METADATA.partition,
+                    CONTEXT_PLUGIN_BINDING.partition,
+                    CONTEXT_PLUGIN_CONFIGURATION.partition,
+                    CONTEXT_PLUGIN_DISABLEMENT.partition,
+                    CONTEXT_DEFINITION_PIN.partition,
+                ),
+            )
+        )
+        metadata = read_context_metadata(materialization)
+        require_context_metadata_owner(metadata, entry)
+        root = materialization.root
+        if root is None:
+            raise ValueError("Builtin snapshot requires a Context current-state root")
+        return ContextBuiltinSnapshot(
+            metadata=metadata,
+            log_position=root.position,
+            bindings=CONTEXT_PLUGIN_BINDING.payloads(materialization),
+            configurations=CONTEXT_PLUGIN_CONFIGURATION.payloads(materialization),
+            disabled_plugins=tuple(
+                item.name
+                for item in CONTEXT_PLUGIN_DISABLEMENT.payloads(materialization)
+            ),
+            definition_pins=CONTEXT_DEFINITION_PIN.payloads(materialization),
+        )
+
+    async def read_stored_permission_rules(
+        self, context_id: ContextId
+    ) -> tuple[ContextMetadata, tuple[ObjectPermissionRule, ...]]:
+        self._group()
+        entry = self._entry(context_id)
+        materialization = await to_thread.run_sync(
+            partial(
+                read_current_state_partitions,
+                context_store_path(self._instance_root, context_id),
+                scope=MessageScope.CONTEXT,
+                partitions=(
+                    CONTEXT_METADATA.partition,
+                    CONTEXT_PERMISSION_RULE.partition,
+                ),
+            )
+        )
+        metadata = read_context_metadata(materialization)
+        require_context_metadata_owner(metadata, entry)
+        rules = CONTEXT_PERMISSION_RULE.payloads(materialization)
+        if any(rule.owner_context_id != metadata.context_id for rule in rules):
+            raise ValueError("Persisted permission rule belongs to another Context")
+        return metadata, rules
 
     async def read_stored_state(self, context_id: ContextId) -> CurrentContextState:
         """Read intact current state without opening executable contributions.
@@ -801,8 +1024,9 @@ class ContextSupervisor:
                     owner_id=owner_id,
                     initial_plan=plan_initial_context_state(initial),
                 )
+                materialization = None
             except MessageLogStoreAlreadyExists:
-                log = await SQLiteMessageLog.open(
+                log, materialization = await SQLiteMessageLog.open_with_state(
                     path,
                     definitions=artifacts.message_definitions,
                     scope=MessageScope.CONTEXT,
@@ -810,7 +1034,7 @@ class ContextSupervisor:
                     validate_history=False,
                 )
         else:
-            log = await SQLiteMessageLog.open(
+            log, materialization = await SQLiteMessageLog.open_with_state(
                 path,
                 definitions=artifacts.message_definitions,
                 scope=MessageScope.CONTEXT,
@@ -830,7 +1054,10 @@ class ContextSupervisor:
 
         try:
             self._opening_steps[context_id] = _OpeningStep.RECORDS
-            recovered = assemble_current_context_state(await log.read_current_state())
+            if materialization is None:
+                materialization = await log.read_current_state()
+            recovered = assemble_current_context_state(materialization)
+            del materialization
             require_context_store_owner(recovered, entry)
             resource_store = ContentAddressedResourceStore(
                 context_resources_root(self._instance_root, context_id)
@@ -875,6 +1102,7 @@ class ContextSupervisor:
                 shutdown_timeout_seconds=self._shutdown_timeout_seconds,
                 stop_clock=self._stop_clock,
                 history_loaded=history_loaded,
+                history_load_slots=self._history_load_slots,
             )
             async with actor.running():
                 self._actors[context_id] = actor

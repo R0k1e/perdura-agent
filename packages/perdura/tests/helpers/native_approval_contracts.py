@@ -75,6 +75,7 @@ def resolve_native_approval(
     rule_changes: tuple[ApprovalRuleChange, ...] = (),
     rules: tuple[ObjectPermissionRule, ...] = (),
     termination: ApprovalTermination | None = None,
+    waits_for_decision: bool = True,
 ) -> NativeApprovalResult:
     """Post a canonical request, then decide and project the registered answer."""
     initial = state_with_prior_run()
@@ -134,6 +135,7 @@ def resolve_native_approval(
                 permissions=permissions,
                 goal_epoch=opened.record.permission_goal_epoch,
                 blocks=blocks,
+                waits_for_decision=waits_for_decision,
             ),
         ),
         attachments=(),

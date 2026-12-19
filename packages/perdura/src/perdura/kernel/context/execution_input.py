@@ -1,19 +1,60 @@
 """Carry deliverable Context input using the canonical mailbox consumption rule."""
 
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
 from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
+from perdura.abi.tool.handle_ready import ContextGoalIdentity
 from perdura.kernel.context.conversation import ContextConversationInput
-from perdura.kernel.context.state import ContextState
-from perdura.kernel.context.wake_decision import context_input_wakes
+from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.wake_decision import (
+    context_input_wakes,
+    message_reopens_settled_goal,
+    settled_goal_holds_input,
+)
 from perdura.kernel.execution.step_report_body import STEP_REPORT
 from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
+from perdura.kernel.operation.handle_ready import (
+    HANDLE_READY,
+    HANDLE_READY_DECODABLE_VERSIONS,
+    decode_handle_ready,
+)
+from perdura.kernel.operation.records import NativeOperationState
+from perdura.kernel.operation.result_read import operation_result_was_read
 from perdura.kernel.run.inbox_models import RunInboxDelivery
 from perdura.kernel.run.inbox_projection import (
     deliverable_among,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
-from perdura.primitive.identities import RunId
+from perdura.primitive.identities import (
+    ContextId,
+    LogPosition,
+    MessageId,
+    OperationId,
+    RunId,
+)
+
+
+def settled_goal_holds_all_pending_input(state: ContextState) -> bool:
+    """Whether no pending inbox item or unassigned origin can reopen this goal."""
+    return settled_goal_holds_input(state) and not (
+        any(
+            item.assigned_run_id is None
+            and (
+                item.channel_id is not None
+                or message_reopens_settled_goal(
+                    state.inbox.frame(item.message_id).meta.name
+                )
+            )
+            for item in state.conversation_inputs
+        )
+        or any(
+            message_reopens_settled_goal(state.inbox.frame(item.message_id).meta.name)
+            for _, item in state.inbox.unread_first_deliveries()
+        )
+    )
 
 
 def holds_input_to_judge(state: ContextState) -> bool:
@@ -32,6 +73,91 @@ def holds_input_to_judge(state: ContextState) -> bool:
     ) or any(item.assigned_run_id is None for item in state.conversation_inputs)
 
 
+@dataclass(frozen=True)
+class WakeReadinessEvidence:
+    already_read: frozenset[MessageId]
+    operations: NativeOperationState
+
+
+ReadReadinessOperations = Callable[
+    [ContextId, LogPosition, frozenset[OperationId]],
+    Awaitable[NativeOperationState],
+]
+
+
+async def prove_read_readiness(
+    state: CurrentContextState,
+    read_evidence: ReadReadinessOperations,
+    read_child_operations: ReadReadinessOperations,
+) -> WakeReadinessEvidence | None:
+    """Bound the history needed for pending supported readiness notices."""
+    if any(item.assigned_run_id is None for item in state.conversation_inputs):
+        return None
+    ordinary: dict[MessageId, OperationId] = {}
+    child_operations: set[OperationId] = set()
+    for _, item in state.inbox.unread_first_deliveries():
+        frame = state.inbox.frame(item.message_id)
+        if frame.meta.name == STEP_REPORT:
+            continue
+        if (
+            frame.meta.name != HANDLE_READY
+            or frame.schema_version not in HANDLE_READY_DECODABLE_VERSIONS
+        ):
+            return None
+        ready = decode_handle_ready(frame.payload, schema_version=frame.schema_version)
+        if isinstance(ready.identity, ContextGoalIdentity):
+            child_operations.add(ready.operation_id)
+        else:
+            ordinary[item.message_id] = ready.operation_id
+    if not ordinary and not child_operations:
+        return None
+
+    unresolved = frozenset(
+        operation_id
+        for operation_id in {*ordinary.values(), *child_operations}
+        if not operation_result_was_read(
+            state.current_operations, operation_id=str(operation_id)
+        )
+    )
+    read_records = (
+        await read_evidence(state.record.context_id, state.log_position, unresolved)
+        if unresolved
+        else NativeOperationState()
+    )
+    if any(
+        operation_id in unresolved
+        and not operation_result_was_read(read_records, operation_id=str(operation_id))
+        for operation_id in ordinary.values()
+    ):
+        return None
+
+    current = state.current_operations
+    missing_children = frozenset(
+        operation_id
+        for operation_id in child_operations
+        if current.get(operation_id) is None
+    )
+    children = (
+        await read_child_operations(
+            state.record.context_id, state.log_position, missing_children
+        )
+        if missing_children
+        else NativeOperationState()
+    )
+    if any(children.get(operation_id) is None for operation_id in missing_children):
+        return None
+
+    operations = {
+        operation.operation_id: operation
+        for record_set in (children, read_records, current)
+        for operation in record_set.operations
+    }
+    return WakeReadinessEvidence(
+        already_read=frozenset(ordinary),
+        operations=NativeOperationState(operations=tuple(operations.values())),
+    )
+
+
 def pending_context_event_origins(
     state: ContextState,
     definitions: EffectiveMessageDefinitionRegistry,
@@ -48,7 +174,9 @@ def pending_context_event_origins(
     )
 
 
-def pending_context_deliveries(state: ContextState) -> tuple[RunInboxDelivery, ...]:
+def pending_context_deliveries(
+    state: ContextState, *, readiness: WakeReadinessEvidence | None = None
+) -> tuple[RunInboxDelivery, ...]:
     """Read each pending Message through its first receiver's delivery rules.
 
     Only Messages no Run consumed are read, each once, however many Runs it
@@ -56,13 +184,19 @@ def pending_context_deliveries(state: ContextState) -> tuple[RunInboxDelivery, .
     """
     by_run: dict[RunId, list[tuple[int, RunInboxDelivery]]] = {}
     for position, item in state.inbox.unread_first_deliveries():
-        by_run.setdefault(item.run_id, []).append((position, item))
+        if readiness is None or item.message_id not in readiness.already_read:
+            by_run.setdefault(item.run_id, []).append((position, item))
     deliverable: list[tuple[int, RunInboxDelivery]] = []
     for run_id, positioned in by_run.items():
         kept = {
             id(item)
             for item in deliverable_among(
-                state, state.run(run_id), tuple(item for _, item in positioned)
+                state,
+                state.run(run_id),
+                tuple(item for _, item in positioned),
+                readiness_operations=None
+                if readiness is None
+                else readiness.operations,
             )
         }
         deliverable.extend(entry for entry in positioned if id(entry[1]) in kept)
@@ -72,13 +206,21 @@ def pending_context_deliveries(state: ContextState) -> tuple[RunInboxDelivery, .
 def pending_context_wake_deliveries(
     state: ContextState,
     definitions: EffectiveMessageDefinitionRegistry,
+    *,
+    readiness: WakeReadinessEvidence | None = None,
 ) -> tuple[RunInboxDelivery, ...]:
     """Pending inputs whose arrival still admits an execution in current state."""
 
     return tuple(
         item
-        for item in pending_context_deliveries(state)
-        if context_input_wakes(state, item.message_id, definitions, run_id=item.run_id)
+        for item in pending_context_deliveries(state, readiness=readiness)
+        if context_input_wakes(
+            state,
+            item.message_id,
+            definitions,
+            run_id=item.run_id,
+            readiness_operations=None if readiness is None else readiness.operations,
+        )
     )
 
 

@@ -237,6 +237,22 @@ def test_compaction_atomically_replaces_prefix_and_preserves_exact_tail() -> Non
     assert state.raw_tail == tuple(_completed(index) for index in range(5))
 
 
+def test_compaction_retains_steps_appended_after_its_source_was_selected() -> None:
+    state = CodeHistoryState(raw_tail=tuple(_completed(index) for index in range(6)))
+    result = CodeHistoryCompactionResult(
+        source_step_range=CodeHistorySourceRange(
+            start_step_index=StepSeq(0),
+            end_step_index=StepSeq(2),
+        ),
+        range_anchored_intent_index="Summary of the original source.",
+    )
+
+    compacted = apply_code_history_compaction(state, result, keep_steps=2)
+
+    assert compacted.compacted_until_step_index == StepSeq(2)
+    assert compacted.raw_tail == (_completed(3), _completed(4), _completed(5))
+
+
 def test_subsequent_compaction_range_stays_anchored_at_step_zero() -> None:
     state = CodeHistoryState(
         compacted_text="Steps 0-2 initialized the working dataset.",
@@ -277,7 +293,7 @@ def test_subsequent_compaction_range_stays_anchored_at_step_zero() -> None:
             CodeHistoryCompactionResult(
                 source_step_range=CodeHistorySourceRange(
                     start_step_index=StepSeq(0),
-                    end_step_index=StepSeq(1),
+                    end_step_index=StepSeq(3),
                 ),
                 range_anchored_intent_index="wrong end",
             ),

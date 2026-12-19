@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
+from perdura.abi.execution.run_owned_operations import OperationOperation
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.kernel.messaging.actor_current_state import (
     ActorCurrentStateMaterialization,
@@ -31,11 +33,11 @@ from perdura.kernel.messaging.actor_state_partitions import (
     accepts_partition_catalog,
 )
 from perdura.kernel.operation.result_storage import HistoryBlob
-from perdura.primitive.identities import LogPosition
+from perdura.primitive.identities import LogPosition, OperationId
 from perdura.primitive.json import canonical_json
 
 from .result_blobs import RESULT_BODY_PARTITIONS, hydrate_result_payload
-from .schema import readonly_uri
+from .schema import readonly_uri, validate_existing_store
 
 CURRENT_STATE_ROOT_QUERY = """
 SELECT scope, owner_id, position, root_sha256
@@ -238,6 +240,40 @@ def read_current_state_on(
     )
 
 
+def read_current_state_partitions(
+    path: Path,
+    *,
+    scope: MessageScope,
+    partitions: tuple[ActorStatePartition, ...],
+) -> ActorCurrentStateMaterialization:
+    """Read selected current partitions without opening a log or loading history."""
+    scope_partitions = {
+        MessageScope.INSTANCE: INSTANCE_STATE_PARTITIONS,
+        MessageScope.CONTEXT: CONTEXT_STATE_PARTITIONS,
+    }[scope]
+    validate_existing_store(path)
+    connection = sqlite3.connect(readonly_uri(path), uri=True)
+    try:
+        connection.execute("BEGIN")
+        return read_current_state_on(
+            connection,
+            path=path,
+            scope=scope,
+            omitted_partitions=tuple(
+                sorted(
+                    set(scope_partitions).difference(partitions),
+                    key=lambda item: item.value,
+                )
+            ),
+        )
+    finally:
+        connection.close()
+
+
+class CurrentStateRecordMissing(ValueError):
+    """A checked current-state root has no record under the requested key."""
+
+
 def read_current_state_record(
     path: Path,
     *,
@@ -293,7 +329,7 @@ def read_current_state_record(
             f"stored_owner={root.owner_id!r}"
         )
     if record_row is None:
-        raise ValueError(
+        raise CurrentStateRecordMissing(
             "read_current_state_record: record is absent; "
             f"path={path} partition={partition.value!r} record_key={record_key!r}"
         )
@@ -317,6 +353,47 @@ def read_current_state_record(
     return _hydrate_record(record, path=path, owner_database=None)
 
 
+def read_result_read_records(
+    path: Path,
+    *,
+    owner_id: ActorStateOwnerId,
+    through: LogPosition,
+    operation_ids: frozenset[OperationId],
+) -> tuple[ActorStateStoredRecord, ...]:
+    """Select only recorded result reads that can prove an observed result."""
+    with closing(sqlite3.connect(readonly_uri(path), uri=True)) as connection:
+        rows = connection.execute(
+            """
+            SELECT record_key FROM actor_state_record
+            WHERE partition = ?
+              AND last_changed_position <= ?
+              AND json_extract(payload_json, '$.request.name') = ?
+              AND json_extract(payload_json, '$.request.arguments.operation_id')
+                  IN (SELECT value FROM json_each(?))
+            ORDER BY ordinal
+            """,
+            (
+                ActorStatePartition.CONTEXT_OPERATION.value,
+                through,
+                OperationOperation.RESULT_READ.value,
+                json.dumps(sorted(operation_ids)),
+            ),
+        ).fetchall()
+    records = tuple(
+        read_current_state_record(
+            path,
+            scope=MessageScope.CONTEXT,
+            owner_id=owner_id,
+            partition=ActorStatePartition.CONTEXT_OPERATION,
+            record_key=ActorStateRecordKey(row[0]),
+        )
+        for row in rows
+    )
+    return tuple(
+        record for record in records if record.last_changed_position <= through
+    )
+
+
 __all__ = [
     "CURRENT_STATE_DESCRIPTOR_QUERY",
     "CURRENT_STATE_RECORDS_QUERY",
@@ -326,5 +403,6 @@ __all__ = [
     "current_state_root",
     "read_current_state_on",
     "read_current_state_record",
+    "read_result_read_records",
     "stored_record",
 ]

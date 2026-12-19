@@ -236,6 +236,10 @@ class _ConversationRuntime:
         LocalOperatorContextReads.authorize_operator_call(call_context)
         return await self.contexts.snapshot(context_id)
 
+    async def current(self, call_context: BoundaryCallContext, context_id: ContextId):
+        LocalOperatorContextReads.authorize_operator_call(call_context)
+        return await self.contexts.current(context_id)
+
     async def require_context_access_held(self, context_id: ContextId):
         state = await self.contexts.snapshot(context_id)
         if state.record.opened_message_id is None:

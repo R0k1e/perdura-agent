@@ -16,6 +16,10 @@ from perdura.primitive.identities import StepId, StepSeq
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+class CompactionSourceChanged(ValueError):
+    """The frozen prefix can no longer be applied to current history."""
+
+
 class CodeHistoryEntry(BaseModel):
     """One exact evicted code-bearing Step retained in prompt context."""
 
@@ -239,7 +243,7 @@ def _apply_retained_turns_summary(
     # summary's source is the conversation, which still held their turns, so
     # it subsumes every entry it covers.
     if any(entry.step_index > end_step_index for entry in state.raw_tail):
-        raise ValueError(
+        raise CompactionSourceChanged(
             "apply_compacted_prefix: a summary must cover every Step already "
             "evicted into the raw tail; "
             f"last_raw={int(state.raw_tail[-1].step_index)} "
@@ -249,7 +253,7 @@ def _apply_retained_turns_summary(
         state.compacted_until_step_index is not None
         and end_step_index <= state.compacted_until_step_index
     ):
-        raise ValueError(
+        raise CompactionSourceChanged(
             "apply_compacted_prefix: source range must advance compacted cursor; "
             f"cursor={int(state.compacted_until_step_index)} "
             f"received={int(end_step_index)}"
@@ -276,7 +280,7 @@ def apply_code_history_compaction(
         )
     compactable_count = len(state.raw_tail) - keep_steps
     if compactable_count <= 0:
-        raise ValueError(
+        raise CompactionSourceChanged(
             "apply_code_history_compaction: expected a non-empty compactable prefix; "
             f"raw_count={len(state.raw_tail)} keep_steps={keep_steps}"
         )
@@ -286,20 +290,28 @@ def apply_code_history_compaction(
             "apply_code_history_compaction: source range must start at Step 0; "
             f"received={int(source_range.start_step_index)}"
         )
-    compactable_prefix = state.raw_tail[:compactable_count]
-    expected_end = compactable_prefix[-1].step_index
-    if source_range.end_step_index != expected_end:
-        raise ValueError(
-            "apply_code_history_compaction: source range end must equal the final "
-            "compacted raw Step index; "
-            f"expected={int(expected_end)} "
-            f"received={int(source_range.end_step_index)}"
+    expected_end = source_range.end_step_index
+    # The admitted plan owns the end of its source. A later window advance
+    # can append entries while that plan is pending.
+    compacted_count = next(
+        (
+            index
+            for index, entry in enumerate(state.raw_tail[:compactable_count], 1)
+            if entry.step_index == expected_end
+        ),
+        None,
+    )
+    if compacted_count is None:
+        raise CompactionSourceChanged(
+            "apply_code_history_compaction: source range end must identify a "
+            "compactable raw Step; "
+            f"received={int(expected_end)}"
         )
     if (
         state.compacted_until_step_index is not None
         and expected_end <= state.compacted_until_step_index
     ):
-        raise ValueError(
+        raise CompactionSourceChanged(
             "apply_code_history_compaction: source range must advance compacted "
             f"cursor; cursor={int(state.compacted_until_step_index)} "
             f"received={int(expected_end)}"
@@ -307,7 +319,7 @@ def apply_code_history_compaction(
     return CodeHistoryState(
         compacted_text=result.range_anchored_intent_index,
         compacted_until_step_index=expected_end,
-        raw_tail=state.raw_tail[compactable_count:],
+        raw_tail=state.raw_tail[compacted_count:],
         compacted_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
     )
 
@@ -315,6 +327,7 @@ def apply_code_history_compaction(
 __all__ = [
     "CodeHistoryEntry",
     "CodeHistoryState",
+    "CompactionSourceChanged",
     "append_code_history_entry",
     "apply_code_history_compaction",
     "apply_compacted_prefix",

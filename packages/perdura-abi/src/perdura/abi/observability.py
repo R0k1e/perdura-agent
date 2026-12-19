@@ -11,6 +11,7 @@ from perdura.abi.execution.process_boundary import (
     ProcessBoundaryKind,
     SandboxMode,
 )
+from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.provider import CostBasis
 from perdura.abi.plugin.provider_usage import ProviderErrorCode
@@ -199,6 +200,15 @@ class UsageUnstablePrefixRowView(BaseModel):
     cache_hit_rate: float = 0.0
 
 
+class UsageStepModeView(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    mode: StepMode
+    inference_count: int
+    cache_hit_rate: float | None
+    cache_write_rate: float | None
+
+
 class UsageView(BaseModel):
     """Every usage view the dashboard renders, from one derivation.
 
@@ -212,6 +222,7 @@ class UsageView(BaseModel):
     summary: UsageSummaryView
     history: tuple[UsageHistoryBucketView, ...] = ()
     by_model: tuple[UsageModelRowView, ...] = ()
+    by_step_mode: tuple[UsageStepModeView, ...] = ()
     unstable_prefixes: tuple[UsageUnstablePrefixRowView, ...] = ()
 
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.step_mode import StepMode
 from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.code_history import CompactionSourceChanged
 from perdura.kernel.execution.code_history_compaction import CompactionTarget
 from perdura.kernel.execution.code_history_state import (
     CompactionNotShorter,
@@ -60,24 +61,34 @@ def admit_compression_result(
             location=COMPRESSION_RESULT_ADMISSION_LOCATION,
         )
     else:
-        outcome = compacted_code_history(
-            context.conversation.code_history,
-            plan=plan,
-            compacted_text=text,
-        )
-        if not isinstance(outcome, CompactionNotShorter):
-            return command
-        error = StepError(
-            category=ErrorCategory.INPUT_VALIDATION,
-            developer=DeveloperDiagnostic(summary=_NOT_SHORTER_SUMMARY),
-            agent_sentence=step_sentence(
-                StepSentence.COMPRESSION_NOT_SHORTER,
-                target=_TARGET_NAMES[outcome.target],
-                before=outcome.before_characters,
-                after=outcome.after_characters,
-            ),
-            location=COMPRESSION_RESULT_ADMISSION_LOCATION,
-        )
+        try:
+            outcome = compacted_code_history(
+                context.conversation.code_history,
+                plan=plan,
+                compacted_text=text,
+            )
+        except CompactionSourceChanged as error_source:
+            error = StepError(
+                category=ErrorCategory.EXECUTION_FAILED,
+                developer=DeveloperDiagnostic(summary=str(error_source)),
+                agent_sentence=step_sentence(StepSentence.COMPRESSION_SOURCE_CHANGED),
+                location=COMPRESSION_RESULT_ADMISSION_LOCATION,
+                expected=True,
+            )
+        else:
+            if not isinstance(outcome, CompactionNotShorter):
+                return command
+            error = StepError(
+                category=ErrorCategory.INPUT_VALIDATION,
+                developer=DeveloperDiagnostic(summary=_NOT_SHORTER_SUMMARY),
+                agent_sentence=step_sentence(
+                    StepSentence.COMPRESSION_NOT_SHORTER,
+                    target=_TARGET_NAMES[outcome.target],
+                    before=outcome.before_characters,
+                    after=outcome.after_characters,
+                ),
+                location=COMPRESSION_RESULT_ADMISSION_LOCATION,
+            )
     return command.model_copy(
         update={
             "terminal": StepTerminal(

@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "desktop-installed-smoke"
+
+[change.source]
+kind = "human_direction"
+summary = "Automate installed Apple Silicon disk image smoke coverage for release candidates."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized automating release installation validation and completing the release follow-up work."
+
+[change.contract]
+version = 1
+approved_base = "56a49df229e109687db00c8abe7f8a49f105d904" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "The release build runs the bundled Runtime smoke from a copy installed from its final disk image."
+acceptance = ["Attach the final disk image read-only and copy the App to a temporary Applications directory.", "Detach before executing the Runtime smoke.", "Report verified Runtime health from the installed copy and clean the temporary copy.", "Provide a dispatchable macOS job that checks the digest of the uploaded DMG and retains smoke evidence."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate the automated installed artifact smoke"]
+requires_confirmation = ["Relax the existing clean-account real-model acceptance gate"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Reuse the disk image mount verification and bundled Runtime smoke."
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "An explicitly configured macOS CI smoke can configure a model and complete a Task from the installed App copy."
+acceptance = ["Use a dedicated CI credential through standard input without returning it in logs or evidence.", "Run one known-answer Task through the authenticated installed Runtime and retain its verified outcome.", "Keep the no-credential installation smoke available and preserve the separate clean macOS account acceptance gate."]
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Use the installed Runtime's public model configuration and Run commands from the existing release smoke workflow."

@@ -1,0 +1,30 @@
+[change]
+schema_version = 2
+id = "compact-finished-work-handles"
+
+[change.source]
+kind = "human_direction"
+summary = "Reduce repetitive finished WorkItem prompt text under the current Handle disclosure contract."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-15
+statement = "Authorized completion of the confirmed prompt footprint optimization with callable names preserved."
+
+[change.contract]
+version = 1
+approved_base = "56a49df229e109687db00c8abe7f8a49f105d904" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Finished WorkItem rows keep the public callable name and terminal phase without repeating the active work detail."
+acceptance = ["Preserve every public name and the reference state.", "Render completed and cancelled WorkItem details through explicit state reads.", "Preserve the existing active WorkItem and other Handle projections."]
+
+[change.contract.autonomy]
+allowed = ["Implement and validate the prompt presentation without changing recorded Work state"]
+requires_confirmation = ["Remove the callable-name directory or alter WorkItem lifecycle semantics"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Apply the existing short terminal row rule to WorkItem presentation."

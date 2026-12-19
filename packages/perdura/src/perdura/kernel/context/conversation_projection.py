@@ -7,6 +7,7 @@ from perdura.abi.notice.message import Message, require_closed_frozen_model_inst
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id
 from perdura.abi.plugin.events import MsgActionSpec
+from perdura.abi.plugin.interaction_protocol import ApprovalRequest
 from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
@@ -48,6 +49,26 @@ def conversation_origin_was_admitted(
     state: ContextState, origin: RunCommunicationOrigin
 ) -> bool:
     return state.has_conversation_origin(origin)
+
+
+def is_completed_blocking_approval_reply(
+    state: ContextState, posted: PostedCommunicationMessage
+) -> bool:
+    """Whether the reply belongs only to an successfully completed blocking call."""
+    if (
+        not isinstance(posted.content, InteractionResponseContent)
+        or posted.reply_to is None
+    ):
+        return False
+    request = message_by_id(state.communication, posted.reply_to)
+    return (
+        request is not None
+        and isinstance(request.content, InteractionRequestContent)
+        and isinstance(request.content.request, ApprovalRequest)
+        and request.content.request.waits_for_decision
+        and request.content.run_id is not None
+        and state.run(request.content.run_id).phase is RunPhase.SUCCEEDED
+    )
 
 
 def conversation_candidate_runs(
@@ -269,6 +290,8 @@ def reconcile_settled_conversation_input(
             )
             in interaction_answer_reads(state.operations, run_id=run_id)
         ):
+            continue
+        if posted is not None and is_completed_blocking_approval_reply(state, posted):
             continue
         replacements[item.message_id] = item.model_copy(
             update={"assigned_run_id": None}

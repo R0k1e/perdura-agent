@@ -4,8 +4,8 @@ A workspace whose Run went through a provider outage and then suspended opens
 after a restart with only its current state; its history loads when something
 needs it. Home reads the workspace list, attention and applications before
 that, so those reads answer and include every workspace: the suspended one and
-one that parked with an open Work item waiting on a timer. Opening the
-suspended workspace afterwards shows its Run as it was.
+one that parked with an open Work item waiting on a timer after a shell
+operation. Opening the suspended workspace afterwards shows its Run as it was.
 """
 
 from __future__ import annotations
@@ -31,14 +31,23 @@ pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("public.api")]
 
 _PARK = execute_python_turn("Waiting for the person.", "await suspend()")
 
+_WAIT_FOR_COMMAND = execute_python_turn(
+    "Starting the reading list and waiting for its initial command.",
+    """item = await work.create("Keep the reading list", done_when="The list is kept.")
+await item.start()
+session = await shell.new_session()
+job = await session.spawn(["bash", "-lc", "sleep 0.3; printf reading-list"], timeout=None)
+await item.wait(job)
+await suspend()""",
+)
+
 _KEEP_WORK_AND_PARK = execute_python_turn(
-    "Starting the list with an hourly reminder, then parking.",
-    """hourly = await events.subscribe(
+    "Keeping the list with an hourly reminder, then parking.",
+    """await session.close()
+hourly = await events.subscribe(
     source=events.source.timer.every(3600.0, max_fires=24),
     action=events.action.msg(text="Check the reading list."),
 )
-item = await work.create("Keep the reading list", done_when="The list is kept.")
-await item.start()
 await item.wait(hourly)
 await suspend()""",
 )
@@ -118,7 +127,7 @@ async def test_a_restart_lists_a_workspace_suspended_after_a_provider_outage(
                 inference,
                 personal_id,
                 "Keep the reading list",
-                (_KEEP_WORK_AND_PARK,),
+                (_WAIT_FOR_COMMAND, _KEEP_WORK_AND_PARK),
             )
             runs_before = await _read(host, f"/ui-api/v1/contexts/{suspended}/runs")
 
@@ -153,6 +162,14 @@ async def test_a_restart_lists_a_workspace_suspended_after_a_provider_outage(
             cards = {str(card["context_id"]): card for card in home["home"]}
             assert cards[other]["work"] is not None
             assert cards[other]["work"]["goal"] == "Keep the reading list"
+            operation_waits = [
+                subject
+                for entry in cards[other]["work"]["activity"]
+                for subject in (entry.get("wait") or {}).get("subjects", ())
+                if subject["kind"] == "operation"
+            ]
+            assert operation_waits
+            assert all(subject["tool_names"] for subject in operation_waits)
 
             runs_after = await _read(host, f"/ui-api/v1/contexts/{suspended}/runs")
             assert runs_after["items"] == runs_before["items"]

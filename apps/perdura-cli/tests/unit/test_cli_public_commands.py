@@ -14,6 +14,7 @@ from perdura import __main__ as cli_entrypoint
 from perdura.app.update_models import GuidedUpgradePlan, ProductUpdateSummary
 from perdura.bootstrap.http_server import HostServed
 from perdura.cli import app as cli
+from perdura.cli.composition import serve_host
 from perdura.cli.composition import startup as cli_startup
 from perdura.cli.composition import status as cli_status
 from perdura.cli.composition import update as cli_update
@@ -67,6 +68,7 @@ def test_cli_help_invalid_command_and_status_are_publicly_stable(
         "dashboard",
         "api-token",
         "start",
+        "stop",
         "run",
         "session",
         "export",
@@ -188,9 +190,9 @@ def test_start_listens_on_the_environment_port_unless_one_is_chosen(
 ) -> None:
     monkeypatch.setenv("PERDURA_DASHBOARD_PORT", "8137")
     served: list[int] = []
-    monkeypatch.setattr(cli_startup, "install_faulthandler", lambda: None)
+    monkeypatch.setattr(serve_host, "install_faulthandler", lambda: None)
     monkeypatch.setattr(
-        cli_startup, "launch_dashboard_when_ready", lambda *_args, **_options: None
+        serve_host, "launch_dashboard_when_ready", lambda *_args, **_options: None
     )
 
     def serve(_hosts: tuple[str, ...], **options: object) -> HostServed:
@@ -199,7 +201,7 @@ def test_start_listens_on_the_environment_port_unless_one_is_chosen(
         served.append(port)
         return HostServed(report=None, restart=None)
 
-    monkeypatch.setattr(cli_startup, "run_server_on_hosts", serve)
+    monkeypatch.setattr(serve_host, "run_server_on_hosts", serve)
 
     # The supervised Host child is what listens.
     code = cli_entrypoint.main(
@@ -328,6 +330,11 @@ def test_cli_start_passes_a_stdin_lifeline_on_to_the_host(
 
 
 def _checkout_plan(checkout: Path, *, git: str) -> cli.CliUpdatePlan:
+    manifest = checkout / "packages" / "perdura" / "pyproject.toml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text(
+        "[project]\nname = 'perdura'\nversion = '1.0.0'\n", encoding="utf-8"
+    )
     bash = shutil.which("bash")
     if bash is None:
         raise RuntimeError("CLI update behavior test requires bash")
@@ -394,6 +401,35 @@ def test_cli_update_check_and_cancel_are_observable(
     assert cli_entrypoint.main(["update", "--rollback"]) == 1
 
 
+@pytest.mark.parametrize("options", [[], ["--check"]])
+def test_current_installation_reports_status_without_upgrade_steps(
+    options: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    git = shutil.which("git")
+    assert git is not None
+    plan = _checkout_plan(tmp_path, git=git)
+    monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
+    monkeypatch.setattr(cli_update, "installed_dashboard_issue", lambda: None)
+    monkeypatch.setattr(
+        cli_update,
+        "build_cli_product_update_summary",
+        lambda **_kwargs: _summary(ProductUpdateStatus.UP_TO_DATE).model_copy(
+            update={"latest_product_version": "1.0.0"}
+        ),
+    )
+    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: plan)
+
+    assert cli_entrypoint.main(["update", *options]) == 0
+    output = capsys.readouterr().out
+    assert "Status: up-to-date" in output
+    assert "Chosen path:" not in output
+    assert "Step 1:" not in output
+    assert "Primary command:" not in output
+
+
 def test_cli_update_check_unknown_exits_nonzero_without_an_upgrade_path(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -403,6 +439,7 @@ def test_cli_update_check_unknown_exits_nonzero_without_an_upgrade_path(
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PERDURA_INSTANCE_DIR", str(tmp_path / "instance"))
+    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: None)
     monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "1.0.0")
     monkeypatch.setattr(
         cli_update,
@@ -430,6 +467,7 @@ def test_cli_update_check_unpublished_exits_zero_without_an_upgrade_path(
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PERDURA_INSTANCE_DIR", str(tmp_path / "instance"))
+    monkeypatch.setattr(cli, "resolve_cli_update_plan", lambda: None)
     monkeypatch.setattr(cli_status, "resolve_cli_version", lambda: "0.1.0")
     unpublished = _summary(ProductUpdateStatus.UNPUBLISHED)
     unpublished = unpublished.model_copy(update={"latest_product_version": None})

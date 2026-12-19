@@ -1,0 +1,231 @@
+name: Desktop install smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Reviewed tag for the Apple Silicon DMG
+        required: true
+        type: string
+      asset_source:
+        description: Build the tagged candidate in CI or download the published asset
+        type: choice
+        default: published
+        options:
+          - published
+          - candidate
+      candidate_run:
+        description: Existing candidate build run ID to retest without rebuilding
+        required: false
+        type: string
+      sha256:
+        description: Expected SHA-256 of the published or previously built DMG
+        required: false
+        type: string
+      public_distribution:
+        description: Require Developer ID signing and Apple notarization
+        type: boolean
+        default: false
+      model:
+        description: OpenAI model for the optional first Task check
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-candidate:
+    if: inputs.asset_source == 'candidate' && inputs.candidate_run == ''
+    runs-on: macos-latest
+    timeout-minutes: 45
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - name: Validate the candidate tag
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: '[[ "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.release_tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+          cache: false
+
+      - name: Prepare the desktop build
+        run: |
+          mise install python uv node rust
+          mise exec -- uv sync --locked --all-extras --dev
+          mise exec -- npm ci
+          mise exec -- npm --silent --workspace perdura-dashboard-desktop run doctor:desktop
+
+      - name: Prepare Developer ID signing
+        if: inputs.public_distribution
+        shell: bash
+        env:
+          SIGNING_IDENTITY: ${{ vars.PERDURA_MACOS_SIGNING_IDENTITY }}
+          CERTIFICATE: ${{ secrets.PERDURA_MACOS_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.PERDURA_MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_API_KEY: ${{ secrets.PERDURA_MACOS_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.PERDURA_MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.PERDURA_MACOS_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          : "${SIGNING_IDENTITY:?Missing Developer ID Application identity}"
+          : "${CERTIFICATE:?Missing Developer ID certificate}"
+          : "${CERTIFICATE_PASSWORD:?Missing Developer ID certificate password}"
+          : "${NOTARY_API_KEY:?Missing App Store Connect notary key}"
+          : "${NOTARY_KEY_ID:?Missing App Store Connect key ID}"
+          : "${NOTARY_ISSUER:?Missing App Store Connect issuer ID}"
+          umask 077
+          secrets_dir=$(mktemp -d "$RUNNER_TEMP/perdura-signing.XXXXXX")
+          trap 'rm -f "$secrets_dir/certificate.p12" "$secrets_dir/notary.p8"' EXIT
+          keychain="$RUNNER_TEMP/perdura-signing.keychain-db"
+          keychain_password=$(openssl rand -hex 24)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          printf '%s' "$CERTIFICATE" | base64 -D > "$secrets_dir/certificate.p12"
+          security import "$secrets_dir/certificate.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain"
+          printf '%s' "$NOTARY_API_KEY" > "$secrets_dir/notary.p8"
+          xcrun notarytool store-credentials perdura-ci --keychain "$keychain" \
+            --key "$secrets_dir/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+          {
+            printf 'PERDURA_MACOS_SIGNING_IDENTITY=%s\n' "$SIGNING_IDENTITY"
+            printf 'PERDURA_MACOS_NOTARY_PROFILE=perdura-ci\n'
+            printf 'PERDURA_MACOS_NOTARY_KEYCHAIN=%s\n' "$keychain"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the reviewed DMG
+        id: build
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          source_commit="$(git rev-parse HEAD)"
+          stage="$RUNNER_TEMP/desktop-candidate"
+          mkdir "$stage"
+          mise exec -- node apps/dashboard-desktop/scripts/build-desktop-release.mjs \
+            --tag "$RELEASE_TAG" > "$stage/build-receipt.json"
+          asset=$(jq -ec --arg tag "$RELEASE_TAG" --arg commit "$source_commit" '
+            select(.tagged == true and .tag == $tag and .commit == $commit) |
+            .assets[] | select(.platform == "macos-arm64")
+          ' "$stage/build-receipt.json")
+          sha256=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' <<< "$asset")
+          name="Perdura_${RELEASE_TAG#v}_aarch64.dmg"
+          cp "$(jq -er '.asset' <<< "$asset")" "$stage/$name"
+          printf '%s  %s\n' "$sha256" "$stage/$name" | shasum -a 256 -c -
+          printf 'sha256=%s\n' "$sha256" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-candidate
+          path: ${{ runner.temp }}/desktop-candidate/
+          if-no-files-found: error
+          retention-days: 7
+
+  install-smoke:
+    needs: build-candidate
+    if: >-
+      !cancelled() && (needs.build-candidate.result == 'success' ||
+      (needs.build-candidate.result == 'skipped' &&
+      (inputs.asset_source == 'published' || inputs.candidate_run != '')))
+    permissions:
+      actions: read
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: jdx/mise-action@v4
+        with:
+          install: false
+          cache: false
+
+      - name: Install the verifier dependencies
+        run: |
+          mise install node
+          mise exec -- npm ci --ignore-scripts
+
+      - name: Download the candidate from the build job
+        if: inputs.asset_source == 'candidate'
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run || github.run_id }}
+          path: ${{ runner.temp }}/desktop-candidate
+
+      - name: Select and verify the DMG
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          ASSET_SOURCE: ${{ inputs.asset_source }}
+          EXPECTED_SHA256: ${{ needs.build-candidate.outputs.sha256 || inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          name="Perdura_${RELEASE_TAG#v}_aarch64.dmg"
+          if [[ "$ASSET_SOURCE" == candidate ]]; then
+            source_commit=$(git rev-parse --verify "${RELEASE_TAG}^{commit}")
+            jq -e --arg tag "$RELEASE_TAG" --arg source "$source_commit" --arg sha "$EXPECTED_SHA256" '
+              .tagged == true and .tag == $tag and .commit == $source and
+              ([.assets[] | select(.platform == "macos-arm64" and .sha256 == $sha)] | length == 1)
+            ' "$RUNNER_TEMP/desktop-candidate/build-receipt.json" >/dev/null
+            printf 'CANDIDATE_COMMIT=%s\n' "$source_commit" >> "$GITHUB_ENV"
+            cp "$RUNNER_TEMP/desktop-candidate/$name" "$RUNNER_TEMP/Perdura.dmg"
+          else
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$name" --output "$RUNNER_TEMP/Perdura.dmg"
+          fi
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$RUNNER_TEMP/Perdura.dmg" | shasum -a 256 -c -
+
+      - name: Install the App and verify its bundled Runtime
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          EXPECTED_SHA256: ${{ needs.build-candidate.outputs.sha256 || inputs.sha256 }}
+          PUBLIC_DISTRIBUTION: ${{ inputs.public_distribution }}
+          RELEASE_SMOKE_MODEL: ${{ inputs.model }}
+          RELEASE_SMOKE_CREDENTIAL: ${{ inputs.model != '' && secrets.PERDURA_RELEASE_OPENAI_API_KEY || '' }}
+        run: |
+          set -euo pipefail
+          mise exec -- node --input-type=module - "$RUNNER_TEMP/Perdura.dmg" "${RELEASE_TAG#v}" "$EXPECTED_SHA256" <<'JS' | tee "$RUNNER_TEMP/desktop-install-smoke.json"
+          import { verifyInstalledDesktopDmg } from "./apps/dashboard-desktop/scripts/build-desktop-release.mjs";
+          const [, , dmgPath, version, sha256] = process.argv;
+          const { RELEASE_SMOKE_MODEL: model, RELEASE_SMOKE_CREDENTIAL: apiKey, CANDIDATE_COMMIT: candidateCommit } = process.env;
+          const modelAcceptance = model ? { model, apiKey } : undefined;
+          delete process.env.RELEASE_SMOKE_CREDENTIAL;
+          const publicDistribution = process.env.PUBLIC_DISTRIBUTION === "true";
+          const { smoke } = await verifyInstalledDesktopDmg(
+            dmgPath, version, undefined, modelAcceptance, { publicDistribution },
+          );
+          console.log(JSON.stringify({ version, sha256, public_distribution: publicDistribution, ...(candidateCommit ? { source_commit: candidateCommit } : {}), ...smoke }));
+          JS
+
+      - name: Retain installed Runtime evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-install-smoke
+          path: ${{ runner.temp }}/desktop-install-smoke.json
+          if-no-files-found: error

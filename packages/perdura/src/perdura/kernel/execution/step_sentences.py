@@ -31,6 +31,7 @@ class StepSentence(StrEnum):
     COMPRESSION_CODE = "compression_code"
     COMPRESSION_RESULT = "compression_result"
     COMPRESSION_EMPTY = "compression_empty"
+    COMPRESSION_SOURCE_CHANGED = "compression_source_changed"
     COMPRESSION_NOT_SHORTER = "compression_not_shorter"
 
     PROVIDER_TIMEOUT = "provider_timeout"
@@ -104,6 +105,9 @@ _SENTENCES: dict[StepSentence, AgentSentence] = {
     ),
     StepSentence.COMPRESSION_EMPTY: _SENTENCE.validate_python(
         "The compression returned no compacted text, so nothing was replaced and the compacted range is unchanged."
+    ),
+    StepSentence.COMPRESSION_SOURCE_CHANGED: _SENTENCE.validate_python(
+        "The planned compression source changed before the result was recorded. The current history was kept."
     ),
     StepSentence.COMPRESSION_NOT_SHORTER: _SENTENCE.validate_python(
         "The compression did not shorten {target}: it was {before} characters and would have been {after}. Nothing was replaced and the compacted range is unchanged."

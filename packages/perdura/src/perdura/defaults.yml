@@ -11,7 +11,7 @@ runtime:
     max_resident_tasks: 16
     namespace_generation_keep: 2
     task_environment_cache_keep: 2
-    task_environment_uv_cache_max_bytes: 2147483648
+    task_environment_uv_cache_max_bytes: 134217728
   step_execution:
     # The compute phase's own fixed wall-clock cap (the sandboxed
     # exec_step/exec_block call), separate from the decision phase's

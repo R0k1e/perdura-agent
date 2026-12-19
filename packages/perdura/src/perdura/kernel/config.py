@@ -34,9 +34,9 @@ class ResidencyConfig(BaseModel, frozen=True, extra="forbid"):
     max_resident_tasks: int = Field(default=16, ge=1)
     namespace_generation_keep: int = Field(default=2, ge=1)
     # Sealed runtimes an Instance-owned Task-environment cache keeps, the
-    # current one included, and the bytes its uv build cache may hold.
+    # current one included, and the bytes its rebuildable Task build inputs may hold.
     task_environment_cache_keep: int = Field(default=2, ge=1)
-    task_environment_uv_cache_max_bytes: int = Field(default=2 * 1024**3, ge=0)
+    task_environment_uv_cache_max_bytes: int = Field(default=128 * 1024**2, ge=0)
 
 
 # The shipped settlement budget, named so the escalation default below and
