@@ -212,6 +212,19 @@ class ContextSections(BaseModel):
             update["budget_requested_for"] = self.head.published_version
         return self.model_copy(update={"head": self.head.model_copy(update=update)})
 
+    def staged_edits_of(self, run_id: RunId) -> bool:
+        """Whether this Maintenance inference already staged an edit."""
+
+        staged = self.head.maintenance
+        if staged is None or staged.run_id != run_id:
+            return False
+        return (
+            staged.standing != self.standing
+            or staged.history != self.history
+            or tuple(entry.id for entry in staged.tail) != staged.frozen_tail
+            or any(entry.version > staged.frozen_version for entry in staged.tail)
+        )
+
     def wants_budget_request(self) -> bool:
         """Whether an over-budget render should ask for Maintenance now."""
 

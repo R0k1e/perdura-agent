@@ -8,8 +8,10 @@ breakpoints) and the volatile second one (tail, current state, input).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+from multiprocessing.connection import Connection
 from pathlib import Path
 
 import anyio
@@ -21,8 +23,9 @@ from helpers.conversation_runs import (
     post_directed_message,
 )
 from helpers.host_context_observation import wait_for_context_state
+from helpers.host_crash import hold_host_at_cut, kill_host_at_cut
 from helpers.host_state import host_server_state
-from helpers.http_sdk_lane_app import open_lane_host
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
 from helpers.queued_inference import (
     SCRIPTED_PROVIDER_API_KEY,
     ProviderRefusal,
@@ -33,9 +36,12 @@ from helpers.queued_inference import (
     write_scripted_models,
 )
 from perdura.kernel.context.code_run_state import CodeRunOutcome
+from perdura.kernel.context.context_sections import ContextEntry
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.primitive.identities import ContextId
+from pydantic import BaseModel, ConfigDict
 
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
@@ -129,12 +135,10 @@ async def test_a_tail_prune_and_a_state_edit_apply_at_the_next_inference(
             ]
             before, after = payloads[2], payloads[-1]
             assert "Raw export" in _volatile(before)
-            assert "[var:export_rows variable]" in _volatile(before)
+            assert "[var:export_rows]" in _volatile(before)
             assert "Raw export" not in _volatile(after)
             assert "Export loaded: 200 rows." in _volatile(after)
-            assert "[var:export_rows variable]" not in _volatile(after), (
-                folding.context_notes
-            )
+            assert "[var:export_rows]" not in _volatile(after), folding.context_notes
             assert "Exports are CSV." not in _messages(after)[1]
             # The edit changed only what follows the breakpoints.
             assert breakpoints(after) == breakpoints(before)
@@ -172,8 +176,39 @@ async def test_a_hidden_state_entry_returns_when_its_value_changes(
             await converse(host, context, "Bump it")
             await converse(host, context, "Show me")
             payloads = inference.received_payloads
-            assert "[var:counter variable]" not in _volatile(payloads[hidden])
-            assert "[var:counter variable]" in _volatile(payloads[-1])
+            assert "[var:counter]" not in _volatile(payloads[hidden])
+            assert "[var:counter]" in _volatile(payloads[-1])
+
+
+@pytest.mark.anyio
+async def test_variables_share_one_bound_in_the_current_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Make many variables.",
+                "for index in range(60):\n"
+                "    globals()[f'v{index:02d}'] = 'x' * 300\n"
+                "None",
+            ),
+            "Made.",
+            "Still here.",
+        ),
+    ) as inference:
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await converse(host, context, "Make many variables")
+            await converse(host, context, "What is left?")
+            prompt = _volatile(inference.received_payloads[-1])
+            state = prompt[prompt.index("[Current state]") :]
+            assert "[var:v00]" in state
+            assert "[var:v59]" not in state
+            assert "variables omitted" in state
+            assert len(state) < 10_000
 
 
 @pytest.mark.anyio
@@ -544,3 +579,251 @@ async def test_an_over_budget_context_completes_maintenance(
             assert "context budget" in _volatile(maintenance)
             assert "omitted" not in _volatile(payloads[-1])
             assert "The user pasted a log." in _messages(payloads[-1])[1]
+
+
+_MAINTENANCE = "This inference is Maintenance"
+
+
+@pytest.mark.anyio
+async def test_paged_maintenance_keeps_unread_entries_and_publishes_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tail spans several pages: the first is in the prompt, the code prints
+    the last and edits one entry of it, and nobody reads those between."""
+
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    pastes = [f"Paste {index}: " + f"line {index}. " * 160 for index in range(8)]
+    with QueuedInferenceServer(tuple(f"Noted {i}." for i in range(8))) as inference:
+        await write_scripted_models(
+            tmp_path, inference.port, (ScriptedModel(context_window=200_000),)
+        )
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            for paste in pastes:
+                await converse(host, context, paste)
+
+        # The same conversation under a small window: Maintenance cannot show
+        # all of it on one page.
+        await write_scripted_models(
+            tmp_path, inference.port, (ScriptedModel(context_window=3000),)
+        )
+        inference.load(
+            (
+                code_tool_turn(
+                    "Record the last paste's conclusion.",
+                    "me.context.history.append(\n"
+                    "    {'kind': 'history', 'text': 'Paste 7 was condensed.'}\n"
+                    ")\nNone",
+                ),
+                "Maintained.",
+            )
+        )
+        inference.hold_first_response()
+        inference.answer_when(
+            "Please maintain",
+            code_tool_turn("Ask.", "await me.maintain('tidy the pastes')"),
+        ).answer_when("Please maintain", "Asked.").answer_when(
+            _MAINTENANCE,
+            code_tool_turn(
+                "Read the last page and condense its paste.",
+                "page = me.context.tail[-6:]\n"
+                "(target,) = [e for e in page if 'Paste 7:' in e['text']]\n"
+                "print([e['id'] for e in page])\n"
+                "target['text'] = 'Paste 7, condensed.'\n"
+                "None",
+            ),
+        )
+        async with open_lane_host(tmp_path) as host:
+            server = host_server_state(host.app)
+            try:
+                await converse(host, context, "Please maintain")
+                assert await anyio.to_thread.run_sync(
+                    inference.first_response_requested.wait, 30.0
+                )
+                during = await wait_for_context_state(
+                    server,
+                    context_id=context,
+                    predicate=lambda snapshot: (
+                        snapshot.context_sections.head.maintenance is not None
+                    ),
+                    what="the staged revision",
+                )
+            finally:
+                inference.release_first_response()
+            frozen = during.context_sections
+            staged = frozen.head.maintenance
+            assert staged is not None
+            condensed = next(e for e in staged.tail if e.text == "Paste 7, condensed.")
+            # One edit is staged and none of it shows in the live lists.
+            assert any(
+                entry.id == condensed.id and "line 7." in entry.text
+                for entry in frozen.tail
+            )
+            assert frozen.history == ()
+            state = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=_maintenance_ended,
+                what="the paged Maintenance to end",
+            )
+        first_page = next(
+            _volatile(payload)
+            for payload in inference.received_payloads
+            if _MAINTENANCE in _volatile(payload)
+        )
+        unread = [
+            entry
+            for entry in frozen.tail
+            if entry.id not in {item.id for item in frozen.tail[-6:]}
+            and f"[{entry.id} " not in first_page
+        ]
+        assert "[Tail continues:" in first_page
+        assert any("Paste 4:" in entry.text for entry in unread)
+        assert f"[{condensed.id} " not in first_page
+        sections = state.context_sections
+        kept = {entry.id: entry for entry in sections.tail}
+        assert all(kept[entry.id] == entry for entry in unread)
+        assert [entry.id for entry in sections.tail] == [
+            entry.id for entry in frozen.tail
+        ]
+        assert kept[condensed.id].text == "Paste 7, condensed."
+        assert [entry.text for entry in sections.history] == ["Paste 7 was condensed."]
+        # Both staged edits became visible in the one step after the freeze.
+        assert sections.head.published_version == sections.head.version
+        assert sections.head.maintenance is None
+
+
+_LATE = "Also: pay the invoices by card"
+
+
+class _CutMaintenance(BaseModel):
+    """What was committed when the Host ended during a Maintenance inference."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    context_id: str
+    late_id: str
+    tail: tuple[ContextEntry, ...]
+
+
+async def _reach_half_done_maintenance(
+    host: LaneHost, inference: QueuedInferenceServer
+) -> _CutMaintenance:
+    """Stage one set of edits, then hold the request that follows them."""
+
+    context = await personal_context_id(host)
+    await converse(host, context, "The invoices are due Friday")
+    inference.load(("Never delivered.",))
+    inference.hold_first_response()
+    inference.answer_when(
+        "Please tidy", code_tool_turn("Ask.", "await me.maintain('new facts')")
+    ).answer_when("Please tidy", "Asked.").answer_when(
+        _MAINTENANCE,
+        code_tool_turn(
+            "Stage half of it.",
+            "me.context.standing.append({'kind': 'fact', 'text': 'Half done.'})\n"
+            "me.context.history.append({'kind': 'history', 'text': 'Half.'})\n"
+            "me.context.tail[:] = []\nNone",
+        ),
+    )
+    await converse(host, context, "Please tidy")
+    assert await anyio.to_thread.run_sync(inference.first_response_requested.wait, 30.0)
+    late_id = await post_directed_message(host, context, _LATE)
+    state = await wait_for_context_state(
+        host_server_state(host.app),
+        context_id=context,
+        predicate=lambda snapshot: any(
+            _LATE in entry.text for entry in snapshot.context_sections.tail
+        ),
+        what="the message sent during Maintenance",
+    )
+    staged = state.context_sections.head.maintenance
+    assert staged is not None
+    assert [entry.text for entry in staged.standing] == ["Half done."]
+    assert staged.tail == ()
+    return _CutMaintenance(
+        context_id=context, late_id=late_id, tail=state.context_sections.tail
+    )
+
+
+def _killed_maintenance(root: Path, connection: Connection, cut: str) -> None:
+    del cut
+
+    async def run(monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+        async with scripted_inference(root, monkeypatch, ("Noted.",)) as inference:
+            async with open_lane_host(root) as host:
+                reached = await _reach_half_done_maintenance(host, inference)
+                hold_host_at_cut(connection, reached.model_dump_json().encode())
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        asyncio.run(run(monkeypatch))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("ending", ["stop", "kill"])
+async def test_maintenance_cut_off_with_its_host_leaves_no_edit_and_can_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    if ending == "kill":
+        before = _CutMaintenance.model_validate_json(
+            await kill_host_at_cut(_killed_maintenance, tmp_path, ending)
+        )
+    async with scripted_inference(tmp_path, monkeypatch, ("Noted.",)) as inference:
+        if ending == "stop":
+            async with open_lane_host(tmp_path) as host:
+                before = await _reach_half_done_maintenance(host, inference)
+            inference.release_first_response()
+        context = before.context_id
+
+        inference.load(("Card payment noted.",))
+        async with open_lane_host(tmp_path) as host:
+            server = host_server_state(host.app)
+            await server.services.runtime.snapshot(ContextId(context))
+            state = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: _maintenance_ended(snapshot)
+                and answered(snapshot, before.late_id),
+                what="the cut off Maintenance to end and the message to be answered",
+            )
+            sections = state.context_sections
+            assert sections.head.maintenance is None
+            assert sections.head.published_version == 0
+            assert sections.standing == ()
+            assert sections.history == ()
+            assert sections.tail[: len(before.tail)] == before.tail
+            assert [request.reason for request in sections.head.requests] == [
+                "new facts"
+            ]
+            (payload,) = inference.received_payloads
+            assert "Half" not in "".join(_messages(payload))
+            assert _LATE in _volatile(payload)
+
+            inference.load(
+                (
+                    code_tool_turn("Ask.", "await me.maintain('try again')"),
+                    "Asked.",
+                    code_tool_turn(
+                        "Curate.",
+                        "me.context.history[:] = [\n"
+                        "    {'kind': 'history', 'text': 'Invoices: Friday, by card.'}\n"
+                        "]\nme.context.tail[:] = []\nNone",
+                    ),
+                    "Maintained.",
+                )
+            )
+            await converse(host, context, "Tidy up again")
+            state = await wait_for_context_state(
+                server,
+                context_id=context,
+                predicate=lambda snapshot: (
+                    snapshot.context_sections.head.published_version > 0
+                ),
+                what="the second Maintenance to publish",
+            )
+            assert [entry.text for entry in state.context_sections.history] == [
+                "Invoices: Friday, by card."
+            ]

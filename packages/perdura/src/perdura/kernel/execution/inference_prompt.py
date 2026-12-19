@@ -74,17 +74,15 @@ Example:
 reply_to=question)
     total
 
-Your context is yours to edit. Below come your standing context, your work \
-history, the tail (messages, code and settlements since your last \
-Maintenance, oldest first) and the current state. In code, me.context.standing, \
-.history, .tail and .state are plain lists of {"id", "kind", "text", \
-"sources"} dicts with the ids shown in brackets. Change them with any Python \
-(filter, slice, replace, append a dict without an id): when the CodeRun ends, \
-removed ids are dropped, changed text replaces the old and new entries get ids. \
-Prune or fold tail entries you no longer need, and hide state entries; that \
-takes effect at your next inference. Standing context and history change only \
-in Maintenance: await me.maintain(reason) asks for one. Nothing you remove is \
-lost: await me.history(refs=entry["sources"]) reads the original records.
+Your context follows: standing context, work history, the tail (messages, \
+code and settlements since your last Maintenance, oldest first) and current \
+state; the input at the end names what to handle now. The context is yours to \
+edit: in code, me.context.standing, .history, .tail and .state are plain lists of {"id", "kind", "text", "sources"} dicts, with the \
+ids shown in brackets. Remove or reorder entries, change their text, or append \
+a dict without an id. Prune or fold tail entries and hide state entries you no \
+longer need; that shows at your next inference. Standing context and history \
+change only in Maintenance, which await me.maintain(reason) asks for. The \
+originals stay readable: await me.history(refs=entry["sources"]).
 
 A submission receipt confirms admission only; report a result only after it \
 is available. Where download is available, use path = await web.download(url); \
@@ -129,8 +127,13 @@ def _render_entries(entries: tuple[ContextEntry, ...]) -> str:
     )
 
 
-def _section(title: str, entries: tuple[ContextEntry, ...]) -> str:
-    body = _render_entries(entries)
+def _render_state(entries: tuple[ContextEntry, ...]) -> str:
+    """State ids already name their kind, so only the id frames an entry."""
+
+    return "\n".join(f"[{entry.id}]\n{entry.text}" for entry in entries)
+
+
+def _section(title: str, body: str) -> str:
     return f"[{title}]\n{body}" if body else f"[{title}]\n(empty)"
 
 
@@ -213,9 +216,9 @@ def render_inference_prompt(
     staged = state.context_sections.head.maintenance
     tail = staged.tail if maintenance and staged is not None else view.tail
     agent = _agent_section(state)
-    standing = _section("Standing context", view.standing)
-    history = _section("Work history", view.history)
-    state_text = _section("Current state", current_state)
+    standing = _section("Standing context", _render_entries(view.standing))
+    history = _section("Work history", _render_entries(view.history))
+    state_text = _section("Current state", _render_state(current_state))
     current = (
         _maintenance_input(state)
         if maintenance
@@ -316,10 +319,10 @@ def _current_input(
     )
     if run.invocation.communication_origin is not None:
         if original is not None:
+            # Its text is in the tail, under the same message id.
             current = {
                 "message_id": str(original.message_id),
                 "channel_id": str(original.channel_id),
-                "note": "This message is the newest of its kind in the tail.",
             }
         else:
             current = {"message": _inbox_input(state, origin.input_message_id)}

@@ -243,6 +243,54 @@ def test_maintenance_publishes_at_once_and_keeps_later_messages() -> None:
     assert published.head.published_version == published.head.version
 
 
+def test_maintenance_cannot_remove_an_entry_that_arrived_after_the_freeze() -> None:
+    """Even an edit that names the later entry leaves it in the tail."""
+
+    absorbed = _entry("absorbed", "Old chat")
+    arrived = _entry("arrived", "Sent during Maintenance")
+    state = _state(_staged(ContextSections(tail=(absorbed,))).appended(arrived))
+    live = state.context_sections.tail
+    sections, _ = apply_context_edit(
+        state,
+        _tail_edit(state.context_sections.head.version, live, ()),
+        author="m_claim",
+        maintenance_run=RunId("maintenance"),
+        now=OccurredAt(1),
+    )
+    assert sections.tail == live
+    published = publish_maintenance(sections)
+    assert published.tail == (live[1],)
+    assert published.tail[0].text == "Sent during Maintenance"
+
+
+def test_a_failed_request_waits_for_idle_and_a_budget_one_asks_again() -> None:
+    asked, budget = (
+        MaintenanceRequest(
+            request_id=MessageId(name), reason=reason, at=OccurredAt(1), urgent=True
+        )
+        for name, reason in (
+            ("m_asked", "tidy up"),
+            ("m_budget", "context budget: 3 tail entries did not fit"),
+        )
+    )
+    sections = ContextSections().requested(asked).requested(budget)
+    assert not sections.wants_budget_request()
+    sections = _staged(sections)
+    staged = sections.head.maintenance
+    assert staged is not None
+    head = sections.head.model_copy(
+        update={
+            "requests": (),
+            "maintenance": staged.model_copy(update={"requests": (asked, budget)}),
+        }
+    )
+    discarded = discard_maintenance(sections.model_copy(update={"head": head}))
+    assert [(item.reason, item.urgent) for item in discarded.head.requests] == [
+        ("tidy up", False)
+    ]
+    assert discarded.wants_budget_request()
+
+
 def test_failed_maintenance_keeps_the_previous_revision() -> None:
     kept = _entry("kept", "Old chat")
     sections = _staged(ContextSections(tail=(kept,)))

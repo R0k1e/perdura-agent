@@ -16,6 +16,7 @@ from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
 from perdura.abi.plugin.endpoint import context_endpoint_id, dashboard_endpoint_id
+from perdura.kernel.communication.context_opening import operator_channel_id
 from perdura.kernel.communication.models import (
     PostedCommunicationMessage,
     TextMessageContent,
@@ -27,6 +28,8 @@ from perdura.kernel.context.code_run_state import (
     InferenceNote,
 )
 from perdura.kernel.context.context_sections import (
+    BUDGET_REASON_PREFIX,
+    MAINTENANCE_REQUEST_LIMIT,
     ContextEntry,
     ContextSections,
     MaintenanceRequest,
@@ -78,7 +81,11 @@ def message_entry(
         if isinstance(content, TextMessageContent)
         else json.dumps(content.model_dump(mode="json"), ensure_ascii=False)
     )
-    head = f"{posted.message_id} from {_sender(state, posted)} in {posted.channel_id}"
+    head = f"{posted.message_id} from {_sender(state, posted)}"
+    if posted.channel_id != operator_channel_id(state.record.context_id):
+        # The Context's own conversation is the rule; its channel id, which
+        # the input names, is not repeated on every message.
+        head += f" in {posted.channel_id}"
     if posted.reply_to is not None:
         head += f", replying to {posted.reply_to}"
     if posted.attachments:
@@ -272,7 +279,12 @@ def publish_maintenance(sections: ContextSections) -> ContextSections:
 
 
 def discard_maintenance(sections: ContextSections) -> ContextSections:
-    """Drop a failed or interrupted Maintenance revision; its requests return."""
+    """Drop a failed or interrupted Maintenance revision; its requests return.
+
+    A request starts Maintenance by itself only once, so a returned one waits
+    for the Context to go idle. A budget request is dropped instead: the next
+    inference still over budget asks again, under a new identity.
+    """
 
     staged = sections.head.maintenance
     if staged is None:
@@ -283,7 +295,15 @@ def discard_maintenance(sections: ContextSections) -> ContextSections:
             "head": head.model_copy(
                 update={
                     "maintenance": None,
-                    "requests": (*staged.requests, *head.requests),
+                    "requests": (
+                        *(
+                            request.model_copy(update={"urgent": False})
+                            for request in staged.requests
+                            if not request.reason.startswith(BUDGET_REASON_PREFIX)
+                        ),
+                        *head.requests,
+                    )[-MAINTENANCE_REQUEST_LIMIT:],
+                    "budget_requested_for": None,
                 }
             )
         }

@@ -1004,6 +1004,27 @@ class ContextRunLoop:
             input_message_id=input_id,
         )
 
+    async def _end_interrupted_maintenance(self) -> None:
+        """Fail a Maintenance inference the last stop cut off after an edit.
+
+        Its staged revision is discarded whole, as any unfinished one is, and
+        what asked for it stays recorded. Maintenance that staged nothing yet
+        simply starts over.
+        """
+
+        state = await self._contexts.current(self.context_id)
+        for run in state.runs:
+            if run.phase is RunPhase.QUEUED and state.context_sections.staged_edits_of(
+                run.invocation.run_id
+            ):
+                await self._fail(
+                    run,
+                    RuntimeError(
+                        "The Host stopped during this Maintenance; its edits were "
+                        "discarded"
+                    ),
+                )
+
     async def _dispatch_context_inference(
         self,
         execute: ExecuteContextInference,
@@ -2104,6 +2125,7 @@ class ContextRunLoop:
                             stopped_at=positions.get(str(claim.claim_id)),
                         )
                     )
+            await self._end_interrupted_maintenance()
             async with anyio.create_task_group() as group:
                 self._group = group
                 group.start_soon(self._watch, subscription)

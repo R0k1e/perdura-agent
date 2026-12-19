@@ -365,7 +365,8 @@ own WorkItems, running code, unanswered cards and questions, pending
 Maintenance do not apply; a later edit of an id another CodeRun changed from
 the same version does not apply. Edits change the snapshot, never raw
 records, which `me.history(refs=...)` reads back. The Runtime writes no
-summary.
+summary into these sections; the Step executor keeps its own Compression
+Step and code-history summary until it retires.
 
 Maintenance is a maintenance-mode inference on the inference lane. It receives
 a frozen revision, the first page and the list of entries whose sources

@@ -298,8 +298,11 @@ Maintenance Run succeeds: the staged standing context and history replace the
 live ones, and the tail keeps the staged form of each frozen entry still
 present, every entry Maintenance added and every entry appended after the
 freeze. A failed or interrupted Maintenance discards them all, keeps the
-previous revision and returns its requests; the same request does not start
-another Maintenance.
+previous revision and returns its requests. A Host that was killed discards
+them when it next starts that Context, before any inference. A returned
+request waits for idle instead of starting Maintenance again by itself; a
+budget request is dropped, and the next inference still over budget makes a
+new one.
 Editing locates entries by id, so entries on pages not read are kept; the
 Runtime assigns ids to new entries. Messages arriving after the frozen boundary
 stay in the tail. Maintenance occupies the inference lane: inputs arriving
@@ -323,7 +326,7 @@ patching a copy. A WorkItem completed or cancelled is also a milestone
 request. Requests are recorded as `context.maintenance_requested` facts. The
 Agent's own request and budget pressure start Maintenance as soon as no Run is
 queued or active, over budget or not; an over-budget render requests it once
-per published revision. A milestone or source-change request waits for the
+per published revision, and again after a Maintenance that failed. A milestone or source-change request waits for the
 Context to go idle and is listed among the reasons then.
 
 ## Recovery and Work

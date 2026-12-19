@@ -19,7 +19,10 @@ from perdura.kernel.communication.models import (
     InteractionRequestContent,
     InteractionResponseContent,
 )
-from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunOutcome
+from perdura.kernel.context.code_run_state import (
+    CODE_RUN_SETTLED,
+    CodeRunOutcome,
+)
 from perdura.kernel.context.context_sections import (
     ContextEntry,
     StateOverride,
@@ -35,6 +38,7 @@ from perdura.kernel.messaging.idempotency import (
     derive_message_id,
 )
 from perdura.primitive.identities import CommandName, OccurredAt, RunId
+from perdura.primitive.text import omission_comment, whole_at
 
 INBOX_KIND = "inbox"
 WORK_ITEM_KIND = "work_item"
@@ -47,6 +51,8 @@ HANDLE_KIND = "handle"
 # How many recent settlements are checked for an unanswered NeedsDecision.
 _DECISION_LOOKBACK = 32
 _PAYLOAD_EXCERPT_CHARS = 1500
+# What all variables may hold together, as in render_variables_section.
+_VARIABLES_CHAR_LIMIT = 8_000
 # The settlement command, named here as code_run_definitions names it.
 _SETTLE_CODE_RUN = CommandName("code_run.settle")
 
@@ -266,7 +272,8 @@ def namespace_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
         )
         if text:
             entries.append(_entry(f"handle:{handle.public_path}", HANDLE_KIND, text))
-    for variable in observation.variables:
+    used = 0
+    for index, variable in enumerate(observation.variables):
         single = AgentDataPlaneNamespaceObservation.model_validate(
             {
                 **observation.model_dump(mode="python"),
@@ -276,8 +283,20 @@ def namespace_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
             }
         )
         text = render_variables_section(single, annotate=annotate)
-        if text:
-            entries.append(_entry(f"var:{variable.public_path}", VARIABLE_KIND, text))
+        if not text:
+            continue
+        used += len(text)
+        if used > _VARIABLES_CHAR_LIMIT:
+            rest = observation.variables[index:]
+            entries.append(
+                _entry(
+                    "variables:omitted",
+                    VARIABLE_KIND,
+                    omission_comment(len(rest), "variables", whole_at("their names")),
+                )
+            )
+            break
+        entries.append(_entry(f"var:{variable.public_path}", VARIABLE_KIND, text))
     return tuple(entries)
 
 
