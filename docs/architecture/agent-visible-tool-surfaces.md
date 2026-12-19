@@ -1079,8 +1079,8 @@ also has `workspace.list(*, include_archived=False)`, which lists open
 workspaces unless closing and closed ones are asked for; the Workspace
 directory in Personal's current-state section shows each one's instructions,
 status and open delegations.
-`AgentHandle` offers `send`, `delegate`, `history`, `cancel` and `reopen`;
-the Step executor also reads its own history through `me.context.search`.
+`AgentHandle` offers `send`, `delegate`, `history`, `cancel` and `reopen`.
+Its `search`, which `me.context.search` uses, stays while the Step executor does.
 On a workspace's AgentHandle Personal also operates it as the person does:
 pause() and resume() hold and release its input, close() closes it,
 reopen() restores any closed workspace, the person's included, exactly as the
@@ -1343,7 +1343,9 @@ WorkItemHandle declares start, complete, update and cancel, and `await item`
 waits for its terminal state. `complete(result=None, files=[], title=None)`
 completes active work and records the exact result version of each file it
 publishes. With no files it records fulfilment alone. Its result state has
-version, title, result, files, at and attachment selectors. A send attaches
+version, title, result, files, at and attachment selectors. A delegator that
+awaited the item reads the file names there without the selectors: its receipt
+already carries the files. A send attaches
 files with `files=`. Pass the completed result's attachment selectors to
 `files=` to announce the delivery with its exact versions. `start()` also
 reopens completed work. Cancelled work stays final. `update()` edits ready or

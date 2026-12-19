@@ -24,6 +24,7 @@ from perdura.abi.execution.file_write_capture import (
     WriteContentCaptureStatus,
 )
 from perdura.abi.execution.namespace import ITaskExecutionNamespace
+from perdura.abi.execution.show_operations import SHOW_OPERATIONS
 from perdura.abi.execution.tool_outcome import ToolOutcomeReport
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
@@ -118,6 +119,8 @@ class SubmissionScope:
     A body that ends normally with this set ends the way it says here.
     """
     step_assert_executed: bool = False
+    step_show_operations: int = 0
+    """How many show operations this Step has issued to the Host so far."""
     current_deadline_at: float | None = None
     current_kill_at: float | None = None
     """When the Host stops waiting for this block's result and kills the process."""
@@ -320,6 +323,7 @@ class SandboxProcessContext(SandboxSubprocessResources):
     recent_syscalls = _Scoped[deque[RecordedSyscall]]()
     step_verdict = _Scoped[RecordedStepVerdict | None]()
     step_assert_executed = _Scoped[bool]()
+    step_show_operations = _Scoped[int]()
     current_deadline_at = _Scoped[float | None]()
     current_kill_at = _Scoped[float | None]()
     deadline_stop_armed = _Scoped[bool]()
@@ -394,11 +398,18 @@ class SandboxProcessContext(SandboxSubprocessResources):
         self._step_operation_ordinal = first_operation_ordinal - 1
         self._step_invocation_ordinal = 0
         self.step_verdict = None
+        self.step_show_operations = 0
         self.recent_syscalls.clear()
         self._tool_invocation.set(None)
 
     def record_syscall_issued(self, *, name: str, operation_id: OperationId) -> None:
-        """Retain one issued syscall, oldest dropped, for the core dump."""
+        """Retain one issued syscall, oldest dropped, for the core dump.
+
+        A show operation is also counted for the Step, uncapped: the retained
+        window forgets, and whether this Step showed anything must not.
+        """
+        if name in SHOW_OPERATIONS:
+            self.step_show_operations += 1
         self.recent_syscalls.append(
             RecordedSyscall(
                 name=name,

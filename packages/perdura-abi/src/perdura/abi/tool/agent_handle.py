@@ -14,6 +14,7 @@ from perdura.abi.execution.context_operations import ContextHostOperation
 from perdura.abi.execution.current_context import get_sandbox_ctx
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import MessageAuthority
+from perdura.abi.notice.message_transform import agent_visible_gist
 from perdura.abi.tool.availability import (
     AVAILABLE,
     PERSONAL_ONLY,
@@ -25,6 +26,7 @@ from perdura.abi.tool.communication_message import (
 )
 from perdura.abi.tool.handle import BaseHandle, HandleTool
 from perdura.abi.tool.registration import builtin_handle
+from perdura.abi.tool.search_plane import SearchPlane
 from perdura.abi.tool.specification import (
     HandleDisclosureTier,
     HandleLifecycleKind,
@@ -127,6 +129,27 @@ def _parent_reference(parent: object) -> JsonObject:
     if not isinstance(work_item_id, str) or not isinstance(context_id, str):
         raise TypeError("parent= takes one of your WorkItemHandles or its id")
     return {"context_id": context_id, "work_item_id": work_item_id}
+
+
+def _search_result_row(row: JsonObject) -> JsonObject:
+    public = {
+        key: value
+        for key, value in row.items()
+        if key not in {"context_id", "step_id", "mailbox"}
+    }
+    if "mailbox" in row:
+        messages = _JSON_ROWS.validate_python(row["mailbox"])
+        public["mailbox"] = [
+            {
+                "name": _JSON_OBJECT.validate_python(message["meta"])["name"],
+                "at": _JSON_OBJECT.validate_python(message["meta"])["at"],
+                "gist": agent_visible_gist(
+                    _JSON_OBJECT.validate_python(message["data"])
+                ),
+            }
+            for message in messages
+        ]
+    return public
 
 
 @builtin_handle
@@ -240,6 +263,12 @@ class AgentHandle(BaseHandle):
                 ContextHostOperation.HISTORY,
                 "async def history(*, limit: int = 20, before: str | None = None, work_item_id: str | None = None) -> dict[str, object]",
                 "Read this Agent's recorded execution. Pass next_before as before for older rows. Filter by work_item_id for execution recorded against one WorkItem.",
+            ),
+            context_control_method_contract(
+                "search",
+                ContextHostOperation.SEARCH,
+                "async def search(query: str, plane: SearchPlane = 'mailbox', limit: int | None = None) -> list[dict[str, object]]",
+                "Search this Agent's code, Mailbox or observations. plane is 'mailbox' (default), 'code' or 'observation'; descendants are not searched implicitly.",
             ),
             handle_method_contract(
                 "send",
@@ -371,6 +400,27 @@ class AgentHandle(BaseHandle):
             if "next_before" in result:
                 page["next_before"] = result["next_before"]
             return page
+
+    class search(HandleTool):
+        async def __call__(
+            self,
+            query: str,
+            plane: SearchPlane = SearchPlane.MAILBOX,
+            limit: int | None = None,
+        ) -> list[JsonObject]:
+            if not query.strip() or (limit is not None and limit < 1):
+                raise ValueError(
+                    "Search requires a query and a positive optional limit"
+                )
+            result = _JSON_OBJECT.validate_python(
+                await _context_call(
+                    self._handle,
+                    ContextHostOperation.SEARCH,
+                    {"query": query, "plane": SearchPlane(plane).value, "limit": limit},
+                )
+            )
+            rows = _JSON_ROWS.validate_python(result["items"])
+            return [_search_result_row(row) for row in rows]
 
     class send(HandleTool):
         async def __call__(

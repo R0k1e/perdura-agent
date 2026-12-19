@@ -153,6 +153,22 @@ class _StepRuntimeContext:
     stdout_buf: PrintWriter
     stderr_buf: PrintWriter
     submission_kind: SandboxSubmissionKind
+    # Text the runtime itself wrote about the submitted source before it ran.
+    runtime_text_chars: int = 0
+
+
+def _has_unread_output(
+    ctx: SandboxProcessContext, step_ctx: _StepRuntimeContext
+) -> bool:
+    """Whether an Agent Step printed or showed something its Agent has not read.
+
+    A check script and a Code Resource program have no later Step to read it.
+    """
+
+    return step_ctx.submission_kind is SandboxSubmissionKind.AGENT_STEP and (
+        len(step_ctx.stdout_buf.getvalue()) > step_ctx.runtime_text_chars
+        or ctx.step_show_operations > 0
+    )
 
 
 def _format_annotation(annotation: object) -> str:
@@ -1062,6 +1078,7 @@ def _emit_failure_result(
     failure_code: str | None = None,
     exception_type: str | None = None,
     deadline_stop: bool = False,
+    return_not_taken: bool = False,
     code_decision: CodeDecisionRequest | None = None,
 ) -> None:
     _write_msg(
@@ -1097,6 +1114,9 @@ def _emit_failure_result(
             "exception_type": exception_type,
             # Set only when the block's code was ended by its compute deadline.
             "deadline_stop": deadline_stop,
+            # Set only for a return held until the Agent reads this Step's
+            # output: the block ran, and no call on that line failed.
+            "return_not_taken": return_not_taken,
             "failed_code": failed_code,
             "preceding_code": None,
             "failed_line": failed_line,
@@ -1118,6 +1138,7 @@ async def _emit_validated_finish(
     ns: dict[str, Any],
     max_var_value_len: int,
     failed_code: str,
+    unread_output: bool,
 ) -> None:
     """Validate what the Agent returned, then report the finish.
 
@@ -1131,6 +1152,25 @@ async def _emit_validated_finish(
         max_var_value_len=max_var_value_len,
         failed_code=failed_code,
     ):
+        return
+    if unread_output:
+        line = ctx.current_line
+        _emit_failure_result(
+            ctx,
+            seq=seq,
+            ns=ns,
+            max_var_value_len=max_var_value_len,
+            failed_code=failed_code,
+            reason=f"Return not taken at line {line}: the Step produced output not yet read.",
+            failed_line=line,
+            tool_calls=list(ctx._step_tool_calls),
+            failure_sentence=(
+                f"Return not taken at line {line}: this Step printed output you "
+                "have not read (shown below). Read it, then return in a Step of "
+                "its own, or continue with no top-level return."
+            ),
+            return_not_taken=True,
+        )
         return
     validation_errors, resolved_payload = _validate_inline(payload, ctx)
     if validation_errors:
@@ -1380,6 +1420,7 @@ async def _emit_step_end_verdict(
     max_var_value_len: int,
     tool_maps: ToolMaps,
     failed_code: str,
+    unread_output: bool,
 ) -> bool:
     """Report how a body that raised nothing ended: continue, or end as recorded.
 
@@ -1415,6 +1456,7 @@ async def _emit_step_end_verdict(
         ns=ns,
         max_var_value_len=max_var_value_len,
         failed_code=failed_code,
+        unread_output=unread_output,
     )
     return True
 
@@ -1687,6 +1729,7 @@ async def _execute_with_compiled_exec(
             ns=ns,
             max_var_value_len=step_ctx.max_var_value_len,
             failed_code=step_ctx.dedented_code,
+            unread_output=_has_unread_output(ctx, step_ctx),
         )
         return
     except BaseException as exc:
@@ -1705,6 +1748,7 @@ async def _execute_with_compiled_exec(
         max_var_value_len=step_ctx.max_var_value_len,
         tool_maps=tool_maps,
         failed_code=step_ctx.dedented_code,
+        unread_output=_has_unread_output(ctx, step_ctx),
     )
 
 
@@ -1730,6 +1774,7 @@ async def _execute_with_ast(
             ns=ns,
             max_var_value_len=step_ctx.max_var_value_len,
             failed_code=step_ctx.dedented_code,
+            unread_output=_has_unread_output(ctx, step_ctx),
         )
         return
     except BaseException as exc:
@@ -1748,6 +1793,7 @@ async def _execute_with_ast(
         max_var_value_len=step_ctx.max_var_value_len,
         tool_maps=tool_maps,
         failed_code=step_ctx.dedented_code,
+        unread_output=_has_unread_output(ctx, step_ctx),
     )
 
 
@@ -1801,6 +1847,9 @@ async def _run_step_flow(
             step_ctx.stderr_buf.write(
                 parse_warning.render(line_offset=step_ctx.line_offset - 1) + "\n"
             )
+        step_ctx = replace(
+            step_ctx, runtime_text_chars=len(step_ctx.stdout_buf.getvalue())
+        )
     except SyntaxError:
         await _execute_with_compiled_exec(
             ctx=ctx,

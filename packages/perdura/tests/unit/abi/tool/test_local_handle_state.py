@@ -80,6 +80,51 @@ async def test_agent_history_retains_the_code_and_step_outcome(
 
 
 @pytest.mark.anyio
+async def test_agent_search_keeps_message_content_with_its_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx = MagicMock()
+    ctx.sys_call = AsyncMock(
+        return_value={
+            "items": [
+                {
+                    "context_id": "child",
+                    "step_id": "opaque",
+                    "step": 1,
+                    "code": "return 7",
+                    "mailbox": [
+                        {
+                            "meta": {
+                                "name": "communication.message_posted",
+                                "at": "2026-11-10T00:00:00Z",
+                                "source": {"endpoint_id": "opaque"},
+                            },
+                            "data": {"text": "The report is ready."},
+                        }
+                    ],
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr("perdura.abi.tool.agent_handle.get_sandbox_ctx", lambda: ctx)
+    child = AgentHandle(context_id=ContextId("child"))
+    result = await child.search("report")
+    assert result == [
+        {
+            "step": 1,
+            "code": "return 7",
+            "mailbox": [
+                {
+                    "name": "communication.message_posted",
+                    "at": "2026-11-10T00:00:00Z",
+                    "gist": {"text": "The report is ready."},
+                }
+            ],
+        }
+    ]
+
+
+@pytest.mark.anyio
 async def test_message_state_exposes_content_reply_count_and_delivery() -> None:
     message = CommunicationMessageHandle(
         message_id="sent", text="Report ready", replies=2, delivery="delivered"

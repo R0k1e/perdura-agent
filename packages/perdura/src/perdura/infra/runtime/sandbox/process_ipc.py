@@ -1507,6 +1507,7 @@ async def deserialize_result(
                 captured_file_reads=captured_file_reads,
                 workdir_delta=workdir_delta,
                 deadline_stop=msg.get("deadline_stop") is True,
+                return_not_taken=msg.get("return_not_taken") is True,
                 run_failure=raw_run_failure,
                 validation_tool=validation_tool,
                 validation_signature=validation_signature,
@@ -1590,6 +1591,7 @@ def _failed_sandbox_outcome(
     captured_file_reads: tuple[CapturedFileRead, ...] = (),
     workdir_delta: WorkdirSnapshotDelta = _UNAVAILABLE_WORKDIR_DELTA,
     deadline_stop: bool = False,
+    return_not_taken: bool = False,
     run_failure: bool = False,
     validation_tool: str | None = None,
     validation_signature: str | None = None,
@@ -1653,8 +1655,15 @@ def _failed_sandbox_outcome(
             category=category,
             developer=DeveloperDiagnostic(summary=summary),
             location=error_location,
-            invoked_name=_invoked_name_at_line(tool_calls, failed_line),
-            referenced_call_targets=_referenced_call_targets(canonical_code),
+            # A held return is the block's own failure: the call on its line
+            # succeeded, so no tool contract is attributed to it.
+            invoked_name=None
+            if return_not_taken
+            else _invoked_name_at_line(tool_calls, failed_line),
+            referenced_call_targets=()
+            if return_not_taken
+            else _referenced_call_targets(canonical_code),
+            return_not_taken=return_not_taken,
             agent_sentence=agent_sentence,
             expected=expected_sentence is not None,
             stated_by_tool_result=(

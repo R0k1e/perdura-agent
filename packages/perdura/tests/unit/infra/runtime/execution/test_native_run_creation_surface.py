@@ -270,6 +270,18 @@ def _visible_handle_calls():
     set_sandbox_ctx(None)
 
 
+@pytest.mark.parametrize("plane", ["secrets"])
+async def test_search_rejects_an_undocumented_plane_before_querying(tmp_path, plane):
+    async with _scenario(tmp_path) as scenario:
+        tool = AgentHandle(context_id=ContextId("search-owner")).search
+        sandbox = _InputSandbox(scenario)
+        set_sandbox_ctx(sandbox)
+        before = scenario.counter
+        with pytest.raises(ValueError):
+            await tool("searchable", plane=plane)
+        assert scenario.counter == before
+
+
 async def _close_settled_target(scenario, receipt):
     current = await scenario.opened.contexts.snapshot(receipt.context_id)
     result = await ContextLifecycleUseCases(

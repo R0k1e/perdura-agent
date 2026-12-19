@@ -579,7 +579,6 @@ def _classify_public_name(
     if name in {
         "__builtins__",
         "_FinishSignal",
-        "_ReturnNotTakenSignal",
         "__track_line__",
         "__mailbox_getitem__",
         "completed_task",
