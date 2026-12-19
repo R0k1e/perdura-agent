@@ -53,6 +53,9 @@ PERSISTED_STRUCTURES: dict[ActorStatePartition | MessageName, PersistedStructure
     ActorStatePartition.CONTEXT_NAMESPACE_VIEW: PersistedStructure(
         digest="d847ad693e81bf2d8a3bdc9761be25a435660d9a9e2da095ed7f5f3f60d52baf"  # pragma: allowlist secret
     ),
+    ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE: PersistedStructure(
+        digest="193853ad4855406537a1898d67e2801c0ef78c544018058a05b7b9bfd3bb32bb"  # pragma: allowlist secret
+    ),
     MessageName("code_run.namespace_observed"): PersistedStructure(
         digest="d847ad693e81bf2d8a3bdc9761be25a435660d9a9e2da095ed7f5f3f60d52baf"  # pragma: allowlist secret
     ),

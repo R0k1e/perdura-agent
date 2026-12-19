@@ -42,6 +42,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_PLUGIN_CONFIGURATION,
     CONTEXT_PLUGIN_DISABLEMENT,
     CONTEXT_PROMPT_DEFINITION,
+    CONTEXT_RECLAIM_ARCHIVE,
     CONTEXT_REFERENCE,
     CONTEXT_RESOURCE,
     CONTEXT_RESOURCE_EXPORT,
@@ -62,6 +63,7 @@ from perdura.kernel.context.current_state_contracts import (
 )
 from perdura.kernel.context.current_state_records import (
     ContextPluginDisabled,
+    ContextReclaimArchive,
     ContextSecretDisabled,
 )
 from perdura.kernel.context.events.models import EventState
@@ -372,6 +374,16 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_RECLAIM_ARCHIVE.partition,
+                read_segments=lambda state: (
+                    CONTEXT_RECLAIM_ARCHIVE.segment(
+                        (ContextReclaimArchive(),)
+                        if state.reclaimed_close_archived
+                        else ()
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RESULT_STORE.partition,
                 read_segments=lambda state: (
                     CONTEXT_RESULT_STORE.segment((state.results,)),
@@ -498,6 +510,7 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_CODE_RUN_SETTLED.partition,
         CONTEXT_INFERENCE_NOTE.partition,
         CONTEXT_NAMESPACE_VIEW.partition,
+        CONTEXT_RECLAIM_ARCHIVE.partition,
     }
 )
 
@@ -637,6 +650,7 @@ def admit_context_metadata(materialization: ActorCurrentStateMaterialization) ->
 class _CurrentFields(TypedDict):
     log_position: LogPosition
     record: ContextRecord
+    reclaimed_close_archived: bool
     conversation_inputs: tuple[ContextConversationInput, ...]
     runs: tuple[RunRecord, ...]
     namespace_head: NamespaceLineageEntry | None
@@ -703,6 +717,9 @@ def _current_fields(
         "log_position": root.position,
         "record": ContextRecord(
             **metadata.model_dump(mode="python"), declarations=declarations
+        ),
+        "reclaimed_close_archived": bool(
+            CONTEXT_RECLAIM_ARCHIVE.payloads(materialization)
         ),
         "conversation_inputs": CONTEXT_CONVERSATION_INPUT.payloads(materialization),
         "runs": tuple(

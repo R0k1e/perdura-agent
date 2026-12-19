@@ -28,6 +28,7 @@ from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.current_state_records import (
     ContextPluginDisabled,
+    ContextReclaimArchive,
     ContextSecretDisabled,
 )
 from perdura.kernel.context.events.models import EventSubscriptionRecord
@@ -105,6 +106,9 @@ CONTEXT_INFERENCE_NOTE = keyed_partition_contract(
 )
 CONTEXT_NAMESPACE_VIEW = singleton_partition_contract(
     ActorStatePartition.CONTEXT_NAMESPACE_VIEW, NamespaceView
+)
+CONTEXT_RECLAIM_ARCHIVE = singleton_partition_contract(
+    ActorStatePartition.CONTEXT_RECLAIM_ARCHIVE, ContextReclaimArchive
 )
 CONTEXT_RESULT_STORE = singleton_partition_contract(
     ActorStatePartition.CONTEXT_RESULT_STORE, ResultStore
@@ -351,6 +355,7 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_CODE_RUN_SETTLED,
             CONTEXT_INFERENCE_NOTE,
             CONTEXT_NAMESPACE_VIEW,
+            CONTEXT_RECLAIM_ARCHIVE,
             CONTEXT_SCHEDULE,
             CONTEXT_OPERATION,
             CONTEXT_CURRENT_OPERATION,
