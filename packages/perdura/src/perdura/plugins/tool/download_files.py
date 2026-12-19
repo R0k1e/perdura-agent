@@ -222,7 +222,9 @@ class DownloadDestination:
                 self.creation.close()
                 self.creation = None
                 self.directory = ctx.prepare_filesystem_target(
-                    self.path, extent=FilesystemObjectExtent.DIRECTORY
+                    self.path,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                    follow_final_symlink=False,
                 )
                 admission = await ctx.admit_filesystem(
                     self.directory,
@@ -261,10 +263,12 @@ class DownloadDestination:
                             os.close(descriptor)
             except FileExistsError:
                 # A concurrent download created the directory after this one
-                # was prepared; it is reached as an existing target and
-                # admitted below like one that existed from the start.
+                # was prepared; it is reached as an existing directory, never
+                # through a final symlink, and admitted below.
                 directory = ctx.prepare_filesystem_target(
-                    self.path, extent=FilesystemObjectExtent.DIRECTORY
+                    self.path,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                    follow_final_symlink=False,
                 )
             self.directory = directory
         stack = ExitStack()
