@@ -23,7 +23,6 @@ from helpers.grounded_work_prelude import grounded_programs
 from helpers.http_app import open_test_http_client, read_test_contextdir_file
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import execute_python_turn, scripted_inference
-from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import json_object
 from perdura.sdk import (
     Client,
@@ -35,12 +34,9 @@ from perdura.sdk import (
 from pydantic import TypeAdapter
 from returns.result import Success
 
-# The Step that writes registers a wait on the WorkItem the prelude opened --
-# for the next fire of either default watch -- and parks with `suspend()`: a
-# Step that simply ends continues its Run into the next Step at once, which
-# would read the count before the announcement lands. The wait's deadline is
-# only a backstop: a watch that never delivers still wakes the Run, and the
-# next Step reports `fires == 0` instead of leaving the Run parked.
+# The Step that writes parks with `suspend()`: a Step that simply ends continues
+# its Run into the next Step at once, which would read the count before the
+# announcement lands. Only the announcement wakes the parked Run.
 _EDIT_OWN_INSTRUCTIONS = execute_python_turn(
     "Executing the requested step.",
     """import json
@@ -59,18 +55,10 @@ roots = sorted(row["source"]["root"] for row in declared)
 # the watches over it are already here.
 Path(me.workspace, "AGENTS.md").write_text("Prefer the shortest path.\\n", encoding="utf-8")
 
-announced = " || ".join(
-    "message.gist.subscription_id == " + json.dumps(row["subscription_id"])
-    for row in declared
-)
-await scenario_work.wait(
-    cel_condition='message.meta.name == "event.fired" && (' + announced + ")",
-    timeout=__OBSERVATION_SECONDS__,
-)
 await suspend()""",
-).replace("__OBSERVATION_SECONDS__", repr(RUNTIME_OBSERVATION_BUDGET_SECONDS))
+)
 
-# The Step the announcement (or the wait's deadline) woke reads the count. The
+# The Step the announcement woke reads the count. The
 # commitment the prelude opened is closed here: the write was grounded on the
 # projection frozen when the previous Step began, and a returning Run cannot
 # finish with a non-terminal WorkItem.
