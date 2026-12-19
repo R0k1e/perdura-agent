@@ -215,22 +215,30 @@ class DownloadDestination:
             creation = self.creation
             if creation is None:
                 raise ValueError("Download destination has no acquired source")
-            async with ctx.admit_filesystem_route(
-                creation,
-                required_access=FileAccess.READ_WRITE,
-                extent=FilesystemObjectExtent.DIRECTORY,
-            ) as route:
-                with creation.borrow_parent(route) as (parent, name):
-                    os.mkdir(name, 0o700, dir_fd=parent)
-                    descriptor = os.open(
-                        name,
-                        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                        dir_fd=parent,
-                    )
-                    try:
-                        directory = creation.finish_creation(route, descriptor)
-                    finally:
-                        os.close(descriptor)
+            try:
+                async with ctx.admit_filesystem_route(
+                    creation,
+                    required_access=FileAccess.READ_WRITE,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                ) as route:
+                    with creation.borrow_parent(route) as (parent, name):
+                        os.mkdir(name, 0o700, dir_fd=parent)
+                        descriptor = os.open(
+                            name,
+                            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                            dir_fd=parent,
+                        )
+                        try:
+                            directory = creation.finish_creation(route, descriptor)
+                        finally:
+                            os.close(descriptor)
+            except FileExistsError:
+                # A concurrent download created the directory after this one
+                # was prepared; it is reached as an existing target and
+                # admitted below like one that existed from the start.
+                directory = ctx.prepare_filesystem_target(
+                    self.path, extent=FilesystemObjectExtent.DIRECTORY
+                )
             self.directory = directory
         stack = ExitStack()
         try:
