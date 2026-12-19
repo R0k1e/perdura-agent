@@ -15,6 +15,7 @@ from pathlib import Path
 
 import anyio
 from anyio import to_thread
+from perdura.abi.context import ContextExecutionStatus
 from perdura.abi.execution.syscall import OperationRecord, StepOperationOrigin
 from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.channel import (
@@ -89,6 +90,7 @@ from perdura.kernel.communication.queries import (
 )
 from perdura.kernel.context.current_state import assemble_context_state
 from perdura.kernel.context.python_value_retention import retained_python_value_refs
+from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.python_value import (
     PythonValueCorrupt,
@@ -811,6 +813,17 @@ def _compaction_marker(step: StepProjection) -> dict[str, object] | None:
     }
 
 
+def _is_complete(state: ContextState) -> bool:
+    """Whether nothing this Context started still runs, waits or is paused."""
+
+    return (
+        all(run.phase in SETTLED_RUN_PHASES for run in state.runs)
+        and not state.code_runs.pending
+        and context_execution_status(state)
+        in {ContextExecutionStatus.IDLE, ContextExecutionStatus.FAILED}
+    )
+
+
 def build_trajectory_files(
     *,
     state: ContextState,
@@ -943,8 +956,7 @@ def build_trajectory_files(
         "perdura_revision": os.environ.get("PERDURA_REVISION"),
         "exported_at": now,
         "lifecycle": state.record.lifecycle.value,
-        # Finished: no execution is still under way.
-        "complete": all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+        "complete": _is_complete(state),
         "redacted": False,
         "run_manifests": _run_manifests_in_effect(state, run_manifests),
         "data_sources": [
