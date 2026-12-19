@@ -30,19 +30,6 @@ async function renderWithSourceToggle(text: string): Promise<HTMLDivElement> {
   return container;
 }
 
-async function renderSourceOnly(text: string, alsoPassSourceToggle = false): Promise<HTMLDivElement> {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-  await act(async () => {
-    root?.render(
-      <MarkdownBlock sourceOnly sourceToggle={alsoPassSourceToggle} text={text} />,
-    );
-  });
-  return container;
-}
-
 function sourceToggleButton(node: HTMLDivElement): HTMLButtonElement | null {
   return node.querySelector(".markdown-block-source-toggle");
 }
@@ -149,21 +136,6 @@ describe("MarkdownBlock", () => {
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(node.querySelector("h1")?.textContent).toBe("Heading");
     expect(node.querySelector(".code-block-pre")?.textContent).toBe("print('hi')\n");
-  });
-
-  it("sourceOnly renders the exact source text with no toggle control at all", async () => {
-    const node = await renderSourceOnly(SOURCE_SAMPLE);
-
-    expect(sourceToggleButton(node)).toBeNull();
-    expect(node.querySelector("h1")).toBeNull();
-    expect(node.querySelector(".code-block-pre")?.textContent).toBe(SOURCE_SAMPLE);
-  });
-
-  it("sourceOnly wins over sourceToggle when both are given: still no toggle, still source", async () => {
-    const node = await renderSourceOnly(SOURCE_SAMPLE, true);
-
-    expect(sourceToggleButton(node)).toBeNull();
-    expect(node.querySelector(".code-block-pre")?.textContent).toBe(SOURCE_SAMPLE);
   });
 
   // The defect this fixes: without remark-gfm, CommonMark does not recognize

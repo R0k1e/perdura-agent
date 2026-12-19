@@ -114,7 +114,7 @@ function buildEvent(
     senderSourceLabel: null,
     sentAt: 1,
     sentAtLabel: "Jun 30, 18:00",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     workItemIds: [],
     tagLabel: "request",
@@ -1504,7 +1504,7 @@ describe("an unanswerable request", () => {
     expect(container.querySelector("textarea")).toBeNull();
     // The conversation still shows that the agent asked.
     expect(container.textContent).toContain("Read the reports directory");
-    expect(container.textContent).toContain("The Run that asked is no longer running");
+    expect(container.textContent).toContain("The code that asked is no longer running");
 
     await act(async () => root.unmount());
   });

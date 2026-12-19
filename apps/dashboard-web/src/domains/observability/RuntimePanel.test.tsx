@@ -50,8 +50,8 @@ const stats: RuntimeStatsViewOutput = {
     kind: "seatbelt",
     file_enforcement: "strict",
   },
-  steps: { active_today: 0, total: 0 },
-  runs: { running: 0, suspended: 0, total: 0 },
+  code_runs: { running: 0, settled_today: 0, total: 0 },
+  inferences: { running: 0, suspended: 0, total: 0 },
   storage: {
     state_bytes: { bytes: 0, sampled_at: "2026-08-10T09:00:00Z", unavailable_reason: null },
     cache_roots: [],
@@ -160,9 +160,6 @@ it("words every state, tier and label of the inventory in Chinese, leaving only 
     for (const name of names) shown = shown.replaceAll(name, "");
     // Product and protocol names and byte unit symbols are names, not words to translate.
     shown = shown.replace(/\b(?:HTTP|Python|Seatbelt|Bubblewrap|[KMG]?B)\b/g, "");
-    // The glossary keeps the technical term Step on technical evidence; a tile's
-    // label runs into its figure in the text, so it is removed without word bounds.
-    shown = shown.replaceAll("Step", "");
     expect(shown.match(/[A-Za-z]+/g) ?? []).toEqual([]);
   } finally {
     await act(async () => root.unmount());

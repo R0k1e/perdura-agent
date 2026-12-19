@@ -21,7 +21,6 @@ from perdura.abi.execution.syscall import (
 )
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneNamespaceObservation,
-    AgentDataPlaneVariable,
     AgentPromptWindowPolicy,
     TimezonePolicy,
 )
@@ -36,6 +35,7 @@ from perdura.app.application_boundary import (
     BoundaryTraceContext,
     NotFoundBoundaryError,
 )
+from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_agent_reads import ContextAgentReads
@@ -45,8 +45,7 @@ from perdura.app.context_execution_port import (
 )
 from perdura.app.context_host_operations import ContextHostOperations
 from perdura.app.context_search import ContextHistorySearch
-from perdura.app.context_step_queries import ContextStepQueries
-from perdura.app.step_projection import variable_attribution
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.kernel.context.admission import admit_run
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
@@ -381,9 +380,7 @@ async def test_search_never_infers_another_run_or_descendant_authority() -> None
 
 
 @pytest.mark.anyio
-async def test_step_inspection_reads_exact_recorded_code_and_refuses_wrong_owner() -> (
-    None
-):
+async def test_a_recorded_step_is_served_as_a_code_run() -> None:
     state = _state(2)
     call = BoundaryCallContext(
         request_id=RequestId("inspect"),
@@ -395,80 +392,36 @@ async def test_step_inspection_reads_exact_recorded_code_and_refuses_wrong_owner
 
     class Reads:
         async def snapshot(self, actual_call, context_id):
-            assert actual_call == call
-            assert context_id == CTX
+            assert (actual_call, context_id) == (call, CTX)
             return state
 
-        async def message(self, actual_call, context_id, message_id):
-            raise LookupError(message_id)
-
         async def messages(self, actual_call, context_id, message_ids):
-            return {}
+            raise AssertionError("A recorded Step is read from current state")
 
-        async def handle_contracts(self, actual_call, run):
-            raise LookupError("This fixture recorded no model decision")
-
-        async def memory_root(self, actual_call, run):
-            raise LookupError("This fixture recorded no memory provider")
-
-    service = ContextStepQueries(Reads())
-    summary = (await service.summary(call, CTX, RUN, StepId("step-1"))).unwrap()
-    detail = (await service.detail(call, CTX, RUN, StepId("step-1"))).unwrap()
-    assert (summary.context_id, summary.run_id, summary.step_id, summary.step_seq) == (
+    service = CodeRunQueries(Reads(), clock=lambda: OccurredAt(10))
+    detail = (await service.detail(call, CTX, "step-1")).unwrap()
+    served = detail.code_run
+    assert (served.context_id, served.run_id, served.code_run_id, served.number) == (
         CTX,
         RUN,
-        StepId("step-1"),
+        "step-1",
         1,
     )
-    assert detail.canonical_code == "vendor = onboard_vendor()"
-    assert detail.status.value == "completed"
-    rejected = await service.detail(call, CTX, RunId("second"), StepId("step-1"))
-    assert isinstance(rejected.failure(), NotFoundBoundaryError)
-    unavailable = (
-        await service.full_context(call, CTX, RUN, StepId("step-1"))
-    ).unwrap()
-    assert unavailable.availability.value == "unavailable"
-    assert unavailable.unavailable_reason.value == "decision_not_requested"
-    changes = (await service.file_changes(call, CTX, RUN, StepId("step-1"))).unwrap()
-    assert changes.changes == ()
-    first = (await service.list_steps(call, CTX, RUN, limit=1)).unwrap()
-    assert tuple(item.step_id for item in first.items) == (StepId("step-0"),)
-    assert first.next_after == StepId("step-0")
+    assert detail.code == "vendor = onboard_vendor()"
+    assert served.status is DashboardCodeRunStatus.SUCCEEDED
+    absent = await service.detail(call, CTX, "step-9")
+    assert isinstance(absent.failure(), NotFoundBoundaryError)
+    assert (await service.prompt(call, CTX, "step-1")).unwrap().messages is None
+    first = (await service.list_code_runs(call, CTX, run_id=RUN, limit=1)).unwrap()
+    assert [item.code_run_id for item in first.items] == ["step-0"]
+    assert (first.total, first.next_after) == (2, 0)
     second = (
-        await service.list_steps(call, CTX, RUN, after=first.next_after, limit=1)
+        await service.list_code_runs(
+            call, CTX, run_id=RUN, after=first.next_after, limit=1
+        )
     ).unwrap()
-    assert tuple(item.step_id for item in second.items) == (StepId("step-1"),)
+    assert [item.code_run_id for item in second.items] == ["step-1"]
     assert second.next_after is None
-    foreign_cursor = await service.list_steps(
-        call, CTX, RunId("second"), after=first.next_after
-    )
-    assert isinstance(foreign_cursor.failure(), NotFoundBoundaryError)
-
-
-def test_variable_history_uses_exact_recorded_step_writes_reads_and_removal():
-    steps = _state(3).steps_of(RUN)
-    value = AgentDataPlaneVariable(
-        public_path="evidence",
-        value_type="str",
-        bounded_value_excerpt="observed",
-        estimated_bytes=8,
-        last_changed_step_id=steps[0].step_id,
-    )
-    first = AgentDataPlaneNamespaceObservation(
-        functions=(), handles=(), variables=(value,), variable_memory_total_bytes=8
-    )
-    second = first.model_copy(update={"read_public_paths": ("evidence",)})
-    third = first.model_copy(update={"variables": (), "variable_memory_total_bytes": 0})
-    prefix = variable_attribution(((steps[0], first), (steps[1], second)))
-    final = variable_attribution(
-        ((steps[0], first), (steps[1], second), (steps[2], third))
-    )
-    assert prefix[0].created.step_id == steps[0].step_id
-    assert prefix[0].last_written.step_id == steps[0].step_id
-    assert prefix[0].write_step_count == 1
-    assert tuple(item.step_id for item in prefix[0].read_steps) == (steps[1].step_id,)
-    assert prefix[0].removed is None
-    assert final[0].removed.step_id == steps[2].step_id
 
 
 def _observations_state(bodies: dict[int, str]) -> ContextState:

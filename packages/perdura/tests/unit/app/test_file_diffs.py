@@ -33,7 +33,7 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.notice.message import MessageAuthority
-from perdura.app.file_diffs import CapturedFileChangeKind, step_file_changes
+from perdura.app.file_diffs import CapturedFileChangeKind, captured_file_changes
 from perdura.kernel.execution.step_write_receipt import (
     WriteReceiptContent,
     WriteReceiptCounts,
@@ -62,6 +62,10 @@ class RecordedOperations:
 
 def _state(*, operations: tuple[OperationRecord, ...] = ()) -> RecordedOperations:
     return RecordedOperations(OperationState(operations=operations))
+
+
+def _changes(state: RecordedOperations) -> tuple[CapturedFileChange, ...]:
+    return captured_file_changes(state.operations.submitted_by_step(_STEP_ID))
 
 
 def _write_operation(
@@ -105,10 +109,10 @@ def test_captured_write_projects_a_diff_with_whole_file_content() -> None:
     )
     state = _state(operations=(operation,))
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(state)
 
-    assert len(projection.changes) == 1
-    change = projection.changes[0]
+    assert len(projection) == 1
+    change = projection[0]
     assert isinstance(change, CapturedFileChange)
     assert change.kind is CapturedFileChangeKind.DIFF
     assert change.kind.value == "diff"
@@ -141,9 +145,9 @@ def test_genuinely_new_file_maps_absent_before_to_old_text_none() -> None:
     )
     state = _state(operations=(operation,))
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(state)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.DIFF
     assert change.diff is not None
     assert change.diff.old_text is None
@@ -176,9 +180,9 @@ def test_uncapturable_before_content_never_fabricates_old_text_none(
     )
     state = _state(operations=(operation,))
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(state)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
     assert change.diff is None
     assert change.no_diff_reason is WriteContentCaptureStatus(before_status)
@@ -207,9 +211,9 @@ def test_uncapturable_after_content_projects_change_no_diff(
     )
     state = _state(operations=(operation,))
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(state)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
     assert change.diff is None
     assert change.no_diff_reason is WriteContentCaptureStatus(after_status)
@@ -233,9 +237,9 @@ def test_deletion_projects_change_no_diff_never_a_diff_with_empty_new_text() -> 
     )
     state = _state(operations=(operation,))
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(state)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
     assert change.diff is None
     assert change.no_diff_reason is WriteContentCaptureStatus.ABSENT
@@ -258,9 +262,9 @@ def test_write_operation_missing_capture_shape_never_becomes_a_diff() -> None:
     )
     state = _state(operations=(operation,))
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(state)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
     assert change.diff is None
     assert change.operation_ids == (OperationId("write-1"),)
@@ -287,9 +291,9 @@ def test_captured_claim_with_missing_text_leaves_no_diff_reason_unrecognized() -
     )
     state = _state(operations=(operation,))
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(state)
 
-    change = projection.changes[0]
+    change = projection[0]
     assert change.kind is CapturedFileChangeKind.CHANGE_NO_DIFF
     assert change.diff is None
     assert change.no_diff_reason is None
@@ -303,17 +307,17 @@ def test_read_direction_operations_are_never_projected() -> None:
     )
     state = _state(operations=(operation,))
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(state)
 
-    assert projection.changes == ()
+    assert projection == ()
 
 
 def test_no_recorded_operations_yields_no_changes() -> None:
     state = _state()
 
-    projection = step_file_changes(state, _STEP_ID)
+    projection = _changes(state)
 
-    assert projection.changes == ()
+    assert projection == ()
 
 
 def test_query_performs_no_filesystem_io(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -349,11 +353,11 @@ def test_query_performs_no_filesystem_io(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(os, "walk", _forbidden)
     monkeypatch.setattr("builtins.open", _forbidden)
     try:
-        projection = step_file_changes(state, _STEP_ID)
+        projection = _changes(state)
     finally:
         monkeypatch.undo()
 
-    assert len(projection.changes) == 1
+    assert len(projection) == 1
 
 
 def test_agent_visible_receipt_keeps_path_kind_diff_old_text_new_text() -> None:

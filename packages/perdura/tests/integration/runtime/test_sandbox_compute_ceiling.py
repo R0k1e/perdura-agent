@@ -19,8 +19,8 @@ import yaml
 from helpers.context_completion import wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
+    read_test_context_step_detail,
     read_test_context_steps,
-    read_test_run_step_detail,
 )
 from helpers.queued_inference import (
     execute_python_turn,
@@ -212,15 +212,14 @@ async def test_address_space_ceiling_names_itself_and_the_task_keeps_running(
             steps = await read_test_context_steps(
                 store_root, ContextId(result.context_id)
             )
-            assert tuple(step.status for step in steps) == ("failed", "completed")
-            failed_detail = await read_test_run_step_detail(
+            assert tuple(step.status for step in steps) == ("failed", "succeeded")
+            failed_detail = await read_test_context_step_detail(
                 store_root,
                 ContextId(result.context_id),
-                steps[0].run_id,
                 steps[0].step_id,
             )
-            assert failed_detail.terminal_error is not None
-            summary = failed_detail.terminal_error.summary
+            assert failed_detail.error is not None
+            summary = failed_detail.error.summary
             assert "MemoryError" in summary
             assert "rlimit_as_mb" in summary
             assert f"configured_value={float(_ADDRESS_SPACE_CEILING_MB)}" in summary
@@ -261,15 +260,14 @@ async def test_cpu_ceiling_is_the_reported_cause_and_the_instance_keeps_serving(
             steps = await read_test_context_steps(
                 store_root, ContextId(exhausted.context_id)
             )
-            assert tuple(step.status for step in steps) == ("error",)
-            errored_detail = await read_test_run_step_detail(
+            assert tuple(step.status for step in steps) == ("failed",)
+            errored_detail = await read_test_context_step_detail(
                 store_root,
                 ContextId(exhausted.context_id),
-                steps[0].run_id,
                 steps[0].step_id,
             )
-            assert errored_detail.terminal_error is not None
-            assert "rlimit_cpu_seconds" in errored_detail.terminal_error.summary
+            assert errored_detail.error is not None
+            assert "rlimit_cpu_seconds" in errored_detail.error.summary
 
             assert await _boot_record_ceilings(store_root, exhausted.context_id) == {
                 "rlimit_as_mb": 0.0,

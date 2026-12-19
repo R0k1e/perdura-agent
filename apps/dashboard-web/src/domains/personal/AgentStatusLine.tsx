@@ -1,5 +1,5 @@
 import { Inline } from "@/primitives/StyleUtilities";
-import type { DashboardCodeExecutionViewOutput, DashboardContextDirectoryItemViewOutput, DashboardContextProgressViewOutput, DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardCodeExecutionViewOutput, DashboardContextDirectoryItemViewOutput, DashboardContextProgressViewOutput, DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import { StatusDot, type StatusTone } from "@/primitives/StatusDot";
 import { t } from "@/infra/i18n/t";
 import { useRunningDuration } from "@/primitives/RunningDuration";
@@ -26,14 +26,14 @@ function waitStatus(progress: DashboardContextProgressViewOutput): WaitingStatus
 type AgentStatusFacts = Readonly<{
   lifecycle: string | null | undefined;
   pendingDecisions: number;
-  runs: readonly DashboardRunSummaryViewOutput[];
+  runs: readonly DashboardInferenceSummaryViewOutput[];
   needsAttention: boolean;
   observedAt: number;
   waitsOnlyForReply: boolean;
   waitStatus: () => WaitingStatus;
   /** The person paused it; nothing runs until they resume it. */
   paused: boolean;
-  /** The failed attempts of the model request the live Step waits to retry. */
+  /** The failed attempts of the model request the live CodeRun waits to retry. */
   providerAttempts: number | null;
   codeExecution: DashboardCodeExecutionViewOutput | null;
 }>;

@@ -20,8 +20,8 @@ from helpers.host_state import host_server_state
 from helpers.http_app import (
     create_test_http_app,
     http_app_token,
+    read_test_context_step_context,
     read_test_context_steps,
-    read_test_run_step_context,
 )
 from helpers.queued_inference import execute_python_turn, scripted_inference
 from helpers.tool_sandbox_lane_support import observed_once
@@ -109,10 +109,9 @@ async def _two_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObje
             )
             observation: JsonObject = {}
             for failure, index in _FAILING_STEPS.items():
-                context = await read_test_run_step_context(
+                context = await read_test_context_step_context(
                     store_root,
                     context_id,
-                    steps[index + 1].run_id,
                     steps[index + 1].step_id,
                 )
                 assert context.mailbox_items is not None

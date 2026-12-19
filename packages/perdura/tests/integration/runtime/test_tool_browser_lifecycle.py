@@ -44,8 +44,8 @@ from helpers.http_app import (
     http_app_token,
     open_test_http_client,
     read_test_context_state,
+    read_test_context_step_context,
     read_test_context_steps,
-    read_test_run_step_context,
     test_operator_http,
 )
 from helpers.queued_inference import (
@@ -126,8 +126,8 @@ async def _run_steps(store_root: Path, run: RunOutcome):
 async def _step_context_at_index(store_root: Path, run: RunOutcome, step_index: int):
     steps = await _run_steps(store_root, run)
     step = steps[step_index]
-    return await read_test_run_step_context(
-        store_root, ContextId(run.context_id), step.run_id, step.step_id
+    return await read_test_context_step_context(
+        store_root, ContextId(run.context_id), step.step_id
     )
 
 
@@ -2205,10 +2205,9 @@ async def _browser_pinned_screenshot_observation(
                 )
                 shown_media_types: list[JsonValue] = []
                 for step in steps:
-                    shown = await read_test_run_step_context(
+                    shown = await read_test_context_step_context(
                         store_root,
                         ContextId(run.context_id),
-                        step.run_id,
                         step.step_id,
                     )
                     step_media = [

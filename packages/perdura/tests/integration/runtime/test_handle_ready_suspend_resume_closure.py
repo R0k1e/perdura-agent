@@ -29,6 +29,7 @@ from helpers.queued_inference import (
     scripted_inference,
     written_report_return,
 )
+from helpers.recorded_step import RecordedStep
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     allow_instance_leavings,
@@ -48,7 +49,6 @@ from perdura.abi.plugin.permission import (
     PluginCatalogPermissionObject,
 )
 from perdura.api.http.deps import HostServerState
-from perdura.contracts.dashboard.steps import DashboardRunStepView
 from perdura.infra.persistence.context.layout import context_shared_root
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.primitive.identities import (
@@ -355,7 +355,7 @@ async def _wait_for_confirmation(
         await subscription.aclose()
 
 
-def _step_id_at_index(steps: list[DashboardRunStepView], step_index: int) -> StepId:
+def _step_id_at_index(steps: list[RecordedStep], step_index: int) -> StepId:
     return next(step.step_id for step in steps if int(step.step_seq) == step_index)
 
 

@@ -40,6 +40,7 @@ from helpers.queued_inference import (
     execute_python_turn,
     written_report_return,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.tool_sandbox_lane_support import (
     execute_agent_program,
     json_field,
@@ -56,12 +57,9 @@ from perdura.abi.plugin.permission import (
     PermissionRulesDraft,
 )
 from perdura.abi.tool.handle_status import ReferenceState, ResultState
-from perdura.contracts.dashboard.steps import (
-    DashboardStateSegmentForm,
-    DashboardStepFullContextView,
-)
 from perdura.infra.persistence.context.layout import context_workspace_root
 from perdura.kernel.execution.agent_prompt_instruction_entries import REMOVED_MARKER
+from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
 from perdura.kernel.operation.handle_ready import HANDLE_READY
 from perdura.primitive.identities import ContextId, OperationId
 from perdura.sdk import ContextCreated
@@ -254,13 +252,13 @@ class _PendingObservationRelease(QueuedInferenceServer):
 
 
 def _observed(
-    step: DashboardStepFullContextView,
+    step: RecordedStepPrompt,
 ) -> dict[str, AgentDataPlaneHandleObservation]:
     assert step.live_handles is not None
     return {handle.public_path: handle for handle in step.live_handles}
 
 
-def _handles_section_rows(step: DashboardStepFullContextView) -> tuple[str, ...]:
+def _handles_section_rows(step: RecordedStepPrompt) -> tuple[str, ...]:
     """The rows of the Handles section this Step's state segment was sent with."""
 
     assert step.data_plane_sections is not None
@@ -272,7 +270,7 @@ def _handles_section_rows(step: DashboardStepFullContextView) -> tuple[str, ...]
     )
 
 
-def _stated_names(step: DashboardStepFullContextView) -> frozenset[str]:
+def _stated_names(step: RecordedStepPrompt) -> frozenset[str]:
     """The public paths the Handles section states with a row of their own."""
 
     return frozenset(
@@ -282,7 +280,7 @@ def _stated_names(step: DashboardStepFullContextView) -> frozenset[str]:
     )
 
 
-def _removed_names(step: DashboardStepFullContextView) -> frozenset[str]:
+def _removed_names(step: RecordedStepPrompt) -> frozenset[str]:
     return frozenset(
         row.removesuffix(REMOVED_MARKER)
         for row in _handles_section_rows(step)
@@ -290,7 +288,7 @@ def _removed_names(step: DashboardStepFullContextView) -> frozenset[str]:
     )
 
 
-def _ready_statuses(step: DashboardStepFullContextView) -> dict[str, str]:
+def _ready_statuses(step: RecordedStepPrompt) -> dict[str, str]:
     """The status each ``handle.ready`` of this Step's mailbox states, by Operation."""
 
     assert step.mailbox_items is not None
@@ -363,7 +361,7 @@ async def _follow_the_handles(
 async def _observation(
     module_temp_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[
-    dict[int, DashboardStepFullContextView],
+    dict[int, RecordedStepPrompt],
     JsonObject,
     dict[str, OperationRecord],
     list[str],
@@ -383,7 +381,7 @@ async def _observation(
     assert isinstance(ready, list)
     return (
         {
-            int(index): DashboardStepFullContextView.model_validate(step)
+            int(index): RecordedStepPrompt.model_validate(step)
             for index, step in steps.items()
         },
         probes,
@@ -525,7 +523,7 @@ async def test_a_handle_row_follows_its_operation_through_a_run(
 
     for index in range(_WOKEN_BY_QUICK + 1, _LAST_FOLLOWED + 1):
         step = steps[index]
-        if step.state_form is not DashboardStateSegmentForm.CHANGES:
+        if step.state_form is not StateSegmentForm.CHANGES:
             continue
         before = _observed(steps[index - 1])
         after = _observed(step)
@@ -539,7 +537,7 @@ async def test_a_handle_row_follows_its_operation_through_a_run(
         (
             index
             for index, step in steps.items()
-            if step.state_form is DashboardStateSegmentForm.CHANGES
+            if step.state_form is StateSegmentForm.CHANGES
         )
     )
 

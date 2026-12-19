@@ -31,7 +31,7 @@ mise exec -- npm --prefix apps/dashboard-web run screenshot -- \
 
 A fresh instance stops at Setup until its default model passes an inference
 check; a local stub of the provider's API set as the model's `api_base` passes
-it and lets Runs record Steps to capture.
+it and lets Inferences submit CodeRuns to capture.
 
 A demo is captured the same way, from the file it is opened as:
 

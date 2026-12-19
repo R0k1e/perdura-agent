@@ -99,7 +99,7 @@ export function useChannelChatEvents(
   const timeZone = getPreferredTimeZone();
   const apiRootUrl = options?.apiRootUrl ?? null;
   const target = options?.target ?? null;
-  const workItemIdsByStepId = options?.workItemIdsByStepId;
+  const workItemIdsByCodeRunId = options?.workItemIdsByCodeRunId;
   const personalContextId = options?.personalContextId;
   const personalTitle = options?.personalTitle;
   const toEvent = useMemo(() => {
@@ -115,14 +115,14 @@ export function useChannelChatEvents(
       const event = toChannelChatEvent(message, {
         apiRootUrl,
         target,
-        workItemIdsByStepId,
+        workItemIdsByCodeRunId,
         personalContextId,
         personalTitle,
       });
       built.set(message, event);
       return event;
     };
-  }, [apiRootUrl, locale, target, timeZone, workItemIdsByStepId, personalContextId, personalTitle]);
+  }, [apiRootUrl, locale, target, timeZone, workItemIdsByCodeRunId, personalContextId, personalTitle]);
   return useMemo(
     () => (toEvent === null ? [] : messages.map(toEvent)),
     [messages, toEvent],

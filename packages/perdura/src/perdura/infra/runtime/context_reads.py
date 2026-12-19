@@ -1,5 +1,6 @@
 """Operator reads through the actual Instance directory, Context owners, and CAS."""
 
+from collections.abc import Mapping
 from functools import partial
 
 import anyio
@@ -37,7 +38,11 @@ from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
 )
-from perdura.kernel.messaging.message_log import CommandCommitReceipt, MessageLogError
+from perdura.kernel.messaging.message_log import (
+    CommandCommitReceipt,
+    MessageLogError,
+    PositionedMessage,
+)
 from perdura.kernel.operation.records import NativeOperationRecord
 from perdura.kernel.resource.models import ResourceRecord
 from perdura.kernel.run.projections import StepProjectionFacts
@@ -131,6 +136,15 @@ class LocalOperatorContextReads:
         self.authorize_operator_call(call)
         await self._opening_settled(context_id)
         return await self._contexts.read_replay_step(context_id, step_id)
+
+    async def messages(
+        self,
+        call: BoundaryCallContext,
+        context_id: ContextId,
+        message_ids: tuple[MessageId, ...],
+    ) -> Mapping[MessageId, PositionedMessage]:
+        self.authorize_operator_call(call)
+        return await self._contexts.get_messages(context_id, message_ids)
 
     async def read_operation(
         self,

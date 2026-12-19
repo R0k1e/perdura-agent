@@ -163,7 +163,6 @@ export function MarkdownBlock({
   routeLink,
   authoring = "document",
   sourceToggle = false,
-  sourceOnly = false,
 }: {
   className?: string;
   text: string;
@@ -182,17 +181,9 @@ export function MarkdownBlock({
   // bubble — which never opts in — carries none. Source mode shows `text`
   // exactly as given, through CodeBlock, with no Markdown processing at all.
   sourceToggle?: boolean;
-  // Renders permanently in source mode with no toggle at all — not a toggle
-  // defaulted to source, an absent control, because reading this text
-  // "rendered" was never a real choice for it: it is a recorded verbatim
-  // section, and switching it through a Markdown parser is a second, lossy
-  // presentation of that same record. Wins over `sourceToggle` when both
-  // are given.
-  sourceOnly?: boolean;
 }) {
   const [showSource, setShowSource] = useState(false);
-  const isSourceView = sourceOnly || (sourceToggle && showSource);
-  const showToggle = sourceToggle && !sourceOnly;
+  const isSourceView = sourceToggle && showSource;
   const processor = authoring === "message" ? messageProcessor : markdownProcessor;
   const renderedContent = isSourceView
     ? null
@@ -210,7 +201,7 @@ export function MarkdownBlock({
 
   return (
     <div className={`markdown-block${className ? ` ${className}` : ""}`}>
-      {showToggle ? (
+      {sourceToggle ? (
         <DialogHeaderTool>
           <Button
             aria-pressed={showSource}

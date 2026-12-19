@@ -37,6 +37,16 @@ from perdura.app.channel_use_cases import (
     endpoint_identity,
     reader_endpoints,
 )
+from perdura.app.code_run_fact import CodeRunFact
+from perdura.app.code_run_facts import (
+    code_run_facts,
+    current_code_runs,
+    find_code_run,
+    inference_code_runs,
+    require_code_run,
+    work_item_code_runs,
+)
+from perdura.app.code_run_views import code_run_view
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_actor_access import (
     ContextRuntimeUnavailableError,
@@ -48,10 +58,10 @@ from perdura.app.context_receipt_period import (
     receipt_period,
 )
 from perdura.app.context_receipt_projection import (
-    ReceiptStepIndex,
+    ReceiptCodeRunIndex,
     opening_receipt_item,
+    receipt_code_run_groups,
     receipt_outcome,
-    receipt_step_groups,
 )
 from perdura.app.context_result_page import ResultSource, read_result_page
 from perdura.app.context_result_queries import (
@@ -60,9 +70,9 @@ from perdura.app.context_result_queries import (
 )
 from perdura.app.model_failure_view import dashboard_model_failure
 from perdura.app.receipt_buckets import ReceiptBuckets
+from perdura.app.receipt_code_run_facts import receipt_code_run_facts
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.app.reclaimed_workspace_reopening import was_reclaimed
-from perdura.app.step_projection import work_item_activities, work_item_step_index
 from perdura.app.work_item_accounting import (
     WorkItemAccounting,
     project_work_item_accounting,
@@ -71,6 +81,7 @@ from perdura.contracts.dashboard.activity import (
     DashboardWorkActivityItem,
     validate_activity_time_bounds,
 )
+from perdura.contracts.dashboard.code_runs import DashboardWorkTransitionKind
 from perdura.contracts.dashboard.contexts import (
     DashboardApplicationListView,
     DashboardAttentionView,
@@ -105,6 +116,21 @@ from perdura.contracts.dashboard.contexts import (
     DashboardWorkspaceResultSourceView,
 )
 from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
+from perdura.contracts.dashboard.inference_configuration import (
+    DashboardInferenceConfigurationView,
+    DashboardInferencePermissionSnapshotView,
+    DashboardInferencePluginSnapshotView,
+    DashboardInferenceSecretSnapshotView,
+    DashboardInferenceSettingOriginView,
+)
+from perdura.contracts.dashboard.inferences import (
+    DashboardCodeRunRef,
+    DashboardInferenceDetailView,
+    DashboardInferenceFailureCause,
+    DashboardInferenceListView,
+    DashboardInferenceNamingUsageView,
+    DashboardInferenceSummaryView,
+)
 from perdura.contracts.dashboard.receipts import (
     DashboardHomeWork,
     DashboardHomeWorkspace,
@@ -116,21 +142,6 @@ from perdura.contracts.dashboard.receipts import (
     DashboardWorkspaceReceipts,
 )
 from perdura.contracts.dashboard.result_page import DashboardResultPage
-from perdura.contracts.dashboard.run_configuration import (
-    DashboardRunConfigurationView,
-    DashboardRunPermissionSnapshotView,
-    DashboardRunPluginSnapshotView,
-    DashboardRunSecretSnapshotView,
-    DashboardRunSettingOriginView,
-)
-from perdura.contracts.dashboard.runs import (
-    DashboardRunDetailView,
-    DashboardRunFailureCause,
-    DashboardRunListView,
-    DashboardRunNamingUsageView,
-    DashboardRunSummaryView,
-    DashboardStepRef,
-)
 from perdura.contracts.dashboard.work_items import (
     DashboardContextWorkItemDetailView,
     DashboardPersonalDelegationView,
@@ -172,8 +183,6 @@ from perdura.kernel.execution.usage import (
     JobSpend,
     ModelPrices,
     job_spend,
-    step_execution_ms,
-    step_inference_ms,
     summarize_spend,
 )
 from perdura.kernel.instance.context_provisioning import (
@@ -187,7 +196,6 @@ from perdura.kernel.run.display_name import RunDisplay, run_display, run_display
 from perdura.kernel.run.failure import RunFailureClaimOrigin
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunNameRecord, RunRecord
 from perdura.kernel.run.projections import StepProjectionFacts
-from perdura.kernel.syscall.recorded_prompt import state_prompt_namespace
 from perdura.primitive.dashboard_seen import DashboardSeenKind
 from perdura.primitive.identities import (
     ChannelId,
@@ -331,25 +339,24 @@ def _active_seconds(
     now: float,
     elapsed: float | None,
 ) -> float:
-    """Wall time the Steps spent executing, never beyond the job's elapsed time.
+    """Time the Context spent executing, never beyond the job's elapsed time.
 
-    A settled Step counts its measured inference and execution time, the two
-    figures its own duration is made of; a Step with neither measured counts
-    nothing. A Step still running counts the time since it started. The
+    A settled CodeRun counts its measured inference and execution, a running
+    one the time since it started, and CodeRuns side by side count once. The
     elapsed bound only matters if recorded clocks disagree.
     """
 
-    total = 0.0
-    for step in state.steps:
-        if step.terminal is None:
-            seconds = max(0.0, now - step.started_at)
-        else:
-            measured = (
-                step_inference_ms(state, step.step_id),
-                step_execution_ms(step),
+    total = _union_length(
+        [
+            (
+                fact.started_at,
+                max(fact.started_at, now)
+                if fact.active_until is None
+                else fact.active_until,
             )
-            seconds = sum(ms for ms in measured if ms is not None) / 1000
-        total += seconds
+            for fact in receipt_code_run_facts(state)
+        ]
+    )
     return total if elapsed is None else min(total, elapsed)
 
 
@@ -374,6 +381,21 @@ def _work_ended_at(state: ContextState, now: OccurredAt) -> OccurredAt:
     settled = [run.settled_at for run in state.runs if run.settled_at is not None]
     active = any(run.phase not in SETTLED_RUN_PHASES for run in state.runs)
     return now if active or not settled else min(now, max(settled))
+
+
+def _request_settled_since(
+    state: ContextState, run: RunRecord, record: RuntimeDiagnosticRecord
+) -> bool:
+    """Whether the model request a diagnostic describes has ended."""
+
+    if record.step_id is not None:
+        step = state.active_step(run.invocation.run_id)
+        if step is None or step.step_id != record.step_id:
+            return True
+        decision = state.operations.decision_of(step.step_id)
+        return decision is not None and decision.phase is OperationPhase.SETTLED
+    turns = state.code_runs.turns_of(run.invocation.run_id)
+    return bool(turns) and turns[-1].completed_at >= record.occurred_at
 
 
 class ContextDashboardReadPort(Protocol):
@@ -425,25 +447,46 @@ class _DirectoryRow:
     alerts: tuple[DashboardContextAlertView, ...] = ()
     submissions: tuple[DashboardContextResultView, ...] = ()
     request_sources: tuple[PostedCommunicationMessage, ...] = ()
-    failed_runs: tuple[DashboardRunSummaryView, ...] = ()
+    failed_runs: tuple[DashboardInferenceSummaryView, ...] = ()
     deliveries: DeliveredMessages | None = None
     period: ReceiptPeriodFacts | None = None
     # Perdura reclaimed this closed workspace; a message reopens it.
     reclaimed: bool = False
 
 
-def _work_step_refs(
-    state: ContextState,
-) -> dict[WorkItemId, tuple[DashboardStepRef, ...]]:
-    return {
-        identity: tuple(
-            DashboardStepRef(
-                context_id=step.context_id, run_id=step.run_id, step_id=step.step_id
-            )
-            for step in associated
-        )
-        for identity, associated in work_item_step_index(state).items()
-    }
+def _latest_served(state: ContextState, item: WorkItemRecord) -> CodeRunFact | None:
+    """The newest CodeRun that served an item, from current state."""
+
+    owner = item.work_item_id
+    record = next(
+        (
+            record
+            for record in reversed(state.code_runs.records)
+            if owner in record.work_item_ids
+        ),
+        None,
+    )
+    if record is not None:
+        return find_code_run(state, str(record.code_run_id))
+    recent = state.current_steps[-1] if state.current_steps else None
+    if recent is not None and owner in recent.work_item_ids:
+        return find_code_run(state, str(recent.step_id))
+    if not item.activity_step_ids:
+        return None
+    return find_code_run(state, str(item.activity_step_ids[-1]))
+
+
+def _posting_code_run(
+    state: ContextState, message: PostedCommunicationMessage
+) -> str | None:
+    """The CodeRun of this Context that posted a Message, if one did."""
+
+    if message.code_run_id is not None:
+        return message.code_run_id
+    origin = message.origin
+    if origin is None or origin.context_id != state.record.context_id:
+        return None
+    return str(origin.step_id)
 
 
 def _progress_run_ids(state: ContextState) -> set[RunId]:
@@ -506,7 +549,7 @@ def _bucket_summary(
     *,
     elapsed: float | None = 0.0,
     active: float = 0.0,
-    steps: int = 0,
+    code_runs: int = 0,
     spend: JobSpend | None = None,
     created: OccurredAt | None = None,
     outcome_at: OccurredAt | None = None,
@@ -525,7 +568,7 @@ def _bucket_summary(
         elapsed_seconds=elapsed,
         waiting_on_person_seconds=waiting,
         active_seconds=active,
-        step_count=steps,
+        code_run_count=code_runs,
         request_count=asked,
         open_request_count=pending,
         input_tokens=0 if spend is None else spend.usage.input_tokens or 0,
@@ -594,9 +637,9 @@ class ContextDashboardQueries:
         ] = InstanceDashboardSeenState,
         read_model_prices: Callable[[], ModelPrices] = ModelPrices,
         redact_failure: Callable[[str], str] = lambda text: text,
-        step_diagnostic: Callable[
-            [ContextId, RunId, StepId], RuntimeDiagnosticRecord | None
-        ] = lambda _context, _run, _step: None,
+        inference_diagnostic: Callable[
+            [ContextId, RunId], RuntimeDiagnosticRecord | None
+        ] = lambda _context, _run: None,
     ) -> None:
         self._port = port
         self._clock = clock
@@ -614,7 +657,7 @@ class ContextDashboardQueries:
         self._dashboard_seen = dashboard_seen
         self._read_model_prices = read_model_prices
         self._redact_failure = redact_failure
-        self._step_diagnostic = step_diagnostic
+        self._inference_diagnostic = inference_diagnostic
         self._row_lock = Lock()
         self._rows: dict[ContextId, _DirectoryRow] = {}
         self._home_records: dict[ContextId, tuple[ContextState, DashboardHomeWork]] = {}
@@ -722,7 +765,6 @@ class ContextDashboardQueries:
                 for condition in self._continuation_conditions(state)
                 if condition.next_fire_at is not None
             )
-            recent = state.current_steps[-1] if state.current_steps else None
             running = not state.record.paused and any(
                 run.phase in (RunPhase.QUEUED, RunPhase.RUNNING, RunPhase.PAUSING)
                 for run in state.open_runs()
@@ -730,7 +772,7 @@ class ContextDashboardQueries:
             active |= running
             for at in (
                 row.item.created_at,
-                row.item.latest_step_activity_at,
+                row.item.latest_activity_at,
                 state.record.control_occurred_at,
                 state.communication.messages[-1].occurred_at
                 if state.communication.messages
@@ -745,14 +787,7 @@ class ContextDashboardQueries:
             if not running and row.item.waits_only_for_reply:
                 continue
             for item in state.work.open_items(state.record.context_id):
-                scoped = (
-                    state.find_step(item.activity_step_ids[-1])
-                    if item.activity_step_ids
-                    else None
-                )
-                if recent is not None and item.work_item_id in recent.work_item_ids:
-                    scoped = recent
-                outcome = receipt_outcome(state, item, scoped, 0)
+                outcome = receipt_outcome(state, item, _latest_served(state, item), 0)
                 if outcome in (
                     DashboardReceiptOutcome.RUNNING,
                     DashboardReceiptOutcome.WAITING,
@@ -792,7 +827,7 @@ class ContextDashboardQueries:
             work_item_id=item.work_item_id,
             goal=item.goal,
             activity=activity,
-            step_counts={},
+            code_run_counts={},
         )
         self._home_records[owner] = state, work
         return work
@@ -919,20 +954,19 @@ class ContextDashboardQueries:
         asked: defaultdict[WorkItemId | None, list[PostedCommunicationMessage]] = (
             defaultdict(list)
         )
-        context_id = state.record.context_id
         for message in state.communication.messages:
             if not isinstance(message.content, InteractionRequestContent):
                 continue
             owner = opening_item
-            origin = message.origin
-            if owner is None and origin is not None and origin.context_id == context_id:
-                step = (
-                    state.find_step(origin.step_id)
-                    if read_step is None
-                    else await read_step(origin.step_id)
-                )
-                if step is not None and len(step.work_item_ids) == 1:
-                    owner = step.work_item_ids[0]
+            posted_by = _posting_code_run(state, message)
+            if owner is None and posted_by is not None:
+                if message.code_run_id is None and read_step is not None:
+                    served = (await read_step(StepId(posted_by))).work_item_ids
+                else:
+                    fact = find_code_run(state, posted_by)
+                    served = () if fact is None else fact.work_item_ids
+                if len(served) == 1:
+                    owner = served[0]
             asked[owner].append(message)
         return asked
 
@@ -1021,7 +1055,7 @@ class ContextDashboardQueries:
         return tuple(items)
 
     def _stating_provider_retry(self, row: _DirectoryRow) -> _DirectoryRow:
-        """State the retry a row's live Step waits on, leaving the cache as it is.
+        """State the retry a row's live Inference waits on, leaving the cache as it is.
 
         A retried model request commits nothing, so a row cached at the same
         log position cannot carry it.
@@ -1142,19 +1176,17 @@ class ContextDashboardQueries:
                 revision=state.record.revision,
                 availability=DashboardContextAvailability.AVAILABLE,
                 created_at=created_at,
-                latest_step_activity_at=max(
+                latest_activity_at=max(
                     (
-                        step.terminal_at
-                        if step.terminal_at is not None
-                        else step.started_at
-                        # Each Run's latest Step is current state and the
-                        # latest of its Steps.
-                        for step in state.current_steps
+                        fact.submitted_at
+                        if fact.settled_at is None
+                        else fact.settled_at
+                        for fact in current_code_runs(state)
                     ),
                     default=None,
                 )
                 if period is None
-                else period.latest_step_at,
+                else period.latest_code_run_at,
                 cursor=encode_message_log_cursor(state.log_position),
                 responsible=self._responsible(state),
                 latest_run=latest_run,
@@ -1195,7 +1227,7 @@ class ContextDashboardQueries:
         rows = await self._directory_rows(call)
         pending: list[DashboardContextRequestView] = []
         alerts: list[DashboardContextAlertView] = []
-        failed: list[DashboardRunSummaryView] = []
+        failed: list[DashboardInferenceSummaryView] = []
         submissions: list[DashboardContextResultView] = []
         for row in rows:
             state = row.state
@@ -1359,29 +1391,23 @@ class ContextDashboardQueries:
         )
 
     def _provider_retry(self, state: ContextState) -> DashboardProviderRetryView | None:
-        """The model request the live Step waits to send again, if one does.
+        """The model request the live Inference waits to send again, if one does.
 
         The retry loop records each failed attempt with the wait before the
-        next; it is current while that Step's decision has not settled.
+        next; it is current until that request settles.
         """
 
         live = state.runs[-1] if state.runs else None
         if live is None or live.phase is not RunPhase.RUNNING:
             return None
-        step = state.active_step(live.invocation.run_id)
-        if step is None:
-            return None
-        decision = state.operations.decision_of(step.step_id)
-        if decision is not None and decision.phase is OperationPhase.SETTLED:
-            return None
-        record = self._step_diagnostic(
-            state.record.context_id, live.invocation.run_id, step.step_id
-        )
+        run_id = live.invocation.run_id
+        record = self._inference_diagnostic(state.record.context_id, run_id)
         if (
             record is None
             or record.code is not RuntimeDiagnosticCode.INFERENCE_RETRY
             or record.attempt is None
             or record.delay_ms is None
+            or _request_settled_since(state, live, record)
         ):
             return None
         return DashboardProviderRetryView(
@@ -1397,14 +1423,13 @@ class ContextDashboardQueries:
         provider_retry: DashboardProviderRetryView | None = None,
     ) -> DashboardContextProgressView:
         context_id = state.record.context_id
-        steps = _work_step_refs(state)
         selected = _progress_run_ids(state)
         return DashboardContextProgressView(
             context_id=context_id,
             cursor=encode_message_log_cursor(state.log_position),
             observed_at=now,
             work_items=tuple(
-                self._work_item_view(state, item, steps) for item in state.work.items
+                self._work_item_view(state, item) for item in state.work.items
             ),
             plan_counts=DashboardContextPlanCountsView(
                 total=len(state.work.items),
@@ -1559,10 +1584,10 @@ class ContextDashboardQueries:
                 if period is None
                 else period.measures.seconds(0.0, float(now))
             ),
-            step_count=(
-                sum(1 for step in state.steps if step.terminal is not None)
+            code_run_count=(
+                sum(fact.settled for fact in code_run_facts(state))
                 if period is None
-                else period.measures.step_count(0.0, float("inf"))
+                else period.measures.code_run_count(0.0, float("inf"))
             ),
             request_count=len(asked),
             open_request_count=len(open_ids),
@@ -1659,7 +1684,7 @@ class ContextDashboardQueries:
         scheduled = max(
             0.0,
             period.measures.seconds(start, active_until)
-            - period.step_measures.seconds(start, active_until),
+            - period.code_run_measures.seconds(start, active_until),
         )
         unowned = None if directory.opening_item is not None else period.unowned
         spend = (
@@ -1671,7 +1696,9 @@ class ContextDashboardQueries:
             update={
                 "active_seconds": scheduled
                 + (0.0 if unowned is None else unowned.seconds(start, active_until)),
-                "step_count": 0 if unowned is None else unowned.step_count(start, end),
+                "code_run_count": 0
+                if unowned is None
+                else unowned.code_run_count(start, end),
                 "input_tokens": spend.usage.input_tokens or 0,
                 "output_tokens": spend.usage.output_tokens or 0,
                 "cost_basis": _cost_basis(spend),
@@ -1692,7 +1719,7 @@ class ContextDashboardQueries:
         period: ReceiptPeriodFacts, owner: WorkItemId, opening_item: WorkItemId | None
     ) -> ReceiptMeasures | None:
         if owner == opening_item:
-            return period.step_measures
+            return period.code_run_measures
         return period.work_measures.get(owner)
 
     @classmethod
@@ -1718,7 +1745,9 @@ class ContextDashboardQueries:
             else measures.spend(directory.prices, start, end)
         )
         updates.update(
-            step_count=0 if measures is None else measures.step_count(start, end),
+            code_run_count=0
+            if measures is None
+            else measures.code_run_count(start, end),
             input_tokens=spend.usage.input_tokens or 0,
             output_tokens=spend.usage.output_tokens or 0,
             cost_basis=_cost_basis(spend),
@@ -1773,7 +1802,7 @@ class ContextDashboardQueries:
                 }
             ),
             activity=record,
-            step_counts=counts,
+            code_run_counts=counts,
             stopped_run=stopped_run,
             cancellation_note=directory.cancellation_notes.get(item_id),
             compatibility=directory.opening_item == item_id,
@@ -1787,22 +1816,24 @@ class ContextDashboardQueries:
     ) -> tuple[
         tuple[DashboardWorkActivityItem, ...],
         dict[MessageId, int],
-        DashboardRunSummaryView | None,
+        DashboardInferenceSummaryView | None,
     ]:
         context_id = item.context_id
         item_id = item.work_item_id
         # Opening one receipt reads its whole activity record: its history.
         state = await self._snapshot(call, context_id)
-        scoped_steps = [
-            step
-            for step in state.steps
-            if directory.opening_item == item_id or item_id in step.work_item_ids
+        served = [
+            fact
+            for fact in code_run_facts(state)
+            if directory.opening_item == item_id or item_id in fact.work_item_ids
         ]
-        steps = (
-            ReceiptStepIndex.from_steps(state, scoped_steps) if scoped_steps else None
+        index = ReceiptCodeRunIndex.from_facts(state, served) if served else None
+        latest = None if index is None else index.latest
+        run = (
+            None
+            if latest is None or latest.run_id is None
+            else state.run(latest.run_id)
         )
-        latest = None if steps is None else steps.latest
-        run = None if latest is None else state.run(latest.run_id)
         stopped = (
             run
             if run is not None
@@ -1811,7 +1842,7 @@ class ContextDashboardQueries:
             else None
         )
         stop_id = (
-            None if stopped is None or latest is None else latest.terminal_message_id
+            None if stopped is None or latest is None else latest.settled_message_id
         )
         ids = directory.messages.get(item_id, ())
         queries = self._receipt_activity_queries()
@@ -1820,9 +1851,9 @@ class ContextDashboardQueries:
             state,
             ids if stop_id is None else (*ids, stop_id),
         )
-        record, counts = await receipt_step_groups(
+        record, counts = await receipt_code_run_groups(
             activity,
-            steps,
+            index,
             lambda identity: queries.receipt_fact_position(call, context_id, identity),
         )
         return (
@@ -1849,7 +1880,7 @@ class ContextDashboardQueries:
             while True:
                 state = (
                     await (
-                        # Kept receipt totals and the current Steps answer the
+                        # Kept receipt totals and the current CodeRuns answer the
                         # rows; without kept totals they come from history.
                         self._snapshot
                         if self._receipt_buckets is None
@@ -1918,11 +1949,11 @@ class ContextDashboardQueries:
             return cached.period
         if self._receipt_buckets is None:
             return await to_thread.run_sync(ReceiptPeriodFacts.from_state, state)
-        steps = await self._receipt_buckets(call, state)
+        buckets = await self._receipt_buckets(call, state)
         return (
             None
-            if steps is None
-            else await to_thread.run_sync(ReceiptPeriodFacts.from_state, state, steps)
+            if buckets is None
+            else await to_thread.run_sync(ReceiptPeriodFacts.from_state, state, buckets)
         )
 
     async def _build_receipt_directory(
@@ -1946,8 +1977,8 @@ class ContextDashboardQueries:
         start = min(end, base.created_at or end)
         observed = float(base.observed_at)
         all_dates = float("inf")
-        step_seconds = period.step_measures.seconds(0.0, observed)
-        scheduled_seconds = max(0.0, base.active_seconds - step_seconds)
+        code_run_seconds = period.code_run_measures.seconds(0.0, observed)
+        scheduled_seconds = max(0.0, base.active_seconds - code_run_seconds)
 
         messages: defaultdict[WorkItemId, list[MessageId]] = defaultdict(list)
         terminal_at: dict[WorkItemId, OccurredAt] = {}
@@ -2028,13 +2059,9 @@ class ContextDashboardQueries:
             message = index.message(unread.message_id)
             if message is None:
                 continue
-            origin = message.origin
-            step = (
-                None
-                if origin is None or origin.context_id != context_id
-                else state.find_step(origin.step_id)
-            )
-            scope = () if step is None else step.work_item_ids
+            posted_by = _posting_code_run(state, message)
+            fact = None if posted_by is None else find_code_run(state, posted_by)
+            scope = () if fact is None else fact.work_item_ids
             owner = opening_item or (
                 scope[0]
                 if len(scope) == 1
@@ -2081,35 +2108,52 @@ class ContextDashboardQueries:
                 delivered[owner].append(result)
                 messages[owner].append(result.result_id)
 
+        recent = current_code_runs(state)
         rows: dict[WorkItemId, DashboardReceiptRow] = {}
         fact_ids: dict[WorkItemId, tuple[MessageId, ...]] = {}
         for item in state.work.items:
             item_id = item.work_item_id
-            bounds = period.work_step_bounds.get(item_id)
-            if opening_item == item_id and state.current_steps:
-                # The Context's first and latest Steps are current state.
-                first, latest = state.current_steps[0], state.current_steps[-1]
+            bounds = period.work_code_run_bounds.get(item_id)
+            if opening_item == item_id and recent:
+                # The Context's first and latest CodeRuns are current state.
+                first, latest = recent[0], recent[-1]
             elif bounds is None:
                 first = latest = None
             else:
-                first, latest = state.step(bounds[0]), state.step(bounds[1])
-            started = (
-                created.get(item_id)
-                if first is None
-                else state.run(first.run_id).admitted_at or first.started_at
+                first = require_code_run(state, bounds[0])
+                latest = require_code_run(state, bounds[1])
+            # One of several side by side may outlast the newest.
+            latest = next(
+                (
+                    require_code_run(state, live.code_run_id)
+                    for live in period.measures.live
+                    if live.code_run_id is not None and item_id in live.work_item_ids
+                ),
+                latest,
             )
+            if first is None:
+                started = created.get(item_id)
+            else:
+                admitted = (
+                    None
+                    if first.run_id is None
+                    else state.run(first.run_id).admitted_at
+                )
+                started = admitted or first.submitted_at
             settled = terminal_at.get(item_id) if item.phase.is_terminal else None
             questions = asked[item_id]
             open_count = sum(message.message_id in pending for message in questions)
             outcome = receipt_outcome(state, item, latest, open_count)
             measures = period.work_measures.get(item_id)
-            # An item no Step served has no measured time.
+            # An item no CodeRun served has no measured time.
             elapsed = None if measures is None else measures.elapsed(start, end)
             summary = _bucket_summary(
                 base,
                 elapsed=elapsed,
                 active=0.0 if measures is None else measures.seconds(0.0, observed),
-                steps=0 if measures is None else measures.step_count(0.0, all_dates),
+                code_runs=0
+                if measures is None
+                else measures.code_run_count(0.0, all_dates),
                 spend=None
                 if measures is None
                 else measures.spend(prices, 0.0, all_dates),
@@ -2130,7 +2174,7 @@ class ContextDashboardQueries:
             )
             if opening_item == item_id:
                 summary = base.model_copy(
-                    update={"active_seconds": step_seconds, "outcome_at": settled}
+                    update={"active_seconds": code_run_seconds, "outcome_at": settled}
                 )
                 results = tuple(
                     result
@@ -2161,7 +2205,7 @@ class ContextDashboardQueries:
                     latest_communication.get(item_id),
                     None
                     if latest is None
-                    else latest.terminal_message_id or latest.started_message_id,
+                    else latest.settled_message_id or latest.submitted_message_id,
                     None
                     if run is None
                     else run.transition_message_id or run.admitted_message_id,
@@ -2186,7 +2230,7 @@ class ContextDashboardQueries:
                             updated_at.get(item_id),
                             None
                             if latest is None
-                            else latest.terminal_at or latest.started_at,
+                            else latest.settled_at or latest.submitted_at,
                             *(result.committed_at for result in results),
                         )
                         if at is not None
@@ -2235,7 +2279,7 @@ class ContextDashboardQueries:
         }
         remainder = asked[None]
         unowned = None if opening_item is not None else period.unowned
-        # A Step shared by several items counts in each item's row, so the
+        # A CodeRun shared by several items counts in each item's row, so the
         # workspace figures come from the Context, never from summed rows.
         unattributed = _bucket_summary(
             base,
@@ -2244,7 +2288,7 @@ class ContextDashboardQueries:
             else max(0.0, end - start - period.measures.elapsed(start, end)),
             active=scheduled_seconds
             + (0.0 if unowned is None else unowned.seconds(start, end)),
-            steps=0 if unowned is None else unowned.step_count(0.0, all_dates),
+            code_runs=0 if unowned is None else unowned.code_run_count(0.0, all_dates),
             spend=None if unowned is None else unowned.spend(prices, 0.0, all_dates),
             asked=len(remainder),
             pending=sum(message.message_id in pending for message in remainder),
@@ -2334,7 +2378,10 @@ class ContextDashboardQueries:
         origin = run.invocation.communication_origin
         if origin is None or run.admitted_at is None:
             return ()
-        first_step_inputs: tuple[MessageId, ...] = ()
+        first_inputs: tuple[MessageId, ...] = tuple(
+            delivery.message_id
+            for delivery in personal.inbox.deliveries_of_run(source_run_id)
+        )
         if run.step_ids:
             step_id = run.step_ids[0]
             first_step = (
@@ -2342,7 +2389,7 @@ class ContextDashboardQueries:
                 if self._read_step is None
                 else await self._read_step(call, source_context_id, step_id)
             )
-            first_step_inputs = first_step.inbox_message_ids
+            first_inputs = first_step.inbox_message_ids
         users = {
             binding.endpoint_id
             for binding in personal.communication.endpoint_authority_bindings()
@@ -2352,7 +2399,7 @@ class ContextDashboardQueries:
             DashboardOriginatingRequestView(
                 text=message.content.text, sent_at=message.occurred_at
             )
-            for message_id in dict.fromkeys((origin.message_id, *first_step_inputs))
+            for message_id in dict.fromkeys((origin.message_id, *first_inputs))
             if (message := message_by_id(personal.communication, message_id))
             is not None
             and message.sender_endpoint_id in users
@@ -2377,7 +2424,11 @@ class ContextDashboardQueries:
     def _work_item_detail(
         self, state: ContextState, item: WorkItemRecord
     ) -> DashboardContextWorkItemDetailView:
-        plan = self._work_item_view(state, item, _work_step_refs(state))
+        plan = self._work_item_view(state, item)
+        code_runs = tuple(
+            code_run_view(state, fact)
+            for fact in work_item_code_runs(state).get(item.work_item_id, ())
+        )
         evidence = []
         for ref in item.refs:
             posted = message_by_id(state.communication, ref.message_id)
@@ -2408,19 +2459,34 @@ class ContextDashboardQueries:
             **plan.model_dump(mode="python"),
             origin=item.origin.value,
             created_by_run_id=item.created_by_run_id,
-            created_from_step_id=item.created_from_step_id,
+            created_from=next(
+                (
+                    DashboardCodeRunRef(
+                        context_id=view.context_id,
+                        run_id=view.run_id,
+                        code_run_id=view.code_run_id,
+                    )
+                    for view in code_runs
+                    if view.code_run_id == item.created_from_step_id
+                    or any(
+                        change.work_item_id == item.work_item_id
+                        and change.transition is DashboardWorkTransitionKind.CREATED
+                        for change in view.work_item_transitions
+                    )
+                ),
+                None,
+            ),
             cancellation_outcome=None
             if item.cancellation_outcome is None
             else item.cancellation_outcome.value,
             evidence=tuple(evidence),
-            activity_steps=work_item_activities(state, item.work_item_id),
+            code_runs=code_runs,
         )
 
     def _work_item_view(
         self,
         state: ContextState,
         item: WorkItemRecord,
-        steps: Mapping[WorkItemId, tuple[DashboardStepRef, ...]],
     ) -> DashboardContextWorkItemView:
         context_id = state.record.context_id
         completions = state.results.work_completions(item.work_item_id)
@@ -2446,7 +2512,6 @@ class ContextDashboardQueries:
             else item.results[-1].version
             if item.results
             else None,
-            steps=steps.get(item.work_item_id, ()),
             refs=tuple(
                 DashboardContextEvidenceRefView(
                     message_id=ref.message_id,
@@ -2626,12 +2691,12 @@ class ContextDashboardQueries:
 
     async def runs(
         self, call: BoundaryCallContext, context_id: ContextId
-    ) -> DashboardRunListView:
+    ) -> DashboardInferenceListView:
         state = await self._snapshot(call, context_id)
         return await to_thread.run_sync(self._runs, state, self._clock())
 
-    def _runs(self, state: ContextState, now: OccurredAt) -> DashboardRunListView:
-        return DashboardRunListView(
+    def _runs(self, state: ContextState, now: OccurredAt) -> DashboardInferenceListView:
+        return DashboardInferenceListView(
             context_id=state.record.context_id,
             cursor=encode_message_log_cursor(state.log_position),
             observed_at=now,
@@ -2647,7 +2712,7 @@ class ContextDashboardQueries:
 
     async def run(
         self, call: BoundaryCallContext, context_id: ContextId, run_id: RunId
-    ) -> DashboardRunDetailView:
+    ) -> DashboardInferenceDetailView:
         state = await self._snapshot(call, context_id)
         try:
             selected = state.run(run_id)
@@ -2661,22 +2726,13 @@ class ContextDashboardQueries:
 
     def _run_detail(
         self, state: ContextState, selected: RunRecord, now: OccurredAt
-    ) -> DashboardRunDetailView:
+    ) -> DashboardInferenceDetailView:
         context_id = state.record.context_id
         run_id = selected.invocation.run_id
-        observed = next(
-            (
-                step_id
-                for step_id in reversed(selected.step_ids)
-                if state_prompt_namespace(step_id, state) is not None
-            ),
-            None,
-        )
-        evidence = selected.step_ids[-1:]
-        if observed is not None and observed not in evidence:
-            evidence = (observed, *evidence)
+        facts = inference_code_runs(state, run_id)
+        turns = len(selected.step_ids) or len(state.code_runs.turns_of(run_id))
         display = run_display(state, selected)
-        return DashboardRunDetailView(
+        return DashboardInferenceDetailView(
             context_id=context_id,
             run_id=run_id,
             cursor=encode_message_log_cursor(state.log_position),
@@ -2684,16 +2740,10 @@ class ContextDashboardQueries:
             run=self._run_summary(selected, display),
             configuration=self._configuration(selected),
             naming_usage=self._naming_usage(display.recorded),
-            step_count=len(selected.step_ids),
-            steps=tuple(
-                DashboardStepRef(context_id=context_id, run_id=run_id, step_id=step_id)
-                for step_id in evidence
-            ),
-            observed_namespace_step=None
-            if observed is None
-            else DashboardStepRef(
-                context_id=context_id, run_id=run_id, step_id=observed
-            ),
+            turn_count=turns,
+            code_run_count=len(facts),
+            failed_code_run_count=sum(fact.failed for fact in facts),
+            active_code_run_count=sum(not fact.settled for fact in facts),
         )
 
     async def results(
@@ -2820,7 +2870,7 @@ class ContextDashboardQueries:
     async def _current(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> ContextState:
-        """Current state, complete while a Step is in flight.
+        """Current state, complete while a recorded Step is in flight.
 
         A Step in flight is measured from its Operations, which are history.
         An executing Context has loaded it already; one a crash interrupted
@@ -2834,13 +2884,13 @@ class ContextDashboardQueries:
         return await self._snapshot(call, context_id)
 
     @staticmethod
-    def _configuration(run: RunRecord) -> DashboardRunConfigurationView:
+    def _configuration(run: RunRecord) -> DashboardInferenceConfigurationView:
         recorded = run.configuration
-        return DashboardRunConfigurationView(
+        return DashboardInferenceConfigurationView(
             lineage=recorded.lineage,
             settings=recorded.settings,
             setting_origins=tuple(
-                DashboardRunSettingOriginView(
+                DashboardInferenceSettingOriginView(
                     name=item.name,
                     scope=item.scope,
                     origin=item.origin,
@@ -2848,13 +2898,13 @@ class ContextDashboardQueries:
                 for item in recorded.setting_origins
             ),
             plugins=tuple(
-                DashboardRunPluginSnapshotView(
+                DashboardInferencePluginSnapshotView(
                     name=item.name, binding=item.binding, origin=item.origin
                 )
                 for item in recorded.plugins
             ),
             secrets=tuple(
-                DashboardRunSecretSnapshotView(
+                DashboardInferenceSecretSnapshotView(
                     name=item.name,
                     revision=item.binding.revision
                     if item.binding is not None
@@ -2864,7 +2914,7 @@ class ContextDashboardQueries:
                 for item in recorded.secrets
             ),
             permission_scopes=tuple(
-                DashboardRunPermissionSnapshotView(
+                DashboardInferencePermissionSnapshotView(
                     origin=item.origin,
                     permissions=item.permissions,
                 )
@@ -2890,10 +2940,10 @@ class ContextDashboardQueries:
     @staticmethod
     def _naming_usage(
         recorded: RunNameRecord | None,
-    ) -> DashboardRunNamingUsageView | None:
+    ) -> DashboardInferenceNamingUsageView | None:
         if recorded is None or recorded.usage is None or recorded.model_id is None:
             return None
-        return DashboardRunNamingUsageView(
+        return DashboardInferenceNamingUsageView(
             model_id=recorded.model_id,
             input_tokens=recorded.usage.input_tokens,
             cached_input_tokens=recorded.usage.cached_input_tokens,
@@ -2903,7 +2953,7 @@ class ContextDashboardQueries:
 
     def _run_summary(
         self, run: RunRecord, display: RunDisplay
-    ) -> DashboardRunSummaryView:
+    ) -> DashboardInferenceSummaryView:
         if run.admitted_at is None or run.admitted_message_id is None:
             raise ValueError("Run has no canonical admission evidence")
         cause = run_failure_cause(run)
@@ -2914,7 +2964,7 @@ class ContextDashboardQueries:
         )
         reason = None
         if failure is not None:
-            if cause is DashboardRunFailureCause.AGENT_REPORTED:
+            if cause is DashboardInferenceFailureCause.AGENT_REPORTED:
                 reason = self._redact_failure(failure.agent_sentence)
             elif model_failure is not None:
                 kind = model_failure.cause_type or model_failure.code.value
@@ -2927,7 +2977,7 @@ class ContextDashboardQueries:
                 reason = self._failure_line(
                     f"{kind}: {detail}" if marker and separator else summary
                 )
-        return DashboardRunSummaryView(
+        return DashboardInferenceSummaryView(
             context_id=run.invocation.context_id,
             run_id=run.invocation.run_id,
             name=display.name,
@@ -2942,7 +2992,7 @@ class ContextDashboardQueries:
             failure_limit=(
                 failure.limit
                 if failure is not None
-                and cause is DashboardRunFailureCause.LIMIT_REACHED
+                and cause is DashboardInferenceFailureCause.LIMIT_REACHED
                 else None
             ),
             model_failure=model_failure,
@@ -2954,7 +3004,7 @@ class ContextDashboardQueries:
         return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
 
 
-def run_failure_cause(run: RunRecord) -> DashboardRunFailureCause | None:
+def run_failure_cause(run: RunRecord) -> DashboardInferenceFailureCause | None:
     """Why a failed execution stopped, from its recorded origin and category.
 
     A failed model request is recorded as the failure's typed model failure,
@@ -2965,13 +3015,13 @@ def run_failure_cause(run: RunRecord) -> DashboardRunFailureCause | None:
     if run.phase is not RunPhase.FAILED or run.error is None or origin is None:
         return None
     if origin is RunFailureClaimOrigin.AGENT_CLAIMED:
-        return DashboardRunFailureCause.AGENT_REPORTED
+        return DashboardInferenceFailureCause.AGENT_REPORTED
     if origin is RunFailureClaimOrigin.SYSTEM_LIMIT:
-        return DashboardRunFailureCause.LIMIT_REACHED
+        return DashboardInferenceFailureCause.LIMIT_REACHED
     if run.error.model_failure is not None:
-        return DashboardRunFailureCause.MODEL_REQUEST_FAILED
+        return DashboardInferenceFailureCause.MODEL_REQUEST_FAILED
     if run.error.category is ErrorCategory.SANDBOX_FAILED:
-        return DashboardRunFailureCause.ENVIRONMENT_FAILED
+        return DashboardInferenceFailureCause.ENVIRONMENT_FAILED
     if run.error.category is ErrorCategory.WORKSPACE_FOLDER_MISSING:
-        return DashboardRunFailureCause.WORKSPACE_FOLDER_MISSING
-    return DashboardRunFailureCause.RUNTIME_FAULT
+        return DashboardInferenceFailureCause.WORKSPACE_FOLDER_MISSING
+    return DashboardInferenceFailureCause.RUNTIME_FAULT

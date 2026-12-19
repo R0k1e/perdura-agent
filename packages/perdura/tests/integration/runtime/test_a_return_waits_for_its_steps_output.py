@@ -20,8 +20,8 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.http_app import (
+    read_test_context_step_context,
     read_test_context_steps,
-    read_test_run_step_context,
 )
 from helpers.queued_inference import ExecutePythonTurn, execute_python_turn
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
@@ -97,8 +97,8 @@ _RUNS: dict[str, tuple[ExecutePythonTurn, ...]] = {
 async def _context_sent_to_steps(store_root: Path, context_id: str) -> JsonObject:
     """Each Step's status, and every text the Provider was sent for its last Step."""
     steps = await read_test_context_steps(store_root, ContextId(context_id))
-    context = await read_test_run_step_context(
-        store_root, ContextId(context_id), steps[-1].run_id, steps[-1].step_id
+    context = await read_test_context_step_context(
+        store_root, ContextId(context_id), steps[-1].step_id
     )
     return {
         "statuses": [step.status for step in steps],

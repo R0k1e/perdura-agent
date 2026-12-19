@@ -77,7 +77,7 @@ class _ChatObservation(BaseModel):
     chat_open: bool
     no_reload: bool
     body_url_preserved: bool
-    exact_step_open: bool
+    exact_inference_open: bool
     draft_retained: bool
     message_statuses: tuple[int, ...]
 
@@ -230,7 +230,7 @@ async def test_context_chat_clears_working_across_executions_without_reload(
         RunPhase.SUCCEEDED,
     )
     assert observation.body_url_preserved
-    assert observation.exact_step_open
+    assert observation.exact_inference_open
     assert observation.draft_retained
     assert observation.message_statuses == (200, 200)
 

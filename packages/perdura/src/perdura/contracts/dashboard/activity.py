@@ -8,7 +8,6 @@ from typing import Annotated, Literal, Self
 
 from perdura.abi.execution.run_owned_operations import WorkCancellationOutcome
 from perdura.abi.notice.message_name import MessageName
-from perdura.abi.observability import ObservedStepTerminalKind
 from perdura.abi.plugin.channel import InteractionRequestLifecycleState
 from perdura.abi.plugin.events import (
     EventExecutionKind,
@@ -19,20 +18,24 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.plugin.interaction_protocol import ApprovalDecision, InteractionIntent
 from perdura.abi.plugin.permission import PermissionRequest
+from perdura.contracts.dashboard.code_runs import (
+    DashboardCodeRunErrorView,
+    DashboardCodeRunId,
+    DashboardCodeRunOrigin,
+    DashboardCodeRunStatus,
+)
 from perdura.contracts.dashboard.contexts import DashboardContextResultView
-from perdura.contracts.dashboard.steps import DashboardStepTerminalErrorView
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
     MessageId,
     OccurredAt,
     RunId,
-    StepId,
     WorkItemId,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-ACTIVITY_PROJECTION_VERSION = 3
+ACTIVITY_PROJECTION_VERSION = 4
 
 
 @unique
@@ -48,7 +51,7 @@ class DashboardWorkActivityFilter(StrEnum):
     BRIEFING = "briefing"
     WORK = "work"
     PLAN = "plan"
-    STEPS = "steps"
+    CODE_RUNS = "code_runs"
     EVENTS = "events"
     RESULTS = "results"
     DECISIONS = "decisions"
@@ -59,9 +62,9 @@ class DashboardWorkActivityFilter(StrEnum):
 class DashboardWorkActivityKind(StrEnum):
     CREATION = "creation"
     WORK_CHANGE = "work_change"
-    STEP_OUTCOME = "step_outcome"
-    RUN_RETURNED = "run_returned"
-    STEP = "step"
+    CODE_RUN_OUTCOME = "code_run_outcome"
+    INFERENCE_RETURNED = "inference_returned"
+    CODE_RUN = "code_run"
     RESULT_SUBMISSION = "result_submission"
     INTERACTION_REQUEST = "interaction_request"
     INTERACTION_RESPONSE = "interaction_response"
@@ -77,7 +80,8 @@ class DashboardWorkActivityOrdering(StrEnum):
 
 @unique
 class DashboardWorkActivityDetailKind(StrEnum):
-    STEP = "step"
+    CODE_RUN = "code_run"
+    INFERENCE = "inference"
     RESULT = "result"
     CHANNEL_MESSAGE = "channel_message"
     EVENT_ACTIVITY = "event_activity"
@@ -111,12 +115,19 @@ class _Detail(_ActivityView):
     )
 
 
-class DashboardWorkActivityStepDetail(_Detail):
-    kind: Literal[DashboardWorkActivityDetailKind.STEP] = (
-        DashboardWorkActivityDetailKind.STEP
+class DashboardWorkActivityCodeRunDetail(_Detail):
+    kind: Literal[DashboardWorkActivityDetailKind.CODE_RUN] = (
+        DashboardWorkActivityDetailKind.CODE_RUN
+    )
+    run_id: RunId | None
+    code_run_id: DashboardCodeRunId
+
+
+class DashboardWorkActivityInferenceDetail(_Detail):
+    kind: Literal[DashboardWorkActivityDetailKind.INFERENCE] = (
+        DashboardWorkActivityDetailKind.INFERENCE
     )
     run_id: RunId
-    step_id: StepId
 
 
 class DashboardWorkActivityResultDetail(_Detail):
@@ -150,7 +161,8 @@ class DashboardWorkActivityRawMessageDetail(_Detail):
 
 
 DashboardWorkActivityDetail = Annotated[
-    DashboardWorkActivityStepDetail
+    DashboardWorkActivityCodeRunDetail
+    | DashboardWorkActivityInferenceDetail
     | DashboardWorkActivityResultDetail
     | DashboardWorkActivityMessageDetail
     | DashboardWorkActivityEventDetail
@@ -163,14 +175,11 @@ class DashboardWorkActivityTerminal(_ActivityView):
     message_id: MessageId
     source_seq: int = Field(ge=1)
     recorded_at: OccurredAt = Field(allow_inf_nan=False)
-    kind: ObservedStepTerminalKind
-    error: DashboardStepTerminalErrorView | None = None
-    # The Step ended because a call of its own was waiting for an approval that
-    # its compute budget could not cover. The call did not run.
+    status: DashboardCodeRunStatus
+    error: DashboardCodeRunErrorView | None = None
+    # It ended because a call of its own was waiting for an approval that its
+    # compute budget could not cover. The call did not run.
     waiting_for_approval: bool | None = None
-    # The Host stopped before any of this Step's code began. Nothing ran, and
-    # its Run continued with a fresh Step; it is not a failure.
-    interrupted: bool | None = None
 
 
 @unique
@@ -248,45 +257,43 @@ class DashboardWorkActivityWorkChange(_ActivityItem):
     prerequisite_goal: str | None = None
     cancellation_outcome: WorkCancellationOutcome | None = None
     note: str | None = None
-    execution: DashboardWorkActivityStepDetail | None = None
+    execution: DashboardWorkActivityCodeRunDetail | None = None
     detail: DashboardWorkActivityRawMessageDetail
 
 
-class DashboardWorkActivityStep(_ActivityItem):
-    kind: Literal[DashboardWorkActivityKind.STEP] = DashboardWorkActivityKind.STEP
+class DashboardWorkActivityCodeRun(_ActivityItem):
+    kind: Literal[DashboardWorkActivityKind.CODE_RUN] = (
+        DashboardWorkActivityKind.CODE_RUN
+    )
     category: Literal[DashboardWorkActivityCategory.PROGRESS] = (
         DashboardWorkActivityCategory.PROGRESS
     )
-    run_id: RunId
-    step_id: StepId
-    step_seq: int = Field(ge=0)
+    run_id: RunId | None
+    code_run_id: DashboardCodeRunId
+    number: int = Field(ge=0)
+    origin: DashboardCodeRunOrigin
     run_wake_message_id: MessageId | None = None
-    intent_summary: str | None = None
+    title: str | None = None
     work_item_ids: tuple[WorkItemId, ...] = ()
     terminal: DashboardWorkActivityTerminal | None = None
-    detail: DashboardWorkActivityStepDetail
-
-    @model_validator(mode="after")
-    def validate_terminal_summary(self) -> Self:
-        if self.intent_summary is not None and self.terminal is None:
-            raise ValueError("Recorded execution summary requires terminal evidence")
-        return self
+    detail: DashboardWorkActivityCodeRunDetail
 
 
-class DashboardWorkActivityStepOutcome(_ActivityItem):
-    kind: Literal[DashboardWorkActivityKind.STEP_OUTCOME] = (
-        DashboardWorkActivityKind.STEP_OUTCOME
+class DashboardWorkActivityCodeRunOutcome(_ActivityItem):
+    kind: Literal[DashboardWorkActivityKind.CODE_RUN_OUTCOME] = (
+        DashboardWorkActivityKind.CODE_RUN_OUTCOME
     )
     category: Literal[DashboardWorkActivityCategory.PROGRESS] = (
         DashboardWorkActivityCategory.PROGRESS
     )
-    run_id: RunId
-    step_id: StepId
-    step_seq: int = Field(ge=0)
-    intent_summary: str | None = None
+    run_id: RunId | None
+    code_run_id: DashboardCodeRunId
+    number: int = Field(ge=0)
+    origin: DashboardCodeRunOrigin
+    title: str | None = None
     work_item_ids: tuple[WorkItemId, ...] = ()
     terminal: DashboardWorkActivityTerminal
-    detail: DashboardWorkActivityStepDetail
+    detail: DashboardWorkActivityCodeRunDetail
 
 
 class DashboardWorkActivityTrigger(StrEnum):
@@ -297,26 +304,21 @@ class DashboardWorkActivityTrigger(StrEnum):
     WEBHOOK = "webhook"
 
 
-class DashboardWorkActivityRunReturned(_ActivityItem):
-    """A Run returned: that execution of the Agent finished.
+class DashboardWorkActivityInferenceReturned(_ActivityItem):
+    """An Inference returned: that execution of the Agent finished."""
 
-    Projected from the Step exit that returned.
-    """
-
-    kind: Literal[DashboardWorkActivityKind.RUN_RETURNED] = (
-        DashboardWorkActivityKind.RUN_RETURNED
+    kind: Literal[DashboardWorkActivityKind.INFERENCE_RETURNED] = (
+        DashboardWorkActivityKind.INFERENCE_RETURNED
     )
     category: Literal[DashboardWorkActivityCategory.PROGRESS] = (
         DashboardWorkActivityCategory.PROGRESS
     )
-    run_title: str
+    inference_title: str
     trigger: DashboardWorkActivityTrigger
     produced: bool
     result_count: int = Field(ge=0)
     run_id: RunId
-    step_id: StepId
-    step_seq: int = Field(ge=0)
-    detail: DashboardWorkActivityStepDetail
+    detail: DashboardWorkActivityInferenceDetail
 
 
 class DashboardWorkActivityResultSubmission(_ActivityItem):
@@ -449,9 +451,9 @@ class DashboardWorkActivityEventSourceRejected(_ActivityItem):
 DashboardWorkActivityItem = Annotated[
     DashboardWorkActivityCreation
     | DashboardWorkActivityWorkChange
-    | DashboardWorkActivityStepOutcome
-    | DashboardWorkActivityRunReturned
-    | DashboardWorkActivityStep
+    | DashboardWorkActivityCodeRunOutcome
+    | DashboardWorkActivityInferenceReturned
+    | DashboardWorkActivityCodeRun
     | DashboardWorkActivityResultSubmission
     | DashboardWorkActivityInteractionRequest
     | DashboardWorkActivityInteractionResponse
@@ -620,10 +622,10 @@ def _validate_frozen_item(item: DashboardWorkActivityItem, high_water: int) -> N
     if isinstance(
         item,
         (
-            DashboardWorkActivityStep,
+            DashboardWorkActivityCodeRun,
             DashboardWorkActivityResultSubmission,
             DashboardWorkActivityWorkChange,
-            DashboardWorkActivityStepOutcome,
+            DashboardWorkActivityCodeRunOutcome,
         ),
     ):
         associated_plan_ids = {
@@ -646,8 +648,10 @@ def _validate_frozen_item(item: DashboardWorkActivityItem, high_water: int) -> N
     if item.source_seq > high_water:
         raise ValueError("Activity fact exceeds the frozen high-water")
     if (
-        isinstance(item, (DashboardWorkActivityStep, DashboardWorkActivityStepOutcome))
+        isinstance(
+            item, (DashboardWorkActivityCodeRun, DashboardWorkActivityCodeRunOutcome)
+        )
         and item.terminal is not None
         and item.terminal.source_seq > high_water
     ):
-        raise ValueError("Step terminal exceeds the frozen high-water")
+        raise ValueError("CodeRun terminal exceeds the frozen high-water")

@@ -9,7 +9,7 @@ import type { WorkspaceUrlSnapshot } from "@/app/workspaceUrlState";
 import { messageDashboardSnapshot } from "@/domains/chat/messageDashboardLinks";
 import { useConnectionApi } from "@/app/useConnectionApi";
 import { dashboardCancelPersonalDelegation, getDashboardChannelsEventsUrl, uploadUiApiV1ContextsContextIdUploadPost } from "@/generated/ui/client";
-import type { DashboardPersonalDelegationViewOutput } from "@/generated/ui/schemas";
+import type { DashboardCodeRunRefOutput, DashboardPersonalDelegationViewOutput } from "@/generated/ui/schemas";
 import { sendChannelMessage } from "@/domains/channels/channelCommands";
 import { conversationSendKey } from "./useHeaderAgentStatus";
 import { MessageReferenceContext } from "@/domains/chat/MessageReferenceCards";
@@ -39,7 +39,6 @@ import { ConversationRunFailure } from "./runFailure";
 import { agentStatus } from "./agentStatus";
 import { presentedAgentStatus } from "./AgentStatusLine";
 import { processingStateOf } from "@/domains/chat/channelProcessingState";
-import { useRunExecutionStream } from "./useRunExecutionStream";
 import { type ReplyQuoteView } from "@/domains/chat/ReplyQuote";
 import { AgentPanelAction, useInlineAgentPresentation } from "./agentPresentation";
 import { SourceUnavailable, RetryableFailure } from "./ContextQueryView";
@@ -70,7 +69,6 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
   const execution = progressExecution ?? historicalExecution.data?.run;
   const presented = presentedAgentStatus(progress.data, context.data?.lifecycle);
   const status = agentStatus({ available: progress.isSuccess, pendingDecisions: progress.data?.pending_requests.length ?? 0, runs: progress.data?.runs ?? [], needsAttention: progress.data?.attention_run_id != null });
-  useRunExecutionStream(api, { ...target, runId: execution?.run_id ?? null });
   const explicitChannel = focus?.kind === "channel" || focus?.kind === "message" || focus?.kind === "thread" ? focus.channelId : null;
   const channel = channels.data?.find((item) => item.channel_id === explicitChannel) ?? (explicitChannel === null ? channels.data?.find((item) => item.is_default) : undefined);
   const channelId = channel?.channel_id ?? null;
@@ -222,7 +220,7 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       </Stack>,
     });
   }
-  const jumpStep = (step: { context_id: string; run_id: string; step_id: string }) => onNavigate({ connectionId: target.connectionId, contextId: step.context_id, runId: step.run_id }, "records", { kind: "step", stepId: step.step_id });
+  const jumpCodeRun = (codeRun: DashboardCodeRunRefOutput) => onNavigate({ connectionId: target.connectionId, contextId: codeRun.context_id, runId: codeRun.run_id }, "records", { kind: "code_run", codeRunId: codeRun.code_run_id });
   return <Stack gap="0" className="personal-conversation" data-run-phase={execution?.phase}>
     {channels.data.length > 1 ? <AgentPanelAction><Button variant="icon" {...tooltip(t("personal.conversationHistory"))} aria-pressed={historyOpen} onClick={() => setHistoryOpen((value) => !value)}><ClockCounterClockwise aria-hidden="true" size={16} /></Button></AgentPanelAction> : null}
     <Activity mode={historyOpen ? "hidden" : "visible"}><Stack gap="0" className="personal-conversation-chat">
@@ -245,7 +243,7 @@ export function WorkConversationRoute({ target, focus, onNavigate, onOpenDashboa
       interactionContext={{ contextId: target.contextId, api }}
       processingState={send.isPending ? "sending" : processingStateOf(presented)}
       processingLabel={presented?.label}
-      onJumpToOriginatingStep={jumpStep} onJumpToReceivingStep={jumpStep}
+      onJumpToOriginatingCodeRun={jumpCodeRun} onOpenReceivingInference={(contextId, runId) => onNavigate({ connectionId: target.connectionId, contextId, runId }, "records", { kind: "run" })}
       onJumpToSenderContext={(contextId) => onNavigate({ connectionId: target.connectionId, contextId, runId: null }, "progress")}
       onJumpToSenderFile={(origin, path) => onNavigate({ connectionId: target.connectionId, contextId: origin.context_id, runId: origin.run_id }, "files", { kind: "file", root: "workspace", path })}
       onJumpToWorkItem={(workItemId) => onNavigate(target, "progress", { kind: "work_item", workItemId })}
@@ -292,7 +290,7 @@ function failedRunIds(events: readonly ChannelChatEventViewModel[], retryableRun
 function runMessageId(events: readonly ChannelChatEventViewModel[], runId: string): string | null {
   let found: ChannelChatEventViewModel | null = null;
   for (const event of events) {
-    const belongs = event.originatingStep?.run_id === runId || event.runInboxDeliveries.some(delivery => delivery.runId === runId);
+    const belongs = event.originatingCodeRun?.run_id === runId || event.runInboxDeliveries.some(delivery => delivery.runId === runId);
     if (belongs && (found === null || event.sentAt >= found.sentAt)) found = event;
   }
   return found?.messageId ?? null;

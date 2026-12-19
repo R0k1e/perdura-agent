@@ -21,7 +21,7 @@ from helpers.context_completion import (
 )
 from helpers.http_app import (
     read_test_context_state,
-    read_test_run_step_context,
+    read_test_context_step_context,
 )
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.native_run_communication import families
@@ -30,6 +30,7 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from perdura.abi.execution.context import ExecutionSettings
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.step_mode import StepMode
@@ -51,11 +52,7 @@ from perdura.abi.notice.retained_turn_window import (
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.recorded_step_decision import RecordedStepInputResolver
-from perdura.contracts.dashboard.steps import (
-    DashboardPromptRole,
-    DashboardStepContextAvailability,
-    DashboardStepFullContextView,
-)
+from perdura.contracts.dashboard.code_runs import DashboardPromptRole
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.kernel.context.state import ContextState
@@ -199,10 +196,9 @@ async def _assert_full_context(
 ) -> None:
     assert isinstance(request.origin, StepOperationOrigin)
     step = state.step(request.origin.step_id)
-    context = await read_test_run_step_context(
+    context = await read_test_context_step_context(
         store_root,
         context_id,
-        run_id,
         step.step_id,
     )
     _assert_dashboard_matches(context, stored)
@@ -212,10 +208,9 @@ async def _assert_full_context(
 
 
 def _assert_dashboard_matches(
-    context: DashboardStepFullContextView,
+    context: RecordedStepPrompt,
     stored: RetainedDefinitionSegment,
 ) -> None:
-    assert context.availability is DashboardStepContextAvailability.AVAILABLE
     system_messages = [
         message.content
         for message in context.full_context
@@ -224,7 +219,6 @@ def _assert_dashboard_matches(
     assert system_messages == [stored.static_prompt_content]
     assert context.capability_instruction == stored.capability_instruction
     assert context.capabilities == stored.capabilities
-    assert context.data_plane_sections is not None
     definition_sections = tuple(
         section
         for section in context.data_plane_sections

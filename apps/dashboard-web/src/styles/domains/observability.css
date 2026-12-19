@@ -2,19 +2,6 @@
   font-family: var(--font-mono);
 }
 
-.ramp-tokens-1 { fill: var(--ramp-tokens-1); background: var(--ramp-tokens-1); }
-.ramp-tokens-2 { fill: var(--ramp-tokens-2); background: var(--ramp-tokens-2); }
-.ramp-tokens-3 { fill: var(--ramp-tokens-3); background: var(--ramp-tokens-3); }
-.ramp-context-1 { fill: var(--ramp-context-1); background: var(--ramp-context-1); }
-.ramp-context-2 { fill: var(--ramp-context-2); background: var(--ramp-context-2); }
-.ramp-context-3 { fill: var(--ramp-context-3); background: var(--ramp-context-3); }
-.ramp-context-4 { fill: var(--ramp-context-4); background: var(--ramp-context-4); }
-.ramp-context-5 { fill: var(--ramp-context-5); background: var(--ramp-context-5); }
-.ramp-duration-1 { fill: var(--ramp-duration-1); background: var(--ramp-duration-1); }
-.ramp-duration-2 { fill: var(--ramp-duration-2); background: var(--ramp-duration-2); }
-.ramp-duration-3 { fill: var(--ramp-duration-3); background: var(--ramp-duration-3); }
-.ramp-duration-4 { fill: var(--ramp-duration-4); background: var(--ramp-duration-4); }
-
 .observability-page {
   min-height: 0;
 }
@@ -248,181 +235,6 @@ button.observability-target:hover {
   .attention-title { overflow-wrap: anywhere; }
   .attention-when { justify-items: start; white-space: normal; }
 }
-.observability-axis {
-  gap: var(--spacing-normal);
-  min-width: 0;
-}
-
-.observability-channel-switch {
-  border-radius: var(--radius-sm);
-  background: var(--sink);
-  padding: var(--spacing-tight);
-}
-
-.observability-channel-switch button {
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: none;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  padding: var(--spacing-tight) var(--spacing-normal);
-  font-size: var(--role-control-size);
-  font-weight: var(--weight-semibold);
-}
-
-.observability-channel-switch button[aria-pressed="true"] {
-  background: var(--surface);
-  color: var(--text-primary);
-}
-
-.observability-axis-legend {
-  flex-wrap: wrap;
-}
-
-.observability-axis-legend i {
-  display: inline-block;
-  inline-size: 10px;
-  block-size: 10px;
-  border-radius: 3px;
-}
-
-.observability-axis-scroll {
-  max-width: 100%;
-  overflow-x: auto;
-  overscroll-behavior-inline: contain;
-}
-
-.observability-axis-svg {
-  display: block;
-}
-
-.observability-axis-gridline {
-  stroke: var(--line);
-  stroke-dasharray: 3 5;
-  stroke-width: 1;
-}
-
-.observability-axis-tick,
-.observability-axis-step,
-.observability-axis-gap {
-  fill: var(--text-tertiary);
-  font-size: var(--role-meta-size);
-  font-variant-numeric: tabular-nums;
-}
-
-.observability-axis-step.is-focused {
-  fill: var(--text-primary);
-  font-weight: var(--weight-semibold);
-}
-
-.observability-axis-band {
-  fill: transparent;
-  cursor: pointer;
-}
-
-.observability-axis-band:hover,
-.observability-axis-band.is-focused {
-  fill: var(--accent-soft);
-}
-
-.observability-axis-band:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.observability-marker-lane {
-  padding-block-end: var(--spacing-tight);
-}
-
-.observability-marker-cell {
-  align-items: center;
-  padding-block-start: var(--spacing-tight);
-}
-
-.observability-marker {
-  place-items: center;
-  inline-size: 16px;
-  block-size: 16px;
-  border-radius: 4px;
-  font-family: var(--font-mono);
-}
-
-.observability-marker.is-warning {
-  background: color-mix(in srgb, var(--status-warn) 12%, transparent);
-  color: var(--status-warn);
-}
-
-.observability-marker.is-error {
-  background: color-mix(in srgb, var(--status-error) 13%, transparent);
-  color: var(--status-error);
-}
-
-.observability-step-diagnostics {
-  gap: var(--spacing-normal);
-  padding-block: var(--spacing-normal);
-  border-top: 1px solid var(--line);
-}
-
-.observability-step-diagnostics-head {
-  align-items: start;
-  justify-content: space-between;
-}
-
-.observability-step-diagnostics-head h3 {
-  font-size: var(--role-section-title-size);
-}
-
-.observability-diagnostic-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.observability-diagnostic-card {
-  min-width: 0;
-  padding-block: var(--spacing-normal);
-  border-bottom: 1px solid var(--line);
-}
-
-.observability-diagnostic-card h4 {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-tight);
-  font-size: var(--role-list-primary-size);
-}
-
-.observability-diagnostic-card.is-attention {
-  border-color: color-mix(in srgb, var(--status-error) 38%, var(--line));
-}
-
-.observability-diagnostic-row {
-  gap: var(--spacing-normal);
-  min-width: 0;
-}
-
-.observability-diagnostic-row > :first-child {
-  min-width: 0;
-}
-
-.observability-diagnostic-size {
-  flex: 0 0 auto;
-  justify-items: end;
-  text-align: end;
-}
-
-.observability-diagnostic-size strong {
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: var(--role-meta-size);
-  font-weight: var(--weight-medium);
-}
-
-.observability-diagnostic-size small {
-  color: var(--text-tertiary);
-  font-size: var(--role-meta-size);
-}
-
-.observability-diagnostic-failure strong {
-  color: var(--status-error);
-}
 .observability-disclosure-summary {
   color: var(--text-secondary);
 }
@@ -439,16 +251,6 @@ button.observability-target:hover {
 
 .observability-usage-window {
   font-weight: var(--weight-regular);
-}
-
-.observability-disclosure-copy strong {
-  font-size: var(--role-section-title-size);
-}
-
-.observability-disclosure-copy small {
-  color: var(--text-secondary);
-  font-size: var(--role-meta-size);
-  line-height: 1.4;
 }
 
 .observability-panel-surface {
@@ -487,9 +289,7 @@ button.observability-target:hover {
 }
 
 .metric span,
-.metric small,
-.observability-step-table td small,
-.observability-tool-table td small {
+.metric small {
   display: block;
   color: var(--text-tertiary);
   font-size: var(--role-meta-size);
@@ -610,10 +410,6 @@ button.observability-target:hover {
   .observability-verdict-aside {
     justify-items: start;
   }
-
-  .observability-diagnostic-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 .observability-table-scroll {
   min-width: 0;
@@ -622,17 +418,13 @@ button.observability-target:hover {
   border-radius: var(--radius-sm);
 }
 
-.observability-step-table,
-.observability-run-table,
-.observability-tool-table {
+.observability-run-table {
   inline-size: 100%;
   border-collapse: collapse;
   font-size: var(--role-meta-size);
 }
 
-.observability-step-table th,
-.observability-run-table th,
-.observability-tool-table th {
+.observability-run-table th {
   color: var(--text-tertiary);
   font-size: var(--role-meta-size);
   font-weight: var(--weight-semibold);
@@ -644,68 +436,34 @@ button.observability-target:hover {
   white-space: nowrap;
 }
 
-.observability-step-table td,
-.observability-run-table td,
-.observability-tool-table td {
+.observability-run-table td {
   padding: var(--spacing-normal) var(--spacing-normal);
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
   white-space: nowrap;
 }
 
-.observability-step-table tbody tr:last-child td,
-.observability-run-table tbody tr:last-child td,
-.observability-tool-table tbody tr:last-child td {
+.observability-run-table tbody tr:last-child td {
   border-bottom: 0;
 }
 
-.observability-step-table td.num,
-.observability-step-table th.num,
 .observability-run-table td.num,
-.observability-run-table th.num,
-.observability-tool-table td.num,
-.observability-tool-table th.num {
+.observability-run-table th.num {
   text-align: end;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
-.observability-step-table td.name,
 .observability-run-table td.name {
   font-weight: var(--weight-medium);
 }
 
-.observability-step-row,
 .observability-run-row {
   cursor: pointer;
 }
 
-.observability-step-row:hover td,
 .observability-run-row:hover td {
   background: var(--surface-muted);
-}
-
-.observability-step-row.is-focused td {
-  background: var(--accent-soft);
-}
-
-.observability-terminal {
-  border-radius: var(--radius-pill);
-  background: var(--sink);
-  padding: 0 var(--spacing-normal);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-wide);
-}
-
-.observability-terminal.is-failed,
-.observability-terminal.is-error {
-  background: color-mix(in srgb, var(--status-error) 13%, transparent);
-  color: var(--status-error);
-}
-
-.observability-terminal.is-running {
-  background: color-mix(in srgb, var(--status-ok) 14%, transparent);
-  color: var(--status-ok);
 }
 
 .is-danger {
@@ -725,29 +483,6 @@ button.observability-target:hover {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-}
-.usage-mode-table {
-  inline-size: 100%;
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-mode-table th,
-.usage-mode-table td {
-  padding-block: var(--spacing-tight);
-  text-align: end;
-}
-
-.usage-mode-table th:first-child {
-  text-align: start;
-}
-
-.usage-mode-table thead {
-  color: var(--text-secondary);
-  border-block-end: 1px solid var(--line);
-}
-
-.usage-mode-table tbody th {
-  font-weight: var(--weight-regular);
 }
 
 .usage-history {
@@ -809,13 +544,6 @@ button.observability-target:hover {
 }
 .observability-verdict-targets {
   padding-block-start: calc(1.5 * var(--spacing-tight));
-}
-.observability-step-diagnostics {
-  padding-block-start: calc(1.5 * var(--spacing-normal));
-}
-.observability-step-diagnostics-head h3 {
-  margin: 0;
-  padding: var(--spacing-tight) 0 0;
 }
 .metric strong {
   padding-top: var(--spacing-normal);

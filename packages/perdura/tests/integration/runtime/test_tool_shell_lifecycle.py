@@ -446,7 +446,7 @@ async def _lifecycle_facet(
     )
     # The Step that closed the session records the close among its own calls.
     report["closing_step_recorded_close"] = ("shell.session.close", "succeeded") in {
-        (call.name, call.status) for call in run_steps[-1].tool_calls
+        (call.name, call.outcome) for call in run_steps[-1].tool_calls
     }
     # MBX-004 replaced handle.ready's internal `identity` (a session_id an
     # Agent cannot act on) with the Handle's own `operation_id`. Preserving
@@ -1127,7 +1127,7 @@ async def test_public_shell_state_and_timeout_behaviors_have_one_scenario_owner(
         )
 
         operations = {
-            (tool.name, tool.status) for step in steps for tool in step.tool_calls
+            (tool.name, tool.outcome) for step in steps for tool in step.tool_calls
         }
 
         assert ("shell.session.spawn", "succeeded") in operations

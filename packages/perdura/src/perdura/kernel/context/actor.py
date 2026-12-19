@@ -23,11 +23,6 @@ from perdura.kernel.actor.ref import (
     ActorRef,
     ActorRequest,
 )
-from perdura.kernel.context.change_coverage import (
-    ContextChangeCoverage,
-    ContextChangeCursor,
-    ContextReadSnapshot,
-)
 from perdura.kernel.context.current_state import (
     assemble_context_state,
     plan_context_state_commit,
@@ -36,7 +31,6 @@ from perdura.kernel.context.current_state import (
 from perdura.kernel.context.loop_attribution import loop_work_of
 from perdura.kernel.context.reduced_message import finish_context_message
 from perdura.kernel.context.state import ContextState, CurrentContextState
-from perdura.kernel.messaging.actor_current_state import ActorStateCommitPlan
 from perdura.kernel.messaging.command import (
     ActorScope,
     Command,
@@ -105,7 +99,6 @@ class ContextActor:
         # Held while history loads and while a Command runs, so a load never
         # installs over a newer committed state.
         self._writer = anyio.Lock()
-        self._coverage = ContextChangeCoverage()
         if str(message_log.owner_id) != str(initial_state.record.context_id):
             raise ValueError("ContextActor log belongs to another Context")
         self._message_log = message_log
@@ -193,16 +186,6 @@ class ContextActor:
     def _install_state(self, state: ContextState) -> None:
         self._state = state
 
-    def read_snapshot(self, after: ContextChangeCursor | None) -> ContextReadSnapshot:
-        return self._coverage.capture(self.state, after)
-
-    def _committed_state(self, plan: ActorStateCommitPlan) -> None:
-        try:
-            self._coverage.publish(plan)
-        except Exception as error:
-            self._coverage.clear()
-            logger.warning("Context change coverage publication failed: {}", error)
-
     async def _process(self, request: ActorRequest[Command, AppendReceipt]) -> None:
         async with self._writer:
             receipt, committed = await self._commit(request.input)
@@ -227,7 +210,6 @@ class ContextActor:
                 owner_id=self._message_log.owner_id,
             ),
             install_state=self._install_state,
-            committed_state=self._committed_state,
             reduced_message_projector=finish_context_message,
             prepare_state_for_new_command=self._complete_locked,
         )

@@ -18,6 +18,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_CODE_GOAL_REVISION,
     CONTEXT_CODE_RUN_ACTIVE,
     CONTEXT_CODE_RUN_PENDING,
+    CONTEXT_CODE_RUN_RECORD,
     CONTEXT_CODE_RUN_SETTLED,
     CONTEXT_COMMUNICATION_CHANNEL,
     CONTEXT_COMMUNICATION_ENDPOINT,
@@ -35,6 +36,7 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_EVENT_SUBSCRIPTION,
     CONTEXT_HISTORY_BLOB,
     CONTEXT_INFERENCE_NOTE,
+    CONTEXT_INFERENCE_TURN,
     CONTEXT_MAINTAINED_HISTORY,
     CONTEXT_METADATA,
     CONTEXT_NAMESPACE_HEAD,
@@ -366,6 +368,18 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_CODE_RUN_RECORD.partition,
+                read_segments=lambda state: (
+                    CONTEXT_CODE_RUN_RECORD.segment(state.code_runs.records),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_INFERENCE_TURN.partition,
+                read_segments=lambda state: (
+                    CONTEXT_INFERENCE_TURN.segment(state.code_runs.turns),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_INFERENCE_NOTE.partition,
                 read_segments=lambda state: (
                     CONTEXT_INFERENCE_NOTE.segment(state.code_runs.notes),
@@ -550,7 +564,9 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_CODE_RUN_ACTIVE.partition,
         CONTEXT_CODE_RUN_PENDING.partition,
         CONTEXT_CODE_RUN_SETTLED.partition,
+        CONTEXT_CODE_RUN_RECORD.partition,
         CONTEXT_INFERENCE_NOTE.partition,
+        CONTEXT_INFERENCE_TURN.partition,
         CONTEXT_NAMESPACE_VIEW.partition,
         CONTEXT_RECLAIM_ARCHIVE.partition,
         CONTEXT_DELEGATION.partition,
@@ -806,6 +822,18 @@ def _current_fields(
             ),
             namespace_view=next(
                 iter(CONTEXT_NAMESPACE_VIEW.payloads(materialization)), None
+            ),
+            records=tuple(
+                sorted(
+                    CONTEXT_CODE_RUN_RECORD.payloads(materialization),
+                    key=lambda record: record.seq,
+                )
+            ),
+            turns=tuple(
+                sorted(
+                    CONTEXT_INFERENCE_TURN.payloads(materialization),
+                    key=lambda turn: turn.seq,
+                )
             ),
         ),
         "events": EventState(

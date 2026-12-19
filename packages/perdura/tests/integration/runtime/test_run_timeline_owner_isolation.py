@@ -94,21 +94,16 @@ async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
             run_id = execution_ids[started.context_id]
             headers = {"X-Request-ID": f"timeline-{run_id}"}
             detail = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id}/runs/{run_id}",
+                f"/ui-api/v1/contexts/{context_id}/inferences/{run_id}",
                 headers=headers,
             )
             assert detail.status_code == 200, detail.text
             detail_body = detail.json()
-            assert detail_body["context_id"] == str(context_id)
-            assert detail_body["run_id"] == str(run_id)
-            assert detail_body["steps"]
-            assert all(
-                step["context_id"] == str(context_id) and step["run_id"] == str(run_id)
-                for step in detail_body["steps"]
-            )
+            assert detail_body["run"]["run_id"] == str(run_id)
+            assert detail_body["code_run_count"] > 0
 
             timeline = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id}/runs/{run_id}/steps",
+                f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={run_id}",
                 headers=headers,
             )
             assert timeline.status_code == 200, timeline.text
@@ -118,7 +113,7 @@ async def test_concurrent_run_timelines_keep_their_exact_context_run_owner(
                 step["context_id"] == str(context_id) and step["run_id"] == str(run_id)
                 for step in steps
             )
-            timelines.append((str(run_id), {step["step_id"] for step in steps}))
+            timelines.append((str(run_id), {step["code_run_id"] for step in steps}))
 
         async with anyio.create_task_group() as group:
             for started in started_runs:

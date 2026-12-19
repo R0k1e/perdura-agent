@@ -9,23 +9,6 @@ export const chat = {
       conversationOnly: "Conversation only",
       fullActivity: "Full detail",
     },
-    step: {
-      openDetailAffordance: "Open this step",
-      foldedSteps: "{count} steps · nothing changed",
-      executionCluster: "Execution · {count} steps",
-      // The collapsed/expanded StepGroup header's own right-aligned meta —
-      // total measured duration then the group's own timestamp, the same
-      // "{duration} · {time}" shape the approved StepGroup design states on
-      // every header (chat cluster and Timeline block alike).
-      groupMeta: "{duration} · {time}",
-      changeClass: {
-        variables: "Variables",
-        functions: "Functions",
-        handles: "Handles",
-        operations: "Operations",
-        unrecorded: "Not recorded",
-      },
-    },
     spawn: {
       label: "Created {contextLabel}",
       // A move, not a layer: this row's destination is the spawned Context itself,
@@ -49,9 +32,9 @@ export const chat = {
   },
   channelThread: {
     you: "You",
-    jumpToOriginatingStep: "Jump to sending step",
-    jumpToReceivingStep: "Jump to receiving step",
-    deliveryPending: "Waiting for a step to receive this message",
+    jumpToOriginatingCodeRun: "Jump to sending code run",
+    openReceivingInference: "Open the inference that read it",
+    deliveryPending: "Waiting for Perdura to read this message",
     jumpToWorkItem: "Jump to work item",
     jumpToSenderContext: "Open Context · {sender}",
     copyMessage: "Copy message",
@@ -143,7 +126,7 @@ export const chat = {
     deliveryFailedBadge: "Delivery failed",
     unanswerableBadge: "No longer answerable",
     unanswerableDetail:
-      "The Run that asked is no longer running, so a reply can no longer reach it.",
+      "The code that asked is no longer running, so a reply can no longer reach it.",
     deliveryFailedDetail: "Provider delivery failed ({category}): {detail}",
     duplicateResponse: "Multiple responses target the same request: {ids}",
     orphanResponse: "The parent request is missing: {id}",

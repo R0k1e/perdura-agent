@@ -19,9 +19,11 @@ from perdura.kernel.communication.reducer import (
 from perdura.kernel.context.code_run_state import (
     CodeGoalRevision,
     CodeRunClaim,
+    CodeRunRecord,
     CodeRunSettlement,
     CodeRunSubmission,
     InferenceNote,
+    InferenceTurnRecord,
     NamespaceView,
 )
 from perdura.kernel.context.context_sections import (
@@ -104,6 +106,16 @@ CONTEXT_CODE_RUN_SETTLED = keyed_partition_contract(
     ActorStatePartition.CONTEXT_CODE_RUN_SETTLED,
     CodeRunSettlement,
     lambda item: actor_state_record_key(str(item.claim.code_run_id)),
+)
+CONTEXT_CODE_RUN_RECORD = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_CODE_RUN_RECORD,
+    CodeRunRecord,
+    lambda item: actor_state_record_key(str(item.code_run_id)),
+)
+CONTEXT_INFERENCE_TURN = keyed_partition_contract(
+    ActorStatePartition.CONTEXT_INFERENCE_TURN,
+    InferenceTurnRecord,
+    lambda item: actor_state_record_key(str(item.message_id)),
 )
 CONTEXT_INFERENCE_NOTE = keyed_partition_contract(
     ActorStatePartition.CONTEXT_INFERENCE_NOTE,
@@ -375,7 +387,9 @@ CONTEXT_PARTITION_CONTRACTS: tuple[ActorStatePartitionDeclaration, ...] = tuple(
             CONTEXT_CODE_RUN_PENDING,
             CONTEXT_CODE_RUN_ACTIVE,
             CONTEXT_CODE_RUN_SETTLED,
+            CONTEXT_CODE_RUN_RECORD,
             CONTEXT_INFERENCE_NOTE,
+            CONTEXT_INFERENCE_TURN,
             CONTEXT_NAMESPACE_VIEW,
             CONTEXT_RECLAIM_ARCHIVE,
             CONTEXT_DELEGATION,

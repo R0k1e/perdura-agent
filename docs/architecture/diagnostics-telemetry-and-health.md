@@ -205,20 +205,16 @@ same in-memory record; a diagnostics/system read never reads the span file
 for startup. Host-level spans carry no Context or execution identity.
 
 [Dashboard observability routes](../../packages/perdura/src/perdura/api/http/dashboard/observability.py)
-expose Context and execution summaries. A Context summary reads canonical records and
-per-execution diagnostics without a span read. An execution series lazily retains measured
-Inference and CodeRun rows and replaceable aggregate contributions in Host memory. Its key
-includes the Context owner's incarnation and its watermark is the captured
-Context position. Contiguous committed record-key coverage selects changed
-Inferences, CodeRuns and prompt revisions. The writer publishes already planned changed
-keys after durable commit and state installation, before exposing the snapshot
-at that position. It performs no observer aggregation, prompt assembly or
-await. Snapshot and coverage are captured together; a publication gap or an
-unknown partition invalidates reuse. A changed prompt invalidates its next
-prompt-bearing successor, while model display lookup is a separate dependency. A gap or new process owner validates the bounded
-derived `run_projection` table in the Instance store before rebuilding. Model display identities are compared independently of that position.
-Every request freshly reads retained diagnostics and execution spans, replacing or
-removing only changed overlays. Missing measurements remain unavailable.
+expose Context and Inference summaries. Every read derives its view from one
+Context snapshot: usage from the recorded model calls, counts, failures and
+durations from the CodeRuns and their Operations, and the phase and measured
+time from the Inference. Derivation runs off the event loop. No measured row is
+cached or persisted, so an answer is as current as the snapshot it read.
+Stored runtime diagnostics are read beside it and name the CodeRun they were
+recorded in. Trace spans are read only by the traces view. Missing
+measurements remain unavailable. A provider's reported zero stays distinct
+from an unreported count, and a total over several prices keeps the weakest
+price availability among them.
 
 [Store usage](../../packages/perdura/src/perdura/infra/diagnostics/store_usage.py)
 measures logical bytes on each read, off the event loop: regular-file sizes by
@@ -230,50 +226,10 @@ shared Task-environment cache the Host resolves on its own line, attributed to
 no Context. A root that cannot be read is reported unavailable with its reason,
 never as zero, and no figure is persisted.
 
-The [measurement functions](../../packages/perdura/src/perdura/infra/diagnostics/observability_measurements.py)
-share pure size/diff and spend primitives with recorded execution readers:
-[observation deltas](../../packages/perdura/src/perdura/kernel/execution/observation_deltas.py)
-and [execution usage](../../packages/perdura/src/perdura/kernel/execution/usage.py).
-Token totals retain cache-write input and mixed-price availability semantics;
-summary totals cover the complete recorded execution independently of pagination.
-The projection is derived data. Persistent entries bind Context provisioning
-identity, execution, projection format, exact snapshot position and its Message
-identity. Complete canonical record-key/digest manifests identify deltas and
-removed dependencies across restart; they are captured only when the store root
-matches the captured snapshot. An unverified prefix, mismatch, corruption or
-unknown dependency rebuilds and rewrites. The table holds measured rows and
-metadata, never telemetry overlays or assembled historical prompts. It has
-finite entry and UTF-8 byte capacities, evicts old entries, and prunes missing
-executions when writing a Context's projection. No execution deletion command exists.
-Observation reads alone write it outside ordinary Actor commits. Context
-tombstoning deletes its entries securely with the existing WAL truncation;
-a late read cannot recreate a tombstoned owner's entries. Sealed state,
-history, canonical exports and recovery do not read this table.
-The provider has finite entry and retained-byte capacities with LRU eviction;
-an oversized result is served without retention. Same-key builds serialize and
-share completed work. The worker capacity declared in `infra/diagnostics/observability_query.py`
-bounds cold inputs and owned worker work.
-Prompt assembly and pure row derivation run off the event loop, walking one
-prompt at a time and retaining only the predecessor boundary. Cancellation
-waits for its owned worker and prevents staged publication. Authorization and
-owner availability precede every cache lookup. Full response materialization
-and serialization still scale with the number of returned Inferences.
-The Host composition closes projection admission, waits for occupied build
-slots and clears retained entries before releasing its canonical read stores.
-
-Both consumers hold the current and immediately preceding Inference's
-prompt revision at derivation time, so per-Inference and per-section size
-deltas and itemized Variable diffs are computed once in the kernel and
-rendered by each surface without re-deriving the arithmetic.
-
-Visible Tool observability has one authority: each CodeRun settlement's
-recorded tool calls and their immutable `ToolCallRecord` entries. `OperationRecord` remains the syscall/model-decision history and is
-not a second Tool inventory. `tool_statistics` groups the canonical calls by
-their exact `tool_name` and computes total, mean, and nearest-rank p95 duration;
-it rejects non-finite durations at the projection boundary. Context and execution
-summaries consume the same pure measurement, so totals and per-CodeRun rows cannot
-drift. A `man` count is therefore the row whose canonical name is `man`, not
-an extra persisted counter.
+Operation statistics have one derivation. They group the Operations a CodeRun's
+code called by exact name and state totals, outcomes, mean and nearest-rank p95
+duration. An Inference summary, its Context's summary and the CodeRun detail
+read the same Operation views, so a total and the rows under it agree.
 
 The Dashboard surface answers two operator questions and states a verdict for
 the first. The verdict is a recomputed projection over the stored health
@@ -283,14 +239,15 @@ stops occurring stops counting on its own.
 
 What needs handling is one projection rather than a row per occurrence.
 [`perdura.infra.diagnostics.attention`](../../packages/perdura/src/perdura/infra/diagnostics/attention.py)
-collapses failed Inferences, failed canonical `ToolCallRecord` entries, and
-stored `RuntimeDiagnosticRecord`s into one group per Context/execution, kind,
+collapses failed Inferences, failed Operations and
+stored `RuntimeDiagnosticRecord`s into one group per Context, Inference, kind
 and that kind's own subject — the recorded terminal error summary, the failing
-`tool_name`, or the diagnostic code — carrying an occurrence count and the
-first and last clock any occurrence was recorded with. A CodeRun failure is
-the submitting model's to answer and is not an attention group; a failure that a
-later succeeded Inference recovered leaves the projection; a failed CodeRun
-that already names its tool errors is one tool-failure group.
+Operation's name, or the diagnostic code — carrying an occurrence count and the
+first and last clock any occurrence settled at. A failed CodeRun whose
+Operations failed is one group for each Operation name. A CodeRun whose own
+code failed is the submitting model's to answer and forms no group. A failure
+that a later succeeded CodeRun of the same Inference recovered, or that the
+Inference succeeded after, leaves the projection.
 Grouping happens where the complete set exists, so a count is never a count of
 a truncated page. Error diagnostics on a succeeded execution leave; warnings
 stay. A group whose failure a later succeeded execution of the same Context
@@ -340,16 +297,9 @@ gauges, each stating the instant it was sampled, because neither carries a
 change event — with instance usage buckets and retained traces as secondary
 disclosures. Workspace scope renders workspace-wide totals, workspace-scoped
 attention, and an Agent comparison ordered by open attention. Agent scope
-renders one Inference axis whose token, context-composition, and
-phase-duration channels are read against the same Inference positions, with
-per-Inference markers for a changed cache prefix, a missed cache, a failed Tool
-call, a failed Inference, a failed CodeRun it submitted, and a recorded
-diagnostic; an Inference with no recorded measurement leaves a gap rather than
-a zero. Selecting an Inference opens its exact rendered prompt revision in
-place, as ordered role and unmodified content, and states the recorded
-unavailable reason when no revision exists. Structured presentation — the five
-context sections, Inbox inputs, namespace diffs, CodeRun settlements — remains
-the Workbench CodeRun and Inference detail's and is rendered nowhere else.
+renders one Inference: its usage, Operation statistics, attention groups,
+recorded diagnostics and traces. The exact messages a model call read are the
+CodeRun detail's, where the person asks for them.
 Every diagnostics read is keyed by its connection and refreshed by the one
 shared instance projection stream; nothing on this surface polls. The
 normal-user Workbench review is a separate presentation projection: it may show

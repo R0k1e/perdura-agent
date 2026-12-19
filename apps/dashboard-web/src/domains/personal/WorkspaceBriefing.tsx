@@ -3,7 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ContextFocus, ContextPage, ContextTarget } from "@/app/contextTarget";
 import { useWorkspaceNavigation } from "@/app/useWorkspaceNavigation";
 import { dashboardContextMetadataPatch } from "@/generated/ui/client";
-import type { DashboardContextDetailViewOutput, DashboardContextDirectoryItemViewOutput, DashboardContextProgressViewOutput, DashboardRunSummaryViewOutput } from "@/generated/ui/schemas";
+import type { DashboardContextDetailViewOutput, DashboardContextDirectoryItemViewOutput, DashboardContextProgressViewOutput, DashboardInferenceSummaryViewOutput } from "@/generated/ui/schemas";
 import { t } from "@/infra/i18n/t";
 import type { ApiClient } from "@/infra/platform/apiClient";
 import { FailureNote } from "@/infra/platform/failurePresentation";
@@ -53,7 +53,7 @@ function OverviewStart({ api, target, context }: { api: ApiClient; target: Conte
 }
 
 /** What a failed job recorded, and what can be done about it. Trying again is an ordinary message, which admits a new Run. */
-function FailureCard({ api, target, run, folder, onNavigate }: { api: ApiClient; target: ContextTarget; run: DashboardRunSummaryViewOutput; folder: string | null; onNavigate: Navigate }) {
+function FailureCard({ api, target, run, folder, onNavigate }: { api: ApiClient; target: ContextTarget; run: DashboardInferenceSummaryViewOutput; folder: string | null; onNavigate: Navigate }) {
   const { openCenter } = useWorkspaceNavigation();
   // Model settings cannot bring a moved folder back; putting the folder back and trying again can.
   const settings = run.failure_cause === "workspace_folder_missing" ? null

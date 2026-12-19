@@ -57,13 +57,13 @@ def test_context_summary_aggregates_all_and_only_its_runs() -> None:
         response = client.get(f"/ui-api/v1/contexts/{LONG_CONTEXT_ID}/observability")
     assert response.status_code == 200
     result = response.json()
-    assert (result["run_count"], result["step_count"], result["failed_run_count"]) == (
-        2,
-        8,
-        1,
-    )
-    assert [run["run_id"] for run in result["runs"]] == ["run-0", "run-1"]
-    assert [run["status"] for run in result["runs"]] == ["failed", "running"]
+    assert (
+        result["inference_count"],
+        result["code_run_count"],
+        result["failed_inference_count"],
+    ) == (2, 8, 1)
+    assert [run["run_id"] for run in result["inferences"]] == ["run-0", "run-1"]
+    assert [run["status"] for run in result["inferences"]] == ["failed", "running"]
 
 
 def test_unknown_context_answers_not_found() -> None:

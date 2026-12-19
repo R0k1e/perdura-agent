@@ -42,7 +42,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
 )
 from perdura.contracts.dashboard.activity import DashboardWorkActivityFilter
-from perdura.contracts.dashboard.steps import DashboardStepResultStatus
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunStatus
 from perdura.infra.runtime.context_host import ContextHostRuntime
 from perdura.infra.runtime.schedule_service import SystemScheduleClock
 from perdura.infra.telemetry.runtime_diagnostics import BindableRuntimeDiagnosticSink
@@ -149,20 +149,22 @@ async def _assert_step_reads_interrupted(
 
     view = await _read(
         host,
-        f"/ui-api/v1/contexts/{context_id}/runs/{step.run_id}/steps/{step.step_id}",
+        f"/ui-api/v1/contexts/{context_id}/code-runs/{step.step_id}",
     )
-    assert view["status"] == DashboardStepResultStatus.INTERRUPTED.value
+    code_run = view["code_run"]
+    assert isinstance(code_run, dict)
+    assert code_run["status"] == DashboardCodeRunStatus.INTERRUPTED.value
     activity = await _read(
         host,
         f"/ui-api/v1/contexts/{context_id}/activity"
-        f"?filter={DashboardWorkActivityFilter.STEPS.value}&limit=1000",
+        f"?filter={DashboardWorkActivityFilter.CODE_RUNS.value}&limit=1000",
     )
     items = activity["items"]
     assert isinstance(items, list)
     terminals = [
         item["terminal"]
         for item in items
-        if item.get("step_id") == step.step_id and item.get("terminal") is not None
+        if item.get("code_run_id") == step.step_id and item.get("terminal") is not None
     ]
     assert terminals
     assert all(terminal["interrupted"] is True for terminal in terminals)

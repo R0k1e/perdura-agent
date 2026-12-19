@@ -18,14 +18,14 @@ import anyio
 import pytest
 from helpers.http_app import (
     read_test_context_state,
+    read_test_context_step_detail,
     read_test_context_steps,
-    read_test_run_step_detail,
 )
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import QueuedInferenceServer, execute_python_turn
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import execute_agent_program
-from perdura.contracts.dashboard.steps import DashboardRunStepDetailView
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunDetailView
 from perdura.kernel.execution.execution_identity import derive_step_report_message_id
 from perdura.kernel.execution.step_report import StepReport
 from perdura.primitive.identities import ContextId as InternalContextId
@@ -40,19 +40,19 @@ _ANSWER = "Not determinable from the conversation"
 _FACTS = {"verdict": "not determinable"}
 
 
-def _written_text(detail: DashboardRunStepDetailView) -> str:
+def _written_text(detail: DashboardCodeRunDetailView) -> str:
     """The text the Step wrote, or the empty string when it wrote none."""
 
-    return "" if detail.text_output is None else detail.text_output.text
+    return "" if detail.stdout is None else detail.stdout.text
 
 
 async def _step_details(
     store_root: Path, context_id: str
-) -> list[DashboardRunStepDetailView]:
+) -> list[DashboardCodeRunDetailView]:
     steps = await read_test_context_steps(store_root, ContextId(context_id))
     return [
-        await read_test_run_step_detail(
-            store_root, ContextId(context_id), step.run_id, step.step_id
+        await read_test_context_step_detail(
+            store_root, ContextId(context_id), step.step_id
         )
         for step in steps
     ]
@@ -60,7 +60,7 @@ async def _step_details(
 
 async def _lane_step_details(
     host: LaneHost, context_id: str
-) -> list[DashboardRunStepDetailView]:
+) -> list[DashboardCodeRunDetailView]:
     return await host.loop.run(lambda: _step_details(host.store_root, context_id))
 
 
@@ -84,7 +84,7 @@ async def test_a_bare_name_step_writes_nothing_and_a_later_print_and_return_do(
 
     assert run.output == _ANSWER
     details = await _lane_step_details(host, run.context_id)
-    assert [detail.status for detail in details] == ["completed"] * 4
+    assert [detail.code_run.status for detail in details] == ["succeeded"] * 4
     assert [_written_text(detail) for detail in details] == [
         "",
         "",
@@ -202,7 +202,7 @@ async def test_a_return_after_bare_expressions_in_its_step_is_taken(
 
     assert run.output == output
     details = await _lane_step_details(host, run.context_id)
-    assert [detail.status for detail in details] == ["completed"]
+    assert [detail.code_run.status for detail in details] == ["succeeded"]
 
 
 pytestmark = pytest.mark.contract_family("runtime.execution")

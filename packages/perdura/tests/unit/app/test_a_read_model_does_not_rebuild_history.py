@@ -29,7 +29,6 @@ from perdura.app.application_boundary import BoundaryCallContext
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.app.context_dashboard_queries import ContextDashboardQueries
 from perdura.app.context_result_queries import ContextResultQueries
-from perdura.app.context_step_queries import ContextStepQueries
 from perdura.infra.diagnostics.observability_query import ObservabilityQueryProvider
 from perdura.infra.telemetry.runtime_diagnostics import SQLiteRuntimeDiagnosticStore
 from perdura.kernel.communication.attention_queries import (
@@ -40,7 +39,6 @@ from perdura.kernel.communication.models import PostedCommunicationMessage
 from perdura.kernel.context.models import ContextDeclarations, ContextRecord
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase, WorkState
-from perdura.kernel.execution.agent_prompt import render_agent_provider_messages
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextDirectoryEntry,
@@ -48,7 +46,6 @@ from perdura.kernel.instance.context_provisioning import (
     ContextProvisioningPhase,
 )
 from perdura.kernel.messaging.message_log import PositionedMessage
-from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.primitive.identities import (
     ContextId,
     LogPosition,
@@ -57,11 +54,10 @@ from perdura.primitive.identities import (
     OperationId,
     RunId,
 )
-from returns.result import Success
 
 
 @pytest.mark.parametrize("steps,runs", ((4, 2), (40, 6)))
-async def test_context_summary_reads_no_prompt_and_one_diagnostic_batch(
+async def test_context_summary_reads_one_diagnostic_batch(
     steps: int, runs: int
 ) -> None:
     fixture = long_context(
@@ -71,79 +67,15 @@ async def test_context_summary_reads_no_prompt_and_one_diagnostic_batch(
     )
     reads = LongContextObservabilityReads(fixture)
     view = await ObservabilityQueryProvider(reads).context_summary(LONG_CONTEXT_ID)
-    assert (reads.prompts, reads.snapshots, reads.diagnostic_reads) == ([], 1, 1)
-    assert (view.context_id, view.run_count, view.step_count) == (
+    assert (reads.snapshots, reads.diagnostic_reads) == (1, 1)
+    assert (view.context_id, view.inference_count, view.code_run_count) == (
         LONG_CONTEXT_ID,
         runs,
         runs * steps,
     )
-    assert {item.run_id for item in view.runs} == {
+    assert {item.run_id for item in view.inferences} == {
         run.invocation.run_id for run in fixture.state.runs
     }
-
-
-@pytest.mark.parametrize("steps", (12, 40))
-async def test_run_series_reads_each_own_prompt_once_and_matches_context_totals(
-    steps: int,
-) -> None:
-    fixture = long_context(
-        runs=3,
-        steps_per_run=steps,
-        messages_per_run=13,
-    )
-    reads = LongContextObservabilityReads(fixture)
-    provider = ObservabilityQueryProvider(reads)
-    series = await provider.run_series(LONG_CONTEXT_ID, RunId("run-1"))
-    expected = {
-        operation.request_message_id
-        for step in fixture.state.steps_of(RunId("run-1"))
-        if (operation := fixture.state.operations.decision_of(step.step_id)) is not None
-    }
-    assert set(reads.prompts) == expected
-    assert len(reads.prompts) == len(expected)
-    assert (
-        tuple(item.step_id for item in series.steps)
-        == fixture.state.run(RunId("run-1")).step_ids
-    )
-    summary = await provider.context_summary(LONG_CONTEXT_ID)
-    own = next(item for item in summary.runs if item.run_id == RunId("run-1"))
-    assert own == series.summary
-
-
-@pytest.mark.parametrize("steps", (12, 40))
-async def test_full_context_reconstructs_exact_provider_messages_with_bounded_reads(
-    steps: int,
-) -> None:
-    fixture = long_context(
-        runs=2,
-        steps_per_run=steps,
-        messages_per_run=13,
-    )
-    reads = LongContextStepReads(fixture)
-    step = fixture.state.steps_of(RunId("run-1"))[-1]
-    result = await ContextStepQueries(reads).full_context(
-        call_context(), LONG_CONTEXT_ID, step.run_id, step.step_id
-    )
-    assert isinstance(result, Success)
-    view = result.unwrap()
-    operation = fixture.state.operations.decision_of(step.step_id)
-    assert operation is not None
-    recorded = assemble_recorded_prompt(
-        step.step_id,
-        fixture.state,
-    )
-    assert recorded is not None
-    assert [(item.role.value, item.content) for item in view.full_context] == [
-        (item.role, item.content) for item in render_agent_provider_messages(recorded)
-    ]
-    assert view.live_variables == recorded.namespace_observation.variables
-    assert reads.snapshots == 1
-    assert len(reads.message_reads) <= 2
-    assert (view.context_id, view.run_id, view.step_id) == (
-        LONG_CONTEXT_ID,
-        step.run_id,
-        step.step_id,
-    )
 
 
 def test_shared_context_attention_batch_matches_individual_readers() -> None:
@@ -372,6 +304,6 @@ async def test_home_reads_thirty_aged_workspaces_from_the_directory(
     await current.attention(call)
     after = perf_counter() - started
     assert {row.context_id for row in home.home if row.working} == set(owners)
-    assert all(row.totals.step_count > 0 for row in home.home)
+    assert all(row.totals.code_run_count > 0 for row in home.home)
     record_property("home_before_ms", round(before * 1000, 2))
     record_property("home_after_ms", round(after * 1000, 2))

@@ -54,26 +54,25 @@ async def test_a_refused_step_carries_its_code_and_the_upstream_words(
         context_id = str(failed.value).split("context_id=")[1].split()[0]
         dashboard = headers("failed-model-request")
         runs = await host.http.get(
-            f"/ui-api/v1/contexts/{context_id}/runs", headers=dashboard
+            f"/ui-api/v1/contexts/{context_id}/inferences", headers=dashboard
         )
         assert runs.status_code == 200, runs.text
         (run,) = [item for item in runs.json()["items"] if item["phase"] == "failed"]
         steps = await host.http.get(
-            f"/ui-api/v1/contexts/{context_id}/runs/{run['run_id']}/steps",
+            f"/ui-api/v1/contexts/{context_id}/code-runs?run_id={run['run_id']}",
             headers=dashboard,
         )
         assert steps.status_code == 200, steps.text
         failed_step = steps.json()["items"][-1]
         detail = await host.http.get(
-            f"/ui-api/v1/contexts/{context_id}/runs/{run['run_id']}/steps/"
-            f"{failed_step['step_id']}/detail",
+            f"/ui-api/v1/contexts/{context_id}/code-runs/{failed_step['code_run_id']}",
             headers=dashboard,
         )
         assert detail.status_code == 200, detail.text
 
     expected_words = "model is not available to this account; token ***"
     run_failure = run["model_failure"]
-    step_failure = detail.json()["terminal_error"]["model_failure"]
+    step_failure = detail.json()["error"]["model_failure"]
     for stated in (run_failure, step_failure):
         assert stated["code"] == "invalid_configuration", stated
         assert expected_words in stated["upstream"]
@@ -106,7 +105,7 @@ async def test_an_unreadable_reply_states_its_cause_elapsed_and_calls(
             await execute_agent_program(host.sdk, "print the marker")
         context_id = str(failed.value).split("context_id=")[1].split()[0]
         runs = await host.http.get(
-            f"/ui-api/v1/contexts/{context_id}/runs",
+            f"/ui-api/v1/contexts/{context_id}/inferences",
             headers=headers("unreadable-model-reply"),
         )
         assert runs.status_code == 200, runs.text

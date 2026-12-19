@@ -532,7 +532,7 @@ async def test_dashboard_work_commands_survive_recovery_without_settling_the_run
                 assert {key: detail.json()[key] for key in item} == item
                 assert (
                     detail.json()["created_by_run_id"],
-                    detail.json()["created_from_step_id"],
+                    detail.json()["created_from"]["code_run_id"],
                 ) == (run_id, step_id)
                 assert canonical.runs == initial.runs
                 assert tuple(
@@ -728,7 +728,11 @@ async def test_dashboard_interaction_outcome_is_the_canonical_channel_reply(
             context_id=context_id, run_id=run_id, step_id=step_id
         )
         assert original.origin is not None
-        assert request_row["meta"]["origin"] == original.origin.model_dump(mode="json")
+        assert request_row["meta"]["origin"] == {
+            "context_id": context_id,
+            "run_id": run_id,
+            "code_run_id": step_id,
+        }
         assert (request_row["data"]["context_id"], request_row["data"]["run_id"]) == (
             context_id,
             run_id,

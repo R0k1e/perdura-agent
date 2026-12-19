@@ -103,7 +103,7 @@ async def test_a_failed_run_states_its_cause_and_is_logged_once(
                 assert summary["failure_cause"] == "agent_reported"
                 assert summary["failure"] == _REASON
                 diagnosis = await host.http.get(
-                    f"/ui-api/v1/contexts/{context_id}/runs/{run_id}/diagnosis"
+                    f"/ui-api/v1/contexts/{context_id}/inferences/{run_id}/diagnosis"
                 )
                 assert diagnosis.status_code == 200, diagnosis.text
                 assert diagnosis.headers["content-type"] == "application/zip"

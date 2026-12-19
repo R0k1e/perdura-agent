@@ -10,19 +10,6 @@ export const zhCNChat = {
       "conversationOnly": "只看对话",
       "fullActivity": "完整记录"
     },
-    "step": {
-      "openDetailAffordance": "打开这一步",
-      "foldedSteps": "{count} 个 Step · 什么都没变",
-      "executionCluster": "执行 · {count} 个 Step",
-      "groupMeta": "{duration} · {time}",
-      "changeClass": {
-        "variables": "变量",
-        "functions": "函数",
-        "handles": "Handle",
-        "operations": "操作",
-        "unrecorded": "未记录"
-      }
-    },
     "spawn": {
       "label": "创建了 {contextLabel}",
       "openContextAffordance": "前往这个 Context"
@@ -44,9 +31,9 @@ export const zhCNChat = {
   },
   "channelThread": {
     "you": "你",
-    "jumpToOriginatingStep": "跳至发送 Step",
-    "jumpToReceivingStep": "跳至接收 Step",
-    "deliveryPending": "等待 Step 接收此消息",
+    jumpToOriginatingCodeRun: "跳至发送它的代码运行",
+    openReceivingInference: "打开读到它的推理",
+    deliveryPending: "等待 Perdura 读取此消息",
     "jumpToWorkItem": "跳转到工作项",
     "jumpToSenderContext": "打开 Context · {sender}",
     "copyMessage": "复制消息",

@@ -291,7 +291,7 @@ describe("event families narrow what a change refetches", () => {
       await act(async () => { ProjectionSource.instances[0]?.emit("changed", "a", ["files"]); await settleWindow(); });
       expect(refetched(client, everyKey)).toEqual([files.join("/")]);
       for (const key of everyKey) client.setQueryData(key, { observed_at: 2 });
-      await act(async () => { ProjectionSource.instances[0]?.emit("changed", "a", ["steps", "progress"]); await settleWindow(); });
+      await act(async () => { ProjectionSource.instances[0]?.emit("changed", "a", ["code_runs", "progress"]); await settleWindow(); });
       expect(refetched(client, everyKey)).toEqual([progress.join("/")]);
       for (const key of everyKey) client.setQueryData(key, { observed_at: 3 });
       await act(async () => { ProjectionSource.instances[0]?.emit("changed", "a", ["conversation", "contexts"]); await settleWindow(); });
@@ -312,7 +312,7 @@ describe("event families narrow what a change refetches", () => {
     } finally { await act(async () => root.unmount()); client.clear(); debug.mockRestore(); }
   });
 
-  it("merges a burst of Step events inside the window into one refetch per affected read", async () => {
+  it("merges a burst of CodeRun events inside the window into one refetch per affected read", async () => {
     fakeWindowTimers();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const reads = { progress: 0, files: 0 };
@@ -330,7 +330,7 @@ describe("event families narrow what a change refetches", () => {
       await act(async () => root.render(<QueryClientProvider client={client}><NativeProjectionReconciler /><Readers /></QueryClientProvider>));
       expect(reads).toEqual({ progress: 1, files: 1 });
       await act(async () => {
-        for (let index = 0; index < 40; index += 1) { ProjectionSource.instances[0]?.emit("changed", "a", ["runs", "run_detail", "steps", "progress"]); await vi.advanceTimersByTimeAsync(2); }
+        for (let index = 0; index < 40; index += 1) { ProjectionSource.instances[0]?.emit("changed", "a", ["inferences", "inference_detail", "code_runs", "progress"]); await vi.advanceTimersByTimeAsync(2); }
         await settleWindow();
       });
       expect(reads).toEqual({ progress: 2, files: 1 });

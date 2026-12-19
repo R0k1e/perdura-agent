@@ -13,14 +13,12 @@ from pathlib import Path
 import pytest
 from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
+from helpers.recorded_step import RecordedStepPrompt
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
 )
-from perdura.contracts.dashboard.steps import (
-    DashboardStateSegmentForm,
-    DashboardStepFullContextView,
-)
+from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
 from perdura.kernel.execution.models import StepError
 from perdura.kernel.execution.sandbox_errors import is_dead_residency_error
 from perdura.kernel.run.projections import StepProjection
@@ -43,7 +41,7 @@ _BIND_AND_RAISE = execute_python_turn(
 _RETURN = execute_python_turn("Returning after the Step.", 'return "done"')
 
 
-def _recovery(step: DashboardStepFullContextView) -> AgentDataPlaneSection | None:
+def _recovery(step: RecordedStepPrompt) -> AgentDataPlaneSection | None:
     found = tuple(
         section
         for section in step.data_plane_sections or ()
@@ -53,7 +51,7 @@ def _recovery(step: DashboardStepFullContextView) -> AgentDataPlaneSection | Non
     return found[0] if found else None
 
 
-def _variable_section(step: DashboardStepFullContextView) -> str:
+def _variable_section(step: RecordedStepPrompt) -> str:
     sections = tuple(
         section.body
         for section in step.data_plane_sections or ()
@@ -63,7 +61,7 @@ def _variable_section(step: DashboardStepFullContextView) -> str:
     return sections[0]
 
 
-def _names(step: DashboardStepFullContextView) -> frozenset[str]:
+def _names(step: RecordedStepPrompt) -> frozenset[str]:
     return frozenset(item.public_path for item in step.live_variables or ())
 
 
@@ -104,7 +102,7 @@ async def test_a_replaced_later_step_names_the_restored_snapshot(
     assert head.terminal is not None
     assert head.terminal.namespace_manifest_sha256 is not None
     assert f"Step {int(head.seq)}" in restored.body
-    assert resumed.state_form is DashboardStateSegmentForm.FULL
+    assert resumed.state_form is StateSegmentForm.FULL
     assert "marker" in _names(resumed)
     assert "marker" in _variable_section(resumed)
     assert all(
@@ -137,7 +135,7 @@ async def test_a_replaced_first_step_states_that_no_user_namespace_was_saved(
     assert restored is not None
     assert re.search(r"Step \d+", restored.body) is None
     assert "marker" not in _names(resumed)
-    assert resumed.state_form is DashboardStateSegmentForm.FULL
+    assert resumed.state_form is StateSegmentForm.FULL
     completed = run.state.namespace_head
     assert completed is not None
     assert completed.step_id == run.state.steps[1].step_id
@@ -148,6 +146,6 @@ async def test_a_replaced_first_step_states_that_no_user_namespace_was_saved(
     )
 
 
-def _contexts(run: RecordedRun) -> tuple[DashboardStepFullContextView, ...]:
+def _contexts(run: RecordedRun) -> tuple[RecordedStepPrompt, ...]:
     by_id = {item.step_id: item for item in run.step_contexts}
     return tuple(by_id[step.step_id] for step in run.steps())

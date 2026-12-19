@@ -13,6 +13,7 @@ from .bridge.plugin_ports import router as plugin_ports_router
 from .dashboard.assets import router as dashboard_assets_router
 from .dashboard.authentication import router as dashboard_authentication_router
 from .dashboard.backend import router as backend_router
+from .dashboard.code_runs import router as code_runs_router
 from .dashboard.context_activity import router as context_activity_router
 from .dashboard.context_channels import events as dashboard_context_channel_events
 from .dashboard.context_channels import router as dashboard_context_channels_router
@@ -23,8 +24,6 @@ from .dashboard.context_lifecycle import router as dashboard_context_lifecycle_r
 from .dashboard.context_memory import router as context_memory_router
 from .dashboard.context_plugins import router as context_plugins_router
 from .dashboard.context_settings import router as context_settings_router
-from .dashboard.context_steps import router as context_steps_router
-from .dashboard.context_steps import workspace_steps_router
 from .dashboard.contexts import router as contexts_router
 from .dashboard.diagnostics import router as runtime_router
 from .dashboard.event_transport import router as event_transport_router
@@ -39,8 +38,6 @@ from .dashboard.plugins import router as plugins_router
 from .dashboard.projections import context_events as context_projection_events
 from .dashboard.projections import events as projection_events
 from .dashboard.projections import router as projections_router
-from .dashboard.run_events import events as dashboard_run_events
-from .dashboard.run_events import router as dashboard_run_events_router
 from .dashboard.search import router as search_router
 from .dashboard.settings import router as settings_router
 from .dashboard.setup import router as setup_router
@@ -85,12 +82,10 @@ DASHBOARD_ROUTERS: tuple[APIRouter, ...] = (
     dashboard_context_lifecycle_router,
     observability_router,
     projections_router,
-    dashboard_run_events_router,
     context_settings_router,
     context_exports_router,
     context_plugins_router,
-    context_steps_router,
-    workspace_steps_router,
+    code_runs_router,
     search_router,
     context_events_dashboard_router,
     dashboard_context_channels_router,
@@ -160,7 +155,6 @@ STREAMING_ROUTE_ENDPOINTS = frozenset(
     {
         dashboard_event_transport,
         plugin_im_session_events,
-        dashboard_run_events,
         projection_events,
         context_projection_events,
         context_channel_events,

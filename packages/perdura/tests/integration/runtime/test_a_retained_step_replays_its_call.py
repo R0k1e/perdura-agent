@@ -28,9 +28,7 @@ from helpers.queued_inference import (
     configure_local_provider,
     execute_python_turn,
 )
-from perdura.contracts.dashboard.steps import (
-    DashboardPromptRole,
-)
+from perdura.contracts.dashboard.code_runs import DashboardPromptRole
 from perdura.sdk import (
     Client,
     ContextCreateRequest,

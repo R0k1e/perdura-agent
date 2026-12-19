@@ -114,7 +114,7 @@ it.each(["succeeded", "failed", "cancelled"] as const)("keeps a settled %s Agent
   const recordedMessage = {
     channel: "selected-channel", message_id: "recorded-message", created_at: 1,
     data: { kind: "text", text: "Recorded question" }, attachments: [],
-    run_inbox_deliveries: [{ context_id: "owner", run_id: "diagnostic-run", phase: "consumed", step_id: "exact-step", run_failed: false }],
+    run_inbox_deliveries: [{ context_id: "owner", run_id: "diagnostic-run", phase: "consumed", code_run_id: "exact-code-run", run_failed: false }],
     meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true } },
   };
   vi.stubGlobal("fetch", createDashboardTestFetch(vi.fn(async (input: RequestInfo | URL, options?: RequestInit) => {
@@ -137,7 +137,7 @@ it.each(["succeeded", "failed", "cancelled"] as const)("keeps a settled %s Agent
   try {
     await act(async () => root.render(<QueryClientProvider client={client}>{inAgentEntry(<WorkConversationRoute target={target} focus={{ kind: "channel", channelId: "selected-channel" }} onNavigate={navigate} />)}</QueryClientProvider>));
     await act(async () => { await vi.waitFor(() => expect(container.querySelector(".task-chat-textarea")).not.toBeNull(), untilObserved); });
-    await act(async () => { await vi.waitFor(() => expect(container.querySelector('[aria-label="Jump to receiving step"]')).not.toBeNull(), untilObserved); });
+    await act(async () => { await vi.waitFor(() => expect(container.querySelector('[aria-label="Open the inference that read it"]')).not.toBeNull(), untilObserved); });
     expect(container.querySelectorAll('.personal-conversation > [role="status"]')).toHaveLength(0);
     const composer = container.querySelector<HTMLTextAreaElement>(".task-chat-textarea");
     expect(composer?.disabled).toBe(false);
@@ -153,8 +153,8 @@ it.each(["succeeded", "failed", "cancelled"] as const)("keeps a settled %s Agent
     });
     await act(async () => container.querySelector<HTMLButtonElement>(".task-chat-send")?.click());
     await act(async () => { await vi.waitFor(() => expect(sent).toEqual([{ path: "/ui-api/v1/contexts/owner/channels/selected-channel/messages", body: { message: "Continue this conversation", attachments: [], reply_to_message_id: null } }]), untilObserved); });
-    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Jump to receiving step"]')?.click());
-    expect(navigate).toHaveBeenCalledWith({ connectionId: "native", contextId: "owner", runId: "diagnostic-run" }, "records", { kind: "step", stepId: "exact-step" });
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Open the inference that read it"]')?.click());
+    expect(navigate).toHaveBeenCalledWith({ connectionId: "native", contextId: "owner", runId: "diagnostic-run" }, "records", { kind: "run" });
     await openConversationHistory(container);
     expect(container.querySelector(".personal-conversation-history")?.textContent).toContain("Recorded question");
     await act(async () => [...container.querySelectorAll<HTMLButtonElement>(".personal-conversation-history button")].find((button) => button.textContent?.includes("Recorded question"))?.click());
@@ -528,7 +528,7 @@ it("shows a Run failure directly after the message whose Run failed, before newe
   const message = {
     channel: "conversation", message_id: "moved-folder", created_at: 1,
     data: { kind: "text", text: "Are you still there? My folder moved." }, attachments: [],
-    run_inbox_deliveries: [{ context_id: "owner", run_id: "failed-run", phase: "consumed", step_id: "first", run_failed: true }],
+    run_inbox_deliveries: [{ context_id: "owner", run_id: "failed-run", phase: "consumed", code_run_id: "first", run_failed: true }],
     meta: { name: "message.text", origin: null, sender_endpoint_id: "operator", sender_name: "User", sender_is_user: true, sender_identity: { avatar_label: "U", display_name: "User", endpoint_id: "operator", endpoint_kind: "user", is_user: true } },
   };
   const newer = {
@@ -572,13 +572,13 @@ it("keeps a failed Run's note after its message while a newer message's Run work
   const failedMessage = {
     channel: "conversation", message_id: "failed-message", created_at: 1, attachments: [],
     data: { kind: "text", text: "Please do the thing." },
-    run_inbox_deliveries: [{ context_id: "owner", run_id: "failed-run", phase: "consumed", step_id: "first", run_failed: true }],
+    run_inbox_deliveries: [{ context_id: "owner", run_id: "failed-run", phase: "consumed", code_run_id: "first", run_failed: true }],
     meta: { name: "message.text", origin: null, ...sender },
   };
   const newer = {
     ...failedMessage, message_id: "newer-message", created_at: 3,
     data: { kind: "text", text: "Then do this instead." },
-    run_inbox_deliveries: [{ context_id: "owner", run_id: "newer-run", phase: "consumed", step_id: "second", run_failed: false }],
+    run_inbox_deliveries: [{ context_id: "owner", run_id: "newer-run", phase: "consumed", code_run_id: "second", run_failed: false }],
   };
   const failed = { context_id: "owner", run_id: "failed-run", name: "The thing", phase: "failed", admitted_at: 1, started_at: 1, settled_at: 2, failure: "The model refused the request.", failure_cause: "runtime_fault" };
   let newerPhase: "running" | "succeeded" = "running";
@@ -589,7 +589,7 @@ it("keeps a failed Run's note after its message while a newer message's Run work
     if (path.endsWith("/seen")) return Response.json({ channel_id: "conversation", last_seen_info_message_id: null });
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "conversation", name: "", created_at: 1, is_default: true }]);
     if (path.endsWith("/messages")) return Response.json({ messages: [newer, failedMessage], has_more: false, next_cursor: null, stream_cursor: "live" });
-    if (path.endsWith("/runs/failed-run")) return Response.json({ context_id: "owner", run_id: "failed-run", cursor: "1", observed_at: 3, run: failed, step_count: 1, steps: [], observed_namespace_step: null, configuration: { lineage: [], settings: {}, setting_origins: [], plugins: [], secrets: [], permission_scopes: [] } });
+    if (path.endsWith("/inferences/failed-run")) return Response.json({ context_id: "owner", run_id: "failed-run", cursor: "1", observed_at: 3, run: failed, code_run_count: 1, turn_count: 1, failed_code_run_count: 1, active_code_run_count: 0, configuration: { lineage: [], settings: {}, setting_origins: [], plugins: [], secrets: [], permission_scopes: [] } });
     if (path.endsWith("/progress")) return Response.json({ context_id: "owner", cursor: "1", observed_at: 3, pending_requests: [], attention_run_id: null, continuation_conditions: [], plan_counts: null, work_items: [], runs: [{ context_id: "owner", run_id: "newer-run", name: "Instead", phase: newerPhase, admitted_at: 3, started_at: 3, settled_at: newerPhase === "succeeded" ? 4 : null }] });
     if (/\/contexts\/[^/]+$/.test(path)) return Response.json({ context_id: "owner", layer: "workspace", parent_context_id: null, title: "Failing chat", instructions: "Do the thing", lifecycle: "open", revision: 1, cursor: "1", observed_at: 1, application_count: 0, responsible: null });
     return Response.json({});

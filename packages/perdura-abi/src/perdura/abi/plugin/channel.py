@@ -197,13 +197,22 @@ class ChannelMessageReplyParentView(BaseModel, frozen=True):
     preview: str = Field(min_length=1, max_length=512)
 
 
+class ChannelMessageOriginView(BaseModel, frozen=True):
+    """The execution that posted a Message."""
+
+    context_id: ContextId
+    # The Inference that submitted the CodeRun; absent for subscription code.
+    run_id: RunId | None
+    code_run_id: str
+
+
 class ChannelMessageMeta(BaseModel, frozen=True):
     name: str
     sender_endpoint_id: str
     sender_name: str
     sender_is_user: bool
     sender_identity: ChannelSenderIdentity
-    origin: CommunicationSource | None
+    origin: ChannelMessageOriginView | None
     reply_parent: ChannelMessageReplyParentView | None = None
     reply_summary: ChannelMessageReplySummaryView | None = None
 
@@ -227,28 +236,9 @@ class ChannelRunInboxDeliveryView(BaseModel, frozen=True):
     context_id: ContextId
     run_id: RunId
     phase: RunInboxDeliveryPhase
-    step_id: StepId | None
-    inference_operation_id: OperationId | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
     # The receiving Run failed and nothing will replace it by itself, so the
     # Message it took in stays answered by that failure.
     run_failed: bool
-
-    @model_validator(mode="after")
-    def _validate_receiving_execution(self) -> Self:
-        match self.phase:
-            case RunInboxDeliveryPhase.PENDING:
-                valid = self.step_id is None and self.inference_operation_id is None
-            case RunInboxDeliveryPhase.RESERVED:
-                valid = self.step_id is not None and self.inference_operation_id is None
-            case RunInboxDeliveryPhase.CONSUMED:
-                valid = (self.step_id is None) != (self.inference_operation_id is None)
-        if not valid:
-            raise ValueError(
-                "Inbox delivery requires the receiving execution for its phase"
-            )
-        return self
 
 
 class ChannelMessageDataKind(StrEnum):
@@ -543,6 +533,7 @@ __all__ = (
     "ChannelMessageData",
     "ChannelMessageDataKind",
     "ChannelMessageMeta",
+    "ChannelMessageOriginView",
     "ChannelMessageReplyParentView",
     "ChannelMessageReplySummaryView",
     "ChannelMessageView",

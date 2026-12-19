@@ -17,8 +17,8 @@ _F = DashboardQueryFamily
 CONTEXT_FAMILIES = frozenset(family for family in _F if family is not _F.BACKEND)
 
 _CONVERSATION = frozenset({_F.CONVERSATION, _F.ATTENTION, _F.CONTEXTS})
-_EXECUTION = frozenset({_F.RUNS, _F.RUN_DETAIL, _F.STEPS, _F.PROGRESS})
-_LIFECYCLE = frozenset({_F.CONTEXTS, _F.CONTEXT_DETAIL, _F.RUNS, _F.PROGRESS})
+_EXECUTION = frozenset({_F.INFERENCES, _F.INFERENCE_DETAIL, _F.CODE_RUNS, _F.PROGRESS})
+_LIFECYCLE = frozenset({_F.CONTEXTS, _F.CONTEXT_DETAIL, _F.INFERENCES, _F.PROGRESS})
 _SETTINGS = frozenset({_F.SETTINGS, _F.CONTEXT_DETAIL})
 
 # Exact names win over the namespace prefixes below.
@@ -81,6 +81,19 @@ _BY_PREFIX: tuple[tuple[str, frozenset[_F]], ...] = (
             _F.RESULTS,
         },
     ),
+    (
+        "code_run.",
+        _EXECUTION
+        | {
+            _F.CONTEXTS,
+            _F.CONTEXT_DETAIL,
+            _F.ATTENTION,
+            _F.CONVERSATION,
+            _F.RESULTS,
+            _F.FILES,
+        },
+    ),
+    ("inference.", _EXECUTION | {_F.CONTEXTS, _F.CONVERSATION}),
     ("syscall.", _EXECUTION),
     ("plugin.", _EXECUTION),
     ("communication.", _CONVERSATION),

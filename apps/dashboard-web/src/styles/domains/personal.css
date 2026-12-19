@@ -273,10 +273,10 @@
 .recorded-work-note:focus-visible,
 .records-row-end[data-tone="error"] { color: var(--status-error); }
 .records-group-members { padding: 0; list-style: none; }
-.records-step.btn { justify-content: flex-start; flex-wrap: wrap; gap: var(--spacing-tight) var(--spacing-normal); padding: 0; color: var(--text-tertiary); font-size: var(--role-meta-size); text-align: start; white-space: normal; }
+.records-code-run.btn { justify-content: flex-start; flex-wrap: wrap; gap: var(--spacing-tight) var(--spacing-normal); padding: 0; color: var(--text-tertiary); font-size: var(--role-meta-size); text-align: start; white-space: normal; }
 .records-more { place-items: center; min-height: 48px; }
-.records-step-failed { color: var(--status-error); font-weight: var(--weight-regular); }
-.subject-row-copy > .run-step-unsummarized { color: var(--text-tertiary); font-style: italic; }
+.records-code-run-failed { color: var(--status-error); font-weight: var(--weight-regular); }
+.subject-row-copy > .run-code-run-unsummarized { color: var(--text-tertiary); font-style: italic; }
 .workspace-overview { min-width: 0; }
 .workspace-overview .product-section { padding: 0; border: 0; background: transparent; }
 .personal-page-description { max-width: 62ch; line-height: 1.7; }
@@ -594,7 +594,7 @@
 .context-controls { padding-bottom: var(--section-gap); }
 .personal-application-bar > .btn { margin-inline-start: auto; }
 .records-group-members { margin: 0; padding: 0 0 var(--spacing-tight); }
-.records-step-failed { padding-inline-start: calc(1.25 * var(--spacing-normal)); }
+.records-code-run-failed { padding-inline-start: calc(1.25 * var(--spacing-normal)); }
 .page-head .context-controls, .page-head .personal-progress-goal { padding-block-end: 0; }
 .personal-page-description { margin: 0; padding: var(--spacing-normal) 0 0; }
 .open-request-body .personal-inline-decision .chat-bubble--interaction { margin: 0; }

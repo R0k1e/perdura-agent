@@ -13,7 +13,7 @@ import type { DashboardContextDirectoryItemViewOutput } from "@/generated/ui/sch
 
 it("refreshes activity, ties, membership and metadata from the current directory snapshot", async () => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true; window.localStorage.clear();
-  const row = (context_id: string, latest_step_activity_at: number | null): DashboardContextDirectoryItemViewOutput => ({ waits_only_for_reply: false, layer: "workspace", context_id, parent_context_id: null, availability: "available", title: context_id, instructions: null, lifecycle: "open", revision: 1, latest_step_activity_at, pending_request_count: 0, failed_run_count: 0 });
+  const row = (context_id: string, latest_activity_at: number | null): DashboardContextDirectoryItemViewOutput => ({ waits_only_for_reply: false, layer: "workspace", context_id, parent_context_id: null, availability: "available", title: context_id, instructions: null, lifecycle: "open", revision: 1, latest_activity_at, pending_request_count: 0, failed_run_count: 0 });
   const container = document.createElement("div"); const root = createRoot(container);
   const render = async (items: readonly DashboardContextDirectoryItemViewOutput[]) => { await act(async () => root.render(<NoticeStoreProvider><WorkDirectory receivedAt={Date.now()} observedAt={110} personalContextId="personal" connectionId="remote" items={items} onOpen={vi.fn()} /></NoticeStoreProvider>)); };
   const ids = () => [...container.querySelectorAll("article")].map((article) => article.getAttribute("data-context-id"));
@@ -73,7 +73,7 @@ describe("work owner availability", () => {
     await act(async()=>root.unmount());
   });
 
-  it("orders recent Step activity first and keeps ties and empty timestamps stable through archive filtering", async () => {
+  it("orders recent CodeRun activity first and keeps ties and empty timestamps stable through archive filtering", async () => {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     window.localStorage.clear();
     writeWorkDirectoryPreferences(window.localStorage, {
@@ -88,7 +88,7 @@ describe("work owner availability", () => {
     ].map(({ contextId, activity }) => ({
       context_id: contextId, parent_context_id: null, layer: "workspace" as const, availability: "available" as const,
       title: contextId, waits_only_for_reply: false, instructions: null, lifecycle: contextId.startsWith("archived-") ? "closed" as const : "open" as const, revision: 1,
-      pending_request_count: 0, failed_run_count: 0, unavailable_reason: null, latest_step_activity_at: activity,
+      pending_request_count: 0, failed_run_count: 0, unavailable_reason: null, latest_activity_at: activity,
     }));
     const container = document.createElement("div");
     const root = createRoot(container);
@@ -108,10 +108,10 @@ it("uses the personal Agent identity for directory exclusion and remains contact
   globalThis.IS_REACT_ACT_ENVIRONMENT = true; window.localStorage.clear();
   const item = { waits_only_for_reply: false, layer: "workspace" as const, parent_context_id: null, availability: "available" as const, title: "Same name", instructions: "Review sources", lifecycle: "open" as const, revision: 1, pending_request_count: null, failed_run_count: null };
   const container = document.createElement("div"); const root = createRoot(container);
-  await act(async () => root.render(<NoticeStoreProvider><WorkDirectory receivedAt={Date.now()} observedAt={110} personalContextId="personal" connectionId="native" onOpen={vi.fn()} items={[{ ...item, layer: "personal", context_id: "personal" }, { ...item, context_id: "work", latest_step_activity_at: 1700000000, latest_run: { context_id: "work", run_id: "run", name: "Source review", phase: "succeeded", admitted_at: 1, settled_at: 2 } }]} /></NoticeStoreProvider>));
+  await act(async () => root.render(<NoticeStoreProvider><WorkDirectory receivedAt={Date.now()} observedAt={110} personalContextId="personal" connectionId="native" onOpen={vi.fn()} items={[{ ...item, layer: "personal", context_id: "personal" }, { ...item, context_id: "work", latest_activity_at: 1700000000, latest_run: { context_id: "work", run_id: "run", name: "Source review", phase: "succeeded", admitted_at: 1, settled_at: 2 } }]} /></NoticeStoreProvider>));
   expect([...container.querySelectorAll("article")].map((card) => card.getAttribute("data-context-id"))).toEqual(["work"]);
   expect(container.querySelector(".personal-work-card-title [role=status]")?.textContent).toBe(t("personal.agentLine.idle"));
-  expect(container.querySelector("time")?.textContent).toBe(t("personal.lastStepActivity", { time: formatAbsoluteInstant(1700000000) }));
+  expect(container.querySelector("time")?.textContent).toBe(t("personal.lastCodeRunActivity", { time: formatAbsoluteInstant(1700000000) }));
   expect(container.querySelector(".layout-stat-strip")?.textContent).toBe("");
   await act(async () => root.unmount());
 });
@@ -121,9 +121,9 @@ it("renders canonical preview and known positive counts while keeping unknown ob
   const container = document.createElement("div"); const root = createRoot(container);
   const base = { waits_only_for_reply: false, layer: "workspace" as const, parent_context_id: null, availability: "available" as const, instructions: "Check the original references", lifecycle: "open" as const, revision: 1, pending_request_count: 0, failed_run_count: 0 };
   await act(async () => root.render(<NoticeStoreProvider><WorkDirectory receivedAt={Date.now()} observedAt={110} personalContextId={null} connectionId="remote" onOpen={vi.fn()} items={[
-    { ...base, context_id: "decision-work", title: "Source review", contextual_preview: { context_id: "decision-work", channel_id: "operator", message_id: "choose", title: "Choose the primary source", description: "Two recorded sources disagree", permissions: [], asked_at: 1 }, active_work_item_count: 2, result_head_count: 1, pending_request_count: 1, latest_step_activity_at: 10 },
-    { ...base, context_id: "unknown-work", title: "Unknown observations", contextual_preview: null, active_work_item_count: null, result_head_count: null, pending_request_count: null, failed_run_count: null, latest_step_activity_at: null },
-    { ...base, context_id: "empty-work", title: "No recorded counts", contextual_preview: null, active_work_item_count: 0, result_head_count: 0, latest_step_activity_at: null },
+    { ...base, context_id: "decision-work", title: "Source review", contextual_preview: { context_id: "decision-work", channel_id: "operator", message_id: "choose", title: "Choose the primary source", description: "Two recorded sources disagree", permissions: [], asked_at: 1 }, active_work_item_count: 2, result_head_count: 1, pending_request_count: 1, latest_activity_at: 10 },
+    { ...base, context_id: "unknown-work", title: "Unknown observations", contextual_preview: null, active_work_item_count: null, result_head_count: null, pending_request_count: null, failed_run_count: null, latest_activity_at: null },
+    { ...base, context_id: "empty-work", title: "No recorded counts", contextual_preview: null, active_work_item_count: 0, result_head_count: 0, latest_activity_at: null },
   ]} /></NoticeStoreProvider>));
   const cards = [...container.querySelectorAll("article")];
   expect(cards[0].querySelector(".personal-work-preview")?.hasAttribute("data-tooltip-truncated")).toBe(true);

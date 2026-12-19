@@ -9,7 +9,7 @@ from perdura.app.receipt_buckets import (
     ReceiptBucket,
     ReceiptBuckets,
 )
-from perdura.app.receipt_step_facts import ReceiptStepFact
+from perdura.app.receipt_code_run_facts import ReceiptCodeRunFact
 from perdura.app.receipt_work_history import ReceiptWorkHistory
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
@@ -73,7 +73,8 @@ _BUCKET_DIGEST = structure_digest(ReceiptBucket)
 # Advanced when the meaning of kept totals changes without a change of shape,
 # so a store kept under the earlier rule rebuilds them from history.
 # 2: a Step that served several Work items counts toward each of them.
-_COUNTING_REVISION = 2
+# 3: CodeRuns and the model calls behind them count beside Steps.
+_COUNTING_REVISION = 3
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,7 @@ def changed_receipt_buckets(
     state: ContextState, plan: ActorStateCommitPlan, kept: ReceiptBuckets
 ) -> ReceiptBucketUpdate:
     settled: dict[StepId, StepProjection] = {}
+    recorded: list[ReceiptCodeRunFact] = []
     for delta in plan.partition_deltas:
         if delta.partition is ActorStatePartition.CONTEXT_STEP:
             # This partition stores Context Steps in conversation order.
@@ -107,6 +109,19 @@ def changed_receipt_buckets(
                 step = state.steps[record.ordinal]
                 if step.terminal_at is not None:
                     settled[step.step_id] = step
+        elif delta.partition is ActorStatePartition.CONTEXT_CODE_RUN_RECORD:
+            recorded.extend(
+                ReceiptCodeRunFact.from_record(state, code_run)
+                for record in delta.upserts
+                if (code_run := state.code_runs.records[record.ordinal]).settled_at
+                is not None
+            )
+        elif delta.partition is ActorStatePartition.CONTEXT_INFERENCE_TURN:
+            recorded.extend(
+                ReceiptCodeRunFact.from_turn(turn)
+                for record in delta.upserts
+                if (turn := state.code_runs.turns[record.ordinal]).code_run_id is None
+            )
         elif delta.partition is ActorStatePartition.CONTEXT_OPERATION:
             for record in delta.upserts:
                 operation = state.operations.operations[record.ordinal]
@@ -119,16 +134,19 @@ def changed_receipt_buckets(
                         step = state.step(step_id)
                         if step.terminal_at is not None:
                             settled[step_id] = step
-    if not settled:
+    if not settled and not recorded:
         return _NO_BUCKET_CHANGES
-    if kept.last_step is not None and any(
-        step.seq <= kept.last_step for step in settled.values()
+    facts = [
+        ReceiptCodeRunFact.from_step(state, step)
+        for step in sorted(settled.values(), key=lambda step: step.seq)
+    ]
+    if kept.last_number is not None and any(
+        fact.number <= kept.last_number for fact in facts
     ):
         # A late operation or Work mutation can revise a settled Step. The
         # ordinary settlement path appends; a correction replaces the projection.
         return rebuild_receipt_buckets(state)
-    steps = ReceiptStepFact.from_steps(state, settled.values())
-    return ReceiptBucketUpdate(kept.adding(steps))
+    return ReceiptBucketUpdate(kept.adding((*facts, *recorded)))
 
 
 def read_receipt_buckets_on(

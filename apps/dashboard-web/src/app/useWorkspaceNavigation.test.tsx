@@ -87,9 +87,9 @@ describe("native navigation commit", () => {
     expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ searchOpen: false, contextTarget: { ...target, runId: null }, contextFocus: { kind: "file", root: "workspace", path: "note.md" } });
     await act(async () => root.unmount());
   });
-  it.each(["settings", "receipts", "history"] as const)("leaves a direct Step body for global %s without previewing its inherited focus", async center => {
+  it.each(["settings", "receipts", "history"] as const)("leaves a direct CodeRun body for global %s without previewing its inherited focus", async center => {
     const target = { connectionId: "remote", contextId: "owner", runId: "run" };
-    const focus = { kind: "step", stepId: "direct-step" } as const;
+    const focus = { kind: "code_run", codeRunId: "direct-code-run" } as const;
     const query = new URLSearchParams({ center: "work", connection: target.connectionId, context: target.contextId, run: target.runId, page: "records", item: JSON.stringify(focus) });
     window.history.replaceState(null, "", `/dashboard/?${query}`);
     useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: target, selectedContextPage: "records", contextFocus: focus });
@@ -101,9 +101,9 @@ describe("native navigation commit", () => {
       expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center, contextTarget: null, contextFocus: null, preview: null, searchOpen: false });
     } finally { await act(async () => root.unmount()); }
   });
-  it("opens Search over a direct Step body without treating its existing focus as a new evidence request", async () => {
+  it("opens Search over a direct CodeRun body without treating its existing focus as a new evidence request", async () => {
     const target = { connectionId: "remote", contextId: "owner", runId: "run" };
-    const focus = { kind: "step", stepId: "direct-step" } as const;
+    const focus = { kind: "code_run", codeRunId: "direct-code-run" } as const;
     const query = new URLSearchParams({ center: "work", connection: target.connectionId, context: target.contextId, run: target.runId, page: "records", item: JSON.stringify(focus) });
     window.history.replaceState(null, "", `/dashboard/?${query}`);
     useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: target, selectedContextPage: "records", contextFocus: focus });
@@ -115,18 +115,18 @@ describe("native navigation commit", () => {
       expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "work", contextTarget: target, contextPage: "records", contextFocus: focus, preview: null, searchOpen: true });
     } finally { await act(async () => root.unmount()); }
   });
-  it("previews the exact remote Step without selecting its owner and clears it on a global move", async () => {
+  it("previews the exact remote CodeRun without selecting its owner and clears it on a global move", async () => {
     const target = { connectionId: "remote", contextId: "context:one", runId: "run:opaque" };
     function Navigation() {
       const navigation = useWorkspaceNavigation();
-      return <><button onClick={() => navigation.openContext(target, "records", { kind: "step", stepId: "step:exact" })}>Evidence</button><button onClick={() => navigation.openCenter("settings")}>Settings</button></>;
+      return <><button onClick={() => navigation.openContext(target, "records", { kind: "code_run", codeRunId: "step:exact" })}>Evidence</button><button onClick={() => navigation.openCenter("settings")}>Settings</button></>;
     }
     const container = document.createElement("div");
     const root = createRoot(container);
     await act(async () => root.render(<WorkspaceShellStoreProvider><Navigation /></WorkspaceShellStoreProvider>));
     await act(async () => container.querySelectorAll("button")[0]?.click());
     expect(useWorkspaceStore.getState().selectedContextTarget).toBeNull();
-    expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "home", contextTarget: null, contextFocus: null, preview: { target, focus: { kind: "step", stepId: "step:exact" } } });
+    expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "home", contextTarget: null, contextFocus: null, preview: { target, focus: { kind: "code_run", codeRunId: "step:exact" } } });
     await act(async () => container.querySelectorAll("button")[1]?.click());
     expect(useWorkspaceStore.getState().selectedContextTarget).toBeNull();
     expect(readWorkspaceUrlSnapshot(window.location.search)).toMatchObject({ center: "settings", contextTarget: null, contextFocus: null });
@@ -171,12 +171,12 @@ it("opens a workspace conversation in the chat column with that workspace's page
 it.each([
   { focus: { kind: "work_item" as const, workItemId: "work-source" }, modal: true },
   { focus: { kind: "event" as const, eventId: "event-source", activityId: null }, modal: true },
-  { focus: { kind: "step" as const, stepId: "step-source" }, modal: true },
+  { focus: { kind: "code_run" as const, codeRunId: "code-run-source" }, modal: true },
   { focus: { kind: "file" as const, root: "workspace" as const, path: "notes.txt" }, modal: false },
 ])("opens a Personal Agent message from $focus.kind while preserving body evidence and history depth", async ({ focus, modal }) => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-  const target = { connectionId: "native", contextId: "body-owner", runId: focus.kind === "step" ? "recorded-run" : null };
-  useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: target, selectedContextPage: focus.kind === "file" ? "files" : focus.kind === "step" ? "records" : "progress", contextFocus: focus });
+  const target = { connectionId: "native", contextId: "body-owner", runId: focus.kind === "code_run" ? "recorded-run" : null };
+  useWorkspaceStore.setState({ activeCenterKind: "work", selectedContextTarget: target, selectedContextPage: focus.kind === "file" ? "files" : focus.kind === "code_run" ? "records" : "progress", contextFocus: focus });
   window.history.replaceState(null, "", `/dashboard/ui?center=work&connection=native&context=body-owner&item=${encodeURIComponent(JSON.stringify(focus))}`);
   const historyDepth = window.history.length;
   function Reference() {
@@ -197,15 +197,13 @@ it.each([
   { kind: "work_item", workItemId: "plan" },
   { kind: "resource", resourceId: "artifact" },
   { kind: "application", applicationId: "application" },
-  { kind: "step", stepId: "step" },
-  { kind: "handle", stepId: "step", publicPath: "me.source" },
-  { kind: "variable", stepId: "step", publicPath: "answer" },
+  { kind: "code_run", codeRunId: "code_run" },
   { kind: "memory", path: "notes" },
 ] satisfies ContextFocus[])("opens $kind evidence over a searched Activity origin without selecting its owner", async focus => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const history = { kind: "history" as const, filter: "all" as const, range: "week" as const, workItemId: null, eventId: null };
   useWorkspaceStore.setState({ activeCenterKind: "history", selectedContextTarget: null, selectedContextPage: "progress", contextFocus: history, preview: null, searchOpen: true, searchQuery: "source", selectedSettingsSection: null, selectedPluginTarget: null });
-  const target = { connectionId: "remote", contextId: "evidence-owner", runId: ["step", "handle", "variable"].includes(focus.kind) ? "recorded-run" : null };
+  const target = { connectionId: "remote", contextId: "evidence-owner", runId: focus.kind === "code_run" ? "recorded-run" : null };
   function Evidence() { const navigation = useWorkspaceNavigation(); return <button onClick={() => navigation.openContext(target, "records", focus)}>Evidence</button>; }
   const container = document.createElement("div"); const root = createRoot(container);
   await act(async () => root.render(<WorkspaceShellStoreProvider><Evidence /></WorkspaceShellStoreProvider>));

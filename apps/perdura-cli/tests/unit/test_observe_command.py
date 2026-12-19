@@ -301,7 +301,7 @@ def test_recorded_observe_reads_while_execution_instance_is_owned(tmp_path, caps
             if command == "context":
                 assert payload["context_id"] == "recorded-context"
             elif command == "usage":
-                assert payload["summary"]["step_count"] == 0
+                assert payload["summary"]["model_call_count"] == 0
             else:
                 assert payload == []
 
@@ -361,8 +361,8 @@ class Reads(LongContextObservabilityReads):
             raise LookupError("Unknown usage owner")
         return UsageView(
             summary=UsageSummaryView(
-                step_count=1,
-                realized_hit_step_count=1,
+                model_call_count=1,
+                cache_hit_count=1,
                 total_input_tokens=1000,
                 total_cached_input_tokens=400,
                 total_uncached_input_tokens=600,
@@ -396,7 +396,9 @@ async def test_context_matches_the_direct_native_provider_totals() -> None:
     )
     direct = await services.provider.context_summary(LONG_CONTEXT_ID)
     assert result.usage.model_dump(mode="json") == direct.usage.model_dump(mode="json")
-    assert result.tools.model_dump(mode="json") == direct.tools.model_dump(mode="json")
+    assert result.operations.model_dump(mode="json") == direct.operations.model_dump(
+        mode="json"
+    )
 
 
 async def test_usage_preserves_the_provider_summary() -> None:
@@ -407,8 +409,8 @@ async def test_usage_preserves_the_provider_summary() -> None:
     )
     assert result.summary.model_dump(mode="json") == UsageView(
         summary=UsageSummaryView(
-            step_count=1,
-            realized_hit_step_count=1,
+            model_call_count=1,
+            cache_hit_count=1,
             total_input_tokens=1000,
             total_cached_input_tokens=400,
             total_uncached_input_tokens=600,
@@ -601,6 +603,9 @@ def test_trace_command_wires_trace_id_into_the_query(
     printed = json.loads(capsys.readouterr().out)
     assert len(printed) == 1
     assert printed[0]["trace_id"] == "trace-recorded"
+    # A span an execution recorded as a Step reads as the CodeRun it was.
+    assert printed[0]["name"] == "code_run"
+    assert printed[0]["code_run_id"] == "step-0"
 
 
 def test_observe_cli_projects_context_usage_and_trace_without_execution_selectors() -> (

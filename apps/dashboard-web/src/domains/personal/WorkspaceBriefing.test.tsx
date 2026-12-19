@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { untilObserved } from "@/__tests__/observedUpdate";
 import { createDashboardTestFetch } from "@/__tests__/dashboardTestFetch";
+import { recordedCodeRun } from "@/__tests__/codeRunRecords";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -20,12 +21,13 @@ vi.mock("./PendingDecision", () => ({ PendingDecision: ({ messageId, contextId, 
 
 afterEach(() => { vi.restoreAllMocks(); openCenter.mockClear(); });
 
+const failedInference = [recordedCodeRun({ context_id: "workspace", run_id: "failed", code_run_id: "first", number: 0 }), recordedCodeRun({ context_id: "workspace", run_id: "failed", code_run_id: "broken", number: 1, status: "failed" })];
 const target = { connectionId: "remote", contextId: "workspace", runId: null };
 const run = { context_id: "workspace", run_id: "run", name: "Report", phase: "succeeded" as const, admitted_at: 1, started_at: 1, settled_at: 2, wait_reason: null, failure: null };
 const result = (id: string): DashboardContextResultViewOutput => ({ unseen: false, context_id: "worker", source_context_id: "worker", source_run_id: "execution", result_id: id, title: `Report ${id}`, resources: [{ resource_id: `${id}-body`, name: "findings.md", media_type: "text/markdown" }], primary_resource_id: `${id}-body`, work_item_id: "work", version: 1, committed_at: 1 });
 const progressOf = (overrides: Partial<DashboardContextProgressViewOutput> = {}): DashboardContextProgressViewOutput => ({ context_id: "workspace", observed_at: 1, cursor: "cursor", continuation_conditions: [], waits_only_for_reply: false, runs: [run], work_items: [], pending_requests: [], plan_counts: null, attention_run_id: null, ...overrides });
 
-const receiptSummary = { context_id: "workspace", cursor: "cursor", observed_at: 1, created_at: 1, originating_requests: [], outcome_at: null, elapsed_seconds: 60, active_seconds: 1, waiting_on_person_seconds: 1, step_count: 1, request_count: 0, open_request_count: 0, input_tokens: 12, output_tokens: 8, cost: 0.02, cost_basis: "billed" as const };
+const receiptSummary = { context_id: "workspace", cursor: "cursor", observed_at: 1, created_at: 1, originating_requests: [], outcome_at: null, elapsed_seconds: 60, active_seconds: 1, waiting_on_person_seconds: 1, code_run_count: 1, request_count: 0, open_request_count: 0, input_tokens: 12, output_tokens: 8, cost: 0.02, cost_basis: "billed" as const };
 const row = (goal: string, outcome: DashboardReceiptRowOutput["outcome"], updated_at: number, extra: Partial<DashboardReceiptRowOutput> = {}): DashboardReceiptRowOutput => ({
   context_id: "workspace", work_item_id: goal, goal, phase: "active", outcome, updated_at, summary: receiptSummary, results: [], pending_requests: [], unseen: false, unread_message_count: 0, version: 0, ...extra,
 });
@@ -38,7 +40,7 @@ async function render({ progress = progressOf(), rows = [] as DashboardReceiptRo
     if (init?.method === "POST" && path.endsWith(":retry")) { writes.push({ path, body: JSON.parse(String(init.body)) }); return Response.json({ context_id: "workspace", control_revision: 2, status: "working" }); }
     if (init?.method === "POST" || init?.method === "PATCH") { writes.push({ path, body: JSON.parse(String(init.body)) }); return Response.json({ context_id: "workspace", title: "W", instructions, revision: 2, title_source: "manual", message_id: "m", channel_id: "c" }); }
     if (path.endsWith("/channels")) return Response.json([{ channel_id: "conversation", name: "Conversation", members: [], created_at: 1, is_default: true }]);
-    if (path.endsWith("/steps")) return Response.json({ context_id: "workspace", run_id: "failed", observed_at: 1, items: [{ context_id: "workspace", run_id: "failed", step_id: "first", step_seq: 0, status: "completed", admitted_at: 1 }, { context_id: "workspace", run_id: "failed", step_id: "broken", step_seq: 1, status: "failed", admitted_at: 2 }], next_cursor: null });
+    if (path.endsWith("/code-runs")) return Response.json({ context_id: "workspace", run_id: "failed", total: 2, items: [...failedInference], next_after: null });
     if (path.endsWith("/events")) return Response.json([]);
     if (path.includes("/resources/")) return new Response("Recorded findings", { headers: { "Content-Type": "text/markdown" } });
     return Response.json({});
@@ -47,8 +49,7 @@ async function render({ progress = progressOf(), rows = [] as DashboardReceiptRo
   client.setQueryData(queryKeys.contextResults("remote", "workspace"), { context_id: "workspace", cursor: "cursor", observed_at: 1, items: [] });
   client.setQueryData(queryKeys.contextDetail("remote", "workspace"), { context_id: "workspace", layer: "workspace", parent_context_id: null, title: "W", instructions, lifecycle: "open", revision: 1, cursor: "c", observed_at: 1, application_count: 0, responsible: null, ...(folder === null ? {} : { workspace_folder: { path: folder, git_repository: false } }) });
   client.setQueryData(queryKeys.contextState("remote", "workspace"), { context_id: "workspace", control_revision: 1, status });
-  client.setQueryData(queryKeys.workspaceReceipts("remote", "workspace"), { context_id: "workspace", title: "W", items: rows, totals: receiptSummary, unattributed: { ...receiptSummary, active_seconds: 0, step_count: 0 }, pending_requests: progress.pending_requests });
-  client.setQueryData([...queryKeys.contextRun("remote", "workspace", "failed"), "steps"], { pages: [{ items: [{ step_id: "first", step_seq: 0, status: "completed" }, { step_id: "broken", step_seq: 1, status: "failed" }] }], pageParams: [null] });
+  client.setQueryData(queryKeys.workspaceReceipts("remote", "workspace"), { context_id: "workspace", title: "W", items: rows, totals: receiptSummary, unattributed: { ...receiptSummary, active_seconds: 0, code_run_count: 0 }, pending_requests: progress.pending_requests });
   const container = document.createElement("div"), root = createRoot(container), navigate = vi.fn();
   await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceBriefing api={createApiClient("https://owner.example")} target={target} progress={progress} directory={directory} onNavigate={navigate} /></QueryClientProvider>));
   await act(async () => { await vi.waitFor(() => expect(container.querySelector(".workspace-overview")).not.toBeNull(), untilObserved); });
@@ -99,18 +100,18 @@ it("pages through pending responses and opens the selected request’s Work rece
   await view.done();
 });
 
-it("states a failed job's cause, retries through the retry control and links to settings and the failed step", async () => {
+it("states a failed job's cause, retries through the retry control and links to settings and the failed CodeRun", async () => {
   const failed = { ...run, run_id: "failed", phase: "failed" as const, failure: "Run environment unavailable; stage=lifecycle reason=hatch_build.py:165", failure_cause: "environment_failed" as const };
   const view = await render({ progress: progressOf({ runs: [run, { ...failed, admitted_at: 5 }] }), status: "failed" });
   const card = view.container.querySelector(".workspace-overview-failure");
   expect(card?.querySelector(".run-failure-cause")).not.toBeNull();
   const diagnosticText = failed.failure;
   expect(card?.querySelector(".failure-note__details")?.textContent).toContain(diagnosticText);
-  const [retry, settings, step] = [...(card?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+  const [retry, settings, codeRun] = [...(card?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
   await act(async () => settings?.click());
   expect(openCenter).toHaveBeenCalledWith("settings", "push", { settingsSection: "models" });
-  await act(async () => step?.click());
-  expect(view.navigate).toHaveBeenCalledWith({ ...target, runId: "failed" }, "records", { kind: "step", stepId: "broken" });
+  await act(async () => codeRun?.click());
+  expect(view.navigate).toHaveBeenCalledWith({ ...target, runId: "failed" }, "records", { kind: "code_run", codeRunId: "broken" });
   await act(async () => retry?.click());
   await vi.waitFor(() => expect(view.writes).toEqual([{ path: "/ui-api/v1/contexts/workspace:retry", body: { expected_revision: 1 } }]), untilObserved);
   await view.done();
@@ -172,7 +173,7 @@ it("states the same active time on a Work row and on the receipt the row opens",
   await view.done();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   client.setQueryData(queryKeys.itemReceipt(opened.connectionId, opened.contextId, focus.workItemId), {
-    workspace_title: "W", activity: [], step_counts: {}, stopped_run: null,
+    workspace_title: "W", activity: [], code_run_counts: {}, stopped_run: null,
     item: { context_id: opened.contextId, work_item_id: focus.workItemId, goal: "Delivered item", summary, results: [], outcome: "delivered" },
   });
   const container = document.createElement("div"), root = createRoot(container);

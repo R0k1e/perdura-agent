@@ -1,12 +1,12 @@
 export const zhCNFailure = {
   agentNote: "Perdura 备注：{note}",
-  step: {
-    inputValidation: "这一步收到的输入无效。",
+  codeRun: {
+    inputValidation: "代码收到的输入无效。",
     policyDenied: "所需权限未获允许。",
-    executionFailed: "这一步运行的代码报错了。",
-    browserCrashed: "浏览器崩溃了，这一步无法继续。",
+    executionFailed: "运行的代码报错了。",
+    browserCrashed: "浏览器崩溃了，代码无法继续。",
     sandboxFailed: "运行环境发生故障。",
-    resourceExhausted: "这一步超出了资源限制。",
+    resourceExhausted: "代码超出了资源限制。",
     unknown: "没有记录失败原因。",
   },
 

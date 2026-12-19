@@ -59,7 +59,9 @@ async def test_resuming_an_idle_context_does_not_invent_work(
         async with open_lane_host(root) as restarted:
             observed = await restarted.http.get(f"/api/v1/contexts/{owner}/state")
             assert observed.json()["status"] == "idle"
-            records = await restarted.http.get(f"/ui-api/v1/contexts/{owner}/runs")
+            records = await restarted.http.get(
+                f"/ui-api/v1/contexts/{owner}/inferences"
+            )
             assert records.json()["items"] == []
             assert inference.request_count == 0
 
@@ -167,7 +169,9 @@ async def test_a_read_handle_notification_does_not_wake_a_settled_context(
         async with open_lane_host(root) as restarted:
             state = await restarted.http.get(f"/api/v1/contexts/{owner}/state")
             assert state.json()["status"] == "idle"
-            records = await restarted.http.get(f"/ui-api/v1/contexts/{owner}/runs")
+            records = await restarted.http.get(
+                f"/ui-api/v1/contexts/{owner}/inferences"
+            )
             assert len(records.json()["items"]) == 1
             assert inference.request_count == 1
 
@@ -293,7 +297,7 @@ async def test_recorded_step_inspection_survives_a_concurrent_context_control(
             async def inspect() -> None:
                 responses.append(
                     await host.http.get(
-                        f"/ui-api/v1/contexts/{owner}/runs/{step.run_id}/steps/{step.step_id}/full-context"
+                        f"/ui-api/v1/contexts/{owner}/code-runs/{step.step_id}/prompt"
                         if recorded_step
                         else f"/ui-api/v1/contexts/{owner}/applications"
                     )
@@ -316,4 +320,4 @@ async def test_recorded_step_inspection_survives_a_concurrent_context_control(
             (response,) = responses
             assert response.status_code == 200, response.text
             if recorded_step:
-                assert response.json()["step_id"] == str(step.step_id)
+                assert response.json()["code_run_id"] == str(step.step_id)

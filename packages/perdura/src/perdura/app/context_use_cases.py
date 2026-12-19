@@ -62,6 +62,10 @@ from perdura.contracts.dashboard.contexts import (
     DashboardWorkspaceResultListView,
 )
 from perdura.contracts.dashboard.deliveries import DashboardDeliveryPage
+from perdura.contracts.dashboard.inferences import (
+    DashboardInferenceDetailView,
+    DashboardInferenceListView,
+)
 from perdura.contracts.dashboard.receipts import (
     DashboardItemReceipt,
     DashboardReceiptPeriod,
@@ -69,10 +73,6 @@ from perdura.contracts.dashboard.receipts import (
     DashboardWorkspaceReceipts,
 )
 from perdura.contracts.dashboard.result_page import DashboardResultPage
-from perdura.contracts.dashboard.runs import (
-    DashboardRunDetailView,
-    DashboardRunListView,
-)
 from perdura.contracts.dashboard.work_items import (
     DashboardContextWorkItemDetailView,
     DashboardPersonalDelegationView,
@@ -238,10 +238,10 @@ class ContextApplicationService(Protocol):
     ) -> Result[DashboardContextApplicationListView, BoundaryError]: ...
     async def runs(
         self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardRunListView, BoundaryError]: ...
+    ) -> Result[DashboardInferenceListView, BoundaryError]: ...
     async def run(
         self, call: BoundaryCallContext, context_id: ContextId, run_id: RunId
-    ) -> Result[DashboardRunDetailView, BoundaryError]: ...
+    ) -> Result[DashboardInferenceDetailView, BoundaryError]: ...
     async def results(
         self, call: BoundaryCallContext, context_id: ContextId
     ) -> Result[DashboardContextResultListView, BoundaryError]: ...
@@ -683,12 +683,12 @@ class ContextUseCases:
 
     async def runs(
         self, call: BoundaryCallContext, context_id: ContextId
-    ) -> Result[DashboardRunListView, BoundaryError]:
+    ) -> Result[DashboardInferenceListView, BoundaryError]:
         return await _read(call, lambda native: self._queries.runs(native, context_id))
 
     async def run(
         self, call: BoundaryCallContext, context_id: ContextId, run_id: RunId
-    ) -> Result[DashboardRunDetailView, BoundaryError]:
+    ) -> Result[DashboardInferenceDetailView, BoundaryError]:
         return await _read(
             call, lambda native: self._queries.run(native, context_id, run_id)
         )

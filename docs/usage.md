@@ -97,7 +97,7 @@ at the first unread message.
 **Receipts** lists Work across workspaces. Pick Today, Yesterday, Last 7 days
 or a custom day or range at the page title. The list includes Work that
 started, delivered or ended in the period, and Today also includes Work still
-open. The time, Steps and cost cover the selected dates. The summary links
+open. The time, code runs and cost cover the selected dates. The summary links
 open **Activity** with the same dates and the matching filter.
 
 A workspace's **Overview** shows its own Work, receipts and submitted files

@@ -17,8 +17,8 @@ const work = (message_name: string, extra: object = {}) => ({ ...base, kind: "wo
 const RECORDED: ReadonlyArray<readonly [string, object, string | null]> = [
   ["creation", { ...base, kind: "creation" }, null],
   ...["work.created", "work.started", "work.updated", "work.completed", "work.cancelled", "work.ref.added", "work.ref.removed", "work.dependency.added"].map(name => [name, work(name), "Write the report"] as const),
-  ["step", { ...base, kind: "step", step_seq: 2, intent_summary: "Read the logs", terminal: { kind: "completed", recorded_at: 112 } }, "Read the logs"],
-  ["step_outcome", { ...base, kind: "step_outcome", step_seq: 2, intent_summary: null, terminal: { kind: "failed" } }, null],
+  ["code_run", { ...base, kind: "code_run", number: 2, title: "Read the logs", terminal: { kind: "completed", recorded_at: 112 } }, "Read the logs"],
+  ["code_run_outcome", { ...base, kind: "code_run_outcome", number: 2, title: null, terminal: { kind: "failed" } }, null],
   ["result_submission", { ...base, kind: "result_submission", title: "Report", version: 1 }, "Report"],
   ["interaction_request approval", { ...base, kind: "interaction_request", title: null, permissions: [network] }, "example.com"],
   ["interaction_request question", { ...base, kind: "interaction_request", title: "Which format?", permissions: [] }, "Which format?"],

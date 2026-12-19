@@ -10,7 +10,7 @@ import { getLocale, Locale, setLocale } from "@/infra/i18n/locale";
 import { ChannelChatSurface } from "./ChannelChatSurface";
 import type { ChannelSendSnapshot } from "./channelComposerModel";
 import type { ChannelChatEventViewModel } from "./channelChatViewModel";
-import type { ChannelFlowSpawnRow, ChannelFlowStepDetailRow } from "./flowRow";
+import type { ChannelFlowEventFiringDetailRow, ChannelFlowSpawnRow } from "./flowRow";
 import type { ReplyQuoteView } from "./ReplyQuote";
 
 vi.mock("@/app/providers", () => ({
@@ -146,7 +146,7 @@ function spawnFlowRow(id: string, sentAt: number): ChannelFlowSpawnRow {
     sentAtLabel: "09:12",
     spawnedContextId: `task-${id}`,
     spawnedContextLabel: "Collect the changed files",
-    originatingStep: { context_id: "job-1", run_id: "task-1", step_id: "step-1" },
+    originatingCodeRun: { context_id: "job-1", run_id: "task-1", code_run_id: "step-1" },
   };
 }
 
@@ -244,7 +244,7 @@ function messageEvent(messageId: string): ChannelChatEventViewModel {
     senderName: "Agent",
     sentAt: 1,
     sentAtLabel: "Now",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     tagLabel: null,
     workItemIds: [],
@@ -285,7 +285,7 @@ function pendingApprovalEvent(): ChannelChatEventViewModel {
     senderName: "Planner",
     sentAt: 1,
     sentAtLabel: "Jun 30, 18:00",
-    originatingStep: null,
+    originatingCodeRun: null,
     runInboxDeliveries: [],
     tagLabel: "request",
     workItemIds: [],
@@ -2121,7 +2121,7 @@ describe("ChannelChatSurface", () => {
     });
   });
 
-  it("full activity interleaves a Step row with messages by recorded time; conversation-only still hides it", async () => {
+  it("full activity interleaves a firing with messages by recorded time; conversation-only still hides it", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -2134,19 +2134,10 @@ describe("ChannelChatSurface", () => {
       ...messageEvent("interleave-late"),
       sentAt: 3_000,
     };
-    const stepRow: ChannelFlowStepDetailRow = { kind: "step",
-folded: false,
-id: "flow-step-interleave",
-stepIdx: 9,
-sentAt: 2_000,
-sentAtLabel: "12:45",
-intentSummary: "选出受这次改动影响的测试。",
-headCallLabel: null,
-executionMs: 242_000,
-status: "completed",
-changes: [],
-namespaceChangesRecorded: true,
-step: { context_id: "job-1", run_id: "task-1", step_id: "step-9" } };
+    const firingRow: ChannelFlowEventFiringDetailRow = {
+      kind: "event_firing", folded: false, id: "flow-firing-interleave", activityId: "flow-firing-interleave", sentAt: 2_000, sentAtLabel: "12:45",
+      subscriptionId: "sub-1", subscriptionLabel: "Nightly rebuild", outcome: "succeeded", cadence: false,
+    };
 
     await act(async () => {
       root.render(
@@ -2154,7 +2145,7 @@ step: { context_id: "job-1", run_id: "task-1", step_id: "step-9" } };
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={[earlyMessage, lateMessage]}
-          extraFlowRows={[stepRow]}
+          extraFlowRows={[firingRow]}
           hasOlder={false}
           heading={<strong>Default channel</strong>}
           historyExhausted={false}
@@ -2164,10 +2155,9 @@ step: { context_id: "job-1", run_id: "task-1", step_id: "step-9" } };
       );
     });
 
-    // Conversation-only (the default density): the Step row is absent — parity
-    // with today's chat page, which never rendered execution rows — while both
+    // Conversation-only (the default density): the firing is absent while both
     // messages still render.
-    expect(container.querySelector('[data-flow-row-kind="step"]')).toBeNull();
+    expect(container.querySelector('[data-flow-row-kind="event_firing"]')).toBeNull();
     expect(container.querySelector('[data-chat-message-id="interleave-early"]')).not.toBeNull();
     expect(container.querySelector('[data-chat-message-id="interleave-late"]')).not.toBeNull();
 
@@ -2183,7 +2173,7 @@ step: { context_id: "job-1", run_id: "task-1", step_id: "step-9" } };
           density="full_activity"
           emptyState={<p>Empty thread.</p>}
           events={[earlyMessage, lateMessage]}
-          extraFlowRows={[stepRow]}
+          extraFlowRows={[firingRow]}
           hasOlder={false}
           heading={<strong>Default channel</strong>}
           historyExhausted={false}
@@ -2193,18 +2183,18 @@ step: { context_id: "job-1", run_id: "task-1", step_id: "step-9" } };
       );
     });
 
-    // Full activity: the Step row appears, interleaved by recorded time between
+    // Full activity: the firing appears, interleaved by recorded time between
     // the two messages — not appended after them, and not hidden.
     const rows = Array.from(
       container.querySelectorAll<HTMLElement>("[data-chat-message-id], [data-flow-row-kind]"),
     );
     const order = rows.map((row) => row.dataset.chatMessageId ?? row.dataset.flowRowKind);
     const earlyIndex = order.indexOf("interleave-early");
-    const stepIndex = order.indexOf("step");
+    const firingIndex = order.indexOf("event_firing");
     const lateIndex = order.indexOf("interleave-late");
     expect(earlyIndex).toBeGreaterThanOrEqual(0);
-    expect(stepIndex).toBeGreaterThan(earlyIndex);
-    expect(lateIndex).toBeGreaterThan(stepIndex);
+    expect(firingIndex).toBeGreaterThan(earlyIndex);
+    expect(lateIndex).toBeGreaterThan(firingIndex);
 
     await act(async () => {
       root.unmount();
@@ -2212,7 +2202,7 @@ step: { context_id: "job-1", run_id: "task-1", step_id: "step-9" } };
   });
 
   // The flow is the union of the rows it draws, not the Messages among them. A
-  // Task that recorded Steps and spawns and exchanged no Message has a flow,
+  // Task that recorded firings and spawns and exchanged no Message has a flow,
   // and asking `events.length` whether to draw one answered about the wrong
   // list: every `extraFlowRows` row was discarded behind the empty state.
   it("draws the flow for a Task that recorded rows but exchanged no Message", async () => {
@@ -2227,21 +2217,12 @@ step: { context_id: "job-1", run_id: "task-1", step_id: "step-9" } };
       sentAtLabel: "09:12",
       spawnedContextId: "task-2",
       spawnedContextLabel: "Collect the changed files",
-      originatingStep: { context_id: "job-1", run_id: "task-1", step_id: "step-1" },
+      originatingCodeRun: { context_id: "job-1", run_id: "task-1", code_run_id: "step-1" },
     };
-    const stepRow: ChannelFlowStepDetailRow = { kind: "step",
-folded: false,
-id: "flow-step-only",
-stepIdx: 1,
-sentAt: 2_000,
-sentAtLabel: "09:13",
-intentSummary: "Read the changed files.",
-headCallLabel: null,
-executionMs: 1_200,
-status: "completed",
-changes: [],
-namespaceChangesRecorded: true,
-step: { context_id: "job-1", run_id: "task-1", step_id: "step-1" } };
+    const firingRow: ChannelFlowEventFiringDetailRow = {
+      kind: "event_firing", folded: false, id: "flow-firing-only", activityId: "flow-firing-only", sentAt: 2_000, sentAtLabel: "09:13",
+      subscriptionId: "sub-1", subscriptionLabel: "Nightly rebuild", outcome: "succeeded", cadence: false,
+    };
 
     await act(async () => {
       root.render(
@@ -2249,7 +2230,7 @@ step: { context_id: "job-1", run_id: "task-1", step_id: "step-1" } };
           composer={buildComposer()}
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          extraFlowRows={[spawnRow, stepRow]}
+          extraFlowRows={[spawnRow, firingRow]}
           hasOlder={false}
           heading={<strong>Default channel</strong>}
           historyExhausted={false}
@@ -2260,12 +2241,11 @@ step: { context_id: "job-1", run_id: "task-1", step_id: "step-1" } };
     });
 
     // Conversation-only, the default: the spawn is interaction and renders
-    // here; the Step is execution detail and does not, exactly as it would
-    // beside a Message. What must not happen is the empty state standing in
+    // here; the firing does not, exactly as it would beside a Message. What must not happen is the empty state standing in
     // for the whole flow.
     expect(container.textContent).not.toContain("Empty thread.");
     expect(container.querySelector('[data-flow-row-kind="spawn"]')).not.toBeNull();
-    expect(container.querySelector('[data-flow-row-kind="step"]')).toBeNull();
+    expect(container.querySelector('[data-flow-row-kind="event_firing"]')).toBeNull();
 
     // Fully controlled `density` (see the interleave test above for why).
     await act(async () => {
@@ -2275,7 +2255,7 @@ step: { context_id: "job-1", run_id: "task-1", step_id: "step-1" } };
           density="full_activity"
           emptyState={<p>Empty thread.</p>}
           events={[]}
-          extraFlowRows={[spawnRow, stepRow]}
+          extraFlowRows={[spawnRow, firingRow]}
           hasOlder={false}
           heading={<strong>Default channel</strong>}
           historyExhausted={false}
@@ -2286,7 +2266,7 @@ step: { context_id: "job-1", run_id: "task-1", step_id: "step-1" } };
     });
 
     expect(container.textContent).not.toContain("Empty thread.");
-    expect(container.querySelector('[data-flow-row-kind="step"]')).not.toBeNull();
+    expect(container.querySelector('[data-flow-row-kind="event_firing"]')).not.toBeNull();
     expect(container.querySelector('[data-flow-row-kind="spawn"]')).not.toBeNull();
 
     await act(async () => {

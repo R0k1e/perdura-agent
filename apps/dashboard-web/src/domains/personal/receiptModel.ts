@@ -47,7 +47,7 @@ export const RECEIPT_RESULT_LIMIT = 5;
 export const RECEIPT_GOAL_LINES = 4;
 
 /** A row with its own moment: a fact, or a folded group of firings or waits. */
-type ReceiptRow = Exclude<RecordRow, { kind: "steps" | "hidden" }>;
+type ReceiptRow = Exclude<RecordRow, { kind: "code_runs" | "hidden" }>;
 
 export type Receipt = Readonly<{
   workspace: string;
@@ -113,7 +113,7 @@ function receiptRecord(rows: readonly RecordRow[]): ReceiptRow[] {
     }
     visible.push(row);
   }
-  const latest = [...rows].reverse().find((row): row is ReceiptRow => row.kind !== "steps" && row.kind !== "hidden");
+  const latest = [...rows].reverse().find((row): row is ReceiptRow => row.kind !== "code_runs" && row.kind !== "hidden");
   return visible.length === 0 && latest !== undefined ? [latest] : visible;
 }
 
@@ -122,12 +122,12 @@ function receiptRecord(rows: readonly RecordRow[]): ReceiptRow[] {
  * spent executing, the figure its row lists, so a receipt and its row agree.
  */
 export function workTotals(summary: DashboardContextSummaryViewOutput): Total[] {
-  // Without a measured Step there is nothing to count; say so rather than print zeros.
-  const measured = summary.step_count > 0 || summary.active_seconds > 0 || summary.input_tokens > 0 || summary.output_tokens > 0;
+  // Without a measured CodeRun there is nothing to count; say so rather than print zeros.
+  const measured = summary.code_run_count > 0 || summary.active_seconds > 0 || summary.input_tokens > 0 || summary.output_tokens > 0;
   const notMeasured = t("personal.receipt.total.notMeasured");
   return [
     { key: "time", label: t("personal.receipt.total.activeTime"), value: formatSpanTotal(summary.active_seconds) },
-    { key: "steps", label: t("personal.receipt.total.steps"), value: measured ? String(summary.step_count) : notMeasured },
+    { key: "code_runs", label: t("personal.receipt.total.codeRuns"), value: measured ? String(summary.code_run_count) : notMeasured },
     { key: "usage", label: t("personal.receipt.total.usage"), ...(measured ? {
       value: t("personal.receipt.total.input", { count: formatTokens(summary.input_tokens) }),
       secondValue: t("personal.receipt.total.output", { count: formatTokens(summary.output_tokens) }) } : { value: notMeasured }) },
@@ -151,12 +151,12 @@ export function summaryCost(summary: Pick<DashboardContextSummaryViewOutput, "co
   };
 }
 
-/** A workspace's summary figures: its time, its Steps and its cost with that cost's usage. */
+/** A workspace's summary figures: its time, its CodeRuns and its cost with that cost's usage. */
 export function summaryTotals(summary: DashboardContextSummaryViewOutput): Total[] {
-  const measured = summary.step_count > 0 || summary.active_seconds > 0 || summary.input_tokens > 0 || summary.output_tokens > 0;
+  const measured = summary.code_run_count > 0 || summary.active_seconds > 0 || summary.input_tokens > 0 || summary.output_tokens > 0;
   return [
     { key: "time", label: t("personal.receipt.total.activeTime"), value: formatSpanTotal(summary.active_seconds) },
-    { key: "steps", label: t("personal.receipt.total.steps"), value: measured ? String(summary.step_count) : t("personal.receipt.total.notMeasured") },
+    { key: "code_runs", label: t("personal.receipt.total.codeRuns"), value: measured ? String(summary.code_run_count) : t("personal.receipt.total.notMeasured") },
     { key: "cost", label: t("personal.receipt.total.cost"), ...summaryCost(summary) },
   ];
 }

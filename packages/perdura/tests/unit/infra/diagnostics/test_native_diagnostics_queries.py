@@ -105,12 +105,6 @@ class _Reads(LongContextObservabilityReads):
         self.calls.append(("trace_detail", trace_id))
         return self.spans
 
-    async def run_spans(
-        self, *, context_id: ContextId, run_id: RunId
-    ) -> tuple[SpanRecord, ...]:
-        self.calls.append(("run_spans", (context_id, run_id)))
-        return ()
-
     async def diagnostics(
         self, *, context_id: ContextId | None, run_id: RunId | None
     ) -> tuple[RuntimeDiagnosticRecord, ...]:
@@ -133,49 +127,13 @@ async def test_context_summary_exposes_run_comparison_without_telemetry() -> Non
     result = await provider.context_summary(ContextId("long-context"))
 
     payload = result.model_dump(mode="json")
-    assert payload["runs"] == []
-    assert payload["tools"] == {
+    assert payload["inferences"] == []
+    assert payload["operations"] == {
         "call_count": 0,
         "succeeded_count": 0,
         "failed_count": 0,
         "by_name": [],
     }
-
-
-@pytest.mark.asyncio
-async def test_a_context_summary_reads_no_span_detail() -> None:
-    """Context aggregates use recorded facts; spans enrich only Run series."""
-    reads = _Reads(with_run=True)
-    provider = ObservabilityQueryProvider(reads)
-
-    result = await provider.context_summary(ContextId("long-context"))
-    assert tuple(run.run_id for run in result.runs) == (RUN_ID,)
-    assert result.run_count == 1
-    assert result.step_count == 2
-
-    assert [
-        name for name, _ in reads.calls if name in {"trace_detail", "run_spans"}
-    ] == []
-
-
-@pytest.mark.asyncio
-async def test_a_run_series_correlates_spans_in_exactly_one_read() -> None:
-    reads = _Reads(with_run=True)
-    provider = ObservabilityQueryProvider(reads)
-
-    result = await provider.run_series(CONTEXT_ID, RUN_ID)
-    assert (
-        tuple(step.step_id for step in result.steps) == reads.state.run(RUN_ID).step_ids
-    )
-    assert all(
-        (step.context_id, step.run_id) == (CONTEXT_ID, RUN_ID) for step in result.steps
-    )
-    assert all(not step.telemetry.retained for step in result.steps)
-
-    names = [name for name, _ in reads.calls]
-    assert names.count("diagnostics") == 1
-    assert names.count("run_spans") == 1
-    assert ("trace_detail", "trace-1") not in reads.calls
 
 
 @pytest.mark.asyncio

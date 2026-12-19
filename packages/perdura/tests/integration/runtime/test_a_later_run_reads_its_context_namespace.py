@@ -16,6 +16,7 @@ from pathlib import Path
 import anyio
 import pytest
 from helpers.context_completion import RunOutcome, RunOutcomeStatus, run_outcome
+from helpers.conversation_runs import first_step_full_context
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import (
     wait_for_context_state,
@@ -32,6 +33,7 @@ from helpers.queued_inference import (
     scripted_inference,
     written_report_return,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from helpers.tool_sandbox_lane_support import (
     read_written_json_object,
@@ -43,7 +45,6 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
 )
-from perdura.contracts.dashboard.steps import DashboardStepFullContextView
 from perdura.infra.persistence.context.layout import (
     CONTEXT_RUNTIME_CACHE_AREA,
     context_environment_root,
@@ -173,7 +174,7 @@ async def _outcome(host: LaneHost, context_id: str) -> RunOutcome:
 
 
 async def _run_ids(host: LaneHost, context_id: str) -> tuple[str, ...]:
-    response = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs")
+    response = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert response.status_code == 200, response.text
     return tuple(item["run_id"] for item in response.json()["items"])
 
@@ -215,24 +216,16 @@ async def _follow_up(
 
 async def _first_step(
     host: LaneHost, context_id: str, run_id: str
-) -> DashboardStepFullContextView:
-    steps = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs/{run_id}/steps")
-    assert steps.status_code == 200, steps.text
-    first = min(steps.json()["items"], key=lambda item: item["step_seq"])
-    context = await host.http.get(
-        f"/ui-api/v1/contexts/{context_id}/runs/{run_id}"
-        f"/steps/{first['step_id']}/full-context"
-    )
-    assert context.status_code == 200, context.text
-    return DashboardStepFullContextView.model_validate_json(context.content)
+) -> RecordedStepPrompt:
+    return await first_step_full_context(host, context_id, run_id)
 
 
-def _variable_names(step: DashboardStepFullContextView) -> frozenset[str]:
+def _variable_names(step: RecordedStepPrompt) -> frozenset[str]:
     return frozenset(item.public_path for item in step.live_variables or ())
 
 
 def _recovery_section(
-    step: DashboardStepFullContextView,
+    step: RecordedStepPrompt,
 ) -> AgentDataPlaneSection | None:
     sections: Sequence[AgentDataPlaneSection] = step.data_plane_sections or ()
     return next(

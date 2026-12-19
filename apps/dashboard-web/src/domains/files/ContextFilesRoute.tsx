@@ -40,7 +40,7 @@ function FilesContent({ target, focus, onNavigate }: { target: ContextTarget; fo
   const { openFile, dialog } = useFileOpen(api, (path) => navigate(path, "file"));
   const fileUrl = (path: string) => {
     if (directory === null || api === null) return null;
-    const scope = `/ui-api/v1/contexts/${encodeURIComponent(target.contextId)}${target.runId === null ? "" : `/runs/${encodeURIComponent(target.runId)}`}`;
+    const scope = `/ui-api/v1/contexts/${encodeURIComponent(target.contextId)}${target.runId === null ? "" : `/inferences/${encodeURIComponent(target.runId)}`}`;
     const params = new URLSearchParams({ root: directory.root, path });
     return api.url(`${scope}/files/content?${params}`);
   };

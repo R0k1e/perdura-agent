@@ -522,8 +522,8 @@ async function verifyDiagnostics(width, height, locale) {
       });
       let shown = parts.join(" ");
       for (const workspace of names) shown = shown.replaceAll(workspace, "");
-      // The glossary keeps the technical term Step on technical evidence.
-      return shown.replace(/\b(?:HTTP|Python|Seatbelt|Bubblewrap|[KMG]?B)\b/g, "").replaceAll("Step", "").match(/[A-Za-z]+/g) ?? [];
+      // The glossary keeps the technical term CodeRun on technical evidence.
+      return shown.replace(/\b(?:HTTP|Python|Seatbelt|Bubblewrap|[KMG]?B)\b/g, "").replaceAll("CodeRun", "").match(/[A-Za-z]+/g) ?? [];
     });
     if (locale === "zh-CN") check(name + " words every inventory state, tier and label in Chinese", words.length === 0);
     check(name + " fits the viewport", await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
@@ -1169,7 +1169,7 @@ try {
  const initialPeriod=initialReads.find(read=>read.contextId===null && read.days.length===0 && read.until-read.since===86400);
  check(width+" initial receipt rows and totals use the same bounded day",initialPeriod!==undefined && initialReads.some(read=>read.contextId==="supplier" && !read.includeOpen && read.since===initialPeriod.since && read.until===initialPeriod.until) && initialReads.every(read=>read.since<read.until));
  check(width+" initial calendar control identifies one day",(await period.innerText()).trim()==="今天");
- check(width+" Receipts shows duration, Step count and priced cost for the selected day",await periodFigures.locator("dd").evaluateAll((cells, cost) =>
+ check(width+" Receipts shows duration, CodeRun count and priced cost for the selected day",await periodFigures.locator("dd").evaluateAll((cells, cost) =>
    cells.length===5 && cells[0].textContent.match(/\d+/g)?.join(":")==="1:20" && Number(cells[1].textContent)===4 && cells[2].firstChild.textContent===cost,
    new Intl.NumberFormat("zh-CN",{style:"currency",currency:"USD"}).format(0.08)));
  check(width+" today's Receipts shows active work and excludes older receipts",await receipts.getByRole("button",{name:/计算到货总成本并检查异常项/}).count()===1 && await receipts.getByText("Spring forecast",{exact:true}).count()===0);
@@ -1274,9 +1274,9 @@ try {
  await page.getByRole("dialog").getByText(planGoal,{exact:true}).waitFor();
  const planPreview=JSON.parse(new URL(page.url()).searchParams.get("preview"));
  check(width+" Activity plan change opens exact owned detail",await page.getByRole("dialog").getByText(planGoal,{exact:true}).count()===1 && new URL(page.url()).searchParams.get("context")==="supplier" && planPreview.focus.workItemId==="supplier-plan-12" && planPreview.target.contextId==="supplier");
- const planStep=page.getByRole("dialog").getByRole("button",{name:/第 4 步.*计算到货/});
- await planStep.waitFor();check(width+" plan no raw evidence",await page.locator('[role="dialog"] pre,[role="dialog"] details').count()===0);await capture("plan");
- await planStep.click();await page.locator(".step-detail .code-block").first().waitFor();await capture("step");
+ const planCodeRun=page.getByRole("dialog").getByRole("button",{name:/代码运行 4.*计算到货/});
+ await planCodeRun.waitFor();check(width+" plan no raw evidence",await page.locator('[role="dialog"] pre,[role="dialog"] details').count()===0);await capture("plan");
+ await planCodeRun.click();await page.locator(".code-run-detail .code-block").first().waitFor();await capture("code_run");
 
  await go(supplierActivity);await center();await page.locator(".records-feed").waitFor();
  const runRow = page.locator(".records-run").first();
@@ -1315,32 +1315,32 @@ try {
  check(width+" global All activity starts at newest",await page.locator(".product-page").evaluate(node=>node.scrollTop===0));
  const globalTimes=await page.locator(".records-entry > .records-row > time").evaluateAll(nodes=>nodes.map(node=>Date.parse(node.getAttribute("datetime"))));
  check(width+" global activity shares newest-first browsing",globalTimes.length>1 && globalTimes.every((at,index)=>index===0 || at<=globalTimes[index-1]));await capture("global-activity");
- const activityStep=page.locator('.personal-global-activity .records-row[data-kind="step"]').first();
- check(width+" Steps remain directly selectable in Activity",await activityStep.isVisible());
- // Centering an offscreen Step near the top can reset the page to zero.
- await activityStep.evaluate(node=>node.scrollIntoView({block:"start",behavior:"instant"}));
+ const activityCodeRun=page.locator('.personal-global-activity .records-row[data-kind="code_run"]').first();
+ check(width+" CodeRuns remain directly selectable in Activity",await activityCodeRun.isVisible());
+ // Centering an offscreen CodeRun near the top can reset the page to zero.
+ await activityCodeRun.evaluate(node=>node.scrollIntoView({block:"start",behavior:"instant"}));
  const activityOrigin=page.url(),activityScroll=await page.locator(".personal-global-activity").evaluate(node=>node.closest(".product-page").scrollTop);
  check(width+" evidence test starts from a nonzero global reading position",activityScroll>0);
- const activityOpener=await activityStep.elementHandle();
- await activityStep.click();await page.getByRole("dialog").locator(".step-detail .code-block").first().waitFor();
+ const activityOpener=await activityCodeRun.elementHandle();
+ await activityCodeRun.click();await page.getByRole("dialog").locator(".code-run-detail .code-block").first().waitFor();
  const activityPreview=JSON.parse(new URL(page.url()).searchParams.get("preview"));
- check(width+" exact Step evidence opens above its global Activity origin",new URL(page.url()).searchParams.get("center")==="history" && activityPreview.target.contextId==="supplier" && activityPreview.target.runId==="supplier-run-1" && activityPreview.focus.kind==="step" && activityPreview.focus.stepId==="step-3");await capture("activity-step-preview");
+ check(width+" exact CodeRun evidence opens above its global Activity origin",new URL(page.url()).searchParams.get("center")==="history" && activityPreview.target.contextId==="supplier" && activityPreview.target.runId==="supplier-run-1" && activityPreview.focus.kind==="code_run" && activityPreview.focus.codeRunId==="code-run-3");await capture("activity-code-run-preview");
  await page.keyboard.press("Escape");await page.getByRole("dialog").waitFor({state:"hidden"});
- check(width+" closing Step preserves Activity scope, filters, reading position and focus",page.url()===activityOrigin && Math.abs(await page.locator(".personal-global-activity").evaluate(node=>node.closest(".product-page").scrollTop)-activityScroll)<=1 && await activityOpener.evaluate(node=>node===document.activeElement));
- await activityStep.click();await page.getByRole("dialog").waitFor();await page.goBack();await page.getByRole("dialog").waitFor({state:"hidden"});
+ check(width+" closing CodeRun preserves Activity scope, filters, reading position and focus",page.url()===activityOrigin && Math.abs(await page.locator(".personal-global-activity").evaluate(node=>node.closest(".product-page").scrollTop)-activityScroll)<=1 && await activityOpener.evaluate(node=>node===document.activeElement));
+ await activityCodeRun.click();await page.getByRole("dialog").waitFor();await page.goBack();await page.getByRole("dialog").waitFor({state:"hidden"});
  check(width+" browser Back closes evidence without reentering Activity",page.url()===activityOrigin && Math.abs(await page.locator(".personal-global-activity").evaluate(node=>node.closest(".product-page").scrollTop)-activityScroll)<=1);
- await page.goForward();await page.getByRole("dialog").locator(".step-detail").waitFor();await page.keyboard.press("Escape");await page.getByRole("dialog").waitFor({state:"hidden"});
+ await page.goForward();await page.getByRole("dialog").locator(".code-run-detail").waitFor();await page.keyboard.press("Escape");await page.getByRole("dialog").waitFor({state:"hidden"});
 
- const directStep="?center=work&connection=local&context=supplier&run=supplier-run-1&page=records&item="+encodeURIComponent(JSON.stringify({kind:"step",stepId:"step-3"}));
- await go(directStep);await page.locator(".step-detail .code-block").first().waitFor();
+ const directCodeRun="?center=work&connection=local&context=supplier&run=supplier-run-1&page=records&item="+encodeURIComponent(JSON.stringify({kind:"code_run",codeRunId:"code-run-3"}));
+ await go(directCodeRun);await page.locator(".code-run-detail .code-block").first().waitFor();
  await page.keyboard.press("Escape");await page.getByRole("dialog").waitFor({state:"hidden"});
- check(width+" closing a directly addressed Step stays in its workspace",new URL(page.url()).searchParams.get("context")==="supplier" && await page.locator(".step-detail").count()===0);
+ check(width+" closing a directly addressed CodeRun stays in its workspace",new URL(page.url()).searchParams.get("context")==="supplier" && await page.locator(".code-run-detail").count()===0);
  if(width===390)await page.locator(".personal-product-navigation-toggle").click();
  await page.locator(".personal-space-settings").click();await page.locator(".settings-layout").waitFor();
- check(width+" global Settings after a direct Step carries no owner detail or preview",new URL(page.url()).searchParams.get("center")==="settings" && !new URL(page.url()).searchParams.has("preview") && !new URL(page.url()).searchParams.has("item") && await page.locator(".step-detail").count()===0);
- await go(directStep);await page.locator(".step-detail .code-block").first().waitFor();
+ check(width+" global Settings after a direct CodeRun carries no owner detail or preview",new URL(page.url()).searchParams.get("center")==="settings" && !new URL(page.url()).searchParams.has("preview") && !new URL(page.url()).searchParams.has("item") && await page.locator(".code-run-detail").count()===0);
+ await go(directCodeRun);await page.locator(".code-run-detail .code-block").first().waitFor();
  await page.keyboard.press("Control+k");await page.locator(".personal-search").waitFor();
- check(width+" direct Step search shortcut opens Search without converting its body detail to preview",!new URL(page.url()).searchParams.has("preview") && await page.locator(".personal-search").count()===1);
+ check(width+" direct CodeRun search shortcut opens Search without converting its body detail to preview",!new URL(page.url()).searchParams.has("preview") && await page.locator(".personal-search").count()===1);
  await page.keyboard.press("Escape");await page.locator(".personal-search").waitFor({state:"hidden"});
  await go(supplierActivity);await center();const submittedResult=page.locator(resultRecord).filter({hasText:supplierResult});await submittedResult.waitFor();await capture("results");await submittedResult.click();await page.getByRole("dialog").waitFor();await capture("result-detail");
  await go("?center=work&connection=local&context=supplier&page=files");await page.locator(".files-browser-row").first().waitFor();
@@ -1497,10 +1497,10 @@ try {
  await showAgent();
  await page.locator(".agent-panel .chat-bubble-row").first().waitFor();
  check(width+" Try again retries without posting a message",await page.locator(".agent-panel .chat-bubble-row--user").count()===1);await closeAgent();
- await go(reportsOverview+"&fixture=failed-step-ready");await center();await failedRow.waitFor();
- await failedRow.getByRole("button",{name:"查看详情",exact:true}).click();await page.locator(".step-detail").first().waitFor();
+ await go(reportsOverview+"&fixture=failed-code-run-ready");await center();await failedRow.waitFor();
+ await failedRow.getByRole("button",{name:"查看详情",exact:true}).click();await page.locator(".code-run-detail").first().waitFor();
  const failurePreview=JSON.parse(new URL(page.url()).searchParams.get("preview"));
- check(width+" See details previews the failed Step of that workspace's Run",failurePreview.target.contextId==="reports" && failurePreview.target.runId==="reports-run" && failurePreview.focus.stepId==="reports-step-1");
+ check(width+" See details previews the failed CodeRun of that workspace's Inference",failurePreview.target.contextId==="reports" && failurePreview.target.runId==="reports-run" && failurePreview.focus.codeRunId==="reports-code-run-1");
  await page.keyboard.press("Escape");await page.getByRole("dialog").waitFor({state:"hidden"});
  // A fresh install has no drafts kept from the populated scenarios above.
  // A workspace the person archived refuses messages; one Perdura reclaimed after its Run returned reopens on a message.

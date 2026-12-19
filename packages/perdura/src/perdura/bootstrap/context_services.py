@@ -21,6 +21,7 @@ from perdura.abi.plugin.ui import PluginUiUnavailable
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
 from perdura.app.app_command_ports import AppCommandDispatcher
 from perdura.app.channel_use_cases import ChannelApplicationService, ChannelUseCases
+from perdura.app.code_run_queries import CodeRunQueries
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
 from perdura.app.context_activity_queries import ContextActivityQueries
@@ -41,7 +42,6 @@ from perdura.app.context_provisioning import ContextProvisioningService
 from perdura.app.context_result_queries import ContextResultQueries
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.context_settings_use_cases import ContextSettingsUseCases
-from perdura.app.context_step_queries import ContextStepQueries
 from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.app.context_use_cases import ContextApplicationService, ContextUseCases
 from perdura.app.dashboard_search import DashboardSearchUseCases
@@ -99,7 +99,6 @@ from perdura.infra.runtime.context_observer_supervisor import ObserverQuarantine
 from perdura.infra.runtime.context_provisioning import LocalContextProvisioning
 from perdura.infra.runtime.context_reads import LocalOperatorContextReads
 from perdura.infra.runtime.context_resources import ContextResourceServices
-from perdura.infra.runtime.context_step_reads import LocalContextStepReads
 from perdura.infra.runtime.context_supervisor import ContextSupervisor
 from perdura.infra.runtime.execution.data_plane_resolution import (
     register_host_data_plane_declarations,
@@ -129,7 +128,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     PluginName,
     RunId,
-    StepId,
 )
 from pydantic import BaseModel
 
@@ -150,7 +148,7 @@ class ContextServices:
     plugins: ContextPluginUseCases
     search: DashboardSearchUseCases
     memory: MemoryApplicationService
-    steps: ContextStepQueries
+    code_runs: CodeRunQueries
     memory_runtimes: MemoryRuntimes
     lifecycle: ContextLifecycleApplicationService
     exports: ContextExports
@@ -346,7 +344,7 @@ def compose_context_reads(
     context_configurations: ContextRuntimeQueries,
     config: ConfigService,
 ) -> tuple[
-    LocalOperatorContextReads, MemoryQueries, ContextStepQueries, ContextResultQueries
+    LocalOperatorContextReads, MemoryQueries, CodeRunQueries, ContextResultQueries
 ]:
     register_host_data_plane_declarations(registry, memory=memory_runtimes)
     context_reads = LocalOperatorContextReads(
@@ -363,18 +361,11 @@ def compose_context_reads(
             directories=contexts.directories,
         )
     )
-    context_steps = ContextStepQueries(
-        LocalContextStepReads(
-            context_reads,
-            memory_root=memory_runtimes.memory_root,
-            contexts=contexts,
-            configurations=context_configurations,
-        )
-    )
+    code_runs = CodeRunQueries(context_reads, clock=lambda: OccurredAt(time()))
     context_results = ContextResultQueries(
         context_reads, clock=lambda: OccurredAt(time())
     )
-    return (context_reads, context_memory, context_steps, context_results)
+    return (context_reads, context_memory, code_runs, context_results)
 
 
 def compose_context_file_services(
@@ -506,9 +497,7 @@ def compose_context_execution_services(
     dashboard_url: str,
     approval_grants: HostApprovalGrants,
     backend_changed: Callable[[], None],
-    step_diagnostic: Callable[
-        [ContextId, RunId, StepId], RuntimeDiagnosticRecord | None
-    ],
+    inference_diagnostic: Callable[[ContextId, RunId], RuntimeDiagnosticRecord | None],
 ) -> tuple[
     ContextProvisioningService,
     ContextUseCases,
@@ -553,7 +542,7 @@ def compose_context_execution_services(
             read_model_prices=lambda: read_configured_model_prices(
                 runtime.state.settings, registry.resolve_provider_capability
             ),
-            step_diagnostic=step_diagnostic,
+            inference_diagnostic=inference_diagnostic,
         ),
         runtime=context_access,
         provisioning=provisioner,

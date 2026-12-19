@@ -136,7 +136,7 @@ async def test_python_read_grounds_a_later_execution_after_residency_is_restored
             host, first.context_id, "Continue by editing the observed files."
         )
         resumed_steps = await run_steps(host, first.context_id, resumed_run)
-        assert [step["status"] for step in resumed_steps] == ["completed"]
+        assert [step.status for step in resumed_steps] == ["succeeded"]
         completed = await wait_for_context_completion(
             host.sdk, SDKContextId(first.context_id)
         )

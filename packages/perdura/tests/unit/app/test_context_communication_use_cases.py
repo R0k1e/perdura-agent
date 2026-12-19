@@ -336,33 +336,13 @@ def test_sender_operator_role_comes_from_the_typed_transport_not_the_name(
     assert identity.display_name == "Operator"
 
 
-def test_channel_run_inbox_delivery_view_enforces_phase_step_and_unique_owner_contract():
+def test_a_message_names_each_inference_it_was_delivered_to_once():
     pending = ChannelRunInboxDeliveryView(
         context_id=LONG_CONTEXT_ID,
         run_id=RunId("run-0"),
         phase=RunInboxDeliveryPhase.PENDING,
-        step_id=None,
         run_failed=False,
     )
-    reserved = pending.model_copy(
-        update={"phase": RunInboxDeliveryPhase.RESERVED, "step_id": StepId("receiver")}
-    )
-    assert pending.model_dump(mode="json") == {
-        "context_id": "long-context",
-        "run_id": "run-0",
-        "phase": "pending",
-        "step_id": None,
-        "run_failed": False,
-    }
-    assert reserved.step_id == StepId("receiver")
-    with pytest.raises(ValidationError):
-        ChannelRunInboxDeliveryView(
-            **{**pending.model_dump(), "step_id": StepId("receiver")}
-        )
-    with pytest.raises(ValidationError):
-        ChannelRunInboxDeliveryView(
-            **{**pending.model_dump(), "phase": RunInboxDeliveryPhase.CONSUMED}
-        )
     state = long_context(
         runs=1,
         steps_per_run=1,
@@ -385,18 +365,16 @@ def test_channel_run_inbox_delivery_view_enforces_phase_step_and_unique_owner_co
 
 
 @pytest.mark.parametrize(
-    "phase,step_kind,expected",
+    "phase,step_kind",
     [
-        (RunInboxDeliveryPhase.PENDING, "none", None),
-        (RunInboxDeliveryPhase.RESERVED, "live", "receiver"),
-        (RunInboxDeliveryPhase.CONSUMED, "after-requeue", "receiver"),
-        (RunInboxDeliveryPhase.CONSUMED, "retained", "retained"),
+        (RunInboxDeliveryPhase.PENDING, "none"),
+        (RunInboxDeliveryPhase.RESERVED, "live"),
+        (RunInboxDeliveryPhase.CONSUMED, "after-requeue"),
+        (RunInboxDeliveryPhase.CONSUMED, "retained"),
     ],
 )
 @pytest.mark.parametrize("closed", [False, True])
-async def test_channel_history_projects_exact_receiving_step(
-    phase, step_kind, expected, closed
-):
+async def test_channel_history_states_how_far_a_delivery_went(phase, step_kind, closed):
     runtime = ContextStreamReads()
     state = runtime.fixture.state
     message = state.communication.messages[0]
@@ -453,7 +431,6 @@ async def test_channel_history_projects_exact_receiving_step(
                 "context_id": "long-context",
                 "run_id": "run-0",
                 "phase": phase.value,
-                "step_id": expected,
                 "run_failed": False,
             }
         ]
@@ -486,32 +463,10 @@ def test_group_channel_projects_each_run_delivery_once_in_canonical_order():
         }
     )
     deliveries = channel_message_view(message, state=state).run_inbox_deliveries
-    assert [(d.context_id, d.run_id, d.phase, d.step_id) for d in deliveries] == [
-        (LONG_CONTEXT_ID, RunId("run-0"), RunInboxDeliveryPhase.PENDING, None),
-        (
-            LONG_CONTEXT_ID,
-            RunId("run-1"),
-            RunInboxDeliveryPhase.RESERVED,
-            StepId("second-step"),
-        ),
+    assert [(d.context_id, d.run_id, d.phase) for d in deliveries] == [
+        (LONG_CONTEXT_ID, RunId("run-0"), RunInboxDeliveryPhase.PENDING),
+        (LONG_CONTEXT_ID, RunId("run-1"), RunInboxDeliveryPhase.RESERVED),
     ]
-
-
-def test_consumed_channel_delivery_refuses_missing_receiving_step():
-    state = long_context(
-        runs=1,
-        steps_per_run=1,
-        messages_per_run=1,
-    ).state
-    message = state.communication.messages[0]
-    state = state.model_copy(
-        update={
-            "steps": (),
-            "inbox": _inbox(state, message, RunInboxDeliveryPhase.CONSUMED),
-        }
-    )
-    with pytest.raises(ValidationError):
-        channel_message_view(message, state=state)
 
 
 def test_channel_attachment_projects_resource_identity_without_a_filesystem_path():
@@ -821,9 +776,6 @@ async def test_channel_stream_resumes_cursor_and_projects_only_affected_messages
                     RunInboxDeliveryPhase.RESERVED
                     if cause == "reserved"
                     else RunInboxDeliveryPhase.PENDING
-                )
-                assert delivery.step_id == (
-                    StepId("receiver") if cause == "reserved" else None
                 )
             assert event.cursor == encode_message_log_cursor(
                 at,

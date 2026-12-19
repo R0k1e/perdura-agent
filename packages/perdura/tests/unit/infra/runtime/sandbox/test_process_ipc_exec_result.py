@@ -25,7 +25,7 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCode,
     SyscallResult,
 )
-from perdura.app.step_failure_view import dashboard_step_error
+from perdura.app.step_code_runs import step_error
 from perdura.infra.runtime.execution.sandbox_step_adapter import (
     SandboxContinueOutcome,
     SandboxFailedOutcome,
@@ -1296,9 +1296,7 @@ async def test_a_mark_without_a_sentence_is_neither_expected_nor_stated() -> Non
 
 
 @pytest.mark.asyncio
-async def test_a_typed_failure_code_crosses_to_the_step_error_and_its_dashboard_view() -> (
-    None
-):
+async def test_a_typed_failure_code_crosses_to_the_error_the_dashboard_serves() -> None:
     typed = await deserialize_result(
         _Process(),
         {
@@ -1322,7 +1320,7 @@ async def test_a_typed_failure_code_crosses_to_the_step_error_and_its_dashboard_
 
     assert isinstance(typed, SandboxFailedOutcome)
     assert isinstance(untyped, SandboxFailedOutcome)
-    view = dashboard_step_error(typed.step_error)
+    view = step_error(typed.step_error)
     assert view is not None
     assert view.category == "execution_failed"
     assert view.failure_code == "browser_session_crashed"

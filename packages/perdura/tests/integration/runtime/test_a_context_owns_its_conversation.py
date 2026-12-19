@@ -72,7 +72,7 @@ def _messages(payload: object) -> list[object]:
 
 
 async def _runs(host: LaneHost, context_id: str) -> dict[str, dict[str, object]]:
-    page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/runs")
+    page = await host.http.get(f"/ui-api/v1/contexts/{context_id}/inferences")
     assert page.status_code == 200, page.text
     return {str(item["run_id"]): item for item in page.json()["items"]}
 
@@ -238,7 +238,7 @@ async def test_the_first_run_names_itself_and_its_context(
                 host, context_id, second_run
             )
             first_detail = await host.http.get(
-                f"/ui-api/v1/contexts/{context_id}/runs/{first_run}"
+                f"/ui-api/v1/contexts/{context_id}/inferences/{first_run}"
             )
             assert first_detail.status_code == 200, first_detail.text
 
@@ -387,13 +387,6 @@ async def test_a_context_title_on_either_plane_is_never_overwritten(
             await _await_named(host, context_id, first_run)
             second_run = await converse(host, context_id, "And the beans?")
             await _await_named(host, context_id, second_run)
-            for plane in ("api", "ui-api"):
-                removed = await host.http.patch(
-                    f"/{plane}/v1/contexts/{context_id}/runs/{first_run}",
-                    json={"name": "Manual execution"},
-                    headers=headers(f"removed-{plane}", f"removed-{plane}"),
-                )
-                assert removed.status_code in {404, 405}, removed.text
             rows = await _runs(host, context_id)
             context = await _context(host, context_id)
     assert {row["name_source"] for row in rows.values()} == {"auto"}

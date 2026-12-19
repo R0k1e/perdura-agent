@@ -94,8 +94,8 @@ function EventFiringDetailRow({
 // A recurring subscription's fires, collapsed into one quiet line
 // (`foldCadenceFlowEventFirings`, flowRow.ts) — states what fired, how many
 // times, and the span between the earliest and most recent fire it stands
-// for, never silently. Ported from the prototype's `.fold` (`FoldedStepsRow`
-// in `FlowStepRow.tsx` already ports the same two classes for a folded Step
+// for, never silently. Ported from the prototype's `.fold` (`FoldedCodeRunsRow`
+// in `FlowCodeRunRow.tsx` already ports the same two classes for a folded CodeRun
 // run); like that row, this one carries no per-firing timestamp and opens
 // nothing on click — there is no single firing left to open a detail on.
 function FoldedEventFiringsRow({ row }: { row: ChannelFlowFoldedEventFiringsRow }) {

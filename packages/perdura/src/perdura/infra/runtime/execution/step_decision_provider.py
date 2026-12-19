@@ -357,6 +357,7 @@ class RegistryCodeInference:
                 offered = tools_open and turn < self.max_turns
                 if service is None:
                     service = self.registry.get(model_id, chain=self.chain)
+                requested_at = self.clock()
                 result = await service.complete(
                     messages,
                     deadline=deadline(),
@@ -384,6 +385,7 @@ class RegistryCodeInference:
                         inference_origin=inference_origin,
                         maintenance=maintenance,
                         conversation_anchor=conversation_anchor,
+                        requested_at=requested_at,
                         occurred_at=self.clock(),
                         admission_deadline=admission_deadline(),
                         turn=turn_key,
@@ -396,6 +398,7 @@ class RegistryCodeInference:
                         goal_revision=goal_revision,
                         completion=completion,
                         inference_origin=inference_origin,
+                        requested_at=requested_at,
                         occurred_at=self.clock(),
                         admission_deadline=admission_deadline(),
                         turn=turn_key,

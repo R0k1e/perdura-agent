@@ -9,17 +9,15 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
 from helpers.actor_deadline import actor_test_deadline
 from helpers.long_context_history import long_context
 from helpers.native_external_runs import NativeExternalRuns, native_external_runs
+from helpers.recorded_step import step_decision_prompt
 from helpers.runtime_context import runtime_context
-from httpx import ASGITransport, AsyncClient
 from perdura.abi.execution.driver_spec import LlmDriverSpec
 from perdura.abi.execution.step_mode import StepMode
 from perdura.abi.execution.syscall import (
@@ -34,11 +32,9 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneContext,
     AgentDataPlaneHandleObservation,
     AgentDataPlaneNamespaceObservation,
-    AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
     AgentDefinition,
     AgentPromptWindowPolicy,
-    SectionPlacement,
     TimezonePolicy,
 )
 from perdura.abi.notice.message import (
@@ -60,11 +56,6 @@ from perdura.abi.plugin.endpoint import dashboard_endpoint_id
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
 from perdura.abi.tool.handle_status import ReferenceState
 from perdura.abi.tool.specification import HandleLifecycleKind, HandleStateResult
-from perdura.api.http.dashboard.context_steps import router as context_steps_router
-from perdura.api.http.deps import get_application_services
-from perdura.app.context_step_queries import ContextStepQueries
-from perdura.contracts.dashboard.steps import DashboardStepFullContextView
-from perdura.infra.runtime.context_step_reads import LocalContextStepReads
 from perdura.infra.runtime.sandbox.namespace_generation_store import (
     FilesystemNamespaceGenerationStore,
 )
@@ -156,10 +147,7 @@ from perdura.primitive.operation_identity import (
     DECISION_OPERATION_ORDINAL,
     derive_operation_id,
 )
-from pydantic import BaseModel, ConfigDict, ValidationError
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.requests import Request
-from starlette.responses import Response
+from pydantic import BaseModel, ConfigDict
 
 _CALLER_BOUNDARY = InvocationBoundary(
     trigger=InvocationTrigger(kind=InvocationTriggerKind.CALLER)
@@ -172,51 +160,6 @@ _SOURCE = RuntimeMessageSource(
     content_authority=MessageAuthority.RUNTIME,
     component_id=RuntimeComponentId("test:native-prompt"),
 )
-
-
-@dataclass(frozen=True)
-class _StepServices:
-    steps: ContextStepQueries
-
-
-class _OperatorMiddleware(BaseHTTPMiddleware):
-    async def dispatch(
-        self, request: Request, call_next: RequestResponseEndpoint
-    ) -> Response:
-        request.state.principal_id = "operator"
-        return await call_next(request)
-
-
-async def _no_memory_root(run: RunRecord) -> str | None:
-    return None
-
-
-async def _full_context(
-    opened: NativeExternalRuns, context_id: ContextId, run_id: RunId, step_id: StepId
-) -> DashboardStepFullContextView:
-    services = _StepServices(
-        ContextStepQueries(
-            LocalContextStepReads(
-                opened.reads,
-                contexts=opened.contexts,
-                configurations=opened.configurations,
-                memory_root=_no_memory_root,
-            )
-        )
-    )
-    app = FastAPI()
-    app.add_middleware(_OperatorMiddleware)
-    app.include_router(context_steps_router)
-    app.dependency_overrides[get_application_services] = lambda: services
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://backend"
-    ) as client:
-        response = await client.get(
-            f"/ui-api/v1/contexts/{context_id}/runs/{run_id}/steps/{step_id}/full-context",
-            headers={"X-Request-ID": "prompt-recovery"},
-        )
-    assert response.status_code == 200, response.text
-    return DashboardStepFullContextView.model_validate(response.json())
 
 
 class _MailboxPayload(BaseModel):
@@ -1000,30 +943,13 @@ async def test_restart_recovery_reproduces_live_turns_mailbox_and_code_history(
             section.kind is not AgentDataPlaneSectionKind.MEMORY_INDEX
             for section in continued.data_plane_sections
         )
-        view = await _full_context(reopened, context_id, run_id, current.data.step_id)
+        view = step_decision_prompt(recovered, current.data.step_id)
         assert tuple(
             (message.role.value, message.content) for message in view.full_context
         ) == tuple(
             (message.role.value, message.content)
             for message in continued.provider_messages
         )
-        assert view.memory_root is None
-        memory_sections = (
-            *continued.data_plane_sections,
-            AgentDataPlaneSection(
-                kind=AgentDataPlaneSectionKind.MEMORY_INDEX,
-                title="Memory Index",
-                body="[Notes](notes.md)",
-                placement=SectionPlacement.DEFINITION,
-            ),
-        )
-        memory_view = view.model_dump() | {"data_plane_sections": memory_sections}
-        with pytest.raises(ValidationError, match="root the Memory Index"):
-            DashboardStepFullContextView.model_validate(memory_view)
-        configured = DashboardStepFullContextView.model_validate(
-            memory_view | {"memory_root": "memory"}
-        )
-        assert configured.memory_root == "memory"
         restored = assemble_recorded_prompt(current.data.step_id, recovered)
         assert restored is not None
         assert restored.retained_turns == continued.retained_turns

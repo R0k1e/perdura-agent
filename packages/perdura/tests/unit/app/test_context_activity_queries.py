@@ -37,11 +37,11 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.context_activity_queries import ContextActivityQueries
 from perdura.contracts.dashboard.activity import (
+    DashboardWorkActivityCodeRun,
     DashboardWorkActivityCreationEvidence,
     DashboardWorkActivityFilter,
     DashboardWorkActivityKind,
     DashboardWorkActivityResultSubmission,
-    DashboardWorkActivityStep,
 )
 from perdura.kernel.communication.messages import MessagePosted
 from perdura.kernel.communication.models import MessageContentKind, TextMessageContent
@@ -852,7 +852,7 @@ async def test_step_work_association_excludes_success_committed_after_frozen_hig
     port = StepFacts()
     query = ContextActivityQueries(port)
     first = await query.page(
-        CALL, OWNER, filter=DashboardWorkActivityFilter.STEPS, limit=1
+        CALL, OWNER, filter=DashboardWorkActivityFilter.CODE_RUNS, limit=1
     )
     assert first.next_cursor is not None
     result = SyscallResult(value={"work_item_id": str(work_id)})
@@ -874,17 +874,22 @@ async def test_step_work_association_excludes_success_committed_after_frozen_hig
         }
     )
     frozen = await query.page(
-        CALL, OWNER, filter=DashboardWorkActivityFilter.STEPS, cursor=first.next_cursor
+        CALL,
+        OWNER,
+        filter=DashboardWorkActivityFilter.CODE_RUNS,
+        cursor=first.next_cursor,
     )
     assert frozen.source_high_water == 4
     assert len(frozen.items) == 1
     frozen_step = frozen.items[0]
-    assert isinstance(frozen_step, DashboardWorkActivityStep)
-    assert frozen_step.step_id == steps[0].step_id
+    assert isinstance(frozen_step, DashboardWorkActivityCodeRun)
+    assert frozen_step.code_run_id == steps[0].step_id
     assert frozen_step.work_item_ids == ()
-    current = await query.page(CALL, OWNER, filter=DashboardWorkActivityFilter.STEPS)
+    current = await query.page(
+        CALL, OWNER, filter=DashboardWorkActivityFilter.CODE_RUNS
+    )
     current_step = current.items[1]
-    assert isinstance(current_step, DashboardWorkActivityStep)
+    assert isinstance(current_step, DashboardWorkActivityCodeRun)
     assert current_step.work_item_ids == (work_id,)
 
 
@@ -1098,8 +1103,8 @@ async def test_briefing_filters_message_only_returns_and_replies_filter_selects_
     assert [
         (item.kind, item.context_id)
         for item in briefing.items
-        if item.kind is DashboardWorkActivityKind.RUN_RETURNED
-    ] == [(DashboardWorkActivityKind.RUN_RETURNED, port.members[0])]
+        if item.kind is DashboardWorkActivityKind.INFERENCE_RETURNED
+    ] == [(DashboardWorkActivityKind.INFERENCE_RETURNED, port.members[0])]
     replies = await query.global_page(
         CALL, filter=DashboardWorkActivityFilter.REPLIES, limit=50
     )
@@ -1110,5 +1115,5 @@ async def test_briefing_filters_message_only_returns_and_replies_filter_selects_
     assert {
         item.context_id
         for item in everything.items
-        if item.kind is DashboardWorkActivityKind.RUN_RETURNED
+        if item.kind is DashboardWorkActivityKind.INFERENCE_RETURNED
     } == {port.personal, port.members[0]}

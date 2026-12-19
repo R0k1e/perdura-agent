@@ -1,5 +1,5 @@
 import { Inline, Text } from "@/primitives/StyleUtilities";
-import type { DashboardStepRefOutput } from "@/generated/ui/schemas";
+import type { DashboardCodeRunRefOutput } from "@/generated/ui/schemas";
 import {
   ArrowBendUpLeft,
   ArrowElbowDownRight,
@@ -18,8 +18,8 @@ import { t } from "@/infra/i18n/t";
 export function MessageProvenanceFooter({
   copyText,
   event,
-  onJumpToOriginatingStep,
-  onJumpToReceivingStep,
+  onJumpToOriginatingCodeRun,
+  onOpenReceivingInference,
   onJumpToWorkItem,
   onOpenReplyThread,
   onReplyMessage,
@@ -27,8 +27,8 @@ export function MessageProvenanceFooter({
 }: {
   copyText: string | null;
   event: ChannelChatEventViewModel;
-  onJumpToOriginatingStep?: (step: DashboardStepRefOutput) => void;
-  onJumpToReceivingStep?: (step: DashboardStepRefOutput) => void;
+  onJumpToOriginatingCodeRun?: (codeRun: DashboardCodeRunRefOutput) => void;
+  onOpenReceivingInference?: (contextId: string, runId: string) => void;
   onJumpToWorkItem?: (workItemId: string) => void;
   onOpenReplyThread?: (messageId: string) => void;
   // The whole event, not its id: whoever binds it needs the sender and body to
@@ -37,8 +37,8 @@ export function MessageProvenanceFooter({
   canReply?: boolean;
 }) {
   const { copied, copy } = useCopyToClipboard();
-  const canJumpToOriginatingStep =
-    event.originatingStep !== null && onJumpToOriginatingStep !== undefined;
+  const canJumpToOriginatingCodeRun =
+    event.originatingCodeRun !== null && onJumpToOriginatingCodeRun !== undefined;
   const visibleRunInboxDeliveries =
     event.kind === "user" ? event.runInboxDeliveries : [];
   const replySummaryCount = event.replySummaryCount ?? null;
@@ -50,16 +50,16 @@ export function MessageProvenanceFooter({
   return (
     <>
       <Text as="small" role="metadata" className="chat-bubble-time">{event.sentAtLabel}</Text>
-      {canJumpToOriginatingStep ? (
+      {canJumpToOriginatingCodeRun ? (
         <Button
           className="chat-bubble-nav"
           onClick={() => {
-            if (event.originatingStep !== null) {
-              onJumpToOriginatingStep(event.originatingStep);
+            if (event.originatingCodeRun !== null) {
+              onJumpToOriginatingCodeRun(event.originatingCodeRun);
             }
           }}
           variant="row"
-          {...tooltip(t("chat.channelThread.jumpToOriginatingStep"), "top")}
+          {...tooltip(t("chat.channelThread.jumpToOriginatingCodeRun"), "top")}
         >
           <ArrowElbowDownRight size={13} weight="bold" />
         </Button>
@@ -73,18 +73,14 @@ export function MessageProvenanceFooter({
           >
             <HourglassMedium size={13} weight="bold" />
           </Inline>
-        ) : delivery.stepId === null ? null : (
+        ) : (
           <Button
             className="chat-bubble-nav"
-            disabled={onJumpToReceivingStep === undefined || delivery.stepId === null}
+            disabled={onOpenReceivingInference === undefined}
             key={JSON.stringify([delivery.contextId, delivery.runId])}
-            onClick={() => {
-              if (delivery.stepId !== null) {
-                onJumpToReceivingStep?.({ context_id: delivery.contextId, run_id: delivery.runId, step_id: delivery.stepId });
-              }
-            }}
+            onClick={() => onOpenReceivingInference?.(delivery.contextId, delivery.runId)}
             variant="row"
-            {...tooltip(t("chat.channelThread.jumpToReceivingStep"), "top")}
+            {...tooltip(t("chat.channelThread.openReceivingInference"), "top")}
           >
             <ArrowElbowDownRight size={13} weight="bold" />
           </Button>

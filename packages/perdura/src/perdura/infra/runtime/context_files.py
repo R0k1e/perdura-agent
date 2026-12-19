@@ -35,7 +35,6 @@ from perdura.kernel.messaging.message_log import (
     PositionedMessage,
 )
 from perdura.kernel.operation.deadline import LocalDeadline
-from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.primitive.identities import (
     CommandId,
     ContextId,
@@ -43,7 +42,6 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RunId,
-    StepId,
 )
 
 
@@ -94,11 +92,6 @@ class LocalContextFileRuntime:
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextState:
         return await self._reads.current(call_context, context_id)
-
-    async def read_replay_step(
-        self, call_context: BoundaryCallContext, context_id: ContextId, step_id: StepId
-    ) -> StepProjectionFacts:
-        return await self._reads.read_replay_step(call_context, context_id, step_id)
 
     async def require_context_access_held(self, context_id: ContextId) -> None:
         await self._configurations.require_context_access_held(context_id)
@@ -176,13 +169,6 @@ class LocalContextFileRuntime:
         self, context_id: ContextId, position: LogPosition, *, limit: int
     ) -> MessageLogPage:
         return await self._contexts.read_after(context_id, position, limit=limit)
-
-    async def read_run_stream_after(
-        self, context_id: ContextId, position: LogPosition, *, limit: int
-    ) -> MessageLogPage:
-        return await self._contexts.read_run_stream_after(
-            context_id, position, limit=limit
-        )
 
     async def get_message(
         self, context_id: ContextId, message_id: MessageId

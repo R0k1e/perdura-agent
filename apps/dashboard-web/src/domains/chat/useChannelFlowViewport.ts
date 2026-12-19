@@ -14,7 +14,7 @@ import {
   type Rect,
   type Virtualizer,
 } from "@tanstack/react-virtual";
-import { buildFlowModel, toggledGroupIds, type FlowItem, type FlowWindow } from "./ChannelFlow";
+import { buildFlowModel, type FlowWindow } from "./ChannelFlow";
 import { pendingInteractionMessageIds, type ChannelChatEventViewModel } from "./channelChatViewModel";
 import {
   readingPositionOf,
@@ -57,23 +57,9 @@ const UNMEASURED_VIEWPORT_HEIGHT_PX = 900;
 
 // A row's height before it is first measured. Only the sum of the rows above
 // the reader depends on it, and those are corrected as they mount.
-const ESTIMATED_ITEM_HEIGHT_PX: Readonly<Record<FlowItem["kind"], number>> = {
-  row: 96,
-  group_head: 44,
-  group_step: 44,
-};
+const ESTIMATED_ITEM_HEIGHT_PX = 96;
 
 const NO_ITEM_KEYS: ReadonlySet<string> = new Set();
-
-function estimatedItemHeight(item: FlowItem | undefined): number {
-  if (item === undefined) {
-    return ESTIMATED_ITEM_HEIGHT_PX.row;
-  }
-  if (item.kind === "row" && item.row.kind === "step") {
-    return ESTIMATED_ITEM_HEIGHT_PX.group_step;
-  }
-  return ESTIMATED_ITEM_HEIGHT_PX[item.kind];
-}
 
 // The viewport's inner box, which is what rows are laid into.
 function observeViewportRect(
@@ -163,14 +149,11 @@ export function useChannelFlowViewport({
   // still the reader's place when they leave for another conversation.
   const readingAnchorRef = useRef<ReadingAnchor | null>(null);
   // A reading position waiting for its conversation's rows to be drawn.
-  const pendingRestoreRef = useRef<{
-    anchor: ReadingAnchor;
-    openGroupIds: ReadonlySet<string>;
-  } | null>(null);
+  const pendingRestoreRef = useRef<ReadingAnchor | null>(null);
   // A restored reading position, kept in place while rows that were only
   // estimated when it was restored are measured. Like a located row, it is
   // released by the reader's own scroll, and by any other move of the reader:
-  // a group toggle, the foot, a locate, an older page or another conversation.
+  // the foot, a locate, an older page or another conversation.
   const heldRestoreRef = useRef<ReadingAnchor | null>(null);
   // The scroll position this surface itself last wrote, so the scroll event
   // that write emits is not mistaken for the reader scrolling.
@@ -187,12 +170,6 @@ export function useChannelFlowViewport({
   const scrollToMessageIdRef = useRef(scrollToMessageId);
   scrollToMessageIdRef.current = scrollToMessageId;
   const [isPinnedToBottom, setIsPinnedToBottom] = useState(true);
-  // The runs of Steps the reader opened in this conversation. Held here rather
-  // than by a run's own header, so a run stays open while its header is outside
-  // the window, and kept with the reading position when the reader leaves.
-  const [openGroupIds, setOpenGroupIds] = useState<ReadonlySet<string>>(NO_ITEM_KEYS);
-  const openGroupIdsRef = useRef(openGroupIds);
-  openGroupIdsRef.current = openGroupIds;
   // The rows the reader is using, which stay mounted while out of view: the one
   // holding keyboard focus, and every interaction card holding unsent input.
   const [focusedItemKey, setFocusedItemKey] = useState<string | null>(null);
@@ -204,7 +181,7 @@ export function useChannelFlowViewport({
   // The flow's row-prop contract wants every message already classified into
   // message/interaction/interaction_reply — `toChannelFlowMessageShapedRow` is
   // the one place that classification happens (flowRow.ts). `extraFlowRows`
-  // carries whatever Step, event-firing and spawn rows the caller could build
+  // carries whatever event-firing and spawn rows the caller could build
   // from recorded sources. The two lists are
   // concatenated and sorted once, by recorded time, so `ChannelFlow`'s own
   // density filter and fold never have to re-sort what they render or fold.
@@ -218,8 +195,8 @@ export function useChannelFlowViewport({
     [events, extraFlowRows],
   );
   const flowModel = useMemo(
-    () => buildFlowModel(flowRows, density, openGroupIds),
-    [density, flowRows, openGroupIds],
+    () => buildFlowModel(flowRows, density),
+    [density, flowRows],
   );
   const flowItems = flowModel.items;
 
@@ -227,10 +204,7 @@ export function useChannelFlowViewport({
     (index: number) => flowItems[index]?.key ?? index,
     [flowItems],
   );
-  const estimateSize = useCallback(
-    (index: number) => estimatedItemHeight(flowItems[index]),
-    [flowItems],
-  );
+  const estimateSize = useCallback(() => ESTIMATED_ITEM_HEIGHT_PX, []);
   const rangeExtractor = useCallback(
     (range: Range) => {
       const retainedIndexes = [focusedItemKey, ...unsentItemKeys].flatMap((itemKey) => {
@@ -466,11 +440,6 @@ export function useChannelFlowViewport({
     });
   }, []);
 
-  const toggleGroup = useCallback((groupId: string) => {
-    heldRestoreRef.current = null;
-    setOpenGroupIds((current) => toggledGroupIds(current, groupId));
-  }, []);
-
   const setFlowWindowNode = useCallback((node: HTMLDivElement | null) => {
     flowWindowRef.current = node;
   }, []);
@@ -495,12 +464,10 @@ export function useChannelFlowViewport({
   useLayoutEffect(() => {
     const position: ReadingPosition | undefined =
       conversationOwner === null ? undefined : readingPositionOf(conversationOwner);
-    const restoredGroupIds = position?.openGroupIds ?? NO_ITEM_KEYS;
     const locating =
       scrollToMessageIdRef.current !== null &&
       scrollToMessageIdRef.current !== undefined &&
       scrollToMessageIdRef.current !== "";
-    setOpenGroupIds(restoredGroupIds);
     // A reveal or an older-page anchor belongs to the conversation it was
     // asked in; a locate request for this one is started after this runs.
     revealRef.current = null;
@@ -512,7 +479,7 @@ export function useChannelFlowViewport({
       pendingRestoreRef.current = null;
       recordPinnedToBottom(false);
     } else if (position !== undefined && position.anchor !== null) {
-      pendingRestoreRef.current = { anchor: position.anchor, openGroupIds: restoredGroupIds };
+      pendingRestoreRef.current = position.anchor;
       recordPinnedToBottom(false);
       readingAnchorRef.current = position.anchor;
     } else {
@@ -524,8 +491,7 @@ export function useChannelFlowViewport({
         recordReadingPosition(conversationOwner, {
           anchor: pinnedToBottomRef.current
             ? null
-            : (pendingRestoreRef.current?.anchor ?? readingAnchorRef.current),
-          openGroupIds: openGroupIdsRef.current,
+            : (pendingRestoreRef.current ?? readingAnchorRef.current),
         });
       }
     };
@@ -544,23 +510,22 @@ export function useChannelFlowViewport({
     onScrollToLatest();
   });
 
-  // A restored position is applied once the conversation's rows, with the runs
-  // the reader had open, are drawn. A row that is no longer loaded leaves the
+  // A restored position is applied once the conversation's rows are
+  // drawn. A row that is no longer loaded leaves the
   // reader at the foot.
   useLayoutEffect(() => {
     const pending = pendingRestoreRef.current;
     if (
       pending === null ||
-      pending.openGroupIds !== openGroupIds ||
       loading ||
       flowItems.length === 0
     ) {
       return;
     }
     pendingRestoreRef.current = null;
-    if (restoreReadingAnchor(pending.anchor)) {
-      readingAnchorRef.current = pending.anchor;
-      heldRestoreRef.current = pending.anchor;
+    if (restoreReadingAnchor(pending)) {
+      readingAnchorRef.current = pending;
+      heldRestoreRef.current = pending;
       return;
     }
     scrollToBottom();
@@ -574,7 +539,7 @@ export function useChannelFlowViewport({
 
   // Following the newest row is driven by the height of what is drawn, never by
   // the length of one of the lists that feed it. `flowRows` merges `events`
-  // with `extraFlowRows` — the Step, event-firing and spawn rows the caller
+  // with `extraFlowRows` — the event-firing and spawn rows the caller
   // builds from their own sources — and a row from either list moves the foot
   // of the flow identically, as does a row that merely grew, an image that
   // finished loading, a row the window measured for the first time, or a local
@@ -741,10 +706,8 @@ export function useChannelFlowViewport({
     isPinnedToBottom,
     jumpToNextPending,
     olderSentinelRef,
-    openGroupIds,
     pendingCount: pendingMessageIds.length,
     scrollToBottom,
-    toggleGroup,
     viewportRef,
   };
 }

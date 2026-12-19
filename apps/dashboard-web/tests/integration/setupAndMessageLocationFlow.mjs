@@ -114,7 +114,7 @@ try {
     await dialog.waitFor();
     if (await dialog.locator("pre, details").count() !== 0) throw new Error("Plan review must stay a summary");
     await dialog.locator(".records-step").first().click();
-    await page.locator(".step-detail .code-block").first().waitFor();
+    await page.locator(".code-run-detail .code-block").first().waitFor();
     // The removed raw plan inspector no longer owns Message evidence. An
     // incoming Message URL shows the workspace and opens its conversation in
     // the chat column at the exact Channel/Message.

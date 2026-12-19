@@ -168,7 +168,7 @@ async def test_an_agent_claimed_failure_reports_task_failure_with_its_reason(
     assert result.error is not None
     assert result.failure_origin is RunFailureClaimOrigin.AGENT_CLAIMED
     assert result.error == _REASON
-    assert statuses == ("error",)
+    assert statuses == ("failed",)
 
 
 @pytest.mark.anyio
@@ -192,7 +192,7 @@ async def test_a_runtime_fault_reports_infra_failure(
     assert result.status is RunOutcomeStatus.FAILED, result
     assert result.error
     assert result.failure_origin is RunFailureClaimOrigin.SYSTEM_TERMINAL
-    assert statuses == ("error",)
+    assert statuses == ("failed",)
 
 
 @pytest.mark.anyio

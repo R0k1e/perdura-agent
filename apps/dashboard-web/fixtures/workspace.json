@@ -5,7 +5,7 @@
     "filter": "all",
     "source_high_water": 25,
     "ordering": "recorded_time_desc_with_creation_anchor",
-    "projection_version": 3,
+    "projection_version": 4,
     "items": [
       {
         "kind": "creation",
@@ -61,7 +61,7 @@
         }
       },
       {
-        "kind": "step",
+        "kind": "code_run",
         "context_id": "supplier",
         "recorded_at": 1793170440,
         "message_id": "activity-3",
@@ -77,29 +77,30 @@
             "references": []
           }
         },
-        "step_id": "step-0",
         "run_id": "supplier-run-1",
-        "step_seq": 0,
         "intent_summary": "读取 3 份报价文件",
         "terminal": {
-          "kind": "completed",
           "message_id": "terminal-14:55",
           "source_seq": 102,
-          "recorded_at": 1793170500
+          "recorded_at": 1793170500,
+          "status": "succeeded"
         },
         "work_item_ids": [
           "supplier-plan-0"
         ],
         "detail": {
-          "kind": "step",
+          "kind": "code_run",
           "context_id": "supplier",
           "run_id": "supplier-run-1",
-          "step_id": "step-0",
-          "observation": "current"
-        }
+          "observation": "current",
+          "code_run_id": "code-run-0"
+        },
+        "code_run_id": "code-run-0",
+        "number": 0,
+        "origin": "inference"
       },
       {
-        "kind": "step",
+        "kind": "code_run",
         "context_id": "supplier",
         "recorded_at": 1793170560,
         "message_id": "activity-4",
@@ -115,26 +116,27 @@
             "references": []
           }
         },
-        "step_id": "step-1",
         "run_id": "supplier-run-1",
-        "step_seq": 1,
         "intent_summary": "核对 12 个品项与交付要求",
         "terminal": {
-          "kind": "completed",
           "message_id": "terminal-14:57",
           "source_seq": 103,
-          "recorded_at": 1793170620
+          "recorded_at": 1793170620,
+          "status": "succeeded"
         },
         "work_item_ids": [
           "supplier-plan-3"
         ],
         "detail": {
-          "kind": "step",
+          "kind": "code_run",
           "context_id": "supplier",
           "run_id": "supplier-run-1",
-          "step_id": "step-1",
-          "observation": "current"
-        }
+          "observation": "current",
+          "code_run_id": "code-run-1"
+        },
+        "code_run_id": "code-run-1",
+        "number": 1,
+        "origin": "inference"
       },
       {
         "kind": "event_fired",
@@ -192,7 +194,7 @@
         }
       },
       {
-        "kind": "step_outcome",
+        "kind": "code_run_outcome",
         "context_id": "supplier",
         "recorded_at": 1793170800,
         "message_id": "activity-7",
@@ -208,23 +210,24 @@
             "references": []
           }
         },
-        "step_id": "step-previous",
-        "step_seq": 0,
         "run_id": "supplier-run-previous",
         "terminal": {
-          "kind": "failed",
           "message_id": "terminal-15:00",
           "source_seq": 106,
-          "recorded_at": 1793170800
+          "recorded_at": 1793170800,
+          "status": "failed"
         },
         "work_item_ids": [],
         "detail": {
-          "kind": "step",
+          "kind": "code_run",
           "context_id": "supplier",
           "run_id": "supplier-run-previous",
-          "step_id": "step-previous",
-          "observation": "current"
-        }
+          "observation": "current",
+          "code_run_id": "code-run-previous"
+        },
+        "code_run_id": "code-run-previous",
+        "number": 0,
+        "origin": "inference"
       },
       {
         "kind": "interaction_request",
@@ -571,7 +574,10 @@
         "request_message_id": "request-choose_many",
         "summary": {
           "intent": "choose_many",
-          "selected_labels": ["Report", "Summary"],
+          "selected_labels": [
+            "Report",
+            "Summary"
+          ],
           "custom_text": ""
         },
         "detail": {
@@ -612,7 +618,7 @@
         }
       },
       {
-        "kind": "step",
+        "kind": "code_run",
         "context_id": "supplier",
         "recorded_at": 1793172000,
         "message_id": "activity-21",
@@ -628,29 +634,30 @@
             "references": []
           }
         },
-        "step_id": "step-2",
         "run_id": "supplier-run-1",
-        "step_seq": 2,
         "intent_summary": "统一含税价和运费口径",
         "terminal": {
-          "kind": "completed",
           "message_id": "terminal-15:22",
           "source_seq": 120,
-          "recorded_at": 1793172120
+          "recorded_at": 1793172120,
+          "status": "succeeded"
         },
         "work_item_ids": [
           "supplier-plan-10"
         ],
         "detail": {
-          "kind": "step",
+          "kind": "code_run",
           "context_id": "supplier",
           "run_id": "supplier-run-1",
-          "step_id": "step-2",
-          "observation": "current"
-        }
+          "observation": "current",
+          "code_run_id": "code-run-2"
+        },
+        "code_run_id": "code-run-2",
+        "number": 2,
+        "origin": "inference"
       },
       {
-        "kind": "step",
+        "kind": "code_run",
         "context_id": "supplier",
         "recorded_at": 1793172780,
         "message_id": "activity-22",
@@ -666,26 +673,27 @@
             "references": []
           }
         },
-        "step_id": "step-3",
         "run_id": "supplier-run-1",
-        "step_seq": 3,
         "intent_summary": "计算到货总成本并检查异常项",
         "terminal": {
-          "kind": "completed",
           "message_id": "terminal-15:34",
           "source_seq": 121,
-          "recorded_at": 1793172840
+          "recorded_at": 1793172840,
+          "status": "succeeded"
         },
         "work_item_ids": [
           "supplier-plan-12"
         ],
         "detail": {
-          "kind": "step",
+          "kind": "code_run",
           "context_id": "supplier",
           "run_id": "supplier-run-1",
-          "step_id": "step-3",
-          "observation": "current"
-        }
+          "observation": "current",
+          "code_run_id": "code-run-3"
+        },
+        "code_run_id": "code-run-3",
+        "number": 3,
+        "origin": "inference"
       },
       {
         "kind": "interaction_request",
@@ -783,27 +791,35 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「读取华成报价」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [
-        {
-          "context_id": "supplier",
-          "run_id": "supplier-run-1",
-          "step_id": "step-0",
-          "step_seq": 0,
-          "transitions": [
-            "completed"
-          ]
-        }
-      ],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": [
+        {
+          "context_id": "supplier",
+          "code_run_id": "code-run-0",
+          "number": 0,
+          "run_id": "supplier-run-1",
+          "origin": "inference",
+          "title": null,
+          "status": "succeeded",
+          "submitted_at": 1793170440,
+          "started_at": 1793170440,
+          "settled_at": 1793170500,
+          "work_item_transitions": [
+            {
+              "work_item_id": "supplier-plan-0",
+              "transition": "completed"
+            }
+          ]
+        }
+      ]
     },
     {
       "work_item_id": "supplier-plan-1",
@@ -812,17 +828,16 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「读取远达报价」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-2",
@@ -831,17 +846,16 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「读取博源报价」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-3",
@@ -850,27 +864,35 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「核对采购数量」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [
-        {
-          "context_id": "supplier",
-          "run_id": "supplier-run-1",
-          "step_id": "step-1",
-          "step_seq": 1,
-          "transitions": [
-            "completed"
-          ]
-        }
-      ],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": [
+        {
+          "context_id": "supplier",
+          "code_run_id": "code-run-1",
+          "number": 1,
+          "run_id": "supplier-run-1",
+          "origin": "inference",
+          "title": null,
+          "status": "succeeded",
+          "submitted_at": 1793170560,
+          "started_at": 1793170560,
+          "settled_at": 1793170620,
+          "work_item_transitions": [
+            {
+              "work_item_id": "supplier-plan-3",
+              "transition": "completed"
+            }
+          ]
+        }
+      ]
     },
     {
       "work_item_id": "supplier-plan-4",
@@ -879,17 +901,16 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「核对含税口径」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-5",
@@ -898,17 +919,16 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「统一币种」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-6",
@@ -917,17 +937,16 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「确认最小起订量」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-7",
@@ -936,17 +955,16 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「提取各项运费」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-8",
@@ -955,17 +973,16 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「核对交期承诺」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-9",
@@ -974,17 +991,16 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「整理付款条件」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-10",
@@ -993,29 +1009,37 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "交付包含三家供应商含税价格、运费、交期和采购建议的对比初稿。"
       ],
       "result_ids": [
         "submission-comparison"
       ],
-      "activity_steps": [
-        {
-          "context_id": "supplier",
-          "run_id": "supplier-run-1",
-          "step_id": "step-2",
-          "step_seq": 2,
-          "transitions": [
-            "completed"
-          ]
-        }
-      ],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": [
+        {
+          "context_id": "supplier",
+          "code_run_id": "code-run-2",
+          "number": 2,
+          "run_id": "supplier-run-1",
+          "origin": "inference",
+          "title": null,
+          "status": "succeeded",
+          "submitted_at": 1793172000,
+          "started_at": 1793172000,
+          "settled_at": 1793172120,
+          "work_item_transitions": [
+            {
+              "work_item_id": "supplier-plan-10",
+              "transition": "completed"
+            }
+          ]
+        }
+      ]
     },
     {
       "work_item_id": "supplier-plan-11",
@@ -1024,19 +1048,18 @@
       "phase": "completed",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「校验原始报价数据」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [
         "submission-data"
       ],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-12",
@@ -1045,27 +1068,35 @@
       "phase": "active",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "按 12 个采购品项计算三家供应商的含税到货总成本，并标注异常项。"
       ],
       "result_ids": [],
-      "activity_steps": [
-        {
-          "context_id": "supplier",
-          "run_id": "supplier-run-1",
-          "step_id": "step-3",
-          "step_seq": 3,
-          "transitions": [
-            "started"
-          ]
-        }
-      ],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": [
+        {
+          "context_id": "supplier",
+          "code_run_id": "code-run-3",
+          "number": 3,
+          "run_id": "supplier-run-1",
+          "origin": "inference",
+          "title": null,
+          "status": "succeeded",
+          "submitted_at": 1793172780,
+          "started_at": 1793172780,
+          "settled_at": 1793172840,
+          "work_item_transitions": [
+            {
+              "work_item_id": "supplier-plan-12",
+              "transition": "started"
+            }
+          ]
+        }
+      ]
     },
     {
       "work_item_id": "supplier-plan-13",
@@ -1074,17 +1105,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「比较华成与远达方案」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-14",
@@ -1093,17 +1123,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「核实博源分批交付条件」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-15",
@@ -1112,17 +1141,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「标注超出预算的品项」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-16",
@@ -1131,17 +1159,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「计算交期与成本差异」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-17",
@@ -1150,17 +1177,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「汇总供应商风险」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-18",
@@ -1169,17 +1195,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「检查价格有效期」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-19",
@@ -1188,17 +1213,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「补齐付款条件差异」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-20",
@@ -1207,17 +1231,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「评估备选供应商」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-21",
@@ -1226,17 +1249,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「生成成本可视化」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-22",
@@ -1245,17 +1267,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「整理对比表」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-23",
@@ -1264,17 +1285,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「撰写采购建议」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-24",
@@ -1283,17 +1303,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「复核计算公式」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-25",
@@ -1302,17 +1321,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「核对引文与来源」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-26",
@@ -1321,17 +1339,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「生成结果页面」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-27",
@@ -1340,17 +1357,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「导出原始数据」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-28",
@@ -1359,17 +1375,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「检查交付文件」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     },
     {
       "work_item_id": "supplier-plan-29",
@@ -1378,17 +1393,16 @@
       "phase": "ready",
       "origin": "agent",
       "created_by_run_id": "supplier-run-1",
-      "created_from_step_id": null,
       "done_when": [
         "完成「提交最终采购建议」，保留可复核的来源与处理结果。"
       ],
       "result_ids": [],
-      "activity_steps": [],
-      "steps": [],
       "refs": [],
       "evidence": [],
       "wait": null,
-      "cancellation_outcome": null
+      "cancellation_outcome": null,
+      "created_from": null,
+      "code_runs": []
     }
   ]
 }

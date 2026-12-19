@@ -17,7 +17,7 @@ type Navigate = (target: ContextTarget, page?: ContextPage, focus?: ContextFocus
 
 /**
  * A Work page with its tabs, or recorded execution evidence whose location
- * path is the top bar. Context details, a Step among them, open in the shared
+ * path is the top bar. Context details, a CodeRun among them, open in the shared
  * layer above whichever of these is showing.
  */
 export function WorkRouteView() {

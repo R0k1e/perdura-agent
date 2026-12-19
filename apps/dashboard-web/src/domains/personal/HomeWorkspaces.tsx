@@ -202,7 +202,7 @@ export function HomeWorkspaces({ connectionId, directory, home, attention, failu
         failed.map(row => <FailedRow key={row.item.context_id} title={row.title} phrase={row.phrase} onOpen={() => onNavigate(row.target, "progress")} />))} />
       <HomeBlock block="working" rows={working.map(row => {
         const work = row.current?.work;
-        const latest = work == null ? undefined : jobRecord(work.activity ?? [], () => null, work.step_counts).at(-1);
+        const latest = work == null ? undefined : jobRecord(work.activity ?? [], () => null, work.code_run_counts).at(-1);
         return <DetailActionRow key={row.item.context_id} title={<WorkspaceName title={row.title} tone={presentedStatusTone(row.activity)} />} meta={null} onOpen={row.open} detail={<>
           {work == null ? <Text role="metadata">{row.phrase}</Text> : <Text>{work.goal}</Text>}
           {latest === undefined || latest.kind === "hidden" ? null : <Text role="metadata" className="home-activity">

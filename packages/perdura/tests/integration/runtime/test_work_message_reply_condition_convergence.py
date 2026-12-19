@@ -17,8 +17,8 @@ from helpers.context_completion import (
 )
 from helpers.grounded_work_prelude import OBSERVE_INPUT_PROGRAM
 from helpers.http_app import (
+    read_test_context_step_context,
     read_test_context_steps,
-    read_test_run_step_context,
 )
 from helpers.http_sdk_lane_app import LaneHost
 from helpers.queued_inference import (
@@ -134,7 +134,7 @@ async def test_send_returns_one_message_handle_after_legal_greeting_lifecycle(
     # content, so a bare reference to the sent message would say nothing more.
     steps = await host.read(read_test_context_steps, run.context_id)
     following_step = await host.read(
-        read_test_run_step_context, run.context_id, steps[2].run_id, steps[2].step_id
+        read_test_context_step_context, run.context_id, steps[2].step_id
     )
     assert following_step.mailbox_items is not None
     item_names = tuple(
@@ -164,9 +164,8 @@ async def test_later_step_reads_exact_recorded_historical_mailbox(
     assert run.status is RunOutcomeStatus.RETURNED, run.error
     steps = await host.read(read_test_context_steps, run.context_id)
     step_zero = await host.read(
-        read_test_run_step_context,
+        read_test_context_step_context,
         run.context_id,
-        steps[0].run_id,
         steps[0].step_id,
     )
     assert step_zero.mailbox_items is not None

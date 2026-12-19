@@ -28,12 +28,13 @@ from perdura.app.application_boundary import (
     boundary_result,
     boundary_result_passthrough,
 )
-from perdura.app.context_file_evidence import project_workspace_evidence
+from perdura.app.code_run_facts import require_code_run
+from perdura.app.code_run_files import code_run_files_view
 from perdura.app.plugin.catalog import PluginCatalogRuntime
 from perdura.app.resource_use_cases import ResourceApplicationService
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunFilesView
 from perdura.contracts.dashboard.filesystem import (
     DashboardFileLinkView,
-    DashboardWorkspaceEvidenceView,
 )
 from perdura.contracts.messaging.cursor import encode_message_log_cursor
 from perdura.contracts.public.filesystem.browse import BackendDirectoryLevel
@@ -65,7 +66,6 @@ from perdura.primitive.identities import (
     OccurredAt,
     ResourceId,
     RunId,
-    StepId,
 )
 from pydantic import BaseModel, ConfigDict, Field
 from returns.result import Failure, Result, Success
@@ -257,14 +257,13 @@ class FileApplicationService(Protocol):
         *,
         call_context: MutationCallContext,
     ) -> Result[ResourceUploadResponse, BoundaryError]: ...
-    async def workspace_evidence(
+    async def code_run_files(
         self,
         context_id: ContextId,
-        run_id: RunId,
-        step_id: StepId,
+        code_run_id: str,
         *,
         call_context: BoundaryCallContext,
-    ) -> Result[DashboardWorkspaceEvidenceView, BoundaryError]: ...
+    ) -> Result[DashboardCodeRunFilesView, BoundaryError]: ...
 
     async def read_resource(
         self,
@@ -612,24 +611,21 @@ class FileUseCases:
             filename=attachment_basename(request.filename or "upload"),
         )
 
-    async def workspace_evidence(
+    async def code_run_files(
         self,
         context_id: ContextId,
-        run_id: RunId,
-        step_id: StepId,
+        code_run_id: str,
         *,
         call_context: BoundaryCallContext,
-    ) -> Result[DashboardWorkspaceEvidenceView, BoundaryError]:
-        async def read() -> DashboardWorkspaceEvidenceView:
+    ) -> Result[DashboardCodeRunFilesView, BoundaryError]:
+        async def read() -> DashboardCodeRunFilesView:
             state = await self._runtime.snapshot(call_context, context_id)
-            configuration = await self._runtime.configuration_for(state, run_id)
-            return project_workspace_evidence(
+            fact = require_code_run(state, code_run_id)
+            return code_run_files_view(
                 state,
-                run_id,
-                step_id,
-                configuration,
-                await self.projection(call_context, context_id, run_id),
-                observed_at=self._clock(),
+                fact,
+                await self._runtime.configuration_for(state, fact.run_id),
+                await self.projection(call_context, context_id, fact.run_id),
             )
 
         return await boundary_result(read)

@@ -40,19 +40,12 @@ from perdura.abi.notice.message import (
     RuntimeMessageSource,
 )
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
-from perdura.abi.observability import StepUsageObservationView
 from perdura.abi.plugin.provider import CostBasis, ModelCompletion, UsageMetrics
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.application_boundary import (
-    BoundaryCallContext,
-    BoundarySourcePlane,
-    BoundaryTraceContext,
-)
-from perdura.app.context_step_queries import ContextStepQueries
-from perdura.contracts.dashboard.steps import DashboardRunStepView
+from perdura.app.code_run_facts import inference_code_runs
+from perdura.app.code_run_views import code_run_view
+from perdura.contracts.dashboard.code_runs import DashboardCodeRunView
 from perdura.contracts.public.context_creation import ContextCreated
-from perdura.infra.diagnostics.observability_measurements import build_step_observations
-from perdura.infra.runtime.context_step_reads import LocalContextStepReads
 from perdura.kernel.config import StepExecutionConfig
 from perdura.kernel.context.commands import AdmitRun
 from perdura.kernel.context.definitions import ADMIT_RUN
@@ -99,14 +92,13 @@ from perdura.kernel.run.inbox_lane import (
     pending_inbox_ids_for_mode,
     pending_lane_from,
 )
-from perdura.kernel.run.models import RunInvocation, RunRecord
+from perdura.kernel.run.models import RunInvocation
 from perdura.kernel.syscall.commands import (
     RECORD_SYSCALL_EXECUTION_STARTED,
     RECORD_SYSCALL_SUCCESS,
     RecordSyscallExecutionStarted,
     RecordSyscallSuccess,
 )
-from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.kernel.syscall.step_decision_command import (
     RECORD_STEP_DECISION_REQUEST,
     RecordStepDecisionRequest,
@@ -120,7 +112,6 @@ from perdura.primitive.identities import (
     ModelId,
     OccurredAt,
     OperationId,
-    RequestId,
     RunId,
     RuntimeComponentId,
     StepId,
@@ -457,36 +448,19 @@ async def _usage(opened: NativeExternalRuns, run: _Run) -> UsageMetrics:
     return job_spend(state, run.context_id).usage
 
 
-async def _no_memory(record: RunRecord) -> str | None:
-    del record
-    return None
-
-
 async def _steps(
     opened: NativeExternalRuns, run: _Run
-) -> tuple[DashboardRunStepView, ...]:
-    service = ContextStepQueries(
-        LocalContextStepReads(
-            opened.reads,
-            contexts=opened.contexts,
-            configurations=opened.configurations,
-            memory_root=_no_memory,
-        )
+) -> tuple[DashboardCodeRunView, ...]:
+    state = await opened.contexts.snapshot(run.context_id)
+    return tuple(
+        code_run_view(state, fact) for fact in inference_code_runs(state, run.run_id)
     )
-    call = BoundaryCallContext(
-        request_id=RequestId("accounting-read"),
-        principal_id="operator",
-        capabilities=frozenset(),
-        source_plane=BoundarySourcePlane.DASHBOARD,
-        trace_context=BoundaryTraceContext(),
-    )
-    page = (await service.list_steps(call, run.context_id, run.run_id)).unwrap()
-    return page.items
 
 
-def _tokens(steps: tuple[DashboardRunStepView, ...]) -> tuple[int, int]:
-    return sum(step.input_tokens for step in steps), sum(
-        step.output_tokens for step in steps
+def _tokens(steps: tuple[DashboardCodeRunView, ...]) -> tuple[int, int]:
+    usages = [step.usage for step in steps if step.usage is not None]
+    return sum(usage.input_tokens for usage in usages), sum(
+        usage.output_tokens for usage in usages
     )
 
 
@@ -539,10 +513,12 @@ async def test_public_task_step_token_totals_never_decrease_across_reads(
         assert totals[4] == (60, 23)
         assert all(a <= c and b <= d for (a, b), (c, d) in pairwise(totals))
         views = await _steps(opened, run)
-        assert tuple(view.input_tokens for view in views[:3]) == (10, 20, 30)
-        assert views[3].input_tokens == 0
-        assert tuple(view.output_tokens for view in views[:3]) == (5, 7, 11)
-        assert views[3].output_tokens == 0
+        assert [
+            None
+            if view.usage is None
+            else (view.usage.input_tokens, view.usage.output_tokens)
+            for view in views
+        ] == [(10, 5), (20, 7), (30, 11), None]
         result = await _result(opened, run)
         assert result.status is RunOutcomeStatus.RETURNED
         usage = await _usage(opened, run)
@@ -556,27 +532,6 @@ async def test_public_task_step_token_totals_never_decrease_across_reads(
         assert usage.total_cost == pytest.approx(sum(costs))
         assert usage.cost_basis is CostBasis.PRICE_TABLE
         assert await _usage(opened, run) == usage
-        state = await opened.contexts.snapshot(run.context_id)
-        observations = build_step_observations(
-            context_id=run.context_id,
-            state=state,
-            run_id=str(run.run_id),
-            resolve_model_identity=lambda model: ("recorded-provider", model),
-            prompts={
-                step.step_id: assemble_recorded_prompt(step.step_id, state)
-                for step in state.steps_of(run.run_id)
-            },
-        )
-        measured = tuple(item.usage for item in observations[:3])
-        assert all(usage is not None for usage in measured)
-        for observed, expected_cost in zip(measured, costs, strict=True):
-            assert observed is not None
-            wire = StepUsageObservationView.model_validate_json(
-                observed.model_dump_json()
-            )
-            assert wire.total_cost == pytest.approx(expected_cost)
-            assert wire.cost_basis is CostBasis.PRICE_TABLE
-        assert observations[3].usage is None
         zero = await _new_owner(opened, "reported-zero")
         zero_step = await start_native_run(opened, zero.context_id, zero.run_id)
         await _inference(opened, zero, zero_step, 0, 0)

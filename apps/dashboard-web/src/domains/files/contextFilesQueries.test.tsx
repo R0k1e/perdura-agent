@@ -24,7 +24,7 @@ describe("native Files HTTP boundary", () => {
     await act(async () => root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>));
     await untilSettled(client);
     const url = new URL(String(fetch.mock.calls[0]?.[0]));
-    expect(url.pathname).toBe("/ui-api/v1/contexts/owner/runs/frozen/files/tree");
+    expect(url.pathname).toBe("/ui-api/v1/contexts/owner/inferences/frozen/files/tree");
     expect(Object.fromEntries(url.searchParams)).toEqual({ root: "user", path: "papers" });
     expect(container.textContent).toBe("frozen");
     await act(async () => root.unmount());

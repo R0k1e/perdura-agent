@@ -24,14 +24,12 @@ from helpers.queued_inference import (
     QueuedInferenceServer,
     execute_python_turn,
 )
+from helpers.recorded_step import RecordedStepPrompt
 from helpers.tool_sandbox_lane_support import (
     json_object,
 )
 from perdura.abi.execution.syscall import OperationOutcome
 from perdura.abi.json import JsonObject
-from perdura.contracts.dashboard.steps import (
-    DashboardStepFullContextView,
-)
 from perdura.infra.persistence.context.layout import ContextDirectories
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.execution.models import StepTerminalKind
@@ -122,7 +120,7 @@ async def _execute(
 
 async def _step_context(
     store_root: Path, run: RunOutcome, step_index: int
-) -> DashboardStepFullContextView:
+) -> RecordedStepPrompt:
     context_id = ContextId(run.context_id)
     steps = await read_test_context_steps(store_root, context_id)
     return await read_test_context_step_context(
@@ -164,7 +162,7 @@ async def _memory_file_facts(
     return root.is_dir(), (root / "first-inventory.md").is_file(), evidence
 
 
-def _opening_item(context: DashboardStepFullContextView):
+def _opening_item(context: RecordedStepPrompt):
     assert context.mailbox_items is not None
     items = [
         item

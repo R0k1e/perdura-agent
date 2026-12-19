@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAppServices } from "@/app/providers";
 import { useClientConnectionState } from "@/app/clientConnectionState";
-import { dashboardContextObservability, dashboardRunObservability, dashboardDiagnosticsSystem, dashboardDiagnosticsUsage, dashboardDiagnosticsAttention, dashboardDiagnosticsTraces, dashboardDiagnosticsTrace, latestHealthUiApiV1HealthGet } from "@/generated/ui/client";
+import { dashboardContextObservability, dashboardInferenceObservability, dashboardDiagnosticsSystem, dashboardDiagnosticsUsage, dashboardDiagnosticsAttention, dashboardDiagnosticsTraces, dashboardDiagnosticsTrace, latestHealthUiApiV1HealthGet } from "@/generated/ui/client";
 import { contextDirectoryQueryOptions, contextRunsQueryOptions } from "@/domains/personal/contextQueries";
 import { queryKeys } from "@/infra/query/keys";
 
@@ -54,7 +54,7 @@ export function useContextObservabilityQuery(contextId: string, options?: { enab
 export function useRunObservabilityQuery(contextId: string, runId: string) {
   const { api } = useAppServices();
   const connectionId = useObservabilityConnectionId();
-  return useQuery({ queryKey: queryKeys.observabilityRun(connectionId, contextId, runId), queryFn: ({ signal }) => dashboardRunObservability(contextId, runId, { signal }, api.fetch) });
+  return useQuery({ queryKey: queryKeys.observabilityRun(connectionId, contextId, runId), queryFn: ({ signal }) => dashboardInferenceObservability(contextId, runId, { signal }, api.fetch) });
 }
 
 export function useObservabilityContextsQuery() {
