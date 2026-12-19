@@ -1,0 +1,562 @@
+"""Read the editable context, and apply an Agent's edit of it at settlement.
+
+``me.context`` gives each CodeRun its own copy of four plain lists and the
+version it read. When the CodeRun settles, the Runtime compares what the code
+left with what it read, by id: a missing id is a deletion, changed text an
+edit, an entry without an id a new entry, and list order the order. Three
+rules hold on that comparison: a required entry (``context_entry_protection``)
+is put back; standing context and work history change only in a Maintenance
+inference; and an entry another settlement changed after this code read it
+keeps that other change.
+"""
+
+from __future__ import annotations
+
+from perdura.abi.notice.message import Message, MessageMeta, RuntimeMessageSource
+from perdura.abi.notice.message_definition import MessageDefinition, MessageScope
+from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.commands import ContextCommandRefused
+from perdura.kernel.context.context_sections import (
+    INSTRUCTIONS_KIND,
+    ContextEdit,
+    ContextEditEntry,
+    ContextEntry,
+    ContextEntryRead,
+    ContextSections,
+    ContextSegment,
+    ContextSegmentEdit,
+    MaintenanceRequest,
+    StateOverride,
+    context_entry_id,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_prompt_mailbox_protection import (
+    MailboxRowProtection,
+    context_entry_protection,
+)
+from perdura.kernel.execution.context_state_elements import (
+    StateReading,
+    current_state_entries,
+    overridden,
+)
+from perdura.kernel.messaging.command import (
+    ActorScope,
+    CommandDefinition,
+    default_fingerprint_projector,
+)
+from perdura.primitive.identities import (
+    CommandName,
+    MessageId,
+    OccurredAt,
+    RunId,
+    SchemaVersion,
+)
+from pydantic import BaseModel, ConfigDict, Field
+
+CONTEXT_EDITED = parse_message_name("context.edited")
+REQUEST_MAINTENANCE = CommandName("context.maintenance.request")
+MAINTENANCE_REQUESTED = parse_message_name("context.maintenance_requested")
+_DEFAULT_KIND = {
+    ContextSegment.STANDING: "fact",
+    ContextSegment.HISTORY: "history",
+    ContextSegment.TAIL: "note",
+}
+OUTSIDE_MAINTENANCE_NOTE = (
+    "Standing context and work history change only in Maintenance, so those "
+    "edits did not apply. Call await me.maintain(reason) to start one."
+)
+
+
+def context_instructions(state: ContextState) -> str:
+    """The Context's instructions, the read-only head of its standing context."""
+
+    return state.record.goal or ""
+
+
+def instructions_entry(state: ContextState) -> ContextEntry:
+    return ContextEntry(
+        id=context_entry_id("instructions", str(state.record.context_id)),
+        kind=INSTRUCTIONS_KIND,
+        text=context_instructions(state) or "(no instructions)",
+    )
+
+
+class ContextView(BaseModel):
+    """The four lists as one reader sees them, at one version."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    version: int = Field(ge=0)
+    maintenance: bool
+    standing: tuple[ContextEntry, ...]
+    history: tuple[ContextEntry, ...]
+    tail: tuple[ContextEntry, ...]
+    state: tuple[ContextEntry, ...]
+    # The digest of the Runtime's own text of each shown state entry: a hide
+    # or rewrite holds while that fact is unchanged.
+    state_facts: dict[str, str] = Field(default_factory=dict)
+
+    def reading(self) -> dict[str, object]:
+        """The plain data a CodeRun receives for ``me.context``."""
+
+        def rows(entries: tuple[ContextEntry, ...]) -> list[dict[str, object]]:
+            return [
+                {
+                    "id": entry.id,
+                    "kind": entry.kind,
+                    "text": entry.text,
+                    "sources": list(entry.sources),
+                }
+                for entry in entries
+            ]
+
+        return {
+            "version": self.version,
+            "maintenance": self.maintenance,
+            "standing": rows(self.standing),
+            "history": rows(self.history),
+            "tail": rows(self.tail),
+            "state": rows(self.state),
+            "state_facts": dict(self.state_facts),
+        }
+
+
+def maintenance_run_of(state: ContextState, run_id: RunId | None) -> RunId | None:
+    """``run_id`` when it is the Maintenance inference now staging a revision."""
+
+    staged = state.context_sections.head.maintenance
+    if run_id is None or staged is None or staged.run_id != run_id:
+        return None
+    return run_id
+
+
+def context_view(
+    state: ContextState,
+    *,
+    maintenance_run: RunId | None = None,
+    now: OccurredAt | None = None,
+    extra_state: tuple[ContextEntry, ...] = (),
+) -> ContextView:
+    """The lists ``me.context`` holds: staged ones inside Maintenance."""
+
+    sections = state.context_sections
+    staged = (
+        sections.head.maintenance
+        if maintenance_run_of(state, maintenance_run) is not None
+        else None
+    )
+    facts = current_state_entries(StateReading(state, now=now), extra_state)
+    shown = overridden(facts, sections.head.state_overrides)
+    by_id = {entry.id: entry.digest() for entry in facts}
+    return ContextView(
+        version=sections.head.version,
+        maintenance=staged is not None,
+        standing=(
+            instructions_entry(state),
+            *(sections.standing if staged is None else staged.standing),
+        ),
+        history=sections.history if staged is None else staged.history,
+        tail=sections.tail if staged is None else staged.tail,
+        state=shown,
+        state_facts={entry.id: by_id[entry.id] for entry in shown},
+    )
+
+
+class ContextEdited(BaseModel):
+    """The fact that applies one settled CodeRun's context edit."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    claim_id: MessageId
+    maintenance_run: RunId | None = None
+    edit: ContextEdit
+
+
+def _segment_edit(
+    edit: ContextEdit, segment: ContextSegment
+) -> ContextSegmentEdit | None:
+    return getattr(edit, segment.value)
+
+
+def _apply_segment(
+    current: tuple[ContextEntry, ...],
+    change: ContextSegmentEdit,
+    *,
+    segment: ContextSegment,
+    base_version: int,
+    version: int,
+    author: str,
+    notes: list[str],
+) -> tuple[ContextEntry, ...]:
+    base = {item.id: item.digest for item in change.base}
+    by_id = {entry.id: entry for entry in current}
+    position = {entry.id: index for index, entry in enumerate(current)}
+    listed: list[ContextEntry] = []
+    seen: set[str] = set()
+    for index, item in enumerate(change.entries):
+        if item.id is not None and item.id in base and item.id not in seen:
+            seen.add(item.id)
+            present = by_id.get(item.id)
+            changed = (
+                item.text is not None
+                or item.kind is not None
+                or (item.sources is not None)
+            )
+            if present is None:
+                if changed:
+                    notes.append(
+                        f"{item.id} was removed by other code; your edit of it did not apply."
+                    )
+                continue
+            if not changed:
+                listed.append(present)
+                continue
+            if present.version > base_version:
+                notes.append(
+                    f"{item.id} was changed by other code after you read it; "
+                    "your edit of it did not apply."
+                )
+                listed.append(present)
+                continue
+            listed.append(
+                present.model_copy(
+                    update={
+                        "text": present.text if item.text is None else item.text,
+                        "kind": present.kind if item.kind is None else item.kind,
+                        "sources": present.sources
+                        if item.sources is None
+                        else item.sources,
+                        "version": version,
+                    }
+                )
+            )
+            continue
+        if item.text is None:
+            notes.append(
+                f"An entry without text in {segment.value} was skipped; give new "
+                "entries their text."
+            )
+            continue
+        listed.append(
+            ContextEntry(
+                id=context_entry_id("edit", author, segment.value, str(index)),
+                kind=item.kind or _DEFAULT_KIND[segment],
+                text=item.text,
+                sources=item.sources or (),
+                version=version,
+            )
+        )
+    kept: list[ContextEntry] = []
+    for entry_id in base:
+        if entry_id in seen or entry_id not in by_id:
+            continue
+        present = by_id[entry_id]
+        if present.version > base_version:
+            notes.append(
+                f"{entry_id} was changed by other code after you read it, so it "
+                "was not removed."
+            )
+            kept.append(present)
+    # Entries this code never read -- appended since -- keep their place at
+    # the end, in order.
+    later = [entry for entry in current if entry.id not in base]
+    final = [*listed]
+    for entry in kept:
+        at = next(
+            (
+                index
+                for index, other in enumerate(final)
+                if position.get(other.id, -1) > position[entry.id]
+            ),
+            len(final),
+        )
+        final.insert(at, entry)
+    return (*final, *later)
+
+
+def _strip_instructions(
+    change: ContextSegmentEdit, state: ContextState, notes: list[str]
+) -> ContextSegmentEdit:
+    """Take the read-only instructions out of a standing edit, noting a change."""
+
+    head = instructions_entry(state)
+    if any(item.id == head.id for item in change.base):
+        listed = [item for item in change.entries if item.id == head.id]
+        if not listed or any(item.text is not None for item in listed):
+            notes.append(
+                f"Restored {head.id}: the instructions always lead the standing "
+                "context, and only their creator revises them."
+            )
+    return ContextSegmentEdit(
+        base=tuple(item for item in change.base if item.id != head.id),
+        entries=tuple(item for item in change.entries if item.id != head.id),
+    )
+
+
+def _apply_state(
+    state: ContextState,
+    sections: ContextSections,
+    change: ContextSegmentEdit,
+    *,
+    base_version: int,
+    version: int,
+    now: OccurredAt | None,
+    notes: list[str],
+) -> ContextSections:
+    facts = {
+        entry.id: entry for entry in current_state_entries(StateReading(state, now=now))
+    }
+    overrides = {item.id: item for item in sections.head.state_overrides}
+    listed = {item.id: item for item in change.entries if item.id is not None}
+    if any(
+        item.id is None or item.id not in {b.id for b in change.base}
+        for item in change.entries
+    ):
+        notes.append(
+            "Current state lists live facts, so new state entries did not apply; "
+            "write notes into the tail instead."
+        )
+    for read in change.base:
+        item = listed.get(read.id)
+        if item is not None and item.text is None:
+            continue
+        fact = facts.get(read.id)
+        if fact is None:
+            continue
+        if context_entry_protection(fact.kind) is MailboxRowProtection.CONTROL:
+            notes.append(f"Restored {read.id}: a {fact.kind} entry always shows.")
+            continue
+        if fact.digest() != read.digest:
+            notes.append(
+                f"{read.id} changed after you read it, so your edit of it did not apply."
+            )
+            continue
+        existing = overrides.get(read.id)
+        if existing is not None and existing.version > base_version:
+            notes.append(
+                f"{read.id} was edited by other code after you read it; "
+                "your edit of it did not apply."
+            )
+            continue
+        overrides[read.id] = StateOverride(
+            id=read.id,
+            digest=read.digest,
+            text=None if item is None else item.text,
+            version=version,
+        )
+    return sections.model_copy(
+        update={
+            "head": sections.head.model_copy(
+                update={
+                    "state_overrides": tuple(
+                        item for item in overrides.values() if item.id in facts
+                    )
+                }
+            )
+        }
+    )
+
+
+def apply_context_edit(
+    state: ContextState,
+    edit: ContextEdit,
+    *,
+    author: str,
+    maintenance_run: RunId | None,
+    now: OccurredAt | None,
+) -> tuple[ContextSections, tuple[str, ...]]:
+    """The sections after one edit, and what the Agent is told about it."""
+
+    notes: list[str] = []
+    sections, version = state.context_sections.bumped()
+    staged = (
+        sections.head.maintenance
+        if maintenance_run_of(state, maintenance_run) is not None
+        else None
+    )
+    for segment in (
+        ContextSegment.STANDING,
+        ContextSegment.HISTORY,
+        ContextSegment.TAIL,
+    ):
+        change = _segment_edit(edit, segment)
+        if change is None:
+            continue
+        if segment is ContextSegment.STANDING:
+            change = _strip_instructions(change, state, notes)
+        if segment is not ContextSegment.TAIL and staged is None:
+            if _differs(change):
+                notes.append(OUTSIDE_MAINTENANCE_NOTE)
+            continue
+        current = (
+            sections.segment(segment)
+            if staged is None
+            else getattr(staged, segment.value)
+        )
+        updated = _apply_segment(
+            current,
+            change,
+            segment=segment,
+            base_version=edit.version,
+            version=version,
+            author=author,
+            notes=notes,
+        )
+        if staged is None:
+            sections = sections.model_copy(update={segment.value: updated})
+        else:
+            staged = staged.model_copy(update={segment.value: updated})
+    if staged is not None:
+        sections = sections.model_copy(
+            update={"head": sections.head.model_copy(update={"maintenance": staged})}
+        )
+    if edit.state is not None:
+        sections = _apply_state(
+            state,
+            sections,
+            edit.state,
+            base_version=edit.version,
+            version=version,
+            now=now,
+            notes=notes,
+        )
+    return sections, tuple(dict.fromkeys(notes))
+
+
+def _differs(change: ContextSegmentEdit) -> bool:
+    listed = tuple(item.id for item in change.entries)
+    return listed != tuple(item.id for item in change.base) or any(
+        item.text is not None or item.kind is not None or item.sources is not None
+        for item in change.entries
+    )
+
+
+def _reduce_edited(state: BaseModel, message: Message) -> BaseModel:
+    if not isinstance(state, ContextState) or not isinstance(
+        message.data, ContextEdited
+    ):
+        raise ValueError("A context edit requires Context state")
+    sections, _ = apply_context_edit(
+        state,
+        message.data.edit,
+        author=str(message.data.claim_id),
+        maintenance_run=message.data.maintenance_run,
+        now=message.meta.at,
+    )
+    return state.model_copy(update={"context_sections": sections})
+
+
+def context_edited_message(
+    edited: ContextEdited,
+    *,
+    message_id: MessageId,
+    at: OccurredAt,
+    source: RuntimeMessageSource,
+) -> Message:
+    """The edit fact, committed just before the settlement it belongs to."""
+
+    return Message(
+        meta=MessageMeta(
+            id=message_id,
+            name=CONTEXT_EDITED,
+            at=at,
+            source=source,
+        ),
+        data=edited,
+    )
+
+
+class RequestMaintenance(BaseModel):
+    """Ask that the Context's next inference run as Maintenance."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    request: MaintenanceRequest
+    message_id: MessageId
+    occurred_at: OccurredAt
+    source: RuntimeMessageSource
+
+
+def _decide_request(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
+    if not isinstance(data, RequestMaintenance) or not isinstance(state, ContextState):
+        raise ValueError("A Maintenance request requires Context state")
+    if data.request.request_id != data.message_id:
+        raise ContextCommandRefused("A Maintenance request is named by its message")
+    return (
+        Message(
+            meta=MessageMeta(
+                id=data.message_id,
+                name=MAINTENANCE_REQUESTED,
+                at=data.occurred_at,
+                source=data.source,
+            ),
+            data=data.request,
+        ),
+    )
+
+
+def _reduce_requested(state: BaseModel, message: Message) -> BaseModel:
+    if not isinstance(state, ContextState) or not isinstance(
+        message.data, MaintenanceRequest
+    ):
+        raise ValueError("A Maintenance request requires Context state")
+    return state.model_copy(
+        update={"context_sections": state.context_sections.requested(message.data)}
+    )
+
+
+def context_editing_command_definitions() -> tuple[CommandDefinition, ...]:
+    return (
+        CommandDefinition(
+            name=REQUEST_MAINTENANCE,
+            actor_scope=ActorScope.CONTEXT,
+            input_model=RequestMaintenance,
+            fingerprint_projector=default_fingerprint_projector(RequestMaintenance),
+            authorizer=lambda data, state: isinstance(data, RequestMaintenance)
+            and isinstance(state, ContextState),
+            decision=_decide_request,
+            emitted_message_names=(MAINTENANCE_REQUESTED,),
+        ),
+    )
+
+
+def context_editing_message_definitions() -> tuple[MessageDefinition, ...]:
+    return (
+        MessageDefinition(
+            name=CONTEXT_EDITED,
+            scope=MessageScope.CONTEXT,
+            payload=ContextEdited,
+            schema_version=SchemaVersion(1),
+            reducer=_reduce_edited,
+        ),
+        MessageDefinition(
+            name=MAINTENANCE_REQUESTED,
+            scope=MessageScope.CONTEXT,
+            payload=MaintenanceRequest,
+            schema_version=SchemaVersion(1),
+            reducer=_reduce_requested,
+        ),
+    )
+
+
+__all__ = [
+    "CONTEXT_EDITED",
+    "MAINTENANCE_REQUESTED",
+    "OUTSIDE_MAINTENANCE_NOTE",
+    "REQUEST_MAINTENANCE",
+    "ContextEdit",
+    "ContextEditEntry",
+    "ContextEdited",
+    "ContextEntryRead",
+    "ContextSegmentEdit",
+    "ContextView",
+    "RequestMaintenance",
+    "apply_context_edit",
+    "context_edited_message",
+    "context_editing_command_definitions",
+    "context_editing_message_definitions",
+    "context_instructions",
+    "context_view",
+    "instructions_entry",
+    "maintenance_run_of",
+]

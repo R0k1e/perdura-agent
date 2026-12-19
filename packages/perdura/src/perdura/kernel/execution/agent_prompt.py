@@ -87,6 +87,33 @@ from pydantic import (
 )
 
 AGENT_PROMPT_CONTRACT_VERSION = 1
+SEGMENT_SEPARATOR = "\n\n"
+
+
+class ContextSegmentsPrompt(BaseModel):
+    """One inference's context, laid out as its five sections.
+
+    The system section is the snapshot's static prompt. ``agent`` is the rest
+    of the system section that names this Context; with ``standing`` and
+    ``history`` it forms the first user message, whose three ends are the
+    cache breakpoints. ``volatile`` -- the tail, current state and this
+    inference's input -- is the second user message and changes freely.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    agent: str = Field(min_length=1)
+    standing: str = Field(min_length=1)
+    history: str = Field(min_length=1)
+    volatile: str = Field(min_length=1)
+
+    @property
+    def stable(self) -> str:
+        return SEGMENT_SEPARATOR.join((self.agent, self.standing, self.history))
+
+    @property
+    def standing_end(self) -> int:
+        return len(self.agent) + len(SEGMENT_SEPARATOR) + len(self.standing)
 
 
 class AgentPromptSnapshot(BaseModel):
@@ -132,6 +159,11 @@ class AgentPromptSnapshot(BaseModel):
     window_policy: AgentPromptWindowPolicy | None
     # None when a display query carries no Dashboard-only assembly facts.
     dashboard_assembly: DashboardAssemblyFacts | None
+    # An inference's five-section layout; when present it is the whole
+    # request after the static prompt.
+    context_segments: ContextSegmentsPrompt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def data_plane_sections(self) -> tuple[AgentDataPlaneSection, ...]:
@@ -215,6 +247,15 @@ def render_agent_provider_messages(
             content=snapshot.static_prompt_content,
         )
     ]
+    segments = snapshot.context_segments
+    if segments is not None:
+        return (
+            *messages,
+            AgentProviderMessage(role=AgentProviderRole.USER, content=segments.stable),
+            AgentProviderMessage(
+                role=AgentProviderRole.USER, content=segments.volatile
+            ),
+        )
     presentation = _snapshot_presentation(snapshot)
     definition_text = render_data_plane_sections(
         present_sections(snapshot.context_prefix.sections, presentation)
@@ -728,6 +769,7 @@ __all__ = [
     "AgentProviderRole",
     "AgentVisibleMessageRenderedSections",
     "ContextPrefix",
+    "ContextSegmentsPrompt",
     "CurrentState",
     "render_agent_prompt",
     "render_agent_provider_messages",

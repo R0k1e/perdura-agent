@@ -124,7 +124,9 @@ or synthetic tool row.
 | Current state | Inbox, WorkItems, running code, variable observation, and Personal's Workspace directory | The Agent, any time: hide or rewrite entries | The next inference | Volatile |
 
 Every section but T1 is the Agent's to edit. The Runtime writes no summary of
-its own: there is no Runtime code-history summary and no Compression Step.
+its own: the native runtime has no code-history summary and no Compression
+Step. (The Step executor, the default until it is retired, still compresses
+its own transcript; nothing of it reaches these sections.)
 Pruning the tail is how an Agent drops context it no longer needs, such as
 folding a 2,000-line download log into one conclusion after reading it; the
 pruned entries stay in the raw records.
@@ -156,6 +158,12 @@ compares the lists with that version by id:
 - an entry without an id is new, and the Runtime assigns its id;
 - list order is the new order.
 
+Only what changed travels to the Host: an unchanged entry is sent as its id.
+The edit is committed as its own fact just before the settlement, against the
+snapshot the code read, so the settlement's own tail entry and namespace
+change follow it. Entries appended to a list after the read keep their place
+at its end. Current state lists live facts, so a new state entry is refused
+with a note to write it into the tail.
 The comparison also enforces three guarantees. A deleted entry that must stay
 visible -- the instructions, the Agent's own open WorkItems, running code,
 unanswered cards and questions, a pending `NeedsDecision` -- is restored and
@@ -283,11 +291,15 @@ revision and a boundary for every source, and the prompt carries that frozen
 revision, the first page of content, and the entries whose sources changed
 since they were written. The model submits code that runs at once in the
 resident process, beside any other running code, reads further pages of the
-same revision, and edits `me.context.standing` and `history`; each result
+same revision, and edits `me.context.standing`, `history` and `tail`; each result
 returns within the inference, so the model reads and edits in turn. Those
 edits are staged on the revision and published together, atomically, when the
-inference ends, after the Runtime checks the revision and sources. A failed or
-interrupted Maintenance discards them all and keeps the previous revision.
+Maintenance Run succeeds: the staged standing context and history replace the
+live ones, and the tail keeps the staged form of each frozen entry still
+present, every entry Maintenance added and every entry appended after the
+freeze. A failed or interrupted Maintenance discards them all, keeps the
+previous revision and returns its requests; the same request does not start
+another Maintenance.
 Editing locates entries by id, so entries on pages not read are kept; the
 Runtime assigns ids to new entries. Messages arriving after the frozen boundary
 stay in the tail. Maintenance occupies the inference lane: inputs arriving
@@ -303,10 +315,16 @@ rendering omits the oldest tail entries, states how many it omitted and their
 ids, and requests Maintenance again. Every omitted entry stays readable through
 `me.history`.
 
-T2 and T3 entries and WorkItem results record their `sources` with the version
-each source had when read. Maintenance input lists the entries whose source has
-changed, and the Agent rewrites them from the source rather than patching a
-copy.
+T2 and T3 entries record their `sources` as the ids of the records they came
+from. When a WorkItem one of them cites is updated, completed or cancelled,
+the Runtime requests Maintenance and names the citing entries; Maintenance
+input lists them, and the Agent rewrites them from the source rather than
+patching a copy. A WorkItem completed or cancelled is also a milestone
+request. Requests are recorded as `context.maintenance_requested` facts. The
+Agent's own request and budget pressure start Maintenance as soon as no Run is
+queued or active, over budget or not; an over-budget render requests it once
+per published revision. A milestone or source-change request waits for the
+Context to go idle and is listed among the reasons then.
 
 ## Recovery and Work
 

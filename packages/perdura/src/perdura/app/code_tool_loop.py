@@ -186,6 +186,8 @@ def render_code_tool_result(
         body["detail"] = settlement.detail
     if settlement.decision is not None:
         body["needs_decision"] = settlement.decision.reason
+    if settlement.context_notes:
+        body["context"] = list(settlement.context_notes)
     if settlement.stopped_at is not None:
         body["stopped_at"] = settlement.stopped_at.model_dump(
             mode="json", exclude_none=True

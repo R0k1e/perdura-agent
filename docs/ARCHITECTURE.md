@@ -370,8 +370,8 @@ summary.
 Maintenance is a maintenance-mode inference on the inference lane. It receives
 a frozen revision, the first page and the list of entries whose sources
 changed; its code runs at once beside other code, reads further pages and
-edits standing and history, which are staged and published atomically when
-the inference ends, or discarded if it fails. It runs when the Agent is idle,
+edits standing, history and tail, which are staged and published atomically
+when the inference ends, or discarded if it fails. It runs when the Agent is idle,
 under context budget pressure (it must run over budget), at WorkItem
 milestones, when sources change, and on `await me.maintain(reason)`. If the
 context still exceeds the budget afterwards, rendering omits the oldest tail

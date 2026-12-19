@@ -63,7 +63,8 @@ def code_run_settlement_wakes(
     """Whether one CodeRun settlement is an Inbox input for the model.
 
     A settlement the submitting inference received inline was consumed
-    there, a judgment included. Otherwise a judgment wakes once. Maintenance output applies itself. Otherwise
+    there, a judgment included. Otherwise a judgment wakes once. Maintenance
+    code reports only to its own inference. Otherwise
     the submitter's `notify` decides, with its default chosen by origin: a
     model-submitted CodeRun reports every result, a subscription's reports
     only failures and unknown outcomes. A model chain that stopped making

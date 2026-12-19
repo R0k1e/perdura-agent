@@ -187,6 +187,11 @@ class ContextHistoryRequest(ContextTargetRequest):
     work_item_id: WorkItemId | None = Field(
         default=None, min_length=1, exclude_if=lambda value: value is None
     )
+    # The exact records some context entries cite, by their sources: message,
+    # CodeRun, inference or WorkItem ids. Read alone, not with a cursor.
+    refs: tuple[str, ...] = Field(
+        default=(), max_length=64, exclude_if=lambda value: not value
+    )
 
 
 class ContextFetchRequest(ContextTargetRequest):

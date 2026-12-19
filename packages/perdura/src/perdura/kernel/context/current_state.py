@@ -10,6 +10,7 @@ from perdura.abi.notice.message_definition import MessageScope
 from perdura.abi.plugin.permission import PermissionConfiguration
 from perdura.kernel.communication.reducer import CommunicationState
 from perdura.kernel.context.code_run_state import CodeGoalRevision, CodeRunState
+from perdura.kernel.context.context_sections import ContextSections, assemble_sections
 from perdura.kernel.context.conversation import ContextConversationInput
 from perdura.kernel.context.conversation_lineage import ConversationLineage
 from perdura.kernel.context.current_state_contracts import (
@@ -56,6 +57,8 @@ from perdura.kernel.context.current_state_contracts import (
     CONTEXT_SCHEDULE,
     CONTEXT_SECRET_BINDING,
     CONTEXT_SECRET_DISABLEMENT,
+    CONTEXT_SECTION_ENTRY,
+    CONTEXT_SECTIONS_HEAD,
     CONTEXT_SETTINGS,
     CONTEXT_STEP,
     CONTEXT_STEP_PROMPT,
@@ -384,6 +387,24 @@ CONTEXT_PARTITION_PROJECTIONS: tuple[
                 ),
             ),
             ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_SECTIONS_HEAD.partition,
+                read_segments=lambda state: (
+                    CONTEXT_SECTIONS_HEAD.segment(
+                        ()
+                        if state.context_sections == ContextSections()
+                        else (state.context_sections.head,)
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
+                partition=CONTEXT_SECTION_ENTRY.partition,
+                read_segments=lambda state: (
+                    CONTEXT_SECTION_ENTRY.segment(
+                        state.context_sections.stored_entries()
+                    ),
+                ),
+            ),
+            ActorStatePartitionProjection[ContextState](
                 partition=CONTEXT_RESULT_STORE.partition,
                 read_segments=lambda state: (
                     CONTEXT_RESULT_STORE.segment((state.results,)),
@@ -511,6 +532,8 @@ _DEFERRED_NATIVE_PARTITIONS = frozenset(
         CONTEXT_INFERENCE_NOTE.partition,
         CONTEXT_NAMESPACE_VIEW.partition,
         CONTEXT_RECLAIM_ARCHIVE.partition,
+        CONTEXT_SECTIONS_HEAD.partition,
+        CONTEXT_SECTION_ENTRY.partition,
     }
 )
 
@@ -658,6 +681,7 @@ class _CurrentFields(TypedDict):
     run_names: tuple[RunNameEntry, ...]
     code_runs: CodeRunState
     maintained_history: MaintainedContextHistory | None
+    context_sections: ContextSections
     events: EventState
     inbox: RunInboxState
     results: ResultStore
@@ -731,6 +755,10 @@ def _current_fields(
         "run_names": CONTEXT_RUN_NAME.payloads(materialization),
         "maintained_history": next(
             iter(CONTEXT_MAINTAINED_HISTORY.payloads(materialization)), None
+        ),
+        "context_sections": assemble_sections(
+            next(iter(CONTEXT_SECTIONS_HEAD.payloads(materialization)), None),
+            CONTEXT_SECTION_ENTRY.payloads(materialization),
         ),
         "code_runs": CodeRunState(
             goal_revision=(

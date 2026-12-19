@@ -81,7 +81,6 @@ from perdura.kernel.execution.step_sentences import (
     provider_failure_statement,
     step_sentence,
 )
-from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.primitive.identities import (
     ContextId,
     MessageId,
@@ -312,7 +311,7 @@ class RegistryCodeInference:
     clock: Callable[[], OccurredAt]
     retry: RetryConfig = field(default_factory=RetryConfig)
     # Reads the CodeRun queue for the tool window; absent, a code call ends
-    # the inference, as maintenance does.
+    # the inference.
     state_access: CodeRunStateAccess | None = None
     max_turns: int = CODE_TOOL_MAX_TURNS
 
@@ -327,9 +326,9 @@ class RegistryCodeInference:
         admission_deadline: Callable[[], LocalDeadline],
         conversation_anchor: MessageId | None = None,
         inference_origin: ContextInferenceOrigin | None = None,
-        maintenance_input: MaintainedContextHistory | None = None,
+        maintenance: bool = False,
     ) -> Result[CodeInferenceCompletion, ProviderError]:
-        looping = self.state_access is not None and maintenance_input is None
+        looping = self.state_access is not None
         messages = [_to_llm_message(message) for message in snapshot.provider_messages]
         code_tool = _code_tool()
         service = None
@@ -383,7 +382,7 @@ class RegistryCodeInference:
                         goal_revision=goal_revision,
                         completion=completion,
                         inference_origin=inference_origin,
-                        maintenance_input=maintenance_input,
+                        maintenance=maintenance,
                         conversation_anchor=conversation_anchor,
                         occurred_at=self.clock(),
                         admission_deadline=admission_deadline(),

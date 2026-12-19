@@ -21,11 +21,11 @@ from perdura.abi.execution.syscall import (
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.abi.notice.message_name import parse_message_name
+from perdura.kernel.context.context_sections import ContextEdit
 from perdura.kernel.execution.models import StepProgress
 from perdura.kernel.execution.namespace_generation import NamespaceGenerationCommit
 from perdura.kernel.execution.namespace_state import CodeRuntimePreparation
 from perdura.kernel.messaging.idempotency import derive_downstream_command_id
-from perdura.kernel.run.maintenance_round import MaintainedContextHistory
 from perdura.primitive.hash import sha256_hex
 from perdura.primitive.identities import (
     CommandId,
@@ -123,7 +123,8 @@ class CodeRunSubmission(BaseModel):
     inputs: CodeRuntimePreparation
     goal_revision: int = Field(default=0, ge=0)
     inference_origin: ContextInferenceOrigin | None = None
-    maintenance_input: MaintainedContextHistory | None = None
+    # Submitted by a Maintenance inference: its context edits are staged.
+    maintenance: bool = Field(default=False, exclude_if=lambda value: not value)
     conversation_reply_to: MessageId | None = Field(
         default=None,
         validation_alias=AliasChoices("conversation_reply_to", "dashboard_reply_to"),
@@ -145,7 +146,7 @@ class CodeRunSubmission(BaseModel):
     # settlement then answers that inference and wakes nobody.
     awaited_inline: bool = False
     # The turn of its inference's tool loop that called the code tool. None
-    # for a submission that ended its inference, as maintenance does.
+    # for a submission that ended its inference.
     inference_turn: int | None = Field(default=None, ge=0)
     # Set once someone asked to cancel this CodeRun; the resident process
     # raises CancelledError in its tasks only.
@@ -158,16 +159,26 @@ class CodeRunSubmission(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _drop_retired_deadline(cls, data: object) -> object:
-        # Submissions committed before CodeRuns lost their absolute deadline
-        # still decode from history; the deadline no longer applies.
-        if isinstance(data, dict) and "deadline_at" in data:
-            return {key: value for key, value in data.items() if key != "deadline_at"}
+    def _drop_retired_fields(cls, data: object) -> object:
+        # Submissions committed before CodeRuns lost their absolute deadline,
+        # and Maintenance code that read its revision from its arguments,
+        # still decode from history; neither field applies any more.
+        if isinstance(data, dict) and (
+            "deadline_at" in data or "maintenance_input" in data
+        ):
+            retired = data.get("maintenance_input") is not None
+            data = {
+                key: value
+                for key, value in data.items()
+                if key not in {"deadline_at", "maintenance_input"}
+            }
+            if retired:
+                data["maintenance"] = True
         return data
 
     @property
     def origin(self) -> CodeRunOrigin:
-        if self.maintenance_input is not None:
+        if self.maintenance:
             return CodeRunOrigin.MAINTENANCE
         if self.inference_origin is not None:
             return CodeRunOrigin.INFERENCE
@@ -278,7 +289,16 @@ class CodeRunSettlement(BaseModel):
     decision: CodeDecisionRequest | None = None
     conversation_reply_to: MessageId | None = None
     value_excerpt: str | None = None
-    maintenance_output: MaintainedContextHistory | None = None
+    # What the code left in me.context, against what it read; the Context
+    # applies it at settlement and keeps it in its own fact, not here.
+    context_edit: ContextEdit | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # What the Agent is told about its context edit: entries restored, edits
+    # that apply only in Maintenance, edits another settlement overtook.
+    context_notes: tuple[str, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
     namespace_commit: NamespaceGenerationCommit | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -304,6 +324,9 @@ class CodeRunSettlement(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _derive_retired_wake(cls, data: object) -> object:
+        if isinstance(data, dict) and "maintenance_output" in data:
+            # Maintenance once returned its revision as the CodeRun's value.
+            data = {k: v for k, v in data.items() if k != "maintenance_output"}
         # A settlement committed before the wake table woke its model exactly
         # when it carried a judgment or a conversation anchor.
         if isinstance(data, dict) and "wakes" not in data:

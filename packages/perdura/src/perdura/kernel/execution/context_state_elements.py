@@ -1,0 +1,338 @@
+"""The current-state section: one entry per live fact, from the Context's snapshots.
+
+Each element below reads one kind of current fact and returns its entries;
+``CURRENT_STATE_ELEMENTS`` lists them in prompt order, and a new kind of
+current fact is one more element there. Entry ids are stable names of the
+fact they show (``work:w_…``, ``var:invoices``), so an Agent's hide or rewrite
+of an entry, stored as a ``StateOverride``, holds until that fact's own text
+changes.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+
+from perdura.abi.execution.run_phase import RunPhase
+from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
+from perdura.kernel.communication.models import (
+    InteractionRequestContent,
+    InteractionResponseContent,
+)
+from perdura.kernel.context.code_run_state import CODE_RUN_SETTLED, CodeRunOutcome
+from perdura.kernel.context.context_sections import (
+    ContextEntry,
+    StateOverride,
+)
+from perdura.kernel.context.state import ContextState
+from perdura.kernel.execution.agent_prompt_namespace_rendering import (
+    render_functions_section,
+    render_handles_section,
+    render_variables_section,
+)
+from perdura.kernel.messaging.idempotency import (
+    derive_downstream_command_id,
+    derive_message_id,
+)
+from perdura.primitive.identities import CommandName, OccurredAt, RunId
+
+INBOX_KIND = "inbox"
+WORK_ITEM_KIND = "work_item"
+RUNNING_CODE_KIND = "running_code"
+CARD_KIND = "card"
+NEEDS_DECISION_KIND = "needs_decision"
+VARIABLE_KIND = "variable"
+FUNCTION_KIND = "function"
+HANDLE_KIND = "handle"
+# How many recent settlements are checked for an unanswered NeedsDecision.
+_DECISION_LOOKBACK = 32
+_PAYLOAD_EXCERPT_CHARS = 1500
+# The settlement command, named here as code_run_definitions names it.
+_SETTLE_CODE_RUN = CommandName("code_run.settle")
+
+StateElement = Callable[["StateReading"], tuple[ContextEntry, ...]]
+
+
+class StateReading:
+    """What one rendering of current state reads: the state, the time, the input."""
+
+    def __init__(
+        self,
+        state: ContextState,
+        *,
+        now: OccurredAt | None = None,
+        current_run: RunId | None = None,
+    ) -> None:
+        self.state = state
+        self.now = now
+        self.current_run = current_run
+
+
+def _entry(
+    entry_id: str, kind: str, text: str, sources: tuple[str, ...] = ()
+) -> ContextEntry:
+    return ContextEntry(id=entry_id, kind=kind, text=text, sources=sources)
+
+
+def inbox_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """Inputs waiting for a later inference, each once."""
+
+    state = reading.state
+    entries: list[ContextEntry] = []
+    seen: set[str] = set()
+    for run in state.open_runs():
+        if (
+            run.phase is not RunPhase.QUEUED
+            or run.invocation.run_id == reading.current_run
+        ):
+            continue
+        invocation = run.invocation
+        origin = invocation.communication_origin
+        input_id = (
+            origin.message_id if origin is not None else invocation.wake_message_id
+        )
+        if input_id is None or str(input_id) in seen:
+            continue
+        seen.add(str(input_id))
+        if state.inbox.has_frame(input_id):
+            frame = state.inbox.frame(input_id)
+            body = json.dumps(frame.payload, ensure_ascii=False, default=str)
+            text = f"{frame.meta.name} {input_id}: {body[:_PAYLOAD_EXCERPT_CHARS]}"
+        else:
+            text = f"message {input_id}, waiting for the next inference"
+        entries.append(_entry(f"inbox:{input_id}", INBOX_KIND, text, (str(input_id),)))
+    return tuple(entries)
+
+
+def needs_decision_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """Every NeedsDecision settlement whose input no inference has taken yet."""
+
+    state = reading.state
+    entries: list[ContextEntry] = []
+    for settlement in state.code_runs.settled[-_DECISION_LOOKBACK:]:
+        if settlement.outcome is not CodeRunOutcome.NEEDS_DECISION:
+            continue
+        frame_id = derive_message_id(
+            derive_downstream_command_id(settlement.claim.claim_id, _SETTLE_CODE_RUN), 0
+        )
+        if not state.inbox.has_frame(frame_id) or state.inbox.has_consumed(frame_id):
+            continue
+        if state.inbox.frame(frame_id).meta.name != CODE_RUN_SETTLED:
+            continue
+        reason = "" if settlement.decision is None else settlement.decision.reason
+        code_run = str(settlement.claim.code_run_id)
+        entries.append(
+            _entry(
+                f"decision:{code_run}",
+                NEEDS_DECISION_KIND,
+                f"{code_run} needs a decision: {reason}",
+                (code_run,),
+            )
+        )
+    return tuple(entries)
+
+
+def work_item_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """The Context's own open WorkItems."""
+
+    state = reading.state
+    entries = []
+    for item in state.work.open_items(state.record.context_id):
+        text = f"{item.work_item_id} [{item.phase.value}] {item.goal}"
+        if item.done_when:
+            text += f"\n  done when: {'; '.join(item.done_when)}"
+        if item.waiting_for is not None:
+            text += f"\n  waiting for: {item.waiting_for.model_dump_json()}"
+        entries.append(
+            _entry(
+                f"work:{item.work_item_id}",
+                WORK_ITEM_KIND,
+                text,
+                (str(item.work_item_id),),
+            )
+        )
+    return tuple(entries)
+
+
+def running_code_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """Each running CodeRun: its title, running time and the names it writes."""
+
+    queue = reading.state.code_runs
+    entries = []
+    for claim in queue.running:
+        submission = queue.submission(claim.code_run_id)
+        text = str(claim.code_run_id)
+        if submission is not None:
+            if submission.title is not None:
+                text += f" {json.dumps(submission.title, ensure_ascii=False)}"
+            if reading.now is not None and submission.submitted_at is not None:
+                elapsed = max(
+                    0, int(float(reading.now) - float(submission.submitted_at))
+                )
+                # Whole minutes keep the entry's text, and so a hide, stable
+                # between inferences close together.
+                text += f"  running {elapsed // 60} min"
+            if submission.write_names:
+                text += f"  writes {', '.join(submission.write_names)}"
+        entries.append(
+            _entry(
+                f"running:{claim.code_run_id}",
+                RUNNING_CODE_KIND,
+                text,
+                (str(claim.code_run_id),),
+            )
+        )
+    return tuple(entries)
+
+
+def card_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """Cards and questions this Agent posted that nobody answered yet."""
+
+    state = reading.state
+    communication = state.communication
+    answered = {
+        message.reply_to
+        for message in communication.messages
+        if isinstance(message.content, InteractionResponseContent)
+    }
+    entries = []
+    for message in communication.messages:
+        content = message.content
+        if (
+            not isinstance(content, InteractionRequestContent)
+            or content.context_id != state.record.context_id
+            or message.message_id in answered
+        ):
+            continue
+        request = json.dumps(
+            content.request.model_dump(mode="json"), ensure_ascii=False
+        )[:_PAYLOAD_EXCERPT_CHARS]
+        entries.append(
+            _entry(
+                f"card:{message.message_id}",
+                CARD_KIND,
+                f"{message.message_id} unanswered: {request}",
+                (str(message.message_id),),
+            )
+        )
+    return tuple(entries)
+
+
+def namespace_entries(reading: StateReading) -> tuple[ContextEntry, ...]:
+    """One entry per function, Handle and variable of the shared namespace."""
+
+    state = reading.state
+    view = state.code_runs.namespace_view
+    head = state.namespace_head
+    if view is None or head is None or head.code_run_claim_id != view.claim_id:
+        return ()
+    observation = view.observed()
+    queue = state.code_runs
+    writing: dict[str, list[str]] = {}
+    for claim in queue.running:
+        submission = queue.submission(claim.code_run_id)
+        if submission is not None:
+            for name in submission.write_names:
+                writing.setdefault(name, []).append(str(claim.code_run_id))
+
+    def annotate(public_path: str, writer_id: str | None) -> str:
+        notes: list[str] = []
+        writer = view.writer(writer_id)
+        if writer is not None:
+            notes.append(
+                f"written by {writer.code_run_id}"
+                + ("" if writer.title is None else f" ({writer.title})")
+            )
+        running = writing.get(public_path)
+        if running:
+            notes.append(f"being written by {', '.join(running)}")
+        return f"  # {'; '.join(notes)}" if notes else ""
+
+    entries: list[ContextEntry] = []
+    for function in observation.functions:
+        entries.append(
+            _entry(
+                f"fn:{function.public_path}",
+                FUNCTION_KIND,
+                render_functions_section((function,), annotate=annotate),
+            )
+        )
+    for handle in observation.handles:
+        text = render_handles_section(
+            (handle,),
+            flat_handle_container_public_paths=(
+                observation.flat_handle_container_public_paths
+            ),
+        )
+        if text:
+            entries.append(_entry(f"handle:{handle.public_path}", HANDLE_KIND, text))
+    for variable in observation.variables:
+        single = AgentDataPlaneNamespaceObservation.model_validate(
+            {
+                **observation.model_dump(mode="python"),
+                "variables": (variable,),
+                "functions": (),
+                "handles": (),
+            }
+        )
+        text = render_variables_section(single, annotate=annotate)
+        if text:
+            entries.append(_entry(f"var:{variable.public_path}", VARIABLE_KIND, text))
+    return tuple(entries)
+
+
+# The current-state elements in prompt order. Another kind of current fact
+# (a Personal's workspace directory, the routing since its last inference)
+# adds its element here.
+CURRENT_STATE_ELEMENTS: tuple[StateElement, ...] = (
+    inbox_entries,
+    needs_decision_entries,
+    work_item_entries,
+    running_code_entries,
+    card_entries,
+    namespace_entries,
+)
+
+
+def current_state_entries(
+    reading: StateReading, extra: tuple[ContextEntry, ...] = ()
+) -> tuple[ContextEntry, ...]:
+    """Every current-state entry as the Runtime renders it, before overrides."""
+
+    return (
+        *(entry for element in CURRENT_STATE_ELEMENTS for entry in element(reading)),
+        *extra,
+    )
+
+
+def overridden(
+    entries: tuple[ContextEntry, ...], overrides: tuple[StateOverride, ...]
+) -> tuple[ContextEntry, ...]:
+    """Apply the Agent's hides and rewrites that still match their fact."""
+
+    by_id = {item.id: item for item in overrides}
+    shown: list[ContextEntry] = []
+    for entry in entries:
+        override = by_id.get(entry.id)
+        if override is None or override.digest != entry.digest():
+            shown.append(entry)
+        elif override.text is not None:
+            shown.append(entry.model_copy(update={"text": override.text}))
+    return tuple(shown)
+
+
+__all__ = [
+    "CARD_KIND",
+    "CURRENT_STATE_ELEMENTS",
+    "FUNCTION_KIND",
+    "HANDLE_KIND",
+    "INBOX_KIND",
+    "NEEDS_DECISION_KIND",
+    "RUNNING_CODE_KIND",
+    "VARIABLE_KIND",
+    "WORK_ITEM_KIND",
+    "StateElement",
+    "StateReading",
+    "current_state_entries",
+    "overridden",
+]

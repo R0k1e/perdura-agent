@@ -52,9 +52,11 @@ from perdura.kernel.context.code_run_state import (
     SUBMIT_CODE_RUN as SUBMIT_CODE_RUN,
 )
 from perdura.kernel.context.commands import ContextCommandRefused
-from perdura.kernel.context.maintenance_history import (
-    MAINTAINED_HISTORY_COMMITTED,
-    apply_maintained_history,
+from perdura.kernel.context.context_editing import (
+    CONTEXT_EDITED,
+    ContextEdited,
+    apply_context_edit,
+    context_edited_message,
 )
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
@@ -268,17 +270,19 @@ def _transition(state: ContextState, fact: BaseModel) -> CodeRunState:
             raise ContextCommandRefused("Code submission belongs to a superseded goal")
         if fact.conversation_reply_to is not None:
             _require_reply_input(state, fact.conversation_reply_to)
-        if fact.maintenance_input is not None:
+        if fact.maintenance:
             origin = fact.inference_origin
+            staged = state.context_sections.head.maintenance
             if (
                 origin is None
                 or not is_idle_maintenance(state.run(origin.run_id).invocation)
+                or staged is None
+                or staged.run_id != origin.run_id
                 or fact.conversation_reply_to is not None
             ):
                 raise ContextCommandRefused(
-                    "Maintenance code requires its own idle execution"
+                    "Maintenance code requires its own Maintenance inference"
                 )
-            apply_maintained_history(state, fact.maintenance_input)
         if (
             queue.submission(fact.code_run_id) is not None
             or queue.settlement(fact.code_run_id) is not None
@@ -380,7 +384,9 @@ def _reduce(state: BaseModel, message: Message) -> BaseModel:
             or committed.predecessor != state.namespace_head
             or data.claim.goal_revision != state.code_runs.goal_revision.value
             or submission is None
-            or submission.maintenance_input is not None
+            # Maintenance curates the context; what its code binds is not
+            # the Agent's namespace.
+            or submission.maintenance
         ):
             raise ContextCommandRefused(
                 "CodeRun namespace must extend its current Context head at settlement"
@@ -756,7 +762,6 @@ def _settlement_fact(
     fact = data.settlement.model_copy(
         update={
             "conversation_reply_to": anchor,
-            "maintenance_output": None,
             "operations": tuple(
                 CodeRunOperationSummary(
                     operation_id=operation.operation_id,
@@ -816,10 +821,72 @@ def _settlement_fact(
     )
 
 
+def _context_edit(
+    state: ContextState,
+    data: SettleCodeRun,
+    fact: CodeRunSettlement,
+    submission: CodeRunSubmission | None,
+) -> tuple[CodeRunSettlement, tuple[Message, ...]]:
+    """Apply the context edit this CodeRun's code left, and say what held.
+
+    The edit is applied by its own fact, committed just before the
+    settlement against the state the code read; the settlement keeps only
+    what the Agent is told about it.
+    """
+
+    edit = fact.context_edit
+    if edit is None:
+        return fact, ()
+    fact = fact.model_copy(update={"context_edit": None})
+    if fact.outcome not in {CodeRunOutcome.SUCCEEDED, CodeRunOutcome.NEEDS_DECISION}:
+        return (
+            fact.model_copy(
+                update={
+                    "context_notes": (
+                        "The CodeRun did not finish, so its me.context edits "
+                        "did not apply.",
+                    )
+                }
+            ),
+            (),
+        )
+    origin = None if submission is None else submission.inference_origin
+    maintenance_run = (
+        origin.run_id
+        if submission is not None and submission.maintenance and origin is not None
+        else None
+    )
+    _, notes = apply_context_edit(
+        state,
+        edit,
+        author=str(fact.claim.claim_id),
+        maintenance_run=maintenance_run,
+        now=data.occurred_at,
+    )
+    return (
+        fact.model_copy(update={"context_notes": notes}),
+        (
+            context_edited_message(
+                ContextEdited(
+                    claim_id=fact.claim.claim_id,
+                    maintenance_run=maintenance_run,
+                    edit=edit,
+                ),
+                message_id=derive_message_id(CommandId(str(data.message_id)), 1),
+                at=data.occurred_at,
+                source=data.source,
+            ),
+        ),
+    )
+
+
 def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
     if not isinstance(state, ContextState):
         raise ValueError("Code run command requires Context state")
     edits: tuple[Message, ...] = ()
+    # The context edit is applied against what the code read, before the
+    # settlement moves the namespace and appends its own tail entry.
+    edited: tuple[Message, ...] = ()
     if isinstance(data, SubmitCodeRun):
         name = "code_run.submitted"
         submission = data.submission.model_copy(
@@ -852,41 +919,8 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         fact = data.cancellation
     elif isinstance(data, SettleCodeRun):
         name = "code_run.settled"
-        edit = data.settlement.maintenance_output
         fact, head = _settlement_fact(state, data)
-        if edit is not None:
-            planned = None if head is None else head.maintenance_input
-            try:
-                if (
-                    planned is None
-                    or not planned.accepts_output(edit)
-                    or fact.outcome is not CodeRunOutcome.SUCCEEDED
-                ):
-                    raise ContextCommandRefused(
-                        "Maintenance output must match its claimed input"
-                    )
-                if fact.claim.goal_revision != state.code_runs.goal_revision.value:
-                    raise ContextCommandRefused(
-                        "Maintenance belongs to a superseded goal"
-                    )
-                apply_maintained_history(state, edit)
-            except ContextCommandRefused as error:
-                fact = fact.model_copy(
-                    update={"outcome": CodeRunOutcome.FAILED, "detail": str(error)}
-                )
-            else:
-                edits = (
-                    Message(
-                        meta=MessageMeta(
-                            id=derive_message_id(CommandId(str(data.message_id)), 1),
-                            name=MAINTAINED_HISTORY_COMMITTED,
-                            at=data.occurred_at,
-                            source=data.source,
-                            caused_by=data.message_id,
-                        ),
-                        data=edit,
-                    ),
-                )
+        fact, edited = _context_edit(state, data, fact, head)
         if data.namespace is not None and fact.namespace_commit is not None:
             edits = (
                 *edits,
@@ -919,7 +953,7 @@ def _decide(data: BaseModel, state: BaseModel) -> tuple[Message, ...]:
         data=fact,
     )
     _reduce(state, message)
-    return (message, *edits)
+    return (*edited, message, *edits)
 
 
 def code_run_command_definitions() -> tuple[CommandDefinition, ...]:
@@ -933,8 +967,8 @@ def code_run_command_definitions() -> tuple[CommandDefinition, ...]:
             decision=_decide,
             emitted_message_names=(
                 (
+                    CONTEXT_EDITED,
                     parse_message_name(name),
-                    MAINTAINED_HISTORY_COMMITTED,
                     CODE_RUN_NAMESPACE_OBSERVED,
                 )
                 if command == SETTLE_CODE_RUN

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from perdura.abi.notice.message import Message, require_closed_frozen_model_instance
 from perdura.kernel.context.change_views import context_change_views
+from perdura.kernel.context.context_tail import record_context_section_facts
 from perdura.kernel.context.conversation_projection import (
     assign_conversation_input,
     project_conversation_input,
@@ -64,6 +65,7 @@ def finish_context_message(
         else delivered.model_copy(update={"inbox": settled})
     )
     current = clear_ended_work_waits(current, message)
+    current = record_context_section_facts(current, message)
 
     if isinstance(message.data, StepExitRecorded):
         views = tuple(

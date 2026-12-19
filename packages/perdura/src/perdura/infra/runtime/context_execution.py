@@ -95,7 +95,6 @@ from perdura.kernel.context.events.registration import action_program
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.filesystem import ContextFilesystemProjection
 from perdura.kernel.context.goal import ContextGoalSignature
-from perdura.kernel.context.maintenance_history import prepare_maintenance_history
 from perdura.kernel.context.python_value_retention import (
     code_run_result_refs,
     retained_python_value_refs,
@@ -993,11 +992,10 @@ class ContextRunLoop:
         )
         if input_id is None:
             return None
-        if is_idle_maintenance(invocation):
-            if prepare_maintenance_history(state) is None:
-                return None
-        elif not state.inbox.has_frame(input_id) and not state.is_opening_input(
-            input_id
+        if (
+            not is_idle_maintenance(invocation)
+            and not state.inbox.has_frame(input_id)
+            and not state.is_opening_input(input_id)
         ):
             return None
         return ContextInferenceOrigin(

@@ -38,7 +38,7 @@ async def test_an_inference_code_run_reads_its_context_as_me(
                 "page = await me.history(limit=5)\n"
                 "capabilities = await me.capabilities()\n"
                 "(\n"
-                "    str(me.context.context_id),\n"
+                "    me.context_id,\n"
                 "    me.dashboard.channel_id,\n"
                 "    me.parent is None,\n"
                 "    me.workspace.is_dir() and me.agentdir.is_dir() and me.userdir.is_dir(),\n"

@@ -145,11 +145,3 @@ class MaintainedContextHistory(BaseModel):
         if self.through(self.channel_id) != self.through_message_id:
             raise ValueError("Maintenance primary boundary must be in its channel set")
         return self
-
-    def accepts_output(self, output: MaintainedContextHistory) -> bool:
-        if (
-            self.model_copy(update={"entries": output.entries, "edit": output.edit})
-            != output
-        ):
-            return False
-        return (self.edit is None) == (output.edit is None)
