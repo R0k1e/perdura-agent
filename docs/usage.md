@@ -159,8 +159,10 @@ choices:
   for a watch, it covers that watch on every change until the watch is
   cancelled or the task ends.
 - **Allow, don't ask again in this task** covers the item for the current
-  goal, including its scheduled continuations. It is forgotten when the goal
-  ends or the Host restarts, and child workspaces do not get it.
+  task of that workspace or helper Agent, including its scheduled
+  continuations, and is kept when the Host restarts. It ends with the task or
+  when that Agent closes. A helper Agent started afterwards begins with it; one
+  already running, the parent and other helpers do not get it.
 - **Allow, never ask again** is stored on the instance, works under either
   policy and can be revoked in Permissions settings.
 - **Deny, tell the Agent what to do instead…** ends the pending call without
