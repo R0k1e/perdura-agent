@@ -7,7 +7,6 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import pytest
 from perdura.abi.execution.sandbox_submission import SandboxSubmissionKind
 from perdura.infra.runtime.sandbox import exec_flow
 from perdura.infra.runtime.sandbox.exec_flow import ToolMaps

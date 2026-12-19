@@ -572,8 +572,7 @@ async def test_native_download_waits_for_the_body_without_blocking_conversation(
                     "Download a file and report its size.",
                     "import asyncio\n"
                     "from pathlib import Path\n"
-                    f"handle = await web.download({url!r}, filename='sample.bin', timeout=45)\n"
-                    "transfer = asyncio.ensure_future(handle)\n"
+                    f"transfer = asyncio.ensure_future(web.download({url!r}, filename='sample.bin', timeout=45))\n"
                     "path = await transfer\n"
                     "Path(path).stat().st_size",
                     background=True,
@@ -671,9 +670,8 @@ async def test_native_download_resolves_an_opaque_credential(
                     "from pathlib import Path\n"
                     "from perdura.abi.plugin.security import OpaqueSecretRef\n"
                     "reference = str(OpaqueSecretRef(name='download_token'))\n"
-                    f"handle = await web.download({origin.url('/fixture')!r}, "
+                    f"path = await web.download({origin.url('/fixture')!r}, "
                     "headers={'Authorization': reference})\n"
-                    "path = await handle\n"
                     "Path(path).stat().st_size",
                 ),
                 "The protected file was downloaded.",
@@ -1795,6 +1793,15 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                     ContextId(personal)
                 ).communication.messages
             )
+            # Its follow-up turn ends before the restart; a host stop would
+            # otherwise end that turn without consuming its scripted answer.
+            await wait_for_context_state(
+                server,
+                context_id=str(second_owner),
+                predicate=lambda snapshot: bool(snapshot.runs)
+                and snapshot.runs[-1].phase in SETTLED_RUN_PHASES,
+                what="the second Workspace to end its turn",
+            )
 
             requests = [
                 ("request_message_id", str(item))
@@ -1893,8 +1900,8 @@ async def test_native_host_routes_interleaved_workspace_results_after_restart(
                 == invoice
             )
             # The delegation, the report, its settlement wake and the Personal
-            # follow-up. The settlement wake may follow the restart, so the
-            # count is read once the second Workspace has taken its last turn.
+            # follow-up. The second Workspace ended its turn before the restart,
+            # so the count is read once every scripted answer is consumed.
             await inference.await_script_consumed()
             assert held_requests + inference.request_count == 4
 
