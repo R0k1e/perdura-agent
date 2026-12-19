@@ -82,6 +82,11 @@ from perdura.abi.execution.syscall import (
     redact_syscall_error,
 )
 from perdura.abi.execution.syscall_budget import HOOK_TIMEOUT_SECONDS
+from perdura.abi.execution.syscall_wait import (
+    SYSCALL_WAIT_ABANDONED,
+    WAIT_ONLY_SYSCALLS,
+    bound_wait_abandonment,
+)
 from perdura.abi.execution.tool_outcome import (
     TOOL_OUTCOME_ARGUMENT,
     TOOL_OUTCOME_REPORT,
@@ -2307,13 +2312,48 @@ class RecordedSandboxSyscallDispatcher:
 
         if request.name == TOOL_OUTCOME_SYSCALL:
             return _reported_tool_outcome(request)
-        return await self._executor.execute(
-            request,
-            operation_id=operation_id,
-            origin=origin,
-            step_id=step_id,
-            deadline=deadline,
-            step_index=step_index,
+        abandoned = bound_wait_abandonment()
+        if abandoned is None or request.name not in WAIT_ONLY_SYSCALLS:
+            return await self._executor.execute(
+                request,
+                operation_id=operation_id,
+                origin=origin,
+                step_id=step_id,
+                deadline=deadline,
+                step_index=step_index,
+            )
+        outcome: RecordedSyscallOutcome | None = None
+        async with anyio.create_task_group() as group:
+
+            async def end_when_abandoned() -> None:
+                await abandoned.wait()
+                group.cancel_scope.cancel()
+
+            group.start_soon(end_when_abandoned)
+            outcome = await self._executor.execute(
+                request,
+                operation_id=operation_id,
+                origin=origin,
+                step_id=step_id,
+                deadline=deadline,
+                step_index=step_index,
+            )
+            group.cancel_scope.cancel()
+        if outcome is not None:
+            return outcome
+        # Only this read ends: what it was waiting for is not touched.
+        return RecordedSyscallCancelled(
+            error=expected_syscall_error(
+                call_outcome_sentence(
+                    _request_call_label(request, ()),
+                    CallOutcome.CANCELLED,
+                    "the code awaiting it stopped waiting",
+                ),
+                category=SyscallErrorCategory.EXTERNAL,
+                code=SyscallErrorCode(SYSCALL_WAIT_ABANDONED),
+                summary="The awaiting code stopped waiting before a result",
+                details={"operation_id": str(operation_id)},
+            )
         )
 
     def _recorded_outcome(
@@ -2578,7 +2618,10 @@ class RecordedSandboxSyscallDispatcher:
         outcome: RecordedSyscallOutcome,
     ) -> None:
         """Commit exactly the terminal fact the executor reported."""
-        if isinstance(outcome, RecordedSyscallCancelled):
+        if (
+            isinstance(outcome, RecordedSyscallCancelled)
+            and outcome.error.code != SYSCALL_WAIT_ABANDONED
+        ):
             operation = self._access.resident_state(self._context_id).operations.get(
                 request.operation_id
             )

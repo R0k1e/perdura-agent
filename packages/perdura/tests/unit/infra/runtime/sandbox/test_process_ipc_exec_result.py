@@ -68,6 +68,7 @@ class _Process:
         self._pending_exec = asyncio.get_running_loop().create_future()
         self._on_syscall = None
         self._pending_operation_ids: set[str] = set()
+        self._abandoned_waits = {}
         self._code_run_submissions: dict[str, object] = {}
         self.kill_reasons: list[str | None] = []
 
@@ -283,6 +284,7 @@ async def test_reply_send_failure_reaches_exec_result_settlement(
     process._pending_exec = asyncio.get_running_loop().create_future()
     process._on_syscall = Handler()
     process._pending_operation_ids = set()
+    process._abandoned_waits = {}
     process.project_syscall_reply = project_reply
     monkeypatch.setattr(process_ipc, "send", send)
     monkeypatch.setattr(
@@ -357,6 +359,7 @@ async def test_an_uncertain_reply_leaves_exec_result_settlement_available(
     process._pending_exec = asyncio.get_running_loop().create_future()
     process._on_syscall = Handler()
     process._pending_operation_ids = set()
+    process._abandoned_waits = {}
     process.project_syscall_reply = project_reply
     monkeypatch.setattr(process_ipc, "send", send)
     monkeypatch.setattr(

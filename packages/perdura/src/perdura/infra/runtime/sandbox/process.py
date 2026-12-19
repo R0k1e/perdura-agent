@@ -1192,6 +1192,8 @@ class SandboxProcess:
         self._close_finished: asyncio.Event = asyncio.Event()
         self._patch_config_path: Path | None = None
         self._pending_operation_ids: set[str] = set()
+        # Set when the sandbox code awaiting a wait-only syscall stops waiting.
+        self._abandoned_waits: dict[str, anyio.Event] = {}
         # Lock to prevent concurrent exec_step calls
         self._exec_lock: asyncio.Lock = asyncio.Lock()
         self._stderr_logger_task: asyncio.Task[None] | None = None

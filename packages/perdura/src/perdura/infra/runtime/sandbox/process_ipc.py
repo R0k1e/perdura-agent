@@ -49,6 +49,11 @@ from perdura.abi.execution.syscall import (
     SyscallErrorCode,
     SyscallName,
 )
+from perdura.abi.execution.syscall_wait import (
+    SYSCALL_WAIT_ABANDONED,
+    WAIT_ONLY_SYSCALLS,
+    bind_wait_abandonment,
+)
 from perdura.abi.execution.workdir_snapshot import WorkdirSnapshotDelta
 from perdura.abi.json import JsonValue
 from perdura.abi.tool.documentation_snapshot import (
@@ -789,6 +794,10 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
             msg.get("operation_id"),
         )
         return
+    if msg.get("name") in WAIT_ONLY_SYSCALLS:
+        # Registered before the handler runs, so an abandonment that arrives
+        # while the request is still queued is not lost.
+        proc._abandoned_waits[str(msg.get("operation_id"))] = anyio.Event()
     with logger.contextualize(
         context_id=proc._context_id,
         run_id=proc._run_id,
@@ -808,6 +817,12 @@ def _handle_syscall_request(proc: SandboxProcess, msg: dict[str, Any]) -> None:
             f"operation_id={msg.get('operation_id')!r}"
         ),
     )
+
+
+def _handle_syscall_wait_abandoned(proc: SandboxProcess, msg: dict[str, Any]) -> None:
+    abandoned = proc._abandoned_waits.get(str(msg.get("operation_id")))
+    if abandoned is not None:
+        abandoned.set()
 
 
 def _handle_terminal_log(proc: SandboxProcess, msg: dict[str, Any]) -> None:
@@ -926,6 +941,7 @@ _DISPATCH_BY_MESSAGE_TYPE: dict[
     "exec_result": _handle_exec_result,
     CODE_RUN_RESULT: _handle_code_run_result,
     "syscall_request": _handle_syscall_request,
+    SYSCALL_WAIT_ABANDONED: _handle_syscall_wait_abandoned,
     "terminal_log": _handle_terminal_log,
     "shm_created": _handle_shm_created,
     "shm_consumed": _handle_shm_consumed,
@@ -1202,8 +1218,13 @@ async def handle_syscall(
                     ),
                 )
             else:
+                abandoned = proc._abandoned_waits.get(str(request.operation_id))
                 try:
-                    reply = await proc._on_syscall(request)
+                    if abandoned is None:
+                        reply = await proc._on_syscall(request)
+                    else:
+                        with bind_wait_abandonment(abandoned):
+                            reply = await proc._on_syscall(request)
                 except AuthorizationWaitSuspended:
                     # The operation stays at its recorded phase. A result would
                     # finish the call, and a normal return would grant it.
@@ -1276,6 +1297,7 @@ async def handle_syscall(
             proc.abort_current_step(step_abort)
     finally:
         proc._pending_operation_ids.discard(str(request.operation_id))
+        proc._abandoned_waits.pop(str(request.operation_id), None)
 
 
 def _syscall_boundary_error(

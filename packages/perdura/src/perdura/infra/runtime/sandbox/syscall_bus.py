@@ -65,6 +65,10 @@ from perdura.abi.execution.syscall import (
     RecordedSyscallSuccess,
     operation_failure,
 )
+from perdura.abi.execution.syscall_wait import (
+    SYSCALL_WAIT_ABANDONED,
+    WAIT_ONLY_SYSCALLS,
+)
 from perdura.abi.execution.tool_outcome import (
     TOOL_OUTCOME_ARGUMENT,
     TOOL_OUTCOME_SYSCALL,
@@ -360,6 +364,17 @@ async def _do_syscall(
     try:
         try:
             result = await fut
+        except asyncio.CancelledError:
+            if name in WAIT_ONLY_SYSCALLS:
+                # Only the read ends; the Operation it read keeps running.
+                write_msg(
+                    ctx,
+                    {
+                        "type": SYSCALL_WAIT_ABANDONED,
+                        "operation_id": str(operation_id),
+                    },
+                )
+            raise
         finally:
             scope.waiting_for = None
         logger.debug(f"[syscall_bus] result operation_id={operation_id} ok")
