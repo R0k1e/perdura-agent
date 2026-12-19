@@ -75,6 +75,14 @@ describe("CodeRunDetailBody", () => {
     expect(openInference).toHaveBeenCalledWith("compare");
   });
 
+  it("counts the tokens of a model request with and without cached input", async () => {
+    const usage = { model_id: "model", input_tokens: 10, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 5 };
+    await render({ detail: recordedCodeRunDetail({ usage }) });
+    expect(host.textContent).toContain(t("workbench.codeRun.tokensInOut", { input: "10", output: "5" }));
+    await render({ detail: recordedCodeRunDetail({ usage: { ...usage, cached_input_tokens: 4 } }) });
+    expect(host.textContent).toContain(t("workbench.codeRun.tokensInOutCached", { input: "10", cached: "4", output: "5" }));
+  });
+
   describe("output", () => {
     it("shows the value, the printed text and the error text apart", async () => {
       await render({ pane: "output", detail: recordedCodeRunDetail({}, { value: "{'total': 3}", stdout: { text: "three rows", omitted_characters: 0 }, stderr: { text: "a warning", omitted_characters: 12 } }) });

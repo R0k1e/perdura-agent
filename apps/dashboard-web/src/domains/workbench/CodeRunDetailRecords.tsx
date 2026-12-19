@@ -28,14 +28,14 @@ function CodeRunMetadata({ codeRun, inferenceName, onOpenInference }: { codeRun:
   const started = formatLifecycleTimestamp(codeRun.started_at ?? codeRun.submitted_at);
   const duration = codeRunDurationMs(codeRun);
   const { usage } = codeRun;
-  const tokens = usage == null ? null : { input: formatTokenCount(usage.input_tokens), output: formatTokenCount(usage.output_tokens), cached: formatTokenCount(usage.cached_input_tokens) };
+  const tokens = usage == null ? null : { input: formatTokenCount(usage.input_tokens), output: formatTokenCount(usage.output_tokens) };
   return (
     <div className="code-run-meta">
       <Grid as="dl" columns="implicit" gap="tight-loose" className="code-run-meta-grid">
         {started === null ? null : <Fact label={t("workbench.codeRun.started")}><time dateTime={started.dateTime} {...hint(`${started.date} ${started.time}`)}>{started.time}</time></Fact>}
         {duration === null ? null : <Fact label={t("workbench.codeRun.duration")}>{formatMeasuredWallTime(duration)}</Fact>}
         {usage?.model_id == null ? null : <Fact label={t("workbench.codeRun.model")}>{usage.model_id}</Fact>}
-        {usage == null || tokens === null ? null : <Fact label={t("workbench.codeRun.tokens")}>{usage.cached_input_tokens === 0 ? t("workbench.codeRun.tokensInOut", tokens) : t("workbench.codeRun.tokensInOutCached", tokens)}</Fact>}
+        {usage == null || tokens === null ? null : <Fact label={t("workbench.codeRun.tokens")}>{usage.cached_input_tokens === 0 ? t("workbench.codeRun.tokensInOut", tokens) : t("workbench.codeRun.tokensInOutCached", { ...tokens, cached: formatTokenCount(usage.cached_input_tokens) })}</Fact>}
       </Grid>
       <Text as="p" role="metadata" className="code-run-meta-facts">
         {codeRun.status === "succeeded" ? null : <Text role="tag" tone="tertiary" weight="regular" className={`code-run-status-state is-${codeRunTone(codeRun.status)}`}>{codeRunStatusLabel(codeRun.status)}</Text>}
