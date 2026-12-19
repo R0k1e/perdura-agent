@@ -54,7 +54,6 @@ _LOCAL_OPERATIONS = frozenset(
         ContextHostOperation.REOPEN,
         ContextHostOperation.RENAME,
         ContextHostOperation.REVISE,
-        ContextHostOperation.CANCEL_SUBSCRIPTION,
     }
 )
 

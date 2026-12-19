@@ -28,7 +28,6 @@ from perdura.abi.execution.context_operations import (
     ContextSecretRequest,
     ContextSendRequest,
     ContextStoreSecretRequest,
-    ContextSubscriptionRequest,
     ContextTargetRequest,
     DeliveredFile,
     require_context_operations,
@@ -818,13 +817,6 @@ class ContextHostOperations:
                     context_id=request.context_id,
                     arguments=arguments,
                     goal=request.goal,
-                )
-            case ContextHostOperation.CANCEL_SUBSCRIPTION:
-                request = require_context_request(request, ContextSubscriptionRequest)
-                return await self._workspaces.cancel_subscription(
-                    caller,
-                    context_id=request.context_id,
-                    subscription_id=request.subscription_id,
                 )
             case ContextHostOperation.DELETE:
                 raise RuntimeError("Workspace deletion requires its prepared card")

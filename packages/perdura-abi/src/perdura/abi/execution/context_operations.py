@@ -61,7 +61,6 @@ class ContextHostOperation(StrEnum):
     RENAME = "agents.rename"
     REVISE = "agents.revise"
     DELETE = "agents.delete"
-    CANCEL_SUBSCRIPTION = "agents.cancel_subscription"
     DELETE_SECRET = ".".join(("workspace", "secrets", "delete"))
     # Personal's operations on the instance, each behind the person's card.
     INSTANCE_DELETE_SECRET = ".".join(("instance", "secrets", "delete"))
@@ -254,10 +253,6 @@ class ContextReviseRequest(ContextTargetRequest):
         return self
 
 
-class ContextSubscriptionRequest(ContextTargetRequest):
-    subscription_id: str = Field(min_length=1)
-
-
 class ContextSecretRequest(ContextTargetRequest):
     name: SecretName
 
@@ -311,7 +306,6 @@ _CONTEXT_REQUEST_TYPES: dict[ContextHostOperation, type[ContextRequest]] = {
     ContextHostOperation.RENAME: ContextRenameRequest,
     ContextHostOperation.REVISE: ContextReviseRequest,
     ContextHostOperation.DELETE: ContextTargetRequest,
-    ContextHostOperation.CANCEL_SUBSCRIPTION: ContextSubscriptionRequest,
     ContextHostOperation.DELETE_SECRET: ContextSecretRequest,
     ContextHostOperation.INSTANCE_DELETE_SECRET: InstanceSecretRequest,
     ContextHostOperation.INSTANCE_ENABLE_PLUGIN: InstancePluginVersionRequest,

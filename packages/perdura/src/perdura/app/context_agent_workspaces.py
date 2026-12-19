@@ -14,7 +14,6 @@ from perdura.abi.execution.context_operations import ContextCaller, ContextHostO
 from perdura.abi.execution.workdir import FileAccess
 from perdura.abi.json import JsonObject
 from perdura.abi.notice.message import EndpointMessageSource, MessageSourceKind
-from perdura.abi.plugin.events import CANCEL_EVENT_SUBSCRIPTION, CancelEventSubscription
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.context_actor_access import ContextAccessDenied
 from perdura.app.context_admission import ContextAdmissionCoordinator
@@ -29,7 +28,6 @@ from perdura.kernel.context.metadata_commands import (
     CHANGE_CONTEXT_METADATA,
     ChangeContextMetadata,
 )
-from perdura.kernel.context.scheduling.models import SubscriptionId
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.context_provisioning import (
     ContextDeletedError,
@@ -183,54 +181,6 @@ class ContextAgentWorkspaces:
         return await deliver_to_workspace(
             self._coordinator.hold, self._senders(caller), admit, deliver
         )
-
-    async def cancel_subscription(
-        self, caller: ContextCaller, *, context_id: ContextId, subscription_id: str
-    ) -> JsonObject:
-        """Cancel one of the workspace's own subscriptions, as the person's cancel does."""
-
-        async with self._coordinator.hold():
-            await self._access.validate_call(
-                caller,
-                ContextHostOperation.CANCEL_SUBSCRIPTION,
-                {"context_id": context_id, "subscription_id": subscription_id},
-            )
-            require_personal_workspace(self._directory(), caller, context_id)
-            state = await self._access.target(caller, context_id, FileAccess.READ_ONLY)
-            identity = SubscriptionId(subscription_id)
-            record = state.events.get(identity)
-            if record is None or record.subscription.owner_context_id != context_id:
-                raise ValueError(
-                    f"This workspace has no subscription {subscription_id!r}; "
-                    "its state() lists active_subscriptions"
-                )
-            if not record.cancelled:
-                command_id = _command_id(
-                    f"context.agent.cancel_subscription.{subscription_id}",
-                    caller,
-                    context_id,
-                )
-                if (
-                    await self._access.read_target_command_receipt(
-                        caller, context_id, command_id
-                    )
-                    is None
-                ):
-                    await self._access.submit_target(
-                        caller,
-                        context_id,
-                        Command(
-                            command_id=command_id,
-                            name=CANCEL_EVENT_SUBSCRIPTION,
-                            data=CancelEventSubscription(
-                                subscription_id=identity,
-                                event_message_id=derive_message_id(command_id, 0),
-                                schedule_message_id=derive_message_id(command_id, 1),
-                                occurred_at=self._clock(),
-                            ),
-                        ),
-                    )
-            return {"subscription_id": subscription_id, "status": "cancelled"}
 
     async def deletion_target(
         self, caller: ContextCaller, *, context_id: ContextId
