@@ -438,7 +438,7 @@ async def test_public_run_preserves_namespace_and_effects_after_partial_failure(
     assert observation["namespace_heads"] == 1
     # The file Step completes, the failed show fails its Step, and the
     # correction Step after it completes the Run.
-    assert observation["statuses"] == ["completed", "failed", "completed"]
+    assert observation["statuses"] == ["succeeded", "failed", "succeeded"]
     tool_outcomes = observation["tool_outcomes"]
     assert isinstance(tool_outcomes, list)
     assert ["show", "succeeded"] in tool_outcomes

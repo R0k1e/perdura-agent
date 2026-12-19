@@ -1,0 +1,150 @@
+"""Work done by CodeRuns reads the same on every Dashboard page.
+
+A temporary Host with scripted inference runs one task: two CodeRuns at the
+same time, one of which fails, and a third that completes the WorkItem with a
+file. Each page that shows the task is then read over HTTP.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import pytest
+from helpers.conversation_runs import personal_context_id, post_directed_message
+from helpers.host_context_observation import wait_for_context_state
+from helpers.host_state import host_server_state
+from helpers.http_sdk_lane_app import LaneHost, open_lane_host
+from helpers.queued_inference import code_tool_turn, scripted_inference
+from perdura.abi.json import JsonObject, JsonValue
+from perdura.kernel.run.models import SETTLED_RUN_PHASES
+
+pytestmark = [pytest.mark.anyio, pytest.mark.contract_family("runtime.execution")]
+
+_READ_SALES = (
+    "item = await work.create('Report the sales', done_when='report.md exists.')\n"
+    "await item.start()\n"
+    "print('sales read')\n"
+    "42"
+)
+_READ_COSTS = "{'north': 30}['south']"
+_DELIVER = (
+    "from pathlib import Path\n"
+    "report = Path(me.workspace) / 'report.md'\n"
+    "report.write_text('North 40, south 2.')\n"
+    "await item.complete(result='Costs are missing.', files=[report])"
+)
+
+
+def _rows(value: JsonValue) -> list[JsonObject]:
+    assert isinstance(value, list)
+    rows = []
+    for row in value:
+        assert isinstance(row, dict)
+        rows.append(row)
+    return rows
+
+
+async def _read(host: LaneHost, path: str) -> JsonObject:
+    response = await host.http.get(f"/ui-api/v1/{path}")
+    assert response.status_code == 200, (path, response.text)
+    return response.json()
+
+
+@asynccontextmanager
+async def _reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[tuple[LaneHost, str, str]]:
+    monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
+    async with scripted_inference(
+        tmp_path,
+        monkeypatch,
+        (
+            code_tool_turn(
+                "Read the sales.", _READ_SALES, background=True, title="Read the sales"
+            ),
+            code_tool_turn(
+                "Read the costs.", _READ_COSTS, background=True, title="Read the costs"
+            ),
+            "Both are being read.",
+            code_tool_turn("Deliver it.", _DELIVER, title="Deliver the report"),
+            "Delivered.",
+            "Delivered.",
+            "Delivered.",
+        ),
+    ):
+        async with open_lane_host(tmp_path) as host:
+            context = await personal_context_id(host)
+            await post_directed_message(host, context, "Report the sales")
+            state = await wait_for_context_state(
+                host_server_state(host.app),
+                context_id=context,
+                predicate=lambda state: len(state.code_runs.settled) == 3
+                and all(run.phase in SETTLED_RUN_PHASES for run in state.runs),
+                what="the three CodeRuns and their Inferences to settle",
+            )
+            (item,) = state.work.items
+            yield host, context, item.work_item_id
+
+
+async def test_every_page_of_a_delivered_task_agrees_on_its_code_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _reported(tmp_path, monkeypatch) as (host, context, item_id):
+        listed = _rows((await _read(host, f"contexts/{context}/code-runs"))["items"])
+        assert {(row["title"], row["status"]) for row in listed} == {
+            ("Read the sales", "succeeded"),
+            ("Read the costs", "failed"),
+            ("Deliver the report", "succeeded"),
+        }
+        by_title = {row["title"]: row for row in listed}
+        sales = by_title["Read the sales"]
+        # What the sandbox writes to hand over a displayed value is no Operation.
+        assert [row["name"] for row in _rows(sales["operations"])] == [
+            "work.create",
+            "work.item.start",
+        ]
+        costs = await _read(
+            host,
+            f"contexts/{context}/code-runs/{by_title['Read the costs']['code_run_id']}",
+        )
+        assert costs["code"] == _READ_COSTS
+        failed = costs["code_run"]
+        assert isinstance(failed, dict)
+        assert failed["error"] == "KeyError: 'south'"
+
+        receipt = await _read(host, f"contexts/{context}/receipts/{item_id}")
+        item = receipt["item"]
+        assert isinstance(item, dict)
+        assert item["outcome"] == "delivered"
+        summary = item["summary"]
+        assert isinstance(summary, dict)
+        assert summary["code_run_count"] == 2
+        (result,) = _rows(item["results"])
+        assert [row["name"] for row in _rows(result["resources"])] == ["report.md"]
+
+        work_item = await _read(host, f"contexts/{context}/work-items/{item_id}")
+        assert [row["title"] for row in _rows(work_item["code_runs"])] == [
+            "Read the sales",
+            "Deliver the report",
+        ]
+
+        activity = _rows(
+            (await _read(host, f"contexts/{context}/activity?filter=all&limit=50"))[
+                "items"
+            ]
+        )
+        (submission,) = (row for row in activity if row["kind"] == "result_submission")
+        assert submission["work_item_id"] == item_id
+        # A CodeRun delivered it, so no Inference is named as its source.
+        assert submission["source_run_id"] is None
+        assert {
+            row["code_run_id"] for row in activity if row["kind"] == "code_run"
+        } == {row["code_run_id"] for row in listed}
+
+        whole = await _read(host, f"contexts/{context}/summary")
+        assert whole["code_run_count"] == 3
+
+
+__all__: list[str] = []

@@ -289,7 +289,7 @@ async def _read_test_code_runs(
             store_root, path=f"{path}?{urlencode(query)}" if query else path
         )
         page = DashboardCodeRunPage.model_validate_json(content)
-        steps.extend(RecordedStep(item) for item in page.items)
+        steps.extend(RecordedStep(code_run=item) for item in page.items)
         if page.next_after is None:
             return steps
         after = page.next_after

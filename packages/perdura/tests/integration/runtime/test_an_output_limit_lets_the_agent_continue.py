@@ -144,7 +144,7 @@ async def test_each_output_limit_reply_is_continued_by_the_next_step(
             *(["failed", "succeeded"] * 4),
             "failed",
             "failed",
-            "completed",
+            "succeeded",
         ], "a Step that runs resets the count of consecutive output limits"
 
         empty = await detail(0)

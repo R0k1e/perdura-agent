@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from helpers.queued_inference import execute_python_turn
 from helpers.recorded_run import RecordedRun, run_and_record
-from helpers.recorded_step import RecordedStepPrompt
+from helpers.recorded_step import RecordedStepPrompt, step_decision_prompt
 from perdura.abi.notice.agent_context import (
     AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
@@ -147,5 +147,4 @@ async def test_a_replaced_first_step_states_that_no_user_namespace_was_saved(
 
 
 def _contexts(run: RecordedRun) -> tuple[RecordedStepPrompt, ...]:
-    by_id = {item.step_id: item for item in run.step_contexts}
-    return tuple(by_id[step.step_id] for step in run.steps())
+    return tuple(step_decision_prompt(run.state, step.step_id) for step in run.steps())

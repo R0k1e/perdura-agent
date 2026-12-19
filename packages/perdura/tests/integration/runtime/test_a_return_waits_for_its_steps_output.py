@@ -166,7 +166,7 @@ async def test_a_show_then_a_literal_return_is_not_taken_and_the_next_step_reads
 
     assert run["requests"] == 2
     assert run["output"] == output
-    assert run["statuses"] == ["partial", "completed"]
+    assert run["statuses"] == ["succeeded", "succeeded"]
     assert run["first_error"] is not None
     sent = run["sent_to_last"]
     assert isinstance(sent, str)
@@ -182,7 +182,7 @@ async def test_a_print_then_a_literal_return_is_not_taken_and_the_next_step_read
 
     assert run["requests"] == 2
     assert run["output"] == {"checked": True}
-    assert run["statuses"] == ["partial", "completed"]
+    assert run["statuses"] == ["succeeded", "succeeded"]
     assert run["first_error"] is not None
     sent = run["sent_to_last"]
     assert isinstance(sent, str)
@@ -198,4 +198,4 @@ async def test_a_step_that_only_returns_a_literal_ends_the_task(
 
     assert run["requests"] == 1
     assert run["output"] == {"checked": True}
-    assert run["statuses"] == ["completed"]
+    assert run["statuses"] == ["succeeded"]

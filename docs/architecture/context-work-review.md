@@ -565,7 +565,7 @@ Notification popup controls require a confirmed local permission grant before se
 
 Settings uses one permanent desktop category rail and the shared compact category picker. Each category has one content heading; search retains exact field and group navigation without a second page-directory observer. Model registry editing precedes subscription import and optional usage/alert details. Instance Settings exposes native System, Usage, Attention, and Traces
 operator diagnostics. Context and execution diagnostics preserve their exact owner;
-an execution transcript delegates to the same CodeRun and Inference detail. The Recorded messages
+an execution record opens the same CodeRun and Inference detail. The Recorded messages
 reader pages canonical Message history for an explicit Context or Instance,
 including complete metadata and data, without a second event database.
 

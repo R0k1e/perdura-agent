@@ -136,6 +136,7 @@ from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.messages import ConversationInputAssigned, RunAdmitted
 from perdura.kernel.context.routing import InputRouted
 from perdura.kernel.context.state import (
+    ContextHistoryNotLoaded,
     ContextState,
 )
 from perdura.kernel.execution.agent_projection import message_preview_text
@@ -161,6 +162,7 @@ from perdura.kernel.run.messages import (
     StepStarted,
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
+from perdura.kernel.run.projections import StepProjectionFacts
 from perdura.kernel.syscall.messages import SyscallSucceeded
 from perdura.primitive.identities import (
     ChannelId,
@@ -171,6 +173,7 @@ from perdura.primitive.identities import (
     MessageId,
     OccurredAt,
     RunId,
+    StepId,
 )
 from returns.result import Result
 
@@ -229,6 +232,7 @@ def _channel_delivery_updates(
     channel_id: ChannelId,
     at: LogPosition,
     message: Message,
+    ended_step: StepProjectionFacts | None,
 ) -> list[PostedCommunicationMessage]:
     affected = {
         delivery.message_id for delivery in state.inbox.deliveries_at_log_position(at)
@@ -242,9 +246,8 @@ def _channel_delivery_updates(
     payload = message.data
     if isinstance(payload, StepStarted):
         affected.update(payload.step.inbox_message_ids)
-    if isinstance(payload, StepExitRecorded):
-        step = state.find_step(payload.step_id)
-        affected.update(() if step is None else step.inbox_message_ids)
+    if ended_step is not None:
+        affected.update(ended_step.inbox_message_ids)
     if isinstance(payload, ConversationInputAssigned):
         affected.add(payload.origin.message_id)
     if isinstance(payload, RunAdmitted):
@@ -303,6 +306,9 @@ class ContextCommunicationRuntime(Protocol):
     async def snapshot(
         self, call_context: BoundaryCallContext, context_id: ContextId
     ) -> ContextState: ...
+    async def read_replay_step(
+        self, call_context: BoundaryCallContext, context_id: ContextId, step_id: StepId
+    ) -> StepProjectionFacts: ...
     async def require_context_access_held(self, context_id: ContextId) -> None: ...
     async def submit(
         self, call_context: MutationCallContext, context_id: ContextId, command: Command
@@ -1005,6 +1011,21 @@ class ChannelUseCases:
 
         return await boundary_result(execute)
 
+    async def _ended_step(
+        self, call: BoundaryCallContext, state: ContextState, message: Message
+    ) -> StepProjectionFacts | None:
+        """The Step this Message ended, read alone when its history is not loaded."""
+
+        payload = message.data
+        if not isinstance(payload, StepExitRecorded):
+            return None
+        try:
+            return state.find_step(payload.step_id)
+        except ContextHistoryNotLoaded:
+            return await self._runtime.read_replay_step(
+                call, state.record.context_id, payload.step_id
+            )
+
     async def _stream(
         self,
         call: BoundaryCallContext,
@@ -1049,7 +1070,11 @@ class ChannelUseCases:
                             changed.append(thread.root)
                     else:
                         changed = _channel_delivery_updates(
-                            state, channel_id, at, message
+                            state,
+                            channel_id,
+                            at,
+                            message,
+                            await self._ended_step(call, state, message),
                         )
                     for index, posted in enumerate(changed):
                         if (

@@ -591,7 +591,7 @@ async def test_each_context_counts_only_its_own_token_totals(
         view_groups = [await _steps(opened, run) for run in runs]
         views = tuple(view for group in view_groups for view in group)
         identities = tuple(
-            (view.context_id, view.run_id, view.step_id) for view in views
+            (view.context_id, view.run_id, view.code_run_id) for view in views
         )
         assert len(identities) == len(set(identities))
         assert {(view.context_id, view.run_id) for view in views} == {

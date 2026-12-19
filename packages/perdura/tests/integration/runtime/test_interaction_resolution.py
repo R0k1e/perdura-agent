@@ -1377,7 +1377,7 @@ def test_canonical_step_identity_survives_independently_of_interaction_metadata(
     text_view = _view(_communication_state(), _TEXT_MESSAGE_ID)
 
     assert text_view.meta.origin is not None
-    assert text_view.meta.origin.step_id == _RUN_STEP
+    assert text_view.meta.origin.code_run_id == _RUN_STEP
     assert isinstance(text_view.data, ChannelTextMessageData)
 
 

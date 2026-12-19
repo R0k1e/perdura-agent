@@ -832,7 +832,7 @@ async def test_code_gate_rejects_a_syntax_error(
     report = await _observed_code_gate(module_temp_root, monkeypatch, "syntax_error")
 
     # A syntax error is rejected before execution.
-    assert report["statuses"] == ["failed", "completed"]
+    assert report["statuses"] == ["failed", "succeeded"]
     assert report["category"] == "input_validation"
 
 

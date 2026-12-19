@@ -293,8 +293,8 @@ For a new local sign-in link, run `perdura dashboard --no-open`.
 The console shows `INFO` and above. On a healthy start it prints the Dashboard
 address, that the listener is loopback-only (remote access is provided by
 Funnel), one line each for the process boundary, remote access and the
-browser module, and a line that the resident services are ready. Requests, model calls, per-step execution and the sandbox's own progress
-are not printed. Start with `perdura --debug start` to print everything, including
+browser module, and a line that the resident services are ready. Requests,
+model calls, code execution and the sandbox's own progress are not printed. Start with `perdura --debug start` to print everything, including
 each HTTP request, at `DEBUG`. A console line shows an identifier such as the
 Context or Run only when it has one; the Host log file keeps every field.
 

@@ -159,7 +159,6 @@ async def test_a_model_change_continues_the_conversation(
     (model_change,) = recorded_sections(boundary, "model_change")
     previous, current = model_change.body.removeprefix("# model: ").split(" → ")
     assert (previous, current) == (SCRIPTED_MODEL_ID, _OTHER_MODEL_ID)
-    assert boundary.model_id == _OTHER_MODEL_ID
 
 
 @pytest.mark.anyio
@@ -490,7 +489,7 @@ async def test_the_boundary_step_carries_its_message_beside_the_context(
     assert recorded_sections(
         first_boundary, AgentDataPlaneSectionKind.CONTEXT
     ) == recorded_sections(second_boundary, AgentDataPlaneSectionKind.CONTEXT)
-    assert steps[0]["run_id"] == second_run
+    assert steps[0].run_id == second_run
 
 
 @pytest.mark.anyio

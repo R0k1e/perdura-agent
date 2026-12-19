@@ -89,7 +89,9 @@ async def test_work_item_usage_reconciles_two_items_and_unassigned_steps(
             assert isinstance(result, Success), result
             accounting = result.unwrap()
             buckets = {bucket.work_item_ids: bucket for bucket in accounting.buckets}
-            assert {scope: total.step_count for scope, total in buckets.items()} == {
+            assert {
+                scope: total.code_run_count for scope, total in buckets.items()
+            } == {
                 (): 1,
                 (first,): 2,
                 (second,): 2,
@@ -97,7 +99,7 @@ async def test_work_item_usage_reconciles_two_items_and_unassigned_steps(
             summary_result = await server.services.contexts.summary(call, context_id)
             assert isinstance(summary_result, Success), summary_result
             summary = summary_result.unwrap()
-            assert accounting.total.step_count == summary.step_count
+            assert accounting.total.code_run_count == summary.code_run_count
             assert accounting.total.spend.usage.input_tokens == summary.input_tokens
             assert accounting.total.spend.usage.output_tokens == summary.output_tokens
             assert accounting.total.spend.total_cost == summary.cost

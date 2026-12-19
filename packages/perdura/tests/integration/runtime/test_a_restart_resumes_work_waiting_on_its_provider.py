@@ -167,7 +167,7 @@ async def _assert_step_reads_interrupted(
         if item.get("code_run_id") == step.step_id and item.get("terminal") is not None
     ]
     assert terminals
-    assert all(terminal["interrupted"] is True for terminal in terminals)
+    assert all(terminal["status"] == "interrupted" for terminal in terminals)
 
 
 async def _assert_nothing_failed(host: LaneHost, context_id: str) -> None:

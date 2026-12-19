@@ -24,7 +24,7 @@ shape.
 A folder needs the person's answer. `workspace.open(folder=...)` in a CodeRun
 posts one folder card in Personal's conversation and the code waits for it.
 Approval opens the workspace on that folder; a refusal raises
-`PermissionError` with the person's words in the waiting code and opens nothing. The
+`OperationFailed` with the person's words in the waiting code and opens nothing. The
 approval admits one opening of that folder and leaves no standing rule. The
 card stays answerable across a Host restart; the CodeRun that waited is
 interrupted by the restart, so the answer goes to the model, and its next
@@ -91,8 +91,9 @@ did, and cancelling it sends a request to each open child. Each layer reads
 only its direct children; the Dashboard shows the tree. An open item is not
 transferred to another Agent.
 
-When a WorkItem reaches a final phase the Dashboard shows its receipt and
-result under the original request. A coroutine awaiting it receives it.
+When a WorkItem reaches a final phase the Dashboard shows its receipt under
+the original request, with the text and files the owner returned; a completion
+that returned neither adds no message. A coroutine awaiting it receives it.
 Otherwise the delegator's model wakes once, sees the delegation, the original
 request and the result, and decides whether to add anything; the person
 already sees the receipt. After a Host restart, settled results and

@@ -566,7 +566,11 @@ class ContextDelegations:
         outcome: DelegationOutcome,
         at: OccurredAt,
     ) -> None:
-        """Post Personal's receipt of a delegation under the person's request."""
+        """Post what a delegation brought back under the person's request.
+
+        The conversation already lists the task and its state there, so a
+        completion that returned neither words nor files posts nothing.
+        """
 
         personal_id = personal.record.context_id
         anchor = (
@@ -591,7 +595,7 @@ class ContextDelegations:
         if message_by_id(personal.communication, message_id) is not None:
             return
         receiver_id = receiver.record.context_id
-        title = item.goal
+        text = item.goal
         attachments: list[ResourceAttachment] = []
         completion = await self._contexts.get_message(
             receiver_id, outcome.terminal_message_id
@@ -600,7 +604,7 @@ class ContextDelegations:
             None if completion is None else completion[2].data, "publication", None
         )
         if outcome.phase is WorkPhase.COMPLETED and publication is not None:
-            title = publication.title or title
+            text = publication.title or text
             source = self._resources(receiver_id)
             target = self._resources(personal_id)
             for ref in publication.refs:
@@ -627,9 +631,15 @@ class ContextDelegations:
                 if outcome.cancellation is None
                 else outcome.cancellation.value
             )
-            title = f"{title} ({ended})"
+            text = f"{text} ({ended})"
             if item.cancellation_note:
-                title = f"{title}: {item.cancellation_note}"
+                text = f"{text}: {item.cancellation_note}"
+        if outcome.phase is WorkPhase.COMPLETED:
+            said = None if item.returned is None else item.returned.value
+            if isinstance(said, str) and said.strip():
+                text = said
+            elif not attachments:
+                return
         await self._commands.submit_held(
             personal_id,
             Command(
@@ -638,9 +648,7 @@ class ContextDelegations:
                 data=PostCommunicationMessage(
                     channel_id=operator_channel_id(personal_id),
                     sender_endpoint_id=context_endpoint_id(personal_id),
-                    content=TextMessageContent(
-                        kind=MessageContentKind.TEXT, text=title
-                    ),
+                    content=TextMessageContent(kind=MessageContentKind.TEXT, text=text),
                     attachments=tuple(attachments),
                     message_id=message_id,
                     occurred_at=at,

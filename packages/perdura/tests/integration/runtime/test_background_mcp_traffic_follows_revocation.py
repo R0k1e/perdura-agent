@@ -188,7 +188,7 @@ async def test_revoking_the_server_grant_stops_its_background_reconnects(
                 parked = await wait_for_parked(state, context_id=workspace)
                 run_id = str(parked.runs[-1].invocation.run_id)
                 first = await run_steps(host, workspace, run_id)
-                assert first[0]["error"] is None, first[0]
+                assert first[0].error is None, first[0]
 
                 # The Agent is parked; the connection reconnects on its own.
                 await _wait_for_streams(streams, 3)
@@ -228,7 +228,7 @@ async def test_without_a_stored_rule_the_connection_keeps_its_traffic_unprompted
                 steps = await run_steps(
                     host, workspace, str(parked.runs[-1].invocation.run_id)
                 )
-                assert steps[0]["error"] is None, steps[0]
+                assert steps[0].error is None, steps[0]
 
                 await _wait_for_streams(streams, 3)
                 reached = len(streams)
@@ -303,7 +303,7 @@ async def test_a_call_on_a_held_server_does_not_reach_it_after_its_grant_is_revo
                 first = await run_steps(
                     host, workspace, str(parked.runs[-1].invocation.run_id)
                 )
-                assert first[0]["error"] is None, first[0]
+                assert first[0].error is None, first[0]
                 assert calls == [41]
 
                 # Keep the GET open so a reconnect cannot close the handle

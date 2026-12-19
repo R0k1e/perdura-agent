@@ -179,6 +179,6 @@ async def test_a_failed_check_retains_its_failed_call(
     calls = observed["calls"]
     assert isinstance(calls, list)
     assert any(
-        isinstance(row, dict) and row["name"] == "verify" and row["status"] == "failed"
+        isinstance(row, dict) and row["name"] == "verify" and row["outcome"] == "failed"
         for row in calls
     )

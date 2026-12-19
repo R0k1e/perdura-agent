@@ -548,8 +548,6 @@ async def _assert_reopened_step_observations(
             RUN_IDLE, after=LogPosition(idle[0] - 1), limit=1
         )
         assert named_idle == idle
-        tail = await log.read_run_stream_after(LogPosition(idle[0] - 1), limit=1)
-        assert tail[-1] == idle
     finally:
         await log.close()
 

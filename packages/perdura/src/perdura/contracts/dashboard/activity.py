@@ -332,16 +332,11 @@ class DashboardWorkActivityResultSubmission(_ActivityItem):
     version: int = Field(ge=1)
     work_item_id: WorkItemId | None
     source_context_id: ContextId | None
+    # Absent when a CodeRun delivered it: no Inference committed the version.
     source_run_id: RunId | None
     detail: DashboardWorkActivityResultDetail
     # The immutable version committed by this fact, projected from that payload.
     result: DashboardContextResultView | None = None
-
-    @model_validator(mode="after")
-    def validate_provenance(self) -> Self:
-        if (self.source_context_id is None) != (self.source_run_id is None):
-            raise ValueError("Submission provenance requires its Context/Run pair")
-        return self
 
 
 class DashboardWorkActivityInteractionRequest(_ActivityItem):

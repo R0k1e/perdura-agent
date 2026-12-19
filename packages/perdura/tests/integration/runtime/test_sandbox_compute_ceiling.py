@@ -19,6 +19,7 @@ import yaml
 from helpers.context_completion import wait_for_context_completion
 from helpers.http_app import (
     open_test_http_client,
+    read_test_context_state,
     read_test_context_step_detail,
     read_test_context_steps,
 )
@@ -36,6 +37,7 @@ from perdura.infra.diagnostics.diagnostic_bundle_sandbox import (
 from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.scheduling.status import context_execution_status
 from perdura.kernel.run.failure import RunFailureClaimOrigin
+from perdura.primitive.identities import ContextId as OwnerContextId
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -149,9 +151,8 @@ async def _boot_record_ceilings(
     store_root: Path,
     context_id: str,
 ) -> object:
-    steps = await read_test_context_steps(store_root, ContextId(context_id))
-    assert steps
-    observed = steps[-1]
+    state = await read_test_context_state(store_root, OwnerContextId(context_id))
+    observed = state.steps[-1]
     collected = collect_diagnostic_bundle_sandbox(
         store_root=store_root,
         context_id=context_id,

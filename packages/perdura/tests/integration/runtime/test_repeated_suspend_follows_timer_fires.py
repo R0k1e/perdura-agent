@@ -391,7 +391,7 @@ async def test_a_fired_timer_wakes_each_parked_run(
                 store_root,
                 ContextIdentity(started.context_id),
                 context="timer state at each wake",
-                step_index=normal_steps[-2].step_seq,
+                step_index=normal_steps[-2].seq,
             )
             states = report["observations"]
             assert isinstance(states, list)

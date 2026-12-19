@@ -358,7 +358,7 @@ async def test_every_range_reads_what_its_buckets_sum_to(
             (FIRST + DAY, FIRST + DAY),
         )
         for scope in (None, (), *((item,) for item in buckets.owner_starts)):
-            measures = ReceiptMeasures(buckets, scope, None, ())
+            measures = ReceiptMeasures(buckets, scope, (), ())
             for since, until in ranges:
                 steps, active, elapsed, cost = _bucket_sum(buckets, scope, since, until)
                 assert measures.code_run_count(since, until) == steps
@@ -370,10 +370,10 @@ async def test_every_range_reads_what_its_buckets_sum_to(
                 } == {key: value for key, value in cost.items()}
         # Each item counts a shared Step; the Context counts it once.
         counted = sum(
-            ReceiptMeasures(buckets, (item,), None, ()).code_run_count(0.0, inf)
+            ReceiptMeasures(buckets, (item,), (), ()).code_run_count(0.0, inf)
             for item in buckets.owner_starts
         )
-        whole = ReceiptMeasures(buckets, None, None, ()).code_run_count(0.0, inf)
+        whole = ReceiptMeasures(buckets, None, (), ()).code_run_count(0.0, inf)
         assert (counted > whole) is shared
 
 
@@ -402,8 +402,8 @@ async def test_receipts_kept_step_by_step_equal_a_rebuild(
         assert kept.rows == rebuilt.rows
         stored = await reads.logs[owner].read_receipt_buckets(state.log_position)
         assert stored is not None
-        assert ReceiptMeasures(rebuilt, None, None, ()).seconds(
+        assert ReceiptMeasures(rebuilt, None, (), ()).seconds(
             0.0, inf
-        ) == ReceiptMeasures(stored, None, None, ()).seconds(0.0, inf) + (
+        ) == ReceiptMeasures(stored, None, (), ()).seconds(0.0, inf) + (
             early[1] - early[0]
         )

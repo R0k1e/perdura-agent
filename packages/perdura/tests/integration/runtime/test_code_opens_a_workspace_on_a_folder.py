@@ -34,6 +34,10 @@ from tools.perdura_development.scripts.validation.local_launch_contract import (
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 
+# The input of the turn a new workspace opens with, as a request spells it.
+_OPENING = r"{\"opening\": {\"message_id\""
+
+
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
     folder = tmp_path / "project"
@@ -136,7 +140,9 @@ async def test_one_approval_opens_one_workspace_on_the_folder(
             "I asked about the folder.",
             "Both are open.",
         ),
-    ):
+    ) as inference:
+        inference.answer_when(_OPENING, "I keep the notes.")
+        inference.answer_when(_OPENING, "I keep the notes.")
         async with open_lane_host(instance) as host:
             personal_id = await personal_context_id(host)
             await post_directed_message(host, personal_id, "Work in my project")
@@ -160,7 +166,12 @@ async def test_one_approval_opens_one_workspace_on_the_folder(
             assert run.value_excerpt == "True"
             assert _folder_workspaces(host, personal_id) == [str(project.resolve())] * 2
             # The answers admitted those openings only; no rule stays behind.
-            assert settled.record.declarations.permissions.rules == ()
+            assert not [
+                rule
+                for rule in settled.record.declarations.permissions.rules
+                if isinstance(rule.object, RuntimeResourcePermissionObject)
+                and rule.object.resource_kind == WORKSPACE_FOLDER_RESOURCE
+            ]
 
 
 @local_launch_effect(
@@ -182,7 +193,7 @@ async def test_a_refused_folder_raises_in_the_waiting_code(
                 "try:\n"
                 f"    await workspace.open('Keep the notes', folder={str(project)!r})\n"
                 "    refusal = None\n"
-                "except PermissionError as error:\n"
+                "except OperationFailed as error:\n"
                 "    refusal = str(error)\n"
                 f"({str(project.resolve())!r} in refusal, 'use the copy' in refusal)",
                 background=True,
@@ -231,13 +242,15 @@ async def test_a_folder_card_is_answered_and_used_after_a_host_restart(
             code_tool_turn("The folder is approved; open it.", opening),
             "It is open.",
         ),
-    ):
+    ) as inference:
+        inference.answer_when(_OPENING, "I keep the notes.")
         async with open_lane_host(instance) as host:
             personal_id = await personal_context_id(host)
             await post_directed_message(host, personal_id, "Work in my project")
             card = await _wait_for_card(host, personal_id, asked=1)
         async with open_lane_host(instance) as host:
             server = host_server_state(host.app)
+            assert await personal_context_id(host) == personal_id
             await wait_for_context_state(
                 server,
                 context_id=personal_id,

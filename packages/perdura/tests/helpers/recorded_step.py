@@ -7,7 +7,7 @@ it from the committed Context state with the assembler every reader uses.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from functools import cached_property
 
 from perdura.abi.notice.agent_context import (
     AgentCapability,
@@ -28,10 +28,10 @@ from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
 from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
 from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.primitive.identities import ContextId, RunId, StepId
+from pydantic import BaseModel
 
 
-@dataclass(frozen=True)
-class RecordedStep:
+class RecordedStep(BaseModel, frozen=True):
     """One Step as the CodeRun the Dashboard serves it as."""
 
     code_run: DashboardCodeRunView
@@ -70,28 +70,34 @@ class RecordedStep:
     def error(self) -> str | None:
         return self.code_run.error
 
+    @property
+    def input_tokens(self) -> int:
+        usage = self.code_run.usage
+        return 0 if usage is None else usage.input_tokens
 
-@dataclass(frozen=True)
-class MailboxItem:
+    @property
+    def output_tokens(self) -> int:
+        usage = self.code_run.usage
+        return 0 if usage is None else usage.output_tokens
+
+
+class MailboxItem(BaseModel, frozen=True):
     index: int
     message: AgentVisibleMessage
 
 
-@dataclass(frozen=True)
-class InstructionFile:
+class InstructionFile(BaseModel, frozen=True):
     path: str
     text: str
 
 
-@dataclass(frozen=True)
-class PinnedSkill:
+class PinnedSkill(BaseModel, frozen=True):
     name: str
     content: str
     plugin_name: str
 
 
-@dataclass(frozen=True)
-class RecordedStepPrompt:
+class RecordedStepPrompt(BaseModel, frozen=True):
     """The prompt one Step's decision was given."""
 
     context_id: ContextId
@@ -113,13 +119,14 @@ class RecordedStepPrompt:
     def capabilities(self) -> tuple[AgentCapability, ...] | None:
         return self.snapshot.capabilities
 
-    @property
+    @cached_property
     def mailbox_items(self) -> tuple[MailboxItem, ...] | None:
         messages = self.snapshot.current_visible_messages
         if messages is None:
             return None
         return tuple(
-            MailboxItem(index, message) for index, message in enumerate(messages)
+            MailboxItem(index=index, message=message)
+            for index, message in enumerate(messages)
         )
 
     @property
@@ -138,7 +145,11 @@ class RecordedStepPrompt:
         if assembly is None:
             return None
         return tuple(
-            PinnedSkill(item.skill.name, item.skill.content, item.plugin_name)
+            PinnedSkill(
+                name=item.skill.name,
+                content=item.skill.content,
+                plugin_name=item.plugin_name,
+            )
             for item in assembly.skills
         )
 
@@ -148,7 +159,8 @@ class RecordedStepPrompt:
         if assembly is None:
             return None
         return tuple(
-            InstructionFile(file.path, file.text) for file in assembly.instruction_files
+            InstructionFile(path=file.path, text=file.text)
+            for file in assembly.instruction_files
         )
 
     @property
