@@ -24,7 +24,6 @@ from perdura.plugins.builtin.web.docs import (
 )
 from perdura.plugins.builtin.web.driver import (
     WebDownloadDriver,
-    WebDownloadFileTool,
     WebDownloadHandle,
     WebDownloadTool,
     WebRequestDriver,
@@ -59,7 +58,7 @@ def register(ctx: PluginContext) -> None:
     register_builtin_tool_module(
         ctx,
         "web",
-        tools=(WebSearchTool, WebRequestTool, WebDownloadTool, WebDownloadFileTool),
+        tools=(WebSearchTool, WebRequestTool, WebDownloadTool),
         handles=(WebDownloadHandle, WebSearchHandle, WebRequestHandle),
         module_docs=get_module_docs(),
         tier=ModuleTier.STANDARD,

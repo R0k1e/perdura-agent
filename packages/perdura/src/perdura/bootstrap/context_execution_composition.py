@@ -11,14 +11,7 @@ from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.execution.network import TaskEgressUpstreamProxy
 from perdura.abi.execution.process_boundary import ResolvedProcessBoundary
 from perdura.abi.execution.process_environment import HostExecutionSnapshot
-from perdura.app.ablation_surfaces import (
-    compactable_prefix_mode,
-    projects_recorded_effect_uncertainty,
-    resolved_guide_owner_exclusion,
-    resolved_interrupted_operation_recovery,
-    retained_turn_window,
-    transcript_presentation,
-)
+from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.app.config.derive import project_inference_config
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
@@ -81,6 +74,7 @@ from perdura.kernel.config import SecurityConfig
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
+from perdura.kernel.execution.code_history_compaction import CompactablePrefixMode
 from perdura.kernel.execution.step_prompt_record import recorded_definition_segment
 from perdura.kernel.operation.deadline import create_local_deadline
 from perdura.kernel.run.continuation_planner import CurrentStateRunContinuationPlanner
@@ -154,9 +148,6 @@ def compose_context_python_runtime(
         core_guides=lambda context_id: context_actors.artifacts_for(context_id).guides,
         capabilities=capabilities,
         memory=memory_runtimes,
-        guide_owner_exclusion_factory=partial(
-            resolved_guide_owner_exclusion, bootstrap.runtime.ablation
-        ),
         step_compute_seconds=bootstrap.runtime.step_execution.runtime_operation_timeout_seconds,
         process_boundary=process_boundary,
     )
@@ -231,19 +222,17 @@ def compose_context_continuation(
         *, context_id: ContextId
     ) -> CurrentStateRunContinuationPlanner:
         configured = inference_config()
-        window = retained_turn_window(
-            bootstrap.runtime.ablation,
-            observation_window=configured.observation_window,
-            observation_window_ceiling=configured.observation_window_ceiling,
+        window = RetainedTurnWindow.jumping(
+            bound=configured.observation_window,
+            ceiling=configured.observation_window_ceiling,
+            floor=0,
         )
         return CurrentStateRunContinuationPlanner(
             message_definitions=context_actors.artifacts_for(
                 context_id
             ).message_definitions,
             retained_turn_window=window,
-            compactable_prefix_mode=compactable_prefix_mode(
-                bootstrap.runtime.ablation, window=window
-            ),
+            compactable_prefix_mode=CompactablePrefixMode.CODE_HISTORY_INDEX,
             context_budget_measured_factor=configured.context_budget_measured_factor,
             context_budget_estimated_factor=configured.context_budget_estimated_factor,
             model_context_windows={
@@ -319,12 +308,5 @@ def compose_context_execution_supervisor(
         execution_config=bootstrap.runtime.step_execution,
         residency_config=bootstrap.runtime.residency,
         diagnostics=runtime_diagnostic_sink,
-        operation_recovery=resolved_interrupted_operation_recovery(
-            bootstrap.runtime.ablation
-        ),
-        project_effect_uncertainty=projects_recorded_effect_uncertainty(
-            bootstrap.runtime.ablation
-        ),
-        transcript_presentation=transcript_presentation(bootstrap.runtime.ablation),
     )
     return execution

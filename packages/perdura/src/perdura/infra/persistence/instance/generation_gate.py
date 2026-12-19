@@ -26,6 +26,7 @@ from perdura.infra.persistence.instance.store_layout import (
     SQLITE_JOURNAL_SIDECAR_SUFFIXES,
     instance_cache_root,
     instance_message_log_path,
+    instance_plugin_python_root,
     instance_superseded_root,
     instance_task_environments_root,
 )
@@ -50,8 +51,8 @@ from perdura.infra.telemetry.runtime_diagnostics import (
 )
 from perdura.kernel.actor.instance_state_contracts import INSTANCE_PARTITION_CONTRACTS
 from perdura.kernel.context.current_state import (
-    CONTEXT_HISTORY_PARTITIONS,
-    assemble_current_context_state,
+    admit_context_metadata,
+    metadata_only_partitions,
 )
 from perdura.kernel.messaging.actor_state_contracts import ActorStateUpgradeFailed
 from perdura.kernel.messaging.message_log import LegacyRuntimeStateDetected
@@ -472,6 +473,7 @@ def _runtime_content_roots(instance_root: Path, directory: Path) -> tuple[Path, 
             instance_superseded_root(instance_root),
             instance_task_environments_root(instance_root),
             instance_cache_root(instance_root),
+            instance_plugin_python_root(instance_root),
         )
     if is_context_store_directory(instance_root, directory):
         return context_runtime_content_roots(directory)
@@ -615,13 +617,13 @@ def _validate_domain_database(
                 if relative_path == _INSTANCE_LOG_RELATIVE_PATH
                 else MessageScope.CONTEXT
             )
-            # A Context store is admitted by its current state; its history is
-            # checked when an owner loads it.
+            # A Context store is admitted by its sealed root and its metadata;
+            # its other partitions are decoded when its owner opens.
             materialization = read_current_state_on(
                 connection,
                 path=database_path,
                 scope=scope,
-                omitted_partitions=CONTEXT_HISTORY_PARTITIONS
+                omitted_partitions=metadata_only_partitions()
                 if scope is MessageScope.CONTEXT
                 else (),
             )
@@ -633,7 +635,7 @@ def _validate_domain_database(
                 for record in materialization.records:
                     declarations[record.partition].decode_record(record)
             else:
-                assemble_current_context_state(materialization)
+                admit_context_metadata(materialization)
     except MessageLogGenerationMaterializationRejected as error:
         store = superseded_store(
             instance_root=instance_root,

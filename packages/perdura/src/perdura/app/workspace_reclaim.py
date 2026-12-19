@@ -41,9 +41,11 @@ from perdura.kernel.communication.attention_queries import (
     pending_owned_interaction,
 )
 from perdura.kernel.context.execution_input import (
+    WakeReadinessEvidence,
     holds_input_to_judge,
     pending_context_event_origins,
     pending_context_wake_deliveries,
+    prove_read_readiness,
 )
 from perdura.kernel.context.goal_status import run_needing_attention
 from perdura.kernel.context.lifecycle_commands import (
@@ -51,7 +53,11 @@ from perdura.kernel.context.lifecycle_commands import (
     RequestContextClose,
 )
 from perdura.kernel.context.scheduling.models import SchedulePhase
-from perdura.kernel.context.state import ContextState
+from perdura.kernel.context.state import (
+    ContextHistoryNotLoaded,
+    ContextState,
+    CurrentContextState,
+)
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.delivery.attention import unread_failed_sends
 from perdura.kernel.delivery.models import DeliveryPhase
@@ -65,9 +71,12 @@ from perdura.kernel.messaging.definition_installation import (
     EffectiveMessageDefinitionRegistry,
 )
 from perdura.kernel.messaging.idempotency import derive_message_id
+from perdura.kernel.operation.records import NativeOperationState
 from perdura.primitive.identities import (
     ContextId,
+    LogPosition,
     OccurredAt,
+    OperationId,
     PluginName,
 )
 
@@ -82,6 +91,20 @@ _SETTLED_EXECUTIONS = frozenset(
 class ReclaimSnapshots(Protocol):
     async def current(self, context_id: ContextId) -> ContextState: ...
     async def snapshot(self, context_id: ContextId) -> ContextState: ...
+
+    async def read_result_read_evidence(
+        self,
+        context_id: ContextId,
+        through: LogPosition,
+        operation_ids: frozenset[OperationId],
+    ) -> NativeOperationState: ...
+
+    async def read_child_readiness_operations(
+        self,
+        context_id: ContextId,
+        through: LogPosition,
+        operation_ids: frozenset[OperationId],
+    ) -> NativeOperationState: ...
 
 
 class OwnedApplications(Protocol):
@@ -99,7 +122,9 @@ def _reclaimable(state: ContextState) -> bool:
 
 
 def _quiet(
-    state: ContextState, definitions: EffectiveMessageDefinitionRegistry
+    state: ContextState,
+    definitions: EffectiveMessageDefinitionRegistry,
+    readiness: WakeReadinessEvidence | None = None,
 ) -> bool:
     """Nothing in this Context runs, waits on the person or can wake it."""
 
@@ -154,7 +179,9 @@ def _quiet(
         pending_context_event_origins(state, definitions)
         or any(
             item.message_id not in triggered
-            for item in pending_context_wake_deliveries(state, definitions)
+            for item in pending_context_wake_deliveries(
+                state, definitions, readiness=readiness
+            )
         )
         or any(
             item.assigned_run_id is None
@@ -200,6 +227,18 @@ def _binds_inbound(gateways: InstanceGatewayState, members: frozenset[str]) -> b
             for connection in gateways.email_connections
         )
     )
+
+
+def _needs_history(
+    state: ContextState, definitions: EffectiveMessageDefinitionRegistry
+) -> bool:
+    """Whether judging the pending input reads history current state lacks."""
+
+    try:
+        _quiet(state, definitions)
+    except ContextHistoryNotLoaded:
+        return True
+    return False
 
 
 class WorkspaceReclaim:
@@ -262,19 +301,40 @@ class WorkspaceReclaim:
             # commit it makes is the log advance that asks again.
             if any(self._busy(member.record.context_id) for member in members):
                 return False
-            # Whether pending input still wakes a member reads its history,
-            # which a restarted Context has not loaded.
+            # Whether pending input still wakes a member reads the history of
+            # the results it names; bounded readiness evidence answers that
+            # from the stored records, and only a notice it cannot bound
+            # loads the history.
+            evidence: dict[ContextId, WakeReadinessEvidence | None] = {}
             try:
-                members = [
-                    await self._contexts.snapshot(member.record.context_id)
-                    if holds_input_to_judge(member)
-                    else member
-                    for member in members
-                ]
+                judged = []
+                for member in members:
+                    member_id = member.record.context_id
+                    if holds_input_to_judge(member):
+                        proof = (
+                            await prove_read_readiness(
+                                member,
+                                self._contexts.read_result_read_evidence,
+                                self._contexts.read_child_readiness_operations,
+                            )
+                            if isinstance(member, CurrentContextState)
+                            else None
+                        )
+                        evidence[member_id] = proof
+                        if proof is None and _needs_history(
+                            member, self._definitions(member_id)
+                        ):
+                            member = await self._contexts.snapshot(member_id)
+                    judged.append(member)
+                members = judged
             except ContextRuntimeUnavailableError:
                 return False
             if not all(
-                _quiet(member, self._definitions(member.record.context_id))
+                _quiet(
+                    member,
+                    self._definitions(member.record.context_id),
+                    evidence.get(member.record.context_id),
+                )
                 for member in members
             ):
                 return False

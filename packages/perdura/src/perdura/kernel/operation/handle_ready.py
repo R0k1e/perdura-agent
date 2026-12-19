@@ -24,7 +24,6 @@ from perdura.abi.tool.documentation_snapshot import (
     render_next_call_guide,
 )
 from perdura.abi.tool.handle_ready import ContextGoalIdentity, HandleReady
-from perdura.kernel.execution.step_interruption import projects_effect_uncertainty
 from perdura.primitive.identities import MessageId, SchemaVersion
 from pydantic import BaseModel, ConfigDict
 
@@ -208,10 +207,6 @@ def handle_ready_guide(
         # It was stopped and owes nothing: awaiting would raise, and there is no
         # call this outcome obliges.
         return ()
-    if payload.status is OperationOutcome.OUTCOME_UNKNOWN and not (
-        projects_effect_uncertainty(snapshot.withdrawn_modules)
-    ):
-        return ()
     failure_entry = OPERATION_FAILURE_BY_OUTCOME.get(payload.status)
     if failure_entry is None:
         return ()
@@ -321,13 +316,8 @@ def _project(
     }
     if binding is not None and binding.delivered is not None:
         fields["result"] = binding.delivered.value
-    snapshot = context.tool_docs_snapshot
-    show_uncertainty = projects_effect_uncertainty(
-        None if snapshot is None else snapshot.withdrawn_modules
-    )
-    if payload.status is not OperationOutcome.OUTCOME_UNKNOWN or show_uncertainty:
-        fields["status"] = payload.status
-        fields["error_sentence"] = payload.error_summary
+    fields["status"] = payload.status
+    fields["error_sentence"] = payload.error_summary
     if fields["handle"] is None:
         fields.pop("handle")
     projection = HandleReadyProjection.model_validate(fields)

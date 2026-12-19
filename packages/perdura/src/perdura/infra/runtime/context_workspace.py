@@ -4,8 +4,8 @@ from pathlib import Path
 
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import (
+    ContextCurrentPort,
     ContextRuntimeQueries,
-    ContextSnapshotPort,
 )
 from perdura.infra.persistence.context.layout import (
     ContextDirectories,
@@ -24,7 +24,7 @@ class CurrentRunFilesystem:
     def __init__(
         self,
         *,
-        contexts: ContextSnapshotPort,
+        contexts: ContextCurrentPort,
         configurations: ContextRuntimeQueries,
         coordinator: ContextAdmissionCoordinator,
         directories: ContextDirectories,
@@ -60,7 +60,7 @@ class CurrentRunFilesystem:
 
     async def projection_held(self, run: RunRecord) -> ContextFilesystemProjection:
         self._coordinator.require_held()
-        state = await self._contexts.snapshot(run.invocation.context_id)
+        state = await self._contexts.current(run.invocation.context_id)
         actual = state.run(run.invocation.run_id)
         if (
             actual.invocation != run.invocation

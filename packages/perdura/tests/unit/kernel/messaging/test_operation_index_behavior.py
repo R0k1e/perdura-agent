@@ -70,7 +70,7 @@ def _record(
     *,
     run_id: str | None,
     origin: StepOperationOrigin | CodeOperationOrigin | CodeRunOperationOrigin,
-    name: str = "entropy.bytes",
+    name: str = "shell.execute",
 ) -> OperationRecord:
     return OperationRecord(
         host_handle_source_operation_id=None,

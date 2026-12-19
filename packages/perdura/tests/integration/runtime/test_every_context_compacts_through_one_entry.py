@@ -1,4 +1,4 @@
-"""Every context compacts through one entry, whatever its window.
+"""Every context compacts through one entry.
 
 A scripted model prints a large page per Step against a small context window.
 The provider reports input tokens from the request's size, so the context
@@ -15,11 +15,11 @@ from itertools import groupby
 from pathlib import Path
 
 import pytest
-import yaml
 from helpers.context_completion import wait_for_context_completion
 from helpers.host_state import host_server_state
 from helpers.http_app import read_test_contextdir_file
 from helpers.http_sdk_lane_app import open_lane_host
+from helpers.instance_settings import set_instance_settings
 from helpers.queued_inference import (
     SCRIPTED_MODEL_ID,
     SCRIPTED_PROVIDER_API_KEY,
@@ -33,11 +33,8 @@ from helpers.queued_inference import (
     write_scripted_models,
 )
 from perdura.abi.notice.agent_context import (
-    AgentDataPlaneSection,
     AgentDataPlaneSectionKind,
 )
-from perdura.infra.config.paths import instance_config_path
-from perdura.kernel.ablation import AblationLevel
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
 from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
@@ -94,6 +91,17 @@ def _window_above_baseline(baseline_tokens: int) -> int:
     # Two pages still fit in a small window. The crossing request can hold
     # one further half page of turn framing around them.
     return baseline_tokens + page_tokens * 2 + page_tokens // 2
+
+
+def _overflow_bounds(baseline_tokens: int) -> tuple[int, int]:
+    """The size above which the provider refuses once, and a window that the
+    script's own pages never fill, so only the refusal can start compaction."""
+
+    page_tokens = _PAGE_CHARACTERS // _CHARACTERS_PER_TOKEN
+    return (
+        baseline_tokens + page_tokens * 2 + page_tokens // 2,
+        baseline_tokens + page_tokens * 10,
+    )
 
 
 def _newest_message(payload: object) -> str:
@@ -164,6 +172,14 @@ class _SummarizingInference(QueuedInferenceServer):
         return None
 
 
+async def _narrow_observation_window(root: Path) -> None:
+    """Keep so few turns in view that a short script has a prefix to compact."""
+
+    await set_instance_settings(
+        root, ("--observation-window", "2", "--observation-window-ceiling", "4")
+    )
+
+
 async def _run_to_return(
     root: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -171,8 +187,11 @@ async def _run_to_return(
     *,
     key: str,
     context_window: int = _CONTEXT_WINDOW,
+    narrow_observation_window: bool = False,
 ) -> dict[str, object]:
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    if narrow_observation_window:
+        await _narrow_observation_window(root)
     await write_scripted_models(
         root,
         inference.port,
@@ -193,13 +212,9 @@ async def _run_to_return(
         return response.unwrap().model_dump(mode="json")
 
 
-def _instance(tmp_path: Path, level: AblationLevel) -> Path:
-    root = tmp_path / level.value
+def _instance(tmp_path: Path) -> Path:
+    root = tmp_path / "instance"
     root.mkdir(parents=True)
-    instance_config_path(root).write_text(
-        yaml.safe_dump({"runtime": {"ablation": {"level": level.value}}}),
-        encoding="utf-8",
-    )
     return root
 
 
@@ -210,17 +225,15 @@ def _script(pages: int) -> tuple[ScriptedTurn, ...]:
     )
 
 
-async def _measured_baseline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: AblationLevel
-) -> int:
+async def _measured_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> int:
     """Tokens in the first request. The context window is not part of that request."""
 
     with _SummarizingInference(_script(0)) as inference:
         report = await _run_to_return(
-            _instance(tmp_path / "baseline", level),
+            _instance(tmp_path / "baseline"),
             monkeypatch,
             inference,
-            key=f"baseline-{level.value}",
+            key="baseline",
         )
     assert report["status"] == "returned", report
     assert inference.received_payloads
@@ -232,24 +245,17 @@ async def _measured_baseline(
     reason="The fixed provider programs only build and print a string, assign a literal and return a literal.",
 )
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "level",
-    # An unbounded window, a bounded window without retrieval, and a bounded
-    # window with retrieval.
-    [AblationLevel.MINUS_PI, AblationLevel.MINUS_L, AblationLevel.FULL],
-    ids=str,
-)
-async def test_every_window_compacts_and_falls_back_within_budget(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: AblationLevel
+async def test_a_window_compacts_and_falls_back_within_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    baseline = await _measured_baseline(tmp_path, monkeypatch, level)
+    baseline = await _measured_baseline(tmp_path, monkeypatch)
     window = _window_above_baseline(baseline)
     with _SummarizingInference(_script(10)) as inference:
         report = await _run_to_return(
-            _instance(tmp_path / "run", level),
+            _instance(tmp_path / "run"),
             monkeypatch,
             inference,
-            key=f"compacts-{level.value}",
+            key="compacts",
             context_window=window,
         )
         sizes = [
@@ -262,16 +268,12 @@ async def test_every_window_compacts_and_falls_back_within_budget(
     assert inference.compression_requests, sizes
     first = inference.compression_requests[0]
     after = sizes[first + 1 :]
-    later = inference.received_payloads[first + 1 :]
     assert after and max(after) <= window, (
         sizes,
         inference.compression_requests,
         window,
     )
     assert max(sizes) <= window * 1.2, (sizes, window)
-    if level is AblationLevel.MINUS_L:
-        # Without retrieval the evicted turns leave a summary, not nothing.
-        assert any(_SUMMARY_TEXT in json.dumps(payload) for payload in later), sizes
 
 
 @local_launch_effect(
@@ -279,26 +281,32 @@ async def test_every_window_compacts_and_falls_back_within_budget(
     reason="The fixed provider programs only build and print a string, assign a literal and return a literal.",
 )
 @pytest.mark.anyio
-async def test_a_provider_overflow_enters_the_same_compaction(
+async def test_a_provider_overflow_shrinks_the_next_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    baseline = await _measured_baseline(tmp_path, monkeypatch)
+    refuse_above, window = _overflow_bounds(baseline)
     with _SummarizingInference(_script(4)) as inference:
-        # Refuse the first prompt above half the window as too long, well
-        # before the runtime's own budget would cross.
-        inference.refuse_once_above = _CONTEXT_WINDOW // 2
+        # Refuse the first prompt that holds more than two printed pages as too
+        # long, well before the runtime's own budget would cross.
+        inference.refuse_once_above = refuse_above
         report = await _run_to_return(
-            _instance(tmp_path, AblationLevel.MINUS_PI),
+            _instance(tmp_path / "run"),
             monkeypatch,
             inference,
             key="overflow-compacts",
+            context_window=window,
+            narrow_observation_window=True,
         )
+        sizes = [
+            inference.input_tokens(payload) for payload in inference.received_payloads
+        ]
 
     assert report["status"] == "returned", report
     assert inference.exhausted_requests == 0
     assert inference.overflow_refusals
     refused = inference.overflow_refusals[0]
-    assert inference.compression_requests
-    assert inference.compression_requests[0] == refused + 1
+    assert sizes[refused + 1] < sizes[refused], sizes
 
 
 @local_launch_effect(
@@ -306,17 +314,16 @@ async def test_a_provider_overflow_enters_the_same_compaction(
     reason="The provider programs print strings, reject one summary and return a literal.",
 )
 @pytest.mark.anyio
-@pytest.mark.parametrize("level", list(AblationLevel), ids=str)
 async def test_a_failed_compression_retries_its_original_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: AblationLevel
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with _SummarizingInference(_script(10)) as inference:
         inference.fail_first_compression = True
         report = await _run_to_return(
-            _instance(tmp_path, level),
+            _instance(tmp_path),
             monkeypatch,
             inference,
-            key=f"retry-compaction-{level.value}",
+            key="retry-compaction",
         )
 
     assert report["status"] == "returned", report
@@ -333,7 +340,7 @@ async def test_compression_text_keeps_the_three_round_lane_retry(
     with _SummarizingInference(_script(10)) as inference:
         inference.compression_reply = "compressed summary written as text"
         report = await _run_to_return(
-            _instance(tmp_path, AblationLevel.FULL),
+            _instance(tmp_path),
             monkeypatch,
             inference,
             key="compression-text",
@@ -393,46 +400,6 @@ def _prompt_sections(prompt: AgentPromptSnapshot) -> tuple[str, ...]:
     return tuple(parts)
 
 
-_DIRECTORY_KINDS = frozenset(
-    {
-        AgentDataPlaneSectionKind.FUNCTIONS.value,
-        AgentDataPlaneSectionKind.HANDLES.value,
-        AgentDataPlaneSectionKind.VARIABLES.value,
-        AgentDataPlaneSectionKind.INDEX.value,
-        AgentDataPlaneSectionKind.MEMORY_INDEX.value,
-        AgentDataPlaneSectionKind.CODE_HISTORY.value,
-        AgentDataPlaneSectionKind.SUBSCRIPTIONS.value,
-    }
-)
-
-
-def _directory_kind(kind: AgentDataPlaneSectionKind | str) -> bool:
-    value = kind.value if isinstance(kind, AgentDataPlaneSectionKind) else kind
-    if value.endswith("_changes"):
-        value = value[: -len("_changes")]
-    return value in _DIRECTORY_KINDS
-
-
-def _automatic_in(prompt: AgentPromptSnapshot) -> bool:
-    sections: list[AgentDataPlaneSection] = []
-    texts: list[str] = []
-    if prompt.context_prefix is not None:
-        sections.extend(prompt.context_prefix.sections)
-    if prompt.current_state is not None:
-        sections.extend(prompt.current_state.sections)
-        sections.extend(prompt.current_state.full_sections)
-    for turn in prompt.retained_turns:
-        if turn.state is not None:
-            sections.extend(turn.state.sections)
-            texts.append(turn.state.rendered_text)
-        if turn.definition is not None:
-            sections.extend(turn.definition.sections)
-    if any(_directory_kind(section.kind) for section in sections):
-        return True
-    rendered = "\n".join((*texts, *(section.body for section in sections)))
-    return "[State @ Step" in rendered or "[State Changes @ Step" in rendered
-
-
 def _assembled_prompts(state: ContextState) -> tuple[AgentPromptSnapshot, ...]:
     prompts: list[AgentPromptSnapshot] = []
     for step in state.steps:
@@ -461,8 +428,11 @@ async def _run_secret(
     *,
     key: str,
     context_window: int,
+    narrow_observation_window: bool = False,
 ) -> tuple[dict[str, object], str, ContextState]:
     monkeypatch.setenv("OPENAI_API_KEY", SCRIPTED_PROVIDER_API_KEY)
+    if narrow_observation_window:
+        await _narrow_observation_window(root)
     await write_scripted_models(
         root,
         inference.port,
@@ -493,7 +463,6 @@ async def _run_secret(
 
 
 def _assert_secret_survives_compaction(
-    level: AblationLevel,
     inference: _SummarizingInference,
     token: str,
     state: ContextState,
@@ -505,16 +474,12 @@ def _assert_secret_survives_compaction(
         if "secrets.token_hex(16)" in json.dumps(payload)
     )
     later = payloads[bind_at:]
-    ordinary = level is AblationLevel.MINUS_PI
-    if ordinary:
-        assert all(token not in json.dumps(payload) for payload in payloads)
-    else:
-        visible = [
-            payload
-            for payload in later
-            if not _asks_for_compression(payload) and token in json.dumps(payload)
-        ]
-        assert visible
+    visible = [
+        payload
+        for payload in later
+        if not _asks_for_compression(payload) and token in json.dumps(payload)
+    ]
+    assert visible
     for index in inference.compression_requests:
         newest = _newest_message(payloads[index])
         source_at = newest.find("source_step_range")
@@ -523,8 +488,6 @@ def _assert_secret_survives_compaction(
         # request may still carry the value in its state segment, which is
         # ahead of that range. The source itself does not.
         assert token not in newest[source_at:]
-        if ordinary:
-            assert token not in newest
     after_summary = payloads[inference.compression_requests[0] + 1 :]
     assert any(_SUMMARY_TEXT in json.dumps(payload) for payload in after_summary)
     held = [
@@ -537,11 +500,6 @@ def _assert_secret_survives_compaction(
         if any(_SUMMARY_TEXT in body for body in _prompt_sections(prompt))
     ]
     assert summarized
-    if ordinary:
-        for prompt in (*held, *summarized):
-            assert token not in "\n".join(_prompt_sections(prompt))
-            assert not _automatic_in(prompt)
-        return
     assert any(token in "\n".join(_prompt_sections(prompt)) for prompt in held)
     assert any(
         prompt.current_state is not None
@@ -561,49 +519,20 @@ def _assert_secret_survives_compaction(
     ),
 )
 @pytest.mark.anyio
-@pytest.mark.parametrize("level", [AblationLevel.FULL, AblationLevel.MINUS_PI], ids=str)
 async def test_compaction_does_not_copy_an_unprinted_value(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: AblationLevel
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    baseline = await _measured_baseline(tmp_path, monkeypatch, level)
+    baseline = await _measured_baseline(tmp_path, monkeypatch)
     window = _window_above_baseline(baseline)
     with _SummarizingInference(_secret_script(6)) as inference:
         report, token, state = await _run_secret(
-            _instance(tmp_path / "secret", level),
+            _instance(tmp_path / "secret"),
             monkeypatch,
             inference,
-            key=f"secret-window-{level.value}",
+            key="secret-window",
             context_window=window,
         )
     assert report["status"] == "returned", report
     assert inference.exhausted_requests == 0
     assert inference.compression_requests
-    _assert_secret_survives_compaction(level, inference, token, state)
-
-
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason=(
-        "The fixed programs write one runtime-generated token, print pages "
-        "that do not contain it, and return a literal."
-    ),
-)
-@pytest.mark.anyio
-async def test_provider_overflow_does_not_copy_an_unprinted_value(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    with _SummarizingInference(_secret_script(4)) as inference:
-        inference.refuse_once_above = _CONTEXT_WINDOW // 2
-        report, token, state = await _run_secret(
-            _instance(tmp_path, AblationLevel.MINUS_PI),
-            monkeypatch,
-            inference,
-            key="secret-overflow",
-            context_window=_CONTEXT_WINDOW,
-        )
-    assert report["status"] == "returned", report
-    assert inference.exhausted_requests == 0
-    assert inference.overflow_refusals
-    assert inference.compression_requests
-    assert inference.compression_requests[0] == inference.overflow_refusals[0] + 1
-    _assert_secret_survives_compaction(AblationLevel.MINUS_PI, inference, token, state)
+    _assert_secret_survives_compaction(inference, token, state)

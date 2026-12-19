@@ -9,7 +9,6 @@ from anyio import to_thread
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.data_plane_binding import OwnedDataPlaneSurfaceBinding
 from perdura.abi.plugin.module_reference import package_module_reference
-from perdura.app.ablation_surfaces import resolved_lost_outcome_settlement
 from perdura.app.communication_catch_up import CommunicationCatchUp
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
@@ -145,7 +144,6 @@ def compose_context_observers(
             durable_pending=ContextGoalPendingProof(
                 context_actors, lambda: runtime.state.contexts
             ),
-            lost_outcome=resolved_lost_outcome_settlement(bootstrap.runtime.ablation),
             owns_live_operation=owns_live_operation,
         ),
         source_bindings=EventSourceBindingRuntime(

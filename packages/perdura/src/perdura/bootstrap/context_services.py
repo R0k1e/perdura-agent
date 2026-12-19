@@ -19,7 +19,6 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.plugin.ui import PluginUiUnavailable
 from perdura.abi.runtime_diagnostics import RuntimeDiagnosticRecord
-from perdura.app.ablation_surfaces import event_wake_mode
 from perdura.app.app_command_ports import AppCommandDispatcher
 from perdura.app.channel_use_cases import ChannelApplicationService, ChannelUseCases
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
@@ -118,7 +117,6 @@ from perdura.infra.telemetry.runtime_diagnostics import RuntimeDiagnosticSink
 from perdura.kernel.actor.log_advance import LogAdvanceHub
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.messages import ProviderTarget
-from perdura.kernel.context.event_wake import delivery_wake_rule
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.instance.settings import instance_execution_settings_with_origin
@@ -252,7 +250,6 @@ async def compose_context_owners(
         ),
         execution_config=bootstrap.runtime.step_execution,
         delivery_policies=delivery_policies,
-        wake_rule=delivery_wake_rule(event_wake_mode(bootstrap.runtime.ablation)),
         skill_is_effective=lambda run, plugin, name: any(
             item.plugin_name == plugin and item.declaration.name == name
             for item in plugins.effective_skills(
@@ -603,7 +600,6 @@ def compose_context_execution_services(
         memory=memory_runtimes,
         profile=sandbox_profile,
         residency=bootstrap.runtime.residency,
-        past_is_retrievable=bootstrap.runtime.ablation.past_is_retrievable,
         folders=workspace_folder_policy(config.instance_dir),
         clock=lambda: OccurredAt(time()),
         deadline=context_deadline,

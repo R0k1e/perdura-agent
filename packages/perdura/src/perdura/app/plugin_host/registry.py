@@ -140,7 +140,7 @@ class PluginRegistry:
     """
 
     # The tool modules this run does not declare, resolved once at the
-    # composition root from the frozen ablation policy. A withdrawn module
+    # composition root from what the Host can run. A withdrawn module
     # reaches no registration, and every passage that teaches it is dropped
     # from the docs snapshot.
     withdrawn_tool_modules: frozenset[str] = field(default_factory=frozenset)

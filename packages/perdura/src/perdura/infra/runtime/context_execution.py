@@ -443,7 +443,6 @@ class ContextRunLoop:
         residency_capacity: RunResidencyCapacity,
         code_capacity: CodeResidencyPool,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
-        project_effect_uncertainty: bool = True,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         execute_inference: ExecuteContextInference | None = None,
         transcript_presentation: TranscriptPresentation = (
@@ -469,7 +468,6 @@ class ContextRunLoop:
         self._residency_capacity = residency_capacity
         self._code_capacity = code_capacity
         self._operation_recovery = operation_recovery
-        self._project_effect_uncertainty = project_effect_uncertainty
         self._code_runtime_factory = code_runtime_factory
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
@@ -2077,7 +2075,6 @@ class ContextRunLoop:
                         recovered_by=RuntimeComponentId("context-execution"),
                         occurred_at=self._clock(),
                         operation_recovery=self._operation_recovery,
-                        project_effect_uncertainty=self._project_effect_uncertainty,
                     )
                 )
             except Exception:
@@ -2224,7 +2221,6 @@ class ContextExecutionSupervisor:
         diagnostics: RuntimeDiagnosticSink | None = None,
         restart_policy: ObserverRestartPolicy = OBSERVER_RESTART_POLICY,
         operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
-        project_effect_uncertainty: bool = True,
         code_runtime_factory: CodeRunRuntimeFactory | None = None,
         execute_inference: ExecuteContextInference | None = None,
         transcript_presentation: TranscriptPresentation = (
@@ -2247,7 +2243,6 @@ class ContextExecutionSupervisor:
         self._clock = clock
         self._execution = execution_config
         self._operation_recovery = operation_recovery
-        self._project_effect_uncertainty = project_effect_uncertainty
         self._code_runtime_factory = code_runtime_factory
         self._execute_inference = execute_inference
         self._transcript_presentation = transcript_presentation
@@ -2338,7 +2333,6 @@ class ContextExecutionSupervisor:
             code_runtime_factory=self._code_runtime_factory,
             execute_inference=self._execute_inference,
             operation_recovery=self._operation_recovery,
-            project_effect_uncertainty=self._project_effect_uncertainty,
             transcript_presentation=self._transcript_presentation,
         )
         self._resource_releases[context_id] = loop.resource_release

@@ -1,27 +1,10 @@
 """Native Run canonical-source reads retain exact provenance and refusal bounds."""
 
-from dataclasses import replace
-
 import pytest
 from helpers.run_canonical_code import canonical_source_executor, recorded_step
 from perdura.abi.execution.run_owned_operations import RunOperation
-from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.app.context_actor_access import ContextAccessDenied
-from perdura.primitive.identities import ContextId, StepId
-
-
-def _set_reading_window(ports, step_id: StepId, floor: int) -> None:
-    window = RetainedTurnWindow.jumping(bound=1, ceiling=1, floor=floor)
-    ports.state = ports.state.model_copy(
-        update={
-            "steps": tuple(
-                step.model_copy(update={"retained_turn_window": window})
-                if step.step_id == step_id
-                else step
-                for step in ports.state.steps
-            )
-        }
-    )
+from perdura.primitive.identities import ContextId
 
 
 @pytest.mark.anyio
@@ -88,25 +71,6 @@ async def test_a_step_of_an_earlier_run_of_the_context_is_readable(tmp_path):
         "step_id": str(earlier.step_id),
         "canonical_code": earlier.execution.canonical_code,
     }
-
-
-@pytest.mark.anyio
-async def test_out_of_window_source_is_absent_after_validating_the_call(tmp_path):
-    source = "secret-source = 1\n"
-    executor, ports = canonical_source_executor(tmp_path, (source,))
-    target = recorded_step(executor, ports)
-    arguments = {"step_id": str(target)}
-    withdrawn = replace(executor, past_is_retrievable=False)
-    with pytest.raises(ContextAccessDenied):
-        await withdrawn.run(RunOperation.CANONICAL_CODE, arguments)
-    ports.record_request(executor, arguments)
-    _set_reading_window(ports, executor.step_id, floor=0)
-    visible = await withdrawn.run(RunOperation.CANONICAL_CODE, arguments)
-    assert visible == {"step_id": str(target), "canonical_code": source}
-    _set_reading_window(ports, executor.step_id, floor=1)
-    withheld = await withdrawn.run(RunOperation.CANONICAL_CODE, arguments)
-    assert withheld == {"step_id": str(target), "canonical_code": None}
-    assert source not in str(withheld)
 
 
 @pytest.mark.anyio

@@ -934,9 +934,24 @@ exposed by existing Plugin surfaces.
 
 ## External prerequisites
 
-Declared Python dependencies must already be installed in the Host environment.
-Plugin admission never installs them and never reads a private package manager
-credential from the manifest.
+Declared Python dependencies are checked, never installed, by Plugin admission,
+which never reads a private package manager credential from the manifest.
+A dependency Perdura does not ship (Playwright for `tool-browser`, `lark-oapi`
+for `feishu`) is declared `optional`: the Plugin registers and the Host starts
+without it, and the missing dependency is reported where it is needed. The
+browser module is withdrawn and named absent to the Agent; the Feishu adapter
+raises `FeishuSdkNotInstalledError`; admission warnings name the fix. Every
+report names `perdura plugin-deps install <plugin>`, the one installer
+(`perdura.infra.plugin.python_dependencies`). It runs `uv pip install --target`
+into the Instance directory `_instance/plugin-python` with the Host's
+interpreter, then provisions what the package needs beyond Python files
+(Chromium for Playwright). `perdura plugin-deps status` shows which declared
+dependencies import. Every CLI invocation and Host start appends that
+directory after the shipped site-packages (a shipped package always wins) and
+publishes it through `PYTHONPATH` to the Host's own child interpreters, so the
+shipped runtime, including the sealed desktop one, is never written. The Host
+loads the Plugin after a restart. Registration import closures of these Plugins
+never import the SDK at module level.
 
 ## Authority a package contributes, and configuration that carries it
 

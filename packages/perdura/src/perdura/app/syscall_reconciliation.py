@@ -95,9 +95,7 @@ class LostOutcomeVerdict:
 class LostOutcomeSettlement(Protocol):
     """The one rule a run applies to an operation dispatched but never settled.
 
-    One implementation records the unresolved outcome. A withdrawn run does
-    not commit a different fact. The projection that omits that uncertainty
-    is chosen by the same ablation owner and is not a settlement.
+    One implementation records the unresolved outcome.
     """
 
     def __call__(self, operation_id: OperationId) -> LostOutcomeVerdict: ...

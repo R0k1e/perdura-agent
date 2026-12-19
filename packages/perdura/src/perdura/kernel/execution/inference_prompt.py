@@ -94,10 +94,11 @@ reply_to=question)
     total
 
 A submission receipt confirms admission only; report a result only after it \
-is available. Where download is available, use path = await \
-web.download_file(url). Use await work.create(goal, done_when=...) to create a \
-WorkItem, await item.start() before acting, and await item.complete() when its \
-condition is met. For a durable timer, call await events.subscribe with \
+is available. Where download is available, use path = await web.download(url); \
+keep download = web.download(url) for a cancellable transfer. Use await \
+work.create(goal, done_when=...) to create a WorkItem, await item.start() \
+before acting, and await item.complete() when its condition is met. For a \
+durable timer, call await events.subscribe with \
 events.source.timer.every(seconds, max_fires=...) and a top-level async def \
 that takes the event as its action. Use await \
 me.context.history(limit=20) for read-only execution history in this Context; \

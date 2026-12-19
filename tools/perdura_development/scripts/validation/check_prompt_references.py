@@ -131,12 +131,12 @@ def reference_candidates(text: str) -> tuple[tuple[int, str, str], ...]:
 
 
 def check_references(cases: tuple[RenderCase, ...]) -> tuple[ReferenceProblem, ...]:
-    """Judge each reference against its own role, ablation and live namespace."""
+    """Judge each reference against its own role and live namespace."""
     module_universe = {module for case in cases for module in case.capture.modules}
     module_roots = {module.split(".")[0] for module in module_universe}
     sections: dict[tuple[str, str], set[str]] = {}
     # Empty sections remain addressable in this configuration. Witness their
-    # headings across its lifecycle, never by borrowing another role/ablation.
+    # headings across its lifecycle, never by borrowing another role.
     for case in cases:
         available = sections.setdefault((case.key.level, case.key.role), set())
         for text in case.prompt:
@@ -225,9 +225,9 @@ def require_complete_matrix(cases: tuple[RenderCase, ...]) -> None:
 
 
 SAMPLES = (
-    CaseKey("full", "root", "first"),
-    CaseKey("minus_w", "child", "ordinary"),
-    CaseKey("minus_pi", "Personal", "woken"),
+    CaseKey("default", "root", "first"),
+    CaseKey("default", "child", "ordinary"),
+    CaseKey("default", "Personal", "woken"),
 )
 
 
@@ -431,7 +431,7 @@ async def render_sample(
     repository: Path,
     template: Path | None,
 ) -> RenderCase:
-    level = case.key.level
+    level = "-".join((case.key.level, case.key.role, case.key.phase))
     provider = SampleProvider(case.key)
     with provider:
         session = ValidationHostSession(
@@ -453,12 +453,9 @@ async def render_sample(
             browser_assets(session)
             if template is not None:
                 session.host.import_prepared_instance(template)
-                session.host.write_overlay({"ablation": {"level": level}})
                 await session.host.read_token()
             else:
-                await session.host.prepare(
-                    session.settings.provider, {"ablation": {"level": level}}
-                )
+                await session.host.prepare(session.settings.provider, {})
             await write_scripted_models(
                 session.host.instance_dir, provider.port, (ScriptedModel(),)
             )

@@ -1814,12 +1814,7 @@ async def _open_instance_runtime_capabilities(
                     deliveries=delivery,
                     diagnostic_sink=runtime_diagnostic_sink,
                     clock=SystemScheduleClock().now,
-                    idle_maintenance=(
-                        idle_maintenance
-                        if bootstrap.runtime.ablation.namespace_persistence
-                        and bootstrap.runtime.ablation.commitment_authority
-                        else None
-                    ),
+                    idle_maintenance=idle_maintenance,
                 )
                 execution = compose_context_execution_supervisor(
                     context_actors=context.actors,

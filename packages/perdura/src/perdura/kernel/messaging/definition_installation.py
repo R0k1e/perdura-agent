@@ -30,10 +30,6 @@ from perdura.kernel.messaging.definition_registry import (
     DefinitionRegistryError,
     MessageDefinitionRegistry,
 )
-from perdura.kernel.messaging.delivery_wake import (
-    DeliveryWakeRule,
-    keep_declared_wake,
-)
 from perdura.primitive.identities import LogPosition, MessageId, SchemaVersion
 from pydantic import BaseModel
 
@@ -82,13 +78,10 @@ class EffectiveMessageDefinitionRegistry:
     def __init__(
         self,
         bootstrap: MessageDefinitionRegistry,
-        *,
-        wake_rule: DeliveryWakeRule = keep_declared_wake,
     ) -> None:
         bootstrap._require_closed()
         self._snapshot = bootstrap
         self._snapshot_lock = Lock()
-        self._wake_rule = wake_rule
 
     @property
     def is_closed(self) -> bool:
@@ -122,13 +115,9 @@ class EffectiveMessageDefinitionRegistry:
         return self.snapshot().resolve_presentation(name)
 
     def resolve_visibility(self, name: MessageName) -> MessageVisibility:
-        """The registration's visibility, holding the wake this run resolves."""
+        """The registration's declared visibility."""
 
-        declared = self.snapshot().resolve_visibility(name)
-        wake = self._wake_rule(name, declared.wake)
-        if wake is declared.wake:
-            return declared
-        return declared.model_copy(update={"wake": wake})
+        return self.snapshot().resolve_visibility(name)
 
     def has_presentation(self, name: MessageName) -> bool:
         return self.snapshot().has_presentation(name)
@@ -395,15 +384,13 @@ class _CommittedMessageDefinitionInstaller:
 
 def compose_effective_message_definition_registry(
     bootstrap: MessageDefinitionRegistry,
-    *,
-    wake_rule: DeliveryWakeRule = keep_declared_wake,
 ) -> tuple[
     EffectiveMessageDefinitionRegistry,
     CommittedMessageDefinitionInstaller,
 ]:
     """Create the resolver and its separately held composition capability."""
 
-    resolver = EffectiveMessageDefinitionRegistry(bootstrap, wake_rule=wake_rule)
+    resolver = EffectiveMessageDefinitionRegistry(bootstrap)
     installer = _CommittedMessageDefinitionInstaller(resolver)
     return resolver, installer
 

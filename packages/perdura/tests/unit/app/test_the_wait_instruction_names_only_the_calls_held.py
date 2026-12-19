@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.app.ablation_surfaces import WORK_TOOL_MODULE
 from perdura.kernel.execution.agent_projection import (
     load_agent_definition,
     project_agent_definition,
 )
 
+WORK_TOOL_MODULE = "work"
 _PAGE_WAITS = ("page.wait_for_function", "locator.wait_for")
 _FILE_WAIT = "events.source.file"
 _TIMER_WAIT = "events.source.timer"

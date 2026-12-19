@@ -1,8 +1,7 @@
 """Which Data Plane sections an ordinary transcript admits.
 
 One predicate, used by the canonical assembly and by recorded reconstruction.
-Renderers do not branch on ablation level names, and they do not read section
-prose. A state-projecting presentation returns its sections unchanged.
+Renderers do not read section prose. A state-projecting presentation returns its sections unchanged.
 
 Ordinary input admits required normative definition and instruction sections,
 and the invocation and recovery sections the execution contract requires. An

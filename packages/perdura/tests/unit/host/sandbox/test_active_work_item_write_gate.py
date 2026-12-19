@@ -15,7 +15,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from helpers.entropy_surface import preserved_entropy_surface
 from helpers.file_surface import restore_file_surface, snapshot_file_surface
 from perdura.abi.execution.sandbox import SandboxProfile
 from perdura.infra.runtime.sandbox.patches import (
@@ -69,18 +68,17 @@ def agent_ctx(tmp_path: Path) -> Iterator[SandboxProcessContext]:
     )
     (tmp_path / ".perdura").mkdir(parents=True, exist_ok=True)
     (tmp_path / "runtime").mkdir(parents=True, exist_ok=True)
-    with preserved_entropy_surface():
-        originals = snapshot_file_surface()
-        install_patches(_patch_config(tmp_path, "work-gate"), ctx)
-        ctx.begin_step_identity(
-            step_id=StepId("step-1"),
-            step_index=StepSeq(0),
-            first_operation_ordinal=2,
-        )
-        try:
-            yield ctx
-        finally:
-            restore_file_surface(originals)
+    originals = snapshot_file_surface()
+    install_patches(_patch_config(tmp_path, "work-gate"), ctx)
+    ctx.begin_step_identity(
+        step_id=StepId("step-1"),
+        step_index=StepSeq(0),
+        first_operation_ordinal=2,
+    )
+    try:
+        yield ctx
+    finally:
+        restore_file_surface(originals)
 
 
 def _writing(ctx: SandboxProcessContext) -> None:

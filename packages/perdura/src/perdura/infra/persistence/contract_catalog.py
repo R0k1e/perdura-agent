@@ -804,6 +804,11 @@ PERSISTED_CONTRACT_CATALOG = PersistedContractCatalog(
                 # shape or digest mismatch, so it declares no durable meaning.
                 "packages/perdura/src/perdura/infra/plugin/external_catalog/"
                 "manifest_cache.py",
+                # The Instance directory `perdura plugin-deps install` fills with
+                # a Plugin's optional Python dependencies: every byte is
+                # re-derivable by running the install again, so it declares no
+                # durable meaning.
+                "packages/perdura/src/perdura/infra/plugin/python_dependencies.py",
                 # Creates the Task runtime package-cache directory, under the
                 # Context runtime cache, and one source-staging directory that
                 # the command removes. The open only adopts the new directory.
@@ -1300,7 +1305,10 @@ def validate_persisted_structures(
 
 
 MESSAGE_MIGRATION_FIXTURE_VERSIONS: dict[MessageName, tuple[SchemaVersion, ...]] = {
-    parse_message_name("instance.run_manifest_recorded"): (SchemaVersion(1),),
+    parse_message_name("instance.run_manifest_recorded"): (
+        SchemaVersion(1),
+        SchemaVersion(2),
+    ),
 }
 
 

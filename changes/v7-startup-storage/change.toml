@@ -1,0 +1,40 @@
+[change]
+schema_version = 2
+id = "v7-startup-storage"
+
+[change.source]
+kind = "human_direction"
+summary = "Implement the v7 Runtime convergence plan dated 2026-12-18 (one execution model of Inference and CodeRun, snapshots read at runtime, WorkItem as the only settlement unit). This member covers the startup, bounded state read and cold-history measures of phase P5."
+
+[change.approval]
+actor = "repository owner"
+recorded_at = 2026-12-18
+statement = "Authorized implementing the v7 Runtime plan in parallel members on the async Runtime test branch."
+
+[change.contract]
+version = 1
+approved_base = "6b7f580716dbbc120d75f3a753ed07a7f9812b78" # pragma: allowlist secret
+
+[[change.contract.requirements]]
+id = "REQ-001"
+outcome = "Host startup reads only metadata and each Context's current state is read on demand and bounded, never assembled whole, so the Host is usable in under 5 s and idle RSS stays under 1 GiB on the production copy."
+acceptance = ["Startup and idle RSS are measured before and after on the same production copy.", "Reading the largest Context's current state on the production copy takes under 0.5 s."]
+
+[[change.contract.requirements]]
+id = "REQ-002"
+outcome = "Cold history is packed so stores shrink by about half without losing any raw record."
+acceptance = ["Store size is measured before and after on the production copy.", "Every raw record stays readable byte-identical after packing."]
+
+[change.contract.autonomy]
+allowed = ["Change storage layout, read paths and migrations within these two measures"]
+requires_confirmation = ["Running measurements against the owner's live Instance"]
+
+[[change.execution.steps]]
+id = "STEP-001"
+requirements = ["REQ-001"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."
+
+[[change.execution.steps]]
+id = "STEP-002"
+requirements = ["REQ-002"]
+action = "Extend the existing owner of this behaviour, delete the replaced path and drive the outcome through its public boundary in tests."

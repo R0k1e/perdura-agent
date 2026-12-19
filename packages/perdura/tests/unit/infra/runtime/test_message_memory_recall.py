@@ -305,8 +305,6 @@ async def _reading(instance_root: Path, *, started_at: float = 5):
         configurations=queries,
         capabilities=capabilities,
         memory=memory,
-        guide_owner_exclusion_factory=lambda selected,
-        guides: selected.excluded_message_guide_owners,
         step_compute_seconds=60,
     )
     async with memory:

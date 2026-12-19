@@ -907,7 +907,7 @@ def _code_heavy_planner(**options) -> CurrentStateRunContinuationPlanner:
     return _planner(bound=0, ceiling=0, budget=4000, **options)
 
 
-def test_a_run_without_commitment_authority_never_becomes_due():
+def test_a_run_without_maintenance_requests_compression():
     continuation = _plan(
         _code_heavy_history(10),
         _code_heavy_planner(maintenance=no_maintenance_continuation),

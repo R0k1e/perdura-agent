@@ -93,7 +93,11 @@ from perdura.kernel.context.received_message import (
     ContextMessageReceived,
     ReceiveContextMessage,
 )
-from perdura.kernel.context.state import ContextState, CurrentContextState
+from perdura.kernel.context.state import (
+    ContextHistoryNotLoaded,
+    ContextState,
+    CurrentContextState,
+)
 from perdura.kernel.context.wake_decision import context_input_wakes
 from perdura.kernel.context.work.commands import CANCEL_WORK
 from perdura.kernel.context.work.messages import WORK_COMPLETED
@@ -138,6 +142,19 @@ from perdura.primitive.identities import (
     RuntimeComponentId,
     WorkItemId,
 )
+
+
+def _needs_history(
+    state: ContextState, definitions: EffectiveMessageDefinitionRegistry
+) -> bool:
+    """Whether judging the pending input reads history current state lacks."""
+
+    try:
+        pending_context_wake_deliveries(state, definitions)
+        pending_context_event_origins(state, definitions)
+    except ContextHistoryNotLoaded:
+        return True
+    return False
 
 
 class ContextWakeActorPort(ContextCommandActorPort, Protocol):
@@ -224,7 +241,9 @@ class ContextConversationDispatcher:
                         self._contexts.read_result_read_evidence,
                         self._contexts.read_child_readiness_operations,
                     )
-                    if readiness is None:
+                    if readiness is None and _needs_history(
+                        state, self._definitions(context_id)
+                    ):
                         state = await self._contexts.snapshot(context_id)
                 conversations = {
                     item.message_id

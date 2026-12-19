@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from bisect import bisect_left
-from enum import StrEnum, unique
 from itertools import islice
 
 from perdura.abi.notice.message import require_closed_frozen_model_instance
@@ -224,15 +223,8 @@ def messages_for_channel(
     before_message_id: MessageId | None = None,
     sender_endpoint_id: EndpointId | None = None,
     content_kind: MessageContentKind | None = None,
-    retained_message_ids: frozenset[MessageId] | None = None,
 ) -> CommunicationMessagePage:
-    """Page newest-first using tuple position selected by canonical MessageId.
-
-    ``retained_message_ids`` of ``None`` applies no identity filter. A set
-    keeps only those canonical identities, in the same committed order. A
-    cursor that exists and is outside the set is refused before a
-    wrong-channel check, and the refusal does not include the message body.
-    """
+    """Page newest-first using tuple position selected by canonical MessageId."""
 
     current = _state(state)
     _require_channel(current, channel_id)
@@ -245,15 +237,6 @@ def messages_for_channel(
     if before_message_id is not None:
         cursor_index = _message_index(current, before_message_id)
         cursor_message = current.messages[cursor_index]
-        if (
-            retained_message_ids is not None
-            and before_message_id not in retained_message_ids
-        ):
-            raise CommunicationQueryError(
-                "messages_for_channel: cursor Message is outside the admitted window; "
-                f"channel_id={channel_id!r} "
-                f"cursor_message_id={before_message_id!r}"
-            )
         if cursor_message.channel_id != channel_id:
             raise CommunicationQueryError(
                 "messages_for_channel: cursor Message belongs to another Channel; "
@@ -279,10 +262,6 @@ def messages_for_channel(
                     or message.sender_endpoint_id == sender_endpoint_id
                 )
                 and (content_kind is None or message.content.kind is content_kind)
-                and (
-                    retained_message_ids is None
-                    or message.message_id in retained_message_ids
-                )
             ),
             limit + 1,
         )
@@ -294,79 +273,6 @@ def messages_for_channel(
         messages=selected,
         has_more=has_more,
         next_before_message_id=next_before_message_id,
-    )
-
-
-@unique
-class ChannelHistoryResolution(StrEnum):
-    """Whether a channel history query reaches this Job's persisted messages."""
-
-    RETRIEVED = "retrieved"
-    WITHDRAWN = "withdrawn"
-
-
-def resolve_channel_history(
-    state: CommunicationState,
-    channel_id: ChannelId,
-    *,
-    limit: int,
-    before_message_id: MessageId | None = None,
-    resolution: ChannelHistoryResolution = ChannelHistoryResolution.RETRIEVED,
-    retained_message_ids: frozenset[MessageId] | None = None,
-) -> CommunicationMessagePage:
-    """Answer one channel history read under this run's own resolution.
-
-    The Handle method, its declaration and its capability entry are the same
-    at both resolutions. ``RETRIEVED`` is ``messages_for_channel`` unchanged.
-    ``WITHDRAWN`` keeps the method, validates the channel and the page bound,
-    and returns the messages whose canonical identities are in
-    ``retained_message_ids``, in committed order. No recorded identities means
-    an empty page. Occurrence time is not a membership test.
-    """
-
-    if resolution is ChannelHistoryResolution.RETRIEVED:
-        return messages_for_channel(
-            state,
-            channel_id,
-            limit=limit,
-            before_message_id=before_message_id,
-        )
-    return messages_for_channel(
-        state,
-        channel_id,
-        limit=limit,
-        before_message_id=before_message_id,
-        retained_message_ids=(
-            frozenset() if retained_message_ids is None else retained_message_ids
-        ),
-    )
-
-
-def withheld_channel_history(
-    state: CommunicationState,
-    channel_id: ChannelId,
-    *,
-    limit: int,
-) -> CommunicationMessagePage:
-    """Validate the channel and the page bound, then return an empty page.
-
-    This is the caller's own error for a missing channel or a non-positive
-    limit. It is not the withdrawn resolution: that resolution pages the
-    retained identity set and does not treat an empty retained set as a claim
-    that the channel posted nothing.
-    """
-
-    current = _state(state)
-    _require_channel(current, channel_id)
-    if limit < 1:
-        raise CommunicationQueryError(
-            "withheld_channel_history: limit must be positive; "
-            f"channel_id={channel_id!r} limit={limit}"
-        )
-    return CommunicationMessagePage(
-        messages=(),
-        has_more=False,
-        next_before_message_id=None,
     )
 
 
@@ -508,7 +414,6 @@ def _last_channel_message_index(
 
 __all__ = [
     "ChannelCommunicationSummary",
-    "ChannelHistoryResolution",
     "CommunicationMessagePage",
     "CommunicationQueryError",
     "ContextCommunicationSummary",
@@ -525,8 +430,6 @@ __all__ = [
     "message_by_id",
     "messages_for_channel",
     "open_channels",
-    "resolve_channel_history",
-    "withheld_channel_history",
 ]
 
 

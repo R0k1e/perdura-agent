@@ -26,12 +26,6 @@ from perdura.kernel.context.code_run_definitions import (
 from perdura.kernel.context.observation import context_read_observation
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.commands import COMPLETE_WORK, CREATE_WORK, START_WORK
-from perdura.kernel.execution.admitted_history import (
-    HistoryOutsideWindow,
-    admitted_step_floor,
-    history_reading_step,
-    step_is_inside,
-)
 from perdura.kernel.instance.context_provisioning import (
     ContextDirectory,
     ContextProvisioningPhase,
@@ -58,13 +52,11 @@ class ContextAgentReads:
         messages: ContextExecutionMessages,
         coordinator: ContextAdmissionCoordinator,
         directory: Callable[[], ContextDirectory],
-        past_is_retrievable: bool = True,
     ) -> None:
         self._access = access
         self._messages = messages
         self._coordinator = coordinator
         self._directory = directory
-        self._past_is_retrievable = past_is_retrievable
 
     async def list_targets(
         self, caller: ContextCaller, *, include_archived: bool
@@ -166,19 +158,15 @@ class ContextAgentReads:
         arguments: JsonObject,
     ) -> JsonObject:
         async with self._coordinator.hold():
-            caller_state = await self._access.validate_call(
+            await self._access.validate_call(
                 caller, ContextHostOperation.SEARCH, arguments
             )
-            return await ContextHistorySearch(
-                _SearchReads(self._access),
-                past_is_retrievable=self._past_is_retrievable,
-            ).search(
+            return await ContextHistorySearch(_SearchReads(self._access)).search(
                 caller=caller,
                 context_id=context_id,
                 query=query,
                 plane=plane,
                 limit=limit,
-                caller_state=caller_state,
             )
 
     async def history(
@@ -201,7 +189,7 @@ class ContextAgentReads:
                 "Run history requires a positive limit and nonnegative Step index"
             )
         async with self._coordinator.hold():
-            caller_state = await self._access.validate_call(
+            await self._access.validate_call(
                 caller, ContextHostOperation.HISTORY, arguments
             )
             state = await self._access.target(caller, context_id, FileAccess.READ_ONLY)
@@ -212,49 +200,14 @@ class ContextAgentReads:
                     for step in steps
                     if _step_matches_work_item(state, step, work_item_id)
                 )
-            reading = history_reading_step(
-                caller_state,
-                caller,
-                target_context_id=context_id,
-                past_is_retrievable=self._past_is_retrievable,
-            )
-            floor = (
-                None
-                if reading is None
-                else admitted_step_floor(
-                    reading, past_is_retrievable=self._past_is_retrievable
-                )
-            )
             if step_seq is not None:
-                chosen = _history_step(steps, step_seq)
-                selected = (chosen,)
-                if reading is not None and not step_is_inside(
-                    chosen, reading=reading, floor=floor
-                ):
-                    raise HistoryOutsideWindow(
-                        reading,
-                        target_context_id=context_id,
-                        requested_step=step_seq,
-                    )
+                selected = (_history_step(steps, step_seq),)
             else:
-                visible = (
-                    steps
-                    if reading is None
-                    else tuple(
-                        step
-                        for step in steps
-                        if step_is_inside(step, reading=reading, floor=floor)
-                    )
-                )
-                selected = visible[-limit:]
-            if (
-                step_seq is None
-                and reading is None
-                and (
-                    state.code_runs.settled
-                    or before is not None
-                    or work_item_id is not None
-                )
+                selected = steps[-limit:]
+            if step_seq is None and (
+                state.code_runs.settled
+                or before is not None
+                or work_item_id is not None
             ):
                 page = await context_execution_history(
                     self._messages,
@@ -264,13 +217,7 @@ class ContextAgentReads:
                     work_item_id=work_item_id,
                 )
                 return page.response(context_id)
-            if before is not None:
-                raise ValueError("Cursor history requires a retrievable past")
-            first = (
-                selected[0]
-                if step_seq is None and reading is None and len(steps) > limit
-                else None
-            )
+            first = selected[0] if step_seq is None and len(steps) > limit else None
             return ContextHistoryPage(
                 items=[_step_history_item(step) for step in selected],
                 next_before=None

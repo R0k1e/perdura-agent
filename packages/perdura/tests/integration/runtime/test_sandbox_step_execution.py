@@ -10,7 +10,6 @@ channel is the sole stand-in — it is the true external edge.
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import inspect
 import json
@@ -143,18 +142,11 @@ class _HostChannel:
                 "outcome": {
                     "kind": "succeeded",
                     "result": {
-                        "value": self._kernel_value(message),
+                        "value": None,
                     },
                 },
             }
         )
-
-    def _kernel_value(self, message: StepMessage) -> object:
-        name = message.get("name")
-        if name == "entropy.bytes":
-            requested = int(message["arguments"]["n"])
-            return {"data_b64": base64.b64encode(bytes(requested)).decode("ascii")}
-        return None
 
     def exec_result(self) -> StepMessage:
         results = [
@@ -1725,7 +1717,7 @@ async def test_many_print_writes_settle_as_one_complete_text_value(
         for message in channel.messages
         if message.get("type") == "syscall_request"
     ]
-    assert syscall_names == ["entropy.bytes"]
+    assert syscall_names == []
     assert exec_result["exit"] == "normal"
 
 

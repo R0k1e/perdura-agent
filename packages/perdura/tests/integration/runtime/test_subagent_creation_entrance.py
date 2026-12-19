@@ -8,7 +8,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import yaml
 from helpers.conversation_runs import converse, personal_context_id
 from helpers.goal_routed_inference import GoalRoutedInferenceServer
 from helpers.host_context_observation import wait_for_context_state
@@ -24,8 +23,6 @@ from helpers.queued_inference import (
 )
 from helpers.tool_sandbox_lane_support import read_written_json_object
 from perdura.abi.execution.run_phase import RunPhase
-from perdura.infra.config.paths import instance_config_path
-from perdura.kernel.ablation import AblationLevel
 from perdura.primitive.identities import ContextId
 from perdura.sdk import (
     ContextCreateRequest,
@@ -260,24 +257,15 @@ def _field(document: dict[str, object], key: str) -> dict[str, object]:
     return found
 
 
-def _configure(root: Path, level: AblationLevel) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    instance_config_path(root).write_text(
-        yaml.safe_dump({"runtime": {"ablation": {"level": level.value}}}),
-        encoding="utf-8",
-    )
-
-
 @pytest.mark.anyio
-@pytest.mark.parametrize("level", [AblationLevel.FULL, AblationLevel.MINUS_PI], ids=str)
 async def test_hiding_the_creation_entrance_keeps_existing_child_management(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: AblationLevel
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store_root = tmp_path / "instance"
     isolated_home = tmp_path / "home"
     isolated_home.mkdir()
     monkeypatch.setenv("HOME", str(isolated_home))
-    _configure(store_root, level)
+    store_root.mkdir(parents=True, exist_ok=True)
     with GoalRoutedInferenceServer(_PARENT_TURNS) as inference:
         inference.enqueue_for(_CHILD_MARKER, _CHILD)
         await configure_local_provider(store_root, inference.port, monkeypatch)

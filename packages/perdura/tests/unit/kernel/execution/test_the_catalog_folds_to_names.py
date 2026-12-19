@@ -19,7 +19,6 @@ from perdura.abi.notice.agent_context import (
 )
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.documentation_snapshot import ToolDocsSnapshot
-from perdura.kernel.ablation import AblationLevel, AblationPolicy
 from perdura.kernel.context.models import ContextRecord
 from perdura.kernel.context.resolution import ContextLineage, resolve_context
 from perdura.kernel.execution.agent_capability_block import render_static_prompt
@@ -34,7 +33,7 @@ _ROLE_DEPTHS = (1, 2, 3)
 _CHANNEL_TYPES = ("ChannelHandle",)
 
 
-def _snapshot(depth: int, level: AblationLevel | None = None) -> ToolDocsSnapshot:
+def _snapshot(depth: int) -> ToolDocsSnapshot:
     nodes: list[ContextRecord] = []
     for index in range(depth):
         nodes.append(
@@ -48,8 +47,7 @@ def _snapshot(depth: int, level: AblationLevel | None = None) -> ToolDocsSnapsho
             )
         )
     configuration = resolve_context(ContextLineage(nodes=tuple(nodes)))
-    policy = None if level is None else AblationPolicy(level=level)
-    return builtin_registry(policy).build_context_tool_docs_snapshot(configuration)
+    return builtin_registry().build_context_tool_docs_snapshot(configuration)
 
 
 def _definition(snapshot: ToolDocsSnapshot) -> AgentDefinition:
@@ -181,13 +179,9 @@ def _head(snapshot: ToolDocsSnapshot) -> str:
 
 
 def test_every_catalog_opens_with_the_same_read_man_rule() -> None:
-    """Every role and every configuration's system message sends unknown names to man()."""
+    """Every role's system message sends unknown names to man()."""
 
-    heads = {
-        _head(_snapshot(depth, level))
-        for depth in _ROLE_DEPTHS
-        for level in (None, *AblationLevel)
-    }
+    heads = {_head(_snapshot(depth)) for depth in _ROLE_DEPTHS}
 
     assert len(heads) == 1
     (head,) = heads

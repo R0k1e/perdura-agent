@@ -46,6 +46,15 @@ class ApiTokenOperation(Protocol):
 
 
 @runtime_checkable
+class PluginDependencyOperation(Protocol):
+    """Report lines of one Plugin dependency operation; raises `ValueError` on refusal."""
+
+    def __call__(
+        self, *, instance_root: Path, plugin_names: tuple[str, ...]
+    ) -> tuple[str, ...]: ...
+
+
+@runtime_checkable
 class StartApplicationHost(Protocol):
     def __call__(
         self,
@@ -184,6 +193,7 @@ __all__ = [
     "CliProviderDependencies",
     "DiagnoseOperation",
     "ExitCodeOperation",
+    "PluginDependencyOperation",
     "ProductUpdateSummaryOperation",
     "ProviderCliSmokeTester",
     "RemoteClientFactory",

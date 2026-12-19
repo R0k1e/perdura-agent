@@ -78,6 +78,7 @@ _PLAINTEXT_CREDENTIAL = "core-dump-plaintext-credential"  # pragma: allowlist se
 _BURN_CPU_CODE = execute_python_turn(
     "Burning CPU past the ceiling.",
     f"""import time
+await man()
 api_key = "{_PLAINTEXT_CREDENTIAL}"
 survey_marker = "cpu-ceiling-marker"
 wall_deadline = time.time() + 120.0

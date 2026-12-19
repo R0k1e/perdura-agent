@@ -11,7 +11,6 @@ import io as _io
 import mimetypes
 import os
 import platform as _platform
-import random
 import shutil
 import signal
 import socket as _socket
@@ -72,7 +71,6 @@ from perdura.infra.process.parent_death import arm_parent_death_signal
 from perdura.infra.runtime.sandbox import python_file_io
 from perdura.infra.runtime.sandbox.blob_store import shared_blob_journal_directory
 from perdura.infra.runtime.sandbox.deadline_stop import FrameOwner, nearest_frame_owner
-from perdura.infra.runtime.sandbox.entropy_bridge import take_entropy_bytes
 from perdura.infra.runtime.sandbox.process_state import SandboxProcessContext
 from perdura.primitive.identities import ContextId, RunId
 from pydantic import BaseModel, ConfigDict, Field
@@ -1557,53 +1555,6 @@ def _install_interception_patches(
     shutil.__dict__["rmtree"] = sandboxed_rmtree
 
 
-def _install_entropy_patches(ctx: SandboxProcessContext) -> None:
-    """Route agent-code Python entropy reads through the recorded per-step pool.
-
-    ``os.urandom`` is always patched directly (module-attribute assignment, not
-    rebinding the name in this module) so every caller that holds a reference
-    to the ``os`` module — including stdlib ``uuid.uuid4()``, which calls
-    ``os.urandom(16)`` — observes the guarded function. ``os.getrandom`` is
-    patched only when the current interpreter already exposes that attribute;
-    interpreters that natively lack ``os.getrandom`` keep that missing surface.
-
-    ``random`` is different: ``random.py`` captures its entropy source at
-    import time (``from os import urandom as _urandom``), so patching
-    ``os.urandom`` alone does not reach it. ``random._urandom`` is patched
-    directly too.
-
-    The guard is the boundary: when ``ctx.in_agent_exec`` is false, sandbox
-    infrastructure and extension modules use the original real entropy
-    functions. Only agent-authored Python code executes with the flag set and
-    consumes the recorded pool.
-    """
-    os_module_dict = os.__dict__
-    real_urandom = os_module_dict["urandom"]
-    real_getrandom = os_module_dict.get("getrandom")
-    real_random_urandom = random.__dict__["_urandom"]
-
-    def _pool_urandom(n: int) -> bytes:
-        if not ctx.in_agent_exec:
-            return real_urandom(n)
-        return take_entropy_bytes(ctx, n)
-
-    def _pool_random_urandom(n: int) -> bytes:
-        if not ctx.in_agent_exec:
-            return real_random_urandom(n)
-        return take_entropy_bytes(ctx, n)
-
-    os_module_dict["urandom"] = _pool_urandom
-    if real_getrandom is not None:
-
-        def _pool_getrandom(n: int, flags: int = 0) -> bytes:
-            if not ctx.in_agent_exec:
-                return real_getrandom(n, flags)
-            return take_entropy_bytes(ctx, n)
-
-        os_module_dict["getrandom"] = _pool_getrandom
-    random.__dict__["_urandom"] = _pool_random_urandom
-
-
 def install_patches(
     cfg: dict[str, Any], ctx: SandboxProcessContext
 ) -> None:  # Type-boundary rationale: ZMQ IPC message; schema defined by sandbox subprocess protocol
@@ -1696,7 +1647,6 @@ def install_patches(
         write_capture_threshold_bytes=int(raw_threshold),
     )
     python_file_io.install_python_file_io(ctx, check_workdir_confinement)
-    _install_entropy_patches(ctx)
 
 
 def install_pdeathsig() -> None:
@@ -2005,9 +1955,8 @@ SECCOMP_ADMITTED_SYSCALLS: Final[tuple[str, ...]] = (
     "uname",
     "sysinfo",
     "gettimeofday",
-    # C libraries and sandbox infrastructure may need real entropy during
-    # startup/import. Agent-code determinism is enforced at the Python patch
-    # boundary with ctx.in_agent_exec, not by blocking the kernel syscall.
+    # C libraries and sandbox infrastructure need host entropy during
+    # startup/import.
     "getrandom",
     "getrlimit",
     "setrlimit",

@@ -80,7 +80,6 @@ from perdura.cli.composition import trajectory
 from perdura.infra.config.paths import build_instance_paths
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.instance.store_layout import instance_cache_root
-from perdura.kernel.ablation import AblationLevel, AblationPolicy
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
 from perdura.kernel.communication.context_opening import (
     opening_communication_facts,
@@ -1345,61 +1344,52 @@ def test_trajectory_prompt_history_spans_every_context_execution() -> None:
 
 
 def _recorded_manifest(
-    name: str, *, at: float, level: AblationLevel
+    name: str, *, at: float, bounds: RunContextBounds
 ) -> trajectory.RecordedRunManifest:
     return trajectory.RecordedRunManifest(
         message_id=MessageId(name),
         recorded_at=OccurredAt(at),
-        manifest=project_run_manifest(AblationPolicy(level=level), _BOUNDS),
+        manifest=project_run_manifest(bounds),
     )
 
 
 _BOUNDS = RunContextBounds(
     observation_window=3, observation_window_ceiling=9, context_window=128_000
 )
+_WIDER = RunContextBounds(
+    observation_window=5, observation_window_ceiling=12, context_window=128_000
+)
 
 
-def test_the_manifest_names_every_configuration_the_context_ran_under() -> None:
+def test_the_manifest_names_every_set_of_bounds_the_context_ran_under() -> None:
     state = long_context(runs=1, steps_per_run=3, messages_per_run=0).state
     starts = sorted(float(step.started_at) for step in state.steps)
     assert len(starts) == 3
-    superseded = _recorded_manifest("superseded", at=0.0, level=AblationLevel.FULL)
-    transcript = _recorded_manifest(
-        "transcript", at=starts[0] - 1.0, level=AblationLevel.MINUS_N
-    )
-    restarted = _recorded_manifest(
-        "restarted", at=starts[1] - 1.0, level=AblationLevel.MINUS_L
-    )
-    later = _recorded_manifest(
-        "later", at=starts[-1] + 1.0, level=AblationLevel.MINUS_W
-    )
+    superseded = _recorded_manifest("superseded", at=0.0, bounds=_BOUNDS)
+    first = _recorded_manifest("first", at=starts[0] - 1.0, bounds=_BOUNDS)
+    restarted = _recorded_manifest("restarted", at=starts[1] - 1.0, bounds=_WIDER)
+    later = _recorded_manifest("later", at=starts[-1] + 1.0, bounds=_BOUNDS)
 
     _files, manifest = trajectory.build_trajectory_files(
         state=state,
         context_id=str(LONG_CONTEXT_ID),
-        run_manifests=(later, restarted, superseded, transcript),
+        run_manifests=(later, restarted, superseded, first),
     )
 
     assert manifest["run_manifests"] == [
         {
             "recorded_at": starts[0] - 1.0,
-            **project_run_manifest(
-                AblationPolicy(level=AblationLevel.MINUS_N), _BOUNDS
-            ).model_dump(mode="json"),
+            **project_run_manifest(_BOUNDS).model_dump(mode="json"),
         },
         {
             "recorded_at": starts[1] - 1.0,
-            **project_run_manifest(
-                AblationPolicy(level=AblationLevel.MINUS_L), _BOUNDS
-            ).model_dump(mode="json"),
+            **project_run_manifest(_WIDER).model_dump(mode="json"),
         },
     ]
-    assert [entry["level"] for entry in manifest["run_manifests"]] == [
-        "minus_n",
-        "minus_l",
+    assert [entry["observation_window"] for entry in manifest["run_manifests"]] == [
+        3,
+        5,
     ]
-    assert manifest["run_manifests"][0]["namespace_persistence"] is False
-    assert manifest["run_manifests"][0]["observation_window"] == 3
 
 
 def test_a_context_with_no_recorded_manifest_names_no_configuration() -> None:

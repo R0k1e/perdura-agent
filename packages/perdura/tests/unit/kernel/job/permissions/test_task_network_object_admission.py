@@ -55,7 +55,6 @@ from perdura.app.context_live_permissions import ContextLivePermissions
 from perdura.infra.runtime.execution.run_network_admission import RunNetworkAdmission
 from perdura.infra.runtime.sandbox.network_egress import TaskEgressAuthority
 from perdura.kernel.communication.models import InteractionRequestContent
-from perdura.kernel.communication.queries import ChannelHistoryResolution
 from perdura.kernel.context.file_permissions import CurrentFilePolicy
 from perdura.kernel.context.permissions import GoalApprovalGrants
 from perdura.kernel.context.resolution import ContextLineage
@@ -240,7 +239,6 @@ def _fixture(root: Path, *, durable=False, non_interactive=False):
         filesystem=communication.filesystem_projection,
         interaction_support=NoExternalInteraction(),
         im_admission=NoIMSessions(),
-        channel_history=ChannelHistoryResolution.RETRIEVED,
         live_permissions=ContextLivePermissions(context.context_id, context),
         operation_origin=origin,
     )

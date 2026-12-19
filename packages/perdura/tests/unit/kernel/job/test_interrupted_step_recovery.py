@@ -24,11 +24,6 @@ from perdura.abi.notice.message import MessageAuthority
 from perdura.abi.notice.retained_turn_window import RetainedTurnWindow
 from perdura.abi.plugin.endpoint import EndpointKind, context_endpoint_id
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.ablation_surfaces import (
-    projects_recorded_effect_uncertainty,
-    resolved_interrupted_operation_recovery,
-)
-from perdura.kernel.ablation import AblationPolicy, ResearchSubAblation
 from perdura.kernel.communication.models import (
     CommunicationEndpoint,
     ContextEndpointDescriptor,
@@ -50,7 +45,6 @@ from perdura.kernel.execution.agent_prompt_segments import (
 from perdura.kernel.execution.models import AttemptOrdinal, ErrorCategory
 from perdura.kernel.execution.step_decision import MODEL_INFER_SYSCALL
 from perdura.kernel.execution.step_interruption import (
-    EFFECT_UNCERTAINTY_CLAUSE,
     InterruptedInboxDisposition,
 )
 from perdura.kernel.operation.records import (
@@ -632,82 +626,6 @@ def test_every_interrupted_step_gets_one_recovery_command_under_both_branches() 
     )
 
 
-def test_a_withdrawn_settlement_records_an_executing_operation_as_outcome_unknown() -> (
-    None
-):
-    """The off switch keeps the truthful unknown command and drops only the
-    Agent sentence's uncertainty clause.
-    """
-
-    decision = _decision_operation(
-        OperationPhase.SETTLED,
-        snapshot=_matching_snapshot(),
-    )
-    executing = _operation(
-        OperationId("operation-executing"),
-        OperationPhase.EXECUTING,
-    )
-    policy = AblationPolicy(
-        research=ResearchSubAblation(
-            effect_settlement=False,
-            reason="measure the Agent-visible uncertainty projection",
-        )
-    )
-    state = _state(decision, executing)
-
-    commands = plan_interrupted_step_recovery(
-        state,
-        recovered_by=RuntimeComponentId("test:context-run-recovery"),
-        occurred_at=OccurredAt(10.0),
-        operation_recovery=resolved_interrupted_operation_recovery(policy),
-        project_effect_uncertainty=projects_recorded_effect_uncertainty(policy),
-    )
-    held = plan_interrupted_step_recovery(
-        state,
-        recovered_by=RuntimeComponentId("test:context-run-recovery"),
-        occurred_at=OccurredAt(10.0),
-        operation_recovery=resolved_interrupted_operation_recovery(AblationPolicy()),
-        project_effect_uncertainty=projects_recorded_effect_uncertainty(
-            AblationPolicy()
-        ),
-    )
-
-    def settlements(planned: tuple) -> tuple:
-        return tuple(
-            command.data
-            for command in planned
-            if isinstance(
-                command.data, RecordSyscallCancelled | RecordSyscallOutcomeUnknown
-            )
-        )
-
-    withdrawn_settlements = settlements(commands)
-    held_settlements = settlements(held)
-    assert [type(item) for item in withdrawn_settlements] == [
-        RecordSyscallOutcomeUnknown
-    ]
-    assert [type(item) for item in held_settlements] == [RecordSyscallOutcomeUnknown]
-    unknown = withdrawn_settlements[0]
-    assert isinstance(unknown, RecordSyscallOutcomeUnknown)
-    assert unknown.operation_id == OperationId("operation-executing")
-    assert unknown.error.code == RUNTIME_INTERRUPTED_DURING_EXECUTION
-    recovery = RecoverInterruptedStep.model_validate(commands[-1].data)
-    held_recovery = RecoverInterruptedStep.model_validate(held[-1].data)
-    assert recovery.interruption.execution.outcome_unknown_operation_ids == (
-        OperationId("operation-executing"),
-    )
-    assert (
-        held_recovery.interruption.execution.outcome_unknown_operation_ids
-        == recovery.interruption.execution.outcome_unknown_operation_ids
-    )
-    assert EFFECT_UNCERTAINTY_CLAUSE in recovery.error.developer.summary
-    assert EFFECT_UNCERTAINTY_CLAUSE in held_recovery.error.agent_sentence
-    assert EFFECT_UNCERTAINTY_CLAUSE not in recovery.error.agent_sentence
-    assert held_recovery.error.agent_sentence == (
-        f"{recovery.error.agent_sentence}; {EFFECT_UNCERTAINTY_CLAUSE}"
-    )
-
-
 def test_the_default_recovery_decision_is_the_complete_runtime_one() -> None:
     """The default is byte-identical to the settling decision named explicitly."""
 
@@ -733,35 +651,6 @@ def test_the_default_recovery_decision_is_the_complete_runtime_one() -> None:
     )
 
     assert defaulted == named
-
-
-def test_a_withdrawn_settlement_leaves_an_already_settled_operation_alone() -> None:
-    """A settled operation is already a durable fact. Both switch values
-    leave it untouched.
-    """
-
-    succeeded = _operation(
-        OperationId("operation-succeeded"),
-        OperationPhase.SETTLED,
-    )
-    withdrawn = AblationPolicy(
-        research=ResearchSubAblation(
-            effect_settlement=False,
-            reason="measure the Agent-visible uncertainty projection",
-        )
-    )
-    occurred_at = OccurredAt(10.0)
-
-    off = resolved_interrupted_operation_recovery(withdrawn)(
-        succeeded, occurred_at=occurred_at
-    )
-    on = resolved_interrupted_operation_recovery(AblationPolicy())(
-        succeeded, occurred_at=occurred_at
-    )
-
-    assert off == on
-    assert off.command is None
-    assert off.outcome_is_unknown is False
 
 
 def test_an_interrupted_operation_names_its_call_in_both_settlements() -> None:

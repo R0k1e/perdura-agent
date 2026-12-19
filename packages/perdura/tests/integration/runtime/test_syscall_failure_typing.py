@@ -16,7 +16,6 @@ applied, so the two must not be reachable through the same ``except`` clause.
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import time
 from pathlib import Path
@@ -44,7 +43,6 @@ from perdura.abi.execution.syscall import (
     SyscallResult,
 )
 from perdura.abi.execution.task_environment import CapturedTaskDotenv
-from perdura.abi.json import JsonValue
 from perdura.abi.notice.message import Message, MessageAuthority
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.definition import Tool, tool_contract
@@ -283,26 +281,12 @@ class _ScriptedEffect:
     ) -> RecordedSyscallOutcome:
         del operation_id, origin, step_id, deadline, step_index
         if request.name != _SYSCALL_NAME:
-            return RecordedSyscallSuccess(
-                result=SyscallResult(
-                    value=_bootstrap_value(request),
-                )
-            )
+            raise AssertionError(f"unscripted syscall name={request.name!r}")
         if self._error is not None:
             raise self._error
         if self._outcome is not None:
             return self._outcome
         return RecordedSyscallSuccess(result=SyscallResult(value={"applied": True}))
-
-
-def _bootstrap_value(request: SyscallRequest) -> JsonValue:
-    if request.name == "entropy.bytes":
-        arguments = request.arguments
-        if not isinstance(arguments, dict):
-            raise AssertionError(f"entropy.bytes needs arguments; got {arguments!r}")
-        requested = int(str(arguments["n"]))
-        return {"data_b64": base64.b64encode(bytes(requested)).decode("ascii")}
-    raise AssertionError(f"unscripted bootstrap syscall name={request.name!r}")
 
 
 class _HostBoundary:

@@ -35,8 +35,6 @@ from perdura.kernel.execution.python_runtime_actor import PythonRuntimeActor
 from perdura.kernel.execution.step_namespace_generations import (
     PublishedStepNamespaceGenerations,
     StepNamespaceGenerations,
-    StepNamespaceResidency,
-    WithdrawnStepNamespaceGenerations,
 )
 from perdura.primitive.durable_io import make_directories
 from perdura.primitive.identities import ContextId, OccurredAt
@@ -88,9 +86,6 @@ class PythonRuntimeFactory:
         generation_observer: NamespaceGenerationFailureObserver,
         mailbox_capacity: int,
         clock: Callable[[], OccurredAt],
-        namespace_residency: StepNamespaceResidency = (
-            StepNamespaceResidency.PERSISTENT
-        ),
     ) -> None:
         if mailbox_capacity < 1:
             raise ValueError(
@@ -105,7 +100,6 @@ class PythonRuntimeFactory:
         self._generation_observer = generation_observer
         self._mailbox_capacity = mailbox_capacity
         self._clock = clock
-        self._namespace_residency = namespace_residency
 
     @asynccontextmanager
     async def __call__(
@@ -195,10 +189,8 @@ class PythonRuntimeFactory:
         *,
         environment_replaced: bool,
     ) -> StepNamespaceGenerations:
-        """Select which of the two generation lifecycles this run holds."""
+        """The generation lifecycle this run holds."""
 
-        if self._namespace_residency is StepNamespaceResidency.FRESH_PER_STEP:
-            return WithdrawnStepNamespaceGenerations()
         return PublishedStepNamespaceGenerations(
             context_id=activation.run.invocation.context_id,
             run_id=activation.run.invocation.run_id,

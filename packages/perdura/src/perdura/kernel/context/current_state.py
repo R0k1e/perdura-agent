@@ -89,6 +89,7 @@ from perdura.kernel.messaging.actor_current_state import (
 )
 from perdura.kernel.messaging.actor_state_partitions import (
     CONTEXT_STATE_PARTITIONS,
+    ActorStatePartition,
     accepts_partition_catalog,
 )
 from perdura.kernel.messaging.actor_state_planning import (
@@ -594,6 +595,43 @@ def read_context_metadata(
     if str(metadata.context_id) != root.owner_id:
         raise ValueError("Context metadata identity differs from its persisted owner")
     return metadata
+
+
+def metadata_only_partitions() -> tuple[ActorStatePartition, ...]:
+    """The partitions an admission read leaves unread: all but the metadata."""
+
+    return tuple(
+        sorted(
+            set(CONTEXT_STATE_PARTITIONS) - {CONTEXT_METADATA.partition},
+            key=lambda item: item.value,
+        )
+    )
+
+
+def admit_context_metadata(materialization: ActorCurrentStateMaterialization) -> None:
+    """Admit a Context store from its sealed root and its metadata alone.
+
+    Host start reads this much of every Context. The remaining partitions are
+    decoded and checked when the Context opens, and an owner that finds them
+    unreadable is unavailable by itself, so the store's size never enters
+    startup.
+    """
+
+    root = materialization.root
+    if root is None:
+        raise ValueError("Context current-state root is required")
+    if root.scope is not MessageScope.CONTEXT:
+        raise ValueError("Current-state root does not describe a Context")
+    if materialization.omitted_partitions != tuple(
+        partition
+        for partition in metadata_only_partitions()
+        if partition in {descriptor.partition for descriptor in root.partitions}
+    ):
+        raise ValueError("Context admission reads only the metadata partition")
+    partitions = tuple(descriptor.partition for descriptor in root.partitions)
+    if not accepts_partition_catalog(partitions, CONTEXT_STATE_PARTITIONS):
+        raise ValueError("Context current-state partitions do not match this format")
+    read_context_metadata(materialization)
 
 
 class _CurrentFields(TypedDict):

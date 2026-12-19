@@ -267,8 +267,6 @@ async def test_selected_shell_registry_projects_delivered_handle_results(
                 configurations=configurations,
                 capabilities=MagicMock(spec=RunBoundCapabilities),
                 memory=MagicMock(spec=MemoryRuntimes),
-                guide_owner_exclusion_factory=lambda r,
-                guides: r.excluded_message_guide_owners,
                 step_compute_seconds=60,
             )
             resolver = factory(run=run)

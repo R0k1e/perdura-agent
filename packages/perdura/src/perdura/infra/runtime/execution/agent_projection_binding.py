@@ -15,8 +15,6 @@ from perdura.abi.notice.agent_context import (
 from perdura.abi.notice.message_transform import AgentVisibleMessage
 from perdura.abi.plugin.data_plane import HOST_DATA_PLANE_OWNER
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
-from perdura.app.plugin_host.registry import PluginRegistry
-from perdura.app.plugin_host.registry_contracts import MessageGuideOwnerExclusion
 from perdura.infra.plugin.run_bound_capabilities import RunBoundCapabilities
 from perdura.infra.runtime.execution.data_plane_resolution import (
     host_data_plane_declarations,
@@ -56,9 +54,6 @@ class AgentProjectionResolverFactory:
     capabilities: RunBoundCapabilities
     memory: MemoryRuntimes
     core_guides: Callable[[ContextId], MessageGuideContributionRegistry]
-    guide_owner_exclusion_factory: Callable[
-        [PluginRegistry, MessageGuideContributionRegistry], MessageGuideOwnerExclusion
-    ]
     step_compute_seconds: float
     process_boundary: ResolvedProcessBoundary
 
@@ -74,7 +69,6 @@ class AgentProjectionResolverFactory:
         ):
             for registered in source.registrations():
                 guides.register(registered.contribution, owner=registered.owner)
-        exclusion = self.guide_owner_exclusion_factory(registry, guides)
 
         def snapshot(state: ContextState, step: StepProjection):
             current = state.run(step.run_id)
@@ -167,7 +161,8 @@ class AgentProjectionResolverFactory:
             data_plane_resolver=data_plane,
             message_memory_recall_resolver=recall,
             guide_registry=guides,
-            excluded_guide_owners_resolver=lambda state, step: exclusion(
+            excluded_guide_owners_resolver=lambda state,
+            step: registry.excluded_message_guide_owners(
                 configuration=state.run(step.run_id).configuration
             ),
             step_compute_seconds=self.step_compute_seconds,

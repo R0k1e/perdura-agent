@@ -22,11 +22,16 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING
 
 from loguru import logger
-from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Page
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from perdura.plugins.builtin.browser.playwright_api import (
+    PlaywrightError,
+    PlaywrightTimeoutError,
+)
+
+if TYPE_CHECKING:
+    from playwright.async_api import Page
 
 _TRANSIENT_NAVIGATE_ERROR_MARKERS = (
     "net::ERR_CONNECTION_RESET",

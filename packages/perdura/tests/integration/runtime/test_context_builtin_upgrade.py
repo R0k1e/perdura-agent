@@ -21,6 +21,7 @@ from perdura.infra.persistence.message_log.current_state_record import (
     read_current_state_on,
 )
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
+from perdura.infra.persistence.message_log.record_payload import unpack_record_payload
 from perdura.infra.plugin.package_archive import build_canonical_plugin_package
 from perdura.infra.runtime.builtin_plugin_packages import (
     canonical_builtin_plugin_packages,
@@ -255,7 +256,7 @@ def _pin_an_absent_version(store: Path, context_id: str) -> None:
                     repin(item, partition)
 
         for partition, key, payload_json in rows:
-            record = json.loads(payload_json)
+            record = json.loads(unpack_record_payload(payload_json))
             before = len(changed)
             repin(record, partition)
             if len(changed) == before:

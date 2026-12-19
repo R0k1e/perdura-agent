@@ -21,7 +21,6 @@ from perdura.infra.config.bootstrap_reader import (
     read_final_bootstrap_config,
     read_merged_final_bootstrap_config,
 )
-from perdura.kernel.ablation import AblationLevel, AblationPolicy
 from perdura.kernel.config import RuntimeConfig, default_syscall_limits
 from perdura.kernel.instance.settings_models import InstanceSettingsState
 from pydantic import ValidationError
@@ -242,47 +241,6 @@ def test_package_defaults_escalate_after_every_phase_can_settle() -> None:
     )
 
 
-def test_package_defaults_resolve_to_the_complete_runtime() -> None:
-    defaults_path = Path(bootstrap_reader.__file__).parents[2] / "defaults.yml"
-
-    config = read_final_bootstrap_config(
-        defaults_path,
-        providers=_provider_registry(),
-    )
-
-    assert config.runtime.ablation == AblationPolicy()
-    assert config.runtime.ablation.level is AblationLevel.FULL
-    assert set(config.runtime.ablation.switch_states().values()) == {True}
-
-
-def test_a_component_switch_cannot_be_stated_in_configuration() -> None:
-    with pytest.raises(ValidationError):
-        FinalBootstrapConfig.model_validate(
-            {
-                "runtime": {
-                    "step_execution": {"runtime_operation_timeout_seconds": 30},
-                    "ablation": {"level": "full", "namespace_persistence": False},
-                }
-            }
-        )
-
-
-def test_the_resolved_policy_survives_the_disposable_wiring_projection() -> None:
-    final = FinalBootstrapConfig.model_validate(
-        {
-            "runtime": {
-                "step_execution": {"runtime_operation_timeout_seconds": 30},
-                "ablation": {"level": "minus_l"},
-            }
-        }
-    )
-
-    wiring = project_runtime_wiring_config(final)
-
-    assert final.runtime.ablation.level is AblationLevel.MINUS_L
-    assert wiring.runtime.ablation == final.runtime.ablation
-
-
 def test_experiment_config_requires_an_observation_ceiling() -> None:
     with pytest.raises(ValidationError) as error:
         ExperimentConfig.model_validate({"runtime": build_test_runtime_config()})
@@ -408,7 +366,6 @@ def test_a_configuration_stating_no_completion_mode_resolves() -> None:
 
     config = read_final_bootstrap_config(defaults_path, providers=_provider_registry())
 
-    assert config.runtime.ablation == AblationPolicy()
     assert set(type(config.runtime).model_fields) == set(
         FinalRuntimeBootstrapConfig.model_fields
     )
@@ -469,15 +426,3 @@ def test_the_wiring_projection_uses_the_instance_observation_ceiling() -> None:
         wiring.observation_window_ceiling
         == InstanceSettingsState().observation_window_ceiling
     )
-
-
-def test_a_configuration_name_outside_the_set_is_refused() -> None:
-    with pytest.raises(ValidationError):
-        FinalBootstrapConfig.model_validate(
-            {
-                "runtime": {
-                    "step_execution": {"runtime_operation_timeout_seconds": 30},
-                    "ablation": {"level": "c3"},
-                }
-            }
-        )

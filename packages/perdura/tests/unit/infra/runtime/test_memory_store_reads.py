@@ -146,8 +146,6 @@ async def test_one_step_assembly_projects_the_seeded_store_to_both_readers(
         configurations=queries,
         capabilities=capabilities,
         memory=memory,
-        guide_owner_exclusion_factory=lambda selected,
-        guides: selected.excluded_message_guide_owners,
         step_compute_seconds=60,
     )
     async with memory:

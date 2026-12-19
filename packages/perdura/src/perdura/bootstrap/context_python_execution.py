@@ -17,7 +17,6 @@ from perdura.abi.plugin.email import EmailConnectionLifecyclePort, EmailOperatio
 from perdura.abi.plugin.gateway import GatewaySessionLifecyclePort, IMOperationPort
 from perdura.abi.plugin.runtime_settings import PackageMcpServer
 from perdura.abi.plugin.selected_model import SelectedProviderModelMetadata
-from perdura.app.ablation_surfaces import channel_history_resolution
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
@@ -208,8 +207,6 @@ class ContextPythonRuntimeFactory:
             public_base_url=self.bootstrap.public_base_url,
             endpoint_limit=self.bootstrap.runtime.webhook_endpoints_per_job,
             deliveries_per_minute=self.bootstrap.runtime.webhook_owned_deliveries_per_minute,
-            channel_history=channel_history_resolution(self.bootstrap.runtime.ablation),
-            past_is_retrievable=self.bootstrap.runtime.ablation.past_is_retrievable,
         )
 
         def memory_resolver(*, activation: RunActivation) -> MemoryRuntimeResolver:

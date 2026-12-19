@@ -93,7 +93,7 @@ def _syscall_commands(
                 run_id=run_id,
                 origin=StepOperationOrigin(step_id=step_id),
                 request=SyscallRequest(
-                    name=SyscallName("entropy.bytes"),
+                    name=SyscallName("shell.execute"),
                     result_authority=MessageAuthority.RUNTIME,
                     arguments={"count": 16},
                 ),

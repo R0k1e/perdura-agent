@@ -34,6 +34,7 @@ from perdura.infra.plugin.external_catalog.manifest_cache import (
     MANIFEST_CACHE_KEY,
 )
 from perdura.infra.plugin.package_archive import CanonicalPluginPackage
+from perdura.infra.plugin.python_dependencies import activate_plugin_python_site
 from perdura.infra.process.managed_process import ProcessRegistry
 from perdura.infra.process.process_broker import ProcessBroker
 from perdura.infra.runtime.builtin_plugin_packages import (
@@ -47,6 +48,7 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     ProcessBoundaryResolver,
 )
 from perdura.infra.setup.playwright_runtime_probe import (
+    CHROMIUM_INSTALL_ACTION,
     PlaywrightProbeStatus,
     PlaywrightRuntimeProbe,
     SubprocessPlaywrightRuntimeProbe,
@@ -228,7 +230,7 @@ def _playwright_check(probe: PlaywrightRuntimeProbe) -> RuntimeCheckResult:
             name="playwright",
             status=RuntimeCheckStatus.OPTIONAL_UNAVAILABLE,
             reason="Python package 'playwright' is not importable.",
-            fix="./scripts/install.sh --with-browser",
+            fix=CHROMIUM_INSTALL_ACTION,
         )
     result = probe.probe()
     if result.status is PlaywrightProbeStatus.FAILED:
@@ -237,7 +239,7 @@ def _playwright_check(probe: PlaywrightRuntimeProbe) -> RuntimeCheckResult:
             status=RuntimeCheckStatus.OPTIONAL_UNAVAILABLE,
             detail=f"package_version={result.package_version}",
             reason=result.reason,
-            fix="./scripts/install.sh --with-browser",
+            fix=CHROMIUM_INSTALL_ACTION,
         )
     return RuntimeCheckResult(
         name="playwright",
@@ -446,6 +448,7 @@ def run_runtime_checks(
 def main(*, dashboard_assets_dir: Path) -> int:
     paths = resolve_perdura_paths()
     ensure_instance_dir(paths)
+    activate_plugin_python_site(paths.instance_dir)
     boundary = asyncio.run(_resolve_process_boundary(paths.instance_dir))
     checks = run_runtime_checks(
         paths,

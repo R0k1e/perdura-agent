@@ -41,7 +41,6 @@ from perdura.kernel.execution.step_interruption import (
     InterruptedInboxDisposition,
     StepInterruptionEvidence,
     derive_step_execution_evidence,
-    without_effect_uncertainty_clause,
 )
 from perdura.kernel.messaging.command import Command
 from perdura.kernel.messaging.idempotency import derive_message_id
@@ -95,8 +94,7 @@ class InterruptedOperationRecovery(Protocol):
     One implementation records the truthful outcome. A started operation
     settles as outcome-unknown; one that never began records that it did not
     start. The run does not select a second command in order to hide that
-    outcome. Agent-visible withdrawal is a projection, chosen by the same
-    ablation owner, and it does not change this rule.
+    outcome.
     """
 
     def __call__(
@@ -213,7 +211,6 @@ def plan_interrupted_step_recovery(
     recovered_by: RuntimeComponentId,
     occurred_at: OccurredAt,
     operation_recovery: InterruptedOperationRecovery = settle_interrupted_operation,
-    project_effect_uncertainty: bool = True,
 ) -> tuple[Command, ...]:
     """Settle every active interrupted Step without re-executing Agent code.
 
@@ -300,10 +297,7 @@ def plan_interrupted_step_recovery(
                         developer=DeveloperDiagnostic(summary=interruption_summary),
                         agent_sentence=stated_text_sentence(
                             None,
-                            _visible_step_interruption(
-                                interruption_summary,
-                                project_effect_uncertainty=project_effect_uncertainty,
-                            ),
+                            interruption_summary,
                             FailureClause.DID_NOT_COMPLETE,
                             subject="This Step",
                         ),
@@ -332,16 +326,6 @@ def _step_interruption_summary(*, code_began: bool, code_operation_count: int) -
         f"This Step stopped after {code_operation_count} recorded operation(s); "
         f"{EFFECT_UNCERTAINTY_CLAUSE}"
     )
-
-
-def _visible_step_interruption(
-    summary: str, *, project_effect_uncertainty: bool
-) -> str:
-    """Keep the recorded interruption, omitting only its uncertainty clause."""
-
-    if project_effect_uncertainty:
-        return summary
-    return without_effect_uncertainty_clause(summary)
 
 
 def _is_active_interrupted_step(

@@ -15,10 +15,13 @@ from perdura.abi.execution.process_environment import (
     select_inherited_environment,
 )
 from perdura.abi.observability import RuntimeStartupPhaseName
-from perdura.app.ablation_surfaces import absent_tool_modules, withdrawn_tool_modules
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
 from perdura.app.config.service import ConfigService
 from perdura.app.plugin_host.registry import PluginRegistry
+from perdura.app.tool_module_availability import (
+    absent_tool_modules,
+    withdrawn_tool_modules,
+)
 from perdura.bootstrap.settings_command import InstanceStateProvider
 from perdura.infra.config.paths import (
     PerduraPaths,
@@ -86,6 +89,7 @@ from perdura.infra.runtime.sandbox.shell_runtime_ports import (
 from perdura.infra.runtime.shutdown_debt import reclaim_shutdown_debt
 from perdura.infra.runtime.tree_discard import TreeDiscard
 from perdura.infra.setup.playwright_runtime_probe import (
+    CHROMIUM_INSTALL_ACTION,
     PlaywrightProbeResult,
     PlaywrightProbeStatus,
     SubprocessPlaywrightRuntimeProbe,
@@ -190,10 +194,13 @@ def log_browser_module_state(chromium: PlaywrightProbeResult) -> None:
     if chromium.status is not PlaywrightProbeStatus.FAILED:
         logger.info("[application_host] the browser module is ready")
         return
-    if chromium.executable_path and not Path(chromium.executable_path).exists():
+    if chromium.package_version == "not-installed" or (
+        chromium.executable_path and not Path(chromium.executable_path).exists()
+    ):
         logger.info(
             "[application_host] the browser module is not installed; run "
-            "`./scripts/install.sh --with-browser` to enable it."
+            "`{command}` to enable it.",
+            command=CHROMIUM_INSTALL_ACTION,
         )
         return
     logger.warning(
@@ -219,7 +226,6 @@ def prepare_host_plugin_registry(
     plugin_registry = create_plugin_runtime_registries(
         withdrawn_tool_modules=(
             withdrawn_tool_modules(
-                bootstrap.runtime.ablation,
                 chromium_ready=chromium.status is PlaywrightProbeStatus.OK,
             )
         ),

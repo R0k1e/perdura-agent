@@ -20,7 +20,6 @@ from perdura.abi.execution.context_operations import (
     ContextTargetRequest,
 )
 from perdura.abi.execution.deadline import LocalDeadline
-from perdura.abi.execution.entropy import EntropyRequest
 from perdura.abi.execution.event_operations import (
     EventCancelRequest,
     EventRegisterRequest,
@@ -734,32 +733,7 @@ class ContextCodeEffects:
                     )
                 )
             return RecordedSyscallSuccess(result=SyscallResult(value=value))
-        if request.name != "entropy.bytes":
-            raise PermissionError("This operation has no CodeRun authority")
-        intent = EntropyRequest.model_validate(request.arguments)
-        runtime = self.runtime
-        async with runtime.coordinator.hold():
-            state = await runtime.contexts.current(self.context_id)
-            policy = await runtime.configurations.runtime_file_policy(state)
-            requirement = PermissionRequirement(
-                object=RuntimeResourcePermissionObject(
-                    instance_id=policy.instance_id,
-                    context_id=self.context_id,
-                    resource_kind="entropy",
-                    resource_identity=str(self.context_id),
-                ),
-                level=PermissionLevel.READ,
-            )
-            decision = policy.resolve((requirement,), ownership=(requirement,))
-            if decision.denied:
-                raise PermissionDeniedError(
-                    decision.denied,
-                    writable_roots_only=decision.writable_roots_only,
-                    refusal=decision.refusal,
-                )
-            return RecordedSyscallSuccess(
-                result=SyscallResult(value=intent.host_result())
-            )
+        raise PermissionError("This operation has no CodeRun authority")
 
     async def _send_channel(
         self,
@@ -1465,8 +1439,6 @@ class ContextCodeEffects:
         operation_id: OperationId,
     ) -> JsonObject:
         runtime = self.runtime
-        if not runtime.bootstrap.runtime.ablation.past_is_retrievable:
-            raise PermissionError("Exact Agent history is outside the admitted window")
         async with runtime.coordinator.hold():
             state = await runtime.contexts.snapshot(self.context_id)
             _require_live_code_run_operation(state, origin, operation_id)
@@ -2229,8 +2201,7 @@ class ContextCodeRuntimeFactory:
             native_tools = tuple(
                 tool
                 for tool in tools
-                if (tool.module, tool.name)
-                in {("work", "create"), ("web", "download"), ("web", "download_file")}
+                if (tool.module, tool.name) in {("work", "create"), ("web", "download")}
                 or tool.module in _CODE_RUN_EVENT_MODULES
                 or (tool.module, tool.name) == ("events.source", "work_item")
             )

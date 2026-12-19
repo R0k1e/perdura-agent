@@ -35,6 +35,7 @@ from .receipt_work import (
     RECEIPT_WORK_TABLE_SQL,
     write_receipt_work_on,
 )
+from .record_payload import pack_record_payload
 
 CURRENT_MESSAGE_LOG_GENERATION = PERSISTENCE_FORMAT_REVISION
 
@@ -147,8 +148,11 @@ CURRENT_EXPECTED_TABLES = (
 )
 # The current revision is this table set. A raw file that carries the current
 # user_version and an older table layout is not this revision.
+# Every revision of the chain shares it: a step moves rows, never tables, and a
+# multi-step upgrade validates the copy once it reaches the target revision.
 _EXPECTED_TABLES_BY_GENERATION: dict[int, tuple[str, ...]] = {
-    CURRENT_MESSAGE_LOG_GENERATION: CURRENT_EXPECTED_TABLES,
+    generation: CURRENT_EXPECTED_TABLES
+    for generation in range(1, CURRENT_MESSAGE_LOG_GENERATION + 1)
 }
 
 
@@ -334,7 +338,7 @@ async def _initialize_actor_state(
                     delta.partition.value,
                     str(record.record_key),
                     record.ordinal,
-                    str(record.payload_json),
+                    pack_record_payload(str(record.payload_json)),
                     str(record.payload_sha256),
                 ),
             )
