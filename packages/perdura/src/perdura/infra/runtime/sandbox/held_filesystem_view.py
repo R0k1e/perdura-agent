@@ -774,6 +774,21 @@ def _backing_entry(
             os.close(descriptor)
 
 
+def _covering_binding(
+    bindings: tuple[_SealedBind, ...], path: PurePosixPath
+) -> _SealedBind | None:
+    """The first binding, deepest first, at a path or at a directory above it."""
+
+    covering = {path, *path.parents}
+    for binding in bindings:
+        root = binding.intent.view_root
+        if root in covering and (
+            root == path or isinstance(binding.intent.backing, HeldDirectoryAnchor)
+        ):
+            return binding
+    return None
+
+
 class HeldFilesystemTarget:
     def __init__(
         self,
@@ -1253,12 +1268,9 @@ class HeldFilesystemView:
             raise
 
     def _binding(self, path: PurePosixPath) -> _SealedBind:
-        for binding in self._bindings:
-            if path == binding.intent.view_root or (
-                isinstance(binding.intent.backing, HeldDirectoryAnchor)
-                and path.is_relative_to(binding.intent.view_root)
-            ):
-                return binding
+        binding = _covering_binding(self._bindings, path)
+        if binding is not None:
+            return binding
         raise PermissionError("Filesystem target has no explicit source binding")
 
     def _verify(self, target: HeldPath) -> None:
@@ -1599,12 +1611,9 @@ class HostFilesystemResources:
         self._root.require_current()
 
     def _binding(self, path: PurePosixPath) -> _SealedBind:
-        for binding in self._bindings:
-            if path == binding.intent.view_root or (
-                isinstance(binding.intent.backing, HeldDirectoryAnchor)
-                and path.is_relative_to(binding.intent.view_root)
-            ):
-                return binding
+        binding = _covering_binding(self._bindings, path)
+        if binding is not None:
+            return binding
         raise PermissionError("Host service target has no constructor source")
 
     def _verify(self, target: HeldPath) -> None:

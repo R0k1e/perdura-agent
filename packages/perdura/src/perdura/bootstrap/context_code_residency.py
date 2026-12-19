@@ -447,6 +447,19 @@ _CARD_OPERATIONS = frozenset(
     }
 )
 
+# Effects that are one commit in the same hold as their comparison, with
+# nothing prepared before it: one comparison settles whether they happen.
+_COMPARED_AT_COMMIT = _CARD_OPERATIONS | {
+    CREATE_WORK,
+    START_WORK,
+    UPDATE_WORK,
+    COMPLETE_WORK,
+    ChannelOperation.SEND,
+    EventOperation.REGISTER,
+    EventOperation.CANCEL,
+    EventOperation.RESUME,
+}
+
 
 class CodeDownloadCancel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -594,21 +607,20 @@ class ContextCodeEffects:
         del step_id, step_index
         try:
             effects = (
-                await self._resting_on(request.based_on, origin)
-                if request.based_on
-                else self
+                await self._resting_on(request, origin) if request.based_on else self
             )
             return await effects._perform(request, operation_id, origin, deadline)
         except SourceRefused as refusal:
             return RecordedSyscallFailure(error=refusal.error)
 
     async def _resting_on(
-        self, references: tuple[str, ...], origin: OperationOrigin
+        self, request: SyscallRequest, origin: OperationOrigin
     ) -> "ContextCodeEffects":
-        """These effects bound to the sources a call names, all still current.
+        """These effects bound to the sources a call names.
 
-        This first comparison stops a stale call before it prepares anything;
-        ``_confirm_sources_held`` repeats it where the effect commits.
+        ``_confirm_sources_held`` compares them where the effect commits. A
+        call that prepares something first is also compared here, so a stale
+        one prepares nothing.
         """
 
         state = await self.runtime.contexts.snapshot(self.context_id)
@@ -619,13 +631,14 @@ class ContextCodeEffects:
         )
         if claim is None:
             raise PermissionError("based_on requires its current CodeRun")
-        basis = SourceBasis.of(state, references, claim)
+        basis = SourceBasis.of(state, request.based_on, claim)
         await basis.require_pages(
             page_reader(self.runtime, self.context_id, self.network)
         )
         effects = replace(self, basis=basis)
-        async with self.runtime.coordinator.hold():
-            await effects._confirm_sources_held()
+        if request.name not in _COMPARED_AT_COMMIT:
+            async with self.runtime.coordinator.hold():
+                await effects._confirm_sources_held()
         return effects
 
     async def _confirm_sources_held(self) -> None:
@@ -2114,6 +2127,9 @@ class ContextCodeEffects:
                 ):
                     raise PermissionError("WorkItem is unavailable in this Context")
                 if isinstance(target, WorkSettlementRequest):
+                    if target.files:
+                        # Registering the files is already an effect.
+                        await self._confirm_sources_held()
                     name = COMPLETE_WORK
                     data = CompleteWorkItem(
                         work_item_id=target.work_item_id,

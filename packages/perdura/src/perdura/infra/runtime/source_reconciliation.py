@@ -63,13 +63,15 @@ class SourceRefused(Exception):
 
 ReadFile = Callable[[str], bytes]
 ReadPage = Callable[[SourceRead], Awaitable[SourceVersion | None]]
+# What each source holds now; a source that could not be read is its error.
+Versions = dict[str, SourceVersion | None | SourceUnavailable]
 
 
-async def file_version(read_file: ReadFile, path: str) -> SourceVersion | None:
+def _file_version(read_file: ReadFile, path: str) -> SourceVersion | None:
     """The digest of a file's bytes now, or None when it no longer exists."""
 
     try:
-        content = await to_thread.run_sync(read_file, path)
+        content = read_file(path)
     except FileNotFoundError:
         return None
     except (
@@ -81,6 +83,23 @@ async def file_version(read_file: ReadFile, path: str) -> SourceVersion | None:
     ) as error:
         raise SourceUnavailable("the file cannot be read now") from error
     return SourceVersion(kind=SourceVersionKind.DIGEST, value=sha256_hex_bytes(content))
+
+
+async def file_versions(read_file: ReadFile, reads: Iterable[SourceRead]) -> Versions:
+    """What each file holds now, each read once and all in one worker call."""
+
+    paths = tuple(dict.fromkeys(read.source for read in reads if is_path(read.source)))
+
+    def answer() -> Versions:
+        answers: Versions = {}
+        for path in paths:
+            try:
+                answers[path] = _file_version(read_file, path)
+            except SourceUnavailable as error:
+                answers[path] = error
+        return answers
+
+    return await to_thread.run_sync(answer) if paths else {}
 
 
 async def page_versions(
@@ -170,18 +189,16 @@ class SourceBasis:
     async def require_held(self, state: ContextState, read_file: ReadFile) -> None:
         """Compare files and Runtime revisions; the caller holds the Context."""
 
+        files = await file_versions(read_file, self.versions)
         for reference, read in self.reads:
-            if is_url(read.source):
-                continue
-            current: SourceVersion | None | SourceUnavailable
-            if is_path(read.source):
-                try:
-                    current = await file_version(read_file, read.source)
-                except SourceUnavailable as error:
-                    current = error
-            else:
-                current = current_revision(state, read.source)
-            self._require(reference, read, current)
+            if not is_url(read.source):
+                self._require(
+                    reference,
+                    read,
+                    files[read.source]
+                    if read.source in files
+                    else current_revision(state, read.source),
+                )
 
     @staticmethod
     def _require(
@@ -209,18 +226,13 @@ async def changed_sources(
             if read.version is not None:
                 resting.setdefault(read, []).append(entry.id)
     pages = await page_versions(read_page, resting)
-    files: dict[str, SourceVersion | None | SourceUnavailable] = {}
+    files = await file_versions(read_files, resting)
     changed: list[ChangedSource] = []
     for read, entries in resting.items():
         current: SourceVersion | None | SourceUnavailable
         if is_url(read.source):
             current = pages[read]
-        elif is_path(read.source):
-            if read.source not in files:
-                try:
-                    files[read.source] = await file_version(read_files, read.source)
-                except SourceUnavailable as error:
-                    files[read.source] = error
+        elif read.source in files:
             current = files[read.source]
         else:
             current = current_revision(state, read.source)
