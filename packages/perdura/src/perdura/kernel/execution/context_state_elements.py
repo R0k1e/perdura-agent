@@ -14,6 +14,7 @@ import json
 from collections.abc import Callable
 from enum import StrEnum, unique
 
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.agent_context import AgentDataPlaneNamespaceObservation
 from perdura.kernel.communication.interaction_commands import approval_still_applies
@@ -31,7 +32,6 @@ from perdura.kernel.context.context_sections import (
     ContextEntry,
     StateOverride,
 )
-from perdura.kernel.context.conversation import InputClaimKind
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.work.records import WorkPhase
 from perdura.kernel.execution.agent_prompt_namespace_rendering import (

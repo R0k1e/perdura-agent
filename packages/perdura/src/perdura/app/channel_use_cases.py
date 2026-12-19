@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Protocol
 
 import anyio
+from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.notice.message import Message, MessageAuthority
 from perdura.abi.notice.message_transform import MESSAGE_POSTED
@@ -130,8 +131,10 @@ from perdura.kernel.communication.transform import (
 from perdura.kernel.context.code_run_definitions import (
     CodeRunSubmitted,
     InferenceEnded,
+    settled_answers,
 )
-from perdura.kernel.context.code_run_state import CodeRunId
+from perdura.kernel.context.code_run_state import CodeRunId, CodeRunSettlement
+from perdura.kernel.context.conversation_projection import awaited_message_id
 from perdura.kernel.context.events.models import EventFired
 from perdura.kernel.context.messages import ConversationInputAssigned, RunAdmitted
 from perdura.kernel.context.routing import InputRouted
@@ -155,6 +158,7 @@ from perdura.kernel.messaging.message_log import (
 )
 from perdura.kernel.run.change_names import projected_change_names
 from perdura.kernel.run.final_failure import run_finally_failed
+from perdura.kernel.run.inbox_models import RunInboxDelivery
 from perdura.kernel.run.messages import (
     RunChanged,
     RunStarted,
@@ -163,7 +167,11 @@ from perdura.kernel.run.messages import (
 )
 from perdura.kernel.run.models import SETTLED_RUN_PHASES
 from perdura.kernel.run.projections import StepProjectionFacts
-from perdura.kernel.syscall.messages import SyscallSucceeded
+from perdura.kernel.syscall.messages import (
+    SyscallRequested,
+    SyscallSettledInError,
+    SyscallSucceeded,
+)
 from perdura.primitive.identities import (
     ChannelId,
     CommandId,
@@ -209,21 +217,39 @@ def _failed_run(message: Message) -> RunId | None:
     return None
 
 
-def _claimed_inputs(state: ContextState, message: Message) -> set[MessageId]:
-    """The inputs this Message gave to awaiting code, a subscription or a route."""
+def _reconsumed_inputs(state: ContextState, message: Message) -> set[MessageId]:
+    """The inputs whose consumer this Message changed.
+
+    Awaiting code, a subscription or a route takes an input; a wait that ended
+    without its answer gives it back.
+    """
 
     payload = message.data
     if isinstance(payload, EventFired):
         return set() if payload.claimed_input is None else {payload.claimed_input}
     if isinstance(payload, InputRouted):
         return {payload.input_message_id}
-    if isinstance(payload, SyscallSucceeded):
+    if isinstance(payload, (SyscallRequested, SyscallSucceeded)):
         return {
             item.source_message_id
             for item in state.conversation_inputs
             if item.claimed_by is not None
             and item.claimed_by.consumer_id == payload.operation_id
         }
+    if isinstance(payload, SyscallSettledInError):
+        anchor = awaited_message_id(state.operations.require(payload.operation_id))
+        return {
+            item.source_message_id
+            for item in state.conversation_inputs
+            if anchor is not None
+            and item.channel_id is not None
+            and state.communication.posted_message(item.source_message_id).reply_to
+            == anchor
+        }
+    if isinstance(payload, CodeRunSettlement):
+        return set(payload.unread_answers)
+    if isinstance(payload, InferenceEnded) and payload.inference_origin is not None:
+        return set(settled_answers(state, payload.inference_origin.input_message_id))
     return set()
 
 
@@ -258,7 +284,7 @@ def _channel_delivery_updates(
         # Either can end an Inference, which takes its input in.
         if payload.inference_origin is not None:
             affected.add(payload.inference_origin.input_message_id)
-    affected.update(_claimed_inputs(state, message))
+    affected.update(_reconsumed_inputs(state, message))
     index = communication_index(state.communication)
     positions = sorted(
         position
@@ -448,6 +474,28 @@ def _message_origin(
     )
 
 
+def _reading_inference(
+    state: ContextState, deliveries: Sequence[RunInboxDelivery]
+) -> RunId | None:
+    """The Inference opened for a Message it then read, if one was.
+
+    It consumes the Message for every Inference the Message was delivered to.
+    """
+
+    for delivery in deliveries:
+        if delivery.phase is not RunInboxDeliveryPhase.CONSUMED:
+            continue
+        run = state.run(delivery.run_id)
+        invocation = run.invocation
+        incoming = invocation.communication_origin
+        input_id = (
+            invocation.wake_message_id if incoming is None else incoming.message_id
+        )
+        if run.phase is RunPhase.SUCCEEDED and input_id == delivery.message_id:
+            return invocation.run_id
+    return None
+
+
 def channel_message_view(
     message: PostedCommunicationMessage,
     *,
@@ -509,14 +557,27 @@ def channel_message_view(
         )
     else:
         raise ValueError("Unsupported communication content")
+    recorded = state.inbox.deliveries_of_message(message.message_id)
+    reading = _reading_inference(state, recorded)
+    received = state.conversation_input(message.message_id)
+    claimed_by = None if received is None else received.claimed_by
     deliveries = []
-    for delivery in state.inbox.deliveries_of_message(message.message_id):
+    for delivery in recorded:
         run = state.run(delivery.run_id)
+        # A claim consumes the Message without an Inference, so the delivery one
+        # ended without reading stays recorded as pending.
+        claim = claimed_by if delivery.phase is RunInboxDeliveryPhase.PENDING else None
         deliveries.append(
             ChannelRunInboxDeliveryView(
                 context_id=state.record.context_id,
                 run_id=delivery.run_id,
-                phase=delivery.phase,
+                phase=delivery.phase
+                if claim is None
+                else RunInboxDeliveryPhase.CONSUMED,
+                read_by_run_id=reading or delivery.run_id
+                if delivery.phase is RunInboxDeliveryPhase.CONSUMED
+                else None,
+                claimed_by=claim,
                 run_failed=run_finally_failed(run),
             )
         )

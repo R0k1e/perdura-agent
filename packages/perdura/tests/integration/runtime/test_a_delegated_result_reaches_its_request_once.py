@@ -16,8 +16,10 @@ from helpers.host_context_observation import wait_for_context_state
 from helpers.host_state import host_server_state
 from helpers.http_sdk_lane_app import open_lane_host
 from helpers.queued_inference import configure_local_provider, execute_python_turn
+from perdura.abi.execution.run_inbox_delivery import InputClaimKind
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.kernel.communication.models import TextMessageContent
+from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.result_delivered import CONTEXT_RESULT_DELIVERED
 from perdura.kernel.context.state import ContextState
 from perdura.primitive.identities import ContextId
@@ -138,3 +140,12 @@ async def test_a_delivered_file_ends_the_delegation_without_a_second_wake(
             assert [item.name for item in receipt.attachments] == ["tracker.html"]
             assert personal.inbox.frames_named(CONTEXT_RESULT_DELIVERED) == ()
             assert len(personal.runs) == len(before.runs) + 1
+            # The awaiting code is the recorded consumer of the result, although
+            # it arrived while the inference that ran the code was in flight.
+            (result,) = (
+                item
+                for item in personal.conversation_inputs
+                if personal.inbox.frame(item.message_id).meta.name == DELEGATION_SETTLED
+            )
+            assert result.claimed_by is not None
+            assert result.claimed_by.kind is InputClaimKind.CODE

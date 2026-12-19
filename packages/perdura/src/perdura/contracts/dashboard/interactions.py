@@ -95,7 +95,8 @@ class DashboardInteractionResult(BaseModel):
 
     status: str
     context_id: ContextId
-    run_id: RunId
+    # None for a card a CodeRun or a subscription raised, which no Run owns.
+    run_id: RunId | None
     message_id: MessageId
     name: str | None = None
     decision: str | None = None

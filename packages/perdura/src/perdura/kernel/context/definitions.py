@@ -579,7 +579,7 @@ def _decide_conversation(
         ),
         None,
     )
-    if pending is None or pending.assigned_run_id is not None:
+    if pending is None or not pending.unowned:
         raise ContextCommandRefused("Conversation input is absent or already assigned")
     if origin is not None and conversation_origin_was_admitted(context, origin):
         raise ContextCommandRefused(
@@ -672,7 +672,7 @@ def _decide_conversation(
         current, model_type=ContextState, location="conversation.waiting_inputs"
     )
     for waiting in admitted.conversation_inputs:
-        if waiting.channel_id is None or waiting.assigned_run_id is not None:
+        if waiting.channel_id is None or not waiting.unowned:
             continue
         candidates = conversation_candidate_runs(
             admitted, admitted.communication.posted_message(waiting.source_message_id)
@@ -927,7 +927,7 @@ def _decide_conversation_assignment(
         ),
         None,
     )
-    if pending is None or pending.assigned_run_id is not None:
+    if pending is None or not pending.unowned:
         raise ContextCommandRefused("Conversation input is absent or already assigned")
     posted = context.communication.posted_message(pending.source_message_id)
     candidates = conversation_candidate_runs(context, posted)

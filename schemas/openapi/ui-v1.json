@@ -1947,7 +1947,18 @@
         "type": "object"
       },
       "ChannelRunInboxDeliveryView": {
+        "description": "One Inference's delivery of a Message, and what took the Message in.\n\nA consumed delivery names exactly one receiver: the Inference that read\nthe Message, or the claim of awaiting code, a subscription or the router.",
         "properties": {
+          "claimed_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputClaim"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "context_id": {
             "minLength": 1,
             "title": "Context Id",
@@ -1955,6 +1966,18 @@
           },
           "phase": {
             "$ref": "#/components/schemas/RunInboxDeliveryPhase"
+          },
+          "read_by_run_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read By Run Id"
           },
           "run_failed": {
             "title": "Run Failed",
@@ -9603,9 +9626,16 @@
             "title": "Name"
           },
           "run_id": {
-            "minLength": 1,
-            "title": "Run Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           },
           "selected_value": {
             "anyOf": [
@@ -17604,6 +17634,36 @@
         ],
         "title": "InputAnswer",
         "type": "object"
+      },
+      "InputClaim": {
+        "additionalProperties": false,
+        "description": "The one consumer that claimed an input, recorded with the claim.\n\n``consumer_id`` is the awaiting Operation, the subscription, or the Agent\nthe input was routed to.",
+        "properties": {
+          "consumer_id": {
+            "minLength": 1,
+            "title": "Consumer Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/InputClaimKind"
+          }
+        },
+        "required": [
+          "kind",
+          "consumer_id"
+        ],
+        "title": "InputClaim",
+        "type": "object"
+      },
+      "InputClaimKind": {
+        "description": "Which consumer took one Inbox input, in the order they are asked.",
+        "enum": [
+          "code",
+          "subscription",
+          "routed"
+        ],
+        "title": "InputClaimKind",
+        "type": "string"
       },
       "InputField": {
         "additionalProperties": false,

@@ -3,15 +3,22 @@
 from pathlib import Path
 from typing import Self
 
+from perdura.abi.execution.process_boundary import SandboxMode
 from perdura.abi.execution.sandbox_policy import AlwaysAllowEntry
 from perdura.abi.plugin.permission import (
     FilesystemPermissionObject,
     ObjectPermissionDecision,
+    ObjectPermissionRule,
+    PermissionLevel,
     PermissionRequirement,
+    PermissionRuleLifetime,
 )
+from perdura.kernel.context.models import ContextRecord
+from perdura.kernel.context.permission_match import level_covers
 from perdura.kernel.context.permissions import resolve_context_permissions
-from perdura.kernel.context.resolution import ContextLineage
-from perdura.primitive.identities import ContextId, InstanceId
+from perdura.kernel.context.resolution import ContextLineage, resolved_secrets
+from perdura.kernel.instance.settings_models import InstanceSecretBinding
+from perdura.primitive.identities import ContextId, InstanceId, SecretName
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
@@ -47,25 +54,36 @@ class CurrentFilePolicy(BaseModel):
             )
         return self
 
-    def same_execution_authority(self, other: Self) -> bool:
-        """Compare sandbox admission without presentation or control metadata."""
+    def keeps_authority_of(self, earlier: Self) -> bool:
+        """Whether this policy provably allows everything ``earlier`` allowed.
+
+        Running code and its process stay when this holds. Each declaration
+        whose direction can be read is compared as granted or refused; every
+        other field must be unchanged, so a mixed, unread or narrowed change
+        does not hold. Titles, instructions and control metadata carry no
+        authority and are not compared.
+        """
+
+        before, after = earlier.lineage, self.lineage
         return (
-            self.model_dump(exclude={"lineage"})
-            == other.model_dump(exclude={"lineage"})
-            and self.lineage.model_dump(exclude={"nodes"})
-            == other.lineage.model_dump(exclude={"nodes"})
-            and len(self.lineage.nodes) == len(other.lineage.nodes)
+            _without_judged_fields(self) == _without_judged_fields(earlier)
+            and set(earlier.granted) <= set(self.granted)
+            and _SANDBOX_ORDER.index(before.sandbox)
+            <= _SANDBOX_ORDER.index(after.sandbox)
+            and before.network <= after.network
+            and set(before.always_allow) <= set(after.always_allow)
+            and [_node_identity(node) for node in before.nodes]
+            == [_node_identity(node) for node in after.nodes]
             and all(
-                left.context_id == right.context_id
-                and left.parent_context_id == right.parent_context_id
-                and left.layer == right.layer
-                and left.lifecycle == right.lifecycle
-                and left.permission_goal_epoch == right.permission_goal_epoch
-                and left.declarations == right.declarations
-                for left, right in zip(
-                    self.lineage.nodes, other.lineage.nodes, strict=True
+                set(old.declarations.resource_grants)
+                <= set(new.declarations.resource_grants)
+                and _rules_keep(
+                    old.declarations.permissions.rules,
+                    new.declarations.permissions.rules,
                 )
+                for old, new in zip(before.nodes, after.nodes, strict=True)
             )
+            and _secrets_keep(before, after)
         )
 
     def resolve(
@@ -91,3 +109,116 @@ class CurrentFilePolicy(BaseModel):
             home=self.home,
             granted=self.granted,
         )
+
+
+# Each mode permits everything the one before it permits.
+_SANDBOX_ORDER = (
+    SandboxMode.READ_ONLY,
+    SandboxMode.WORKSPACE_WRITE,
+    SandboxMode.FULL_ACCESS,
+)
+
+
+def _without_judged_fields(policy: CurrentFilePolicy) -> tuple[object, ...]:
+    """Everything but the fields the comparison reads the direction of."""
+
+    lineage = policy.lineage
+    return (
+        policy.model_dump(exclude={"lineage", "granted"}),
+        lineage.model_dump(exclude={"nodes", "sandbox", "network", "always_allow"}),
+        [
+            node.declarations.model_dump(
+                exclude={
+                    "permissions",
+                    "resource_grants",
+                    "secret_bindings",
+                    "disabled_secrets",
+                }
+            )
+            for node in lineage.nodes
+        ],
+    )
+
+
+def _node_identity(node: ContextRecord) -> tuple[object, ...]:
+    return (
+        node.context_id,
+        node.parent_context_id,
+        node.layer,
+        node.lifecycle,
+        node.permission_goal_epoch,
+    )
+
+
+def _rules_keep(
+    before: tuple[ObjectPermissionRule, ...], after: tuple[ObjectPermissionRule, ...]
+) -> bool:
+    """Every grant still stands and no new denial appears.
+
+    Rules are read together, never by order: a grant only adds and a denial
+    only refuses. A rule's id and provenance decide nothing.
+    """
+
+    def same_scope(left: ObjectPermissionRule, right: ObjectPermissionRule) -> bool:
+        return (
+            left.object == right.object
+            and left.lifetime is right.lifetime
+            and left.owner_context_id == right.owner_context_id
+            and left.goal_epoch == right.goal_epoch
+        )
+
+    def keeps_scope(old: ObjectPermissionRule, new: ObjectPermissionRule) -> bool:
+        return same_scope(old, new) or (
+            new.lifetime is PermissionRuleLifetime.CONTINUING
+            and old.object == new.object
+            and old.owner_context_id == new.owner_context_id
+        )
+
+    return all(
+        any(
+            keeps_scope(old, new) and level_covers(new.level, old.level)
+            for new in after
+        )
+        for old in before
+        if old.level is not PermissionLevel.NONE
+    ) and all(
+        any(
+            same_scope(old, new) and old.level is PermissionLevel.NONE for old in before
+        )
+        for new in after
+        if new.level is PermissionLevel.NONE
+    )
+
+
+def _secrets_keep(before: ContextLineage, after: ContextLineage) -> bool:
+    """Every secret the Context could use is still the same binding.
+
+    A new value keeps its binding, but an account proved with the old value
+    loses that proof, so with a proved account the value must be unchanged.
+    """
+
+    proved = any(
+        configuration.credential_admissions
+        for node in before.nodes
+        for configuration in node.declarations.plugin_configurations
+    )
+    current = _usable_secrets(after)
+    return all(
+        (held := current.get(name)) is not None
+        and held[0] == owner
+        and held[1].binding_identity == binding.binding_identity
+        and (not proved or held[1].revision == binding.revision)
+        for name, (owner, binding) in _usable_secrets(before).items()
+    )
+
+
+def _usable_secrets(
+    lineage: ContextLineage,
+) -> dict[SecretName, tuple[ContextId, InstanceSecretBinding]]:
+    """The binding each name resolves to, with the Context that declares it."""
+
+    return {
+        secret.name: (secret.origin.context_id, secret.binding)
+        for secret in resolved_secrets(lineage)
+        if secret.binding is not None
+    }

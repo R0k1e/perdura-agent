@@ -212,7 +212,7 @@ from perdura.kernel.context.code_run_state import (
     CodeRunSubmission,
 )
 from perdura.kernel.context.context_editing import context_view
-from perdura.kernel.context.conversation_projection import awaited_reply
+from perdura.kernel.context.conversation_projection import claimed_answer
 from perdura.kernel.context.delegation import DELEGATION_SETTLED
 from perdura.kernel.context.events.commands import (
     first_event_timer_due,
@@ -1358,7 +1358,7 @@ class ContextCodeEffects:
                         raise PermissionError(
                             "Other code already awaits the reply to this message"
                         )
-                    reply = awaited_reply(state, anchor)
+                    reply = claimed_answer(state, operation_id)
                     if reply is not None and isinstance(
                         reply.content, TextMessageContent
                     ):

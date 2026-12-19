@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from perdura.abi.execution.run_inbox_delivery import (
+    InputClaim,
+    InputClaimKind,
+    RunInboxDeliveryPhase,
+)
 from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
@@ -26,8 +31,6 @@ from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import CodeRunSettlement
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
-    InputClaim,
-    InputClaimKind,
     RunCommunicationOrigin,
 )
 from perdura.kernel.context.delegation import (
@@ -35,6 +38,7 @@ from perdura.kernel.context.delegation import (
     DELEGATION_SETTLED,
     WORK_CANCEL_REQUESTED,
     WORK_IDLE_REMINDED,
+    DelegationSettled,
 )
 from perdura.kernel.context.events.messages import EVENT_FIRED, EVENT_TIMER_MISSED
 from perdura.kernel.context.events.models import EventFired, EventTimerMissed
@@ -58,7 +62,12 @@ from perdura.kernel.run.delivered_result import interaction_answer_reads
 from perdura.kernel.run.inbox_models import RunInboxDelivery, RunInboxState
 from perdura.kernel.run.maintenance_round import is_idle_maintenance
 from perdura.kernel.run.models import SETTLED_RUN_PHASES, RunRecord
-from perdura.kernel.syscall.messages import SyscallSucceeded
+from perdura.kernel.syscall.messages import (
+    SYSCALL_OUTCOME_UNKNOWN,
+    SyscallRequested,
+    SyscallSettledInError,
+    SyscallSucceeded,
+)
 from perdura.primitive.identities import LogPosition, MessageId, OperationId
 
 
@@ -121,98 +130,189 @@ def awaited_message_id(operation: OperationRecord) -> str | None:
     return anchor if isinstance(anchor, str) else None
 
 
-def pending_code_reply(
-    state: ContextState, request: PostedCommunicationMessage
-) -> PostedCommunicationMessage | None:
-    """The first unassigned input that answers this message from someone else."""
-    own_endpoint = context_endpoint_id(state.record.context_id)
-    for item in state.conversation_inputs:
-        if (
-            item.channel_id != request.channel_id
-            or item.assigned_run_id is not None
-            or item.claimed
-        ):
-            continue
-        reply = state.communication.posted_message(item.source_message_id)
-        if (
-            reply.reply_to == request.message_id
-            and reply.sender_endpoint_id != own_endpoint
-            and _answers_in_kind(request, reply)
-            and not state.has_conversation_origin(
-                RunCommunicationOrigin(
-                    channel_id=request.channel_id,
-                    source_context_id=item.source_context_id,
-                    message_id=item.source_message_id,
-                )
-            )
-        ):
-            return reply
-    return None
+def _awaits_now(state: ContextState, operation: OperationRecord) -> bool:
+    """Whether live code of the current goal still waits in this operation."""
+
+    if not isinstance(origin := operation.origin, CodeRunOperationOrigin):
+        return False
+    active = state.code_runs.running_claim(origin.claim_message_id)
+    return (
+        active is not None
+        and active.goal_revision == state.code_runs.goal_revision.value
+        and operation.phase
+        in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
+    )
 
 
-def pending_sent_reply(
-    state: ContextState, anchor: MessageId
-) -> PostedCommunicationMessage | None:
-    """The first unassigned text reply to a message this Agent sent elsewhere.
-
-    A message sent to an Agent below is held by its receiver only; its reply
-    reaches this Agent as a received message that answers it.
-    """
-    own_endpoint = context_endpoint_id(state.record.context_id)
-    for item in state.conversation_inputs:
-        if item.channel_id is None or item.assigned_run_id is not None or item.claimed:
-            continue
-        reply = state.communication.posted_message(item.source_message_id)
-        if (
-            reply.reply_to == anchor
-            and reply.sender_endpoint_id != own_endpoint
-            and isinstance(reply.content, TextMessageContent)
-            and not state.has_conversation_origin(
-                RunCommunicationOrigin(
-                    channel_id=item.channel_id,
-                    source_context_id=item.source_context_id,
-                    message_id=item.source_message_id,
-                )
-            )
-        ):
-            return reply
-    return None
-
-
-def awaited_reply(
-    state: ContextState, anchor: MessageId
-) -> PostedCommunicationMessage | None:
-    """The reply code awaiting ``anchor`` takes, wherever the anchor is held."""
-    request = message_by_id(state.communication, anchor)
-    if request is None:
-        return pending_sent_reply(state, anchor)
-    return pending_code_reply(state, request)
-
-
-def code_reply_owns_input(
-    state: ContextState, posted: PostedCommunicationMessage
+def _ends_wait(
+    state: ContextState, item: ContextConversationInput, operation: OperationRecord
 ) -> bool:
-    """Reserve one reply for the live code awaiting it until the wait ends."""
-    if posted.reply_to is None or not isinstance(
-        posted.content, (TextMessageContent, InteractionResponseContent)
+    """Whether this input is what the operation waits for."""
+
+    if operation.request.name == AWAIT_WORK_COMPLETION:
+        frame = state.inbox.frame(item.message_id)
+        arguments = operation.request.arguments
+        if frame.meta.name != DELEGATION_SETTLED or not isinstance(arguments, dict):
+            return False
+        settled = DelegationSettled.model_validate(frame.payload)
+        return (
+            arguments.get("context_id") == settled.receiver_context_id
+            and arguments.get("work_item_id") == settled.work_item_id
+        )
+    anchor = awaited_message_id(operation)
+    if anchor is None or item.channel_id is None:
+        return False
+    reply = state.communication.posted_message(item.source_message_id)
+    if reply.reply_to != anchor or reply.sender_endpoint_id == context_endpoint_id(
+        state.record.context_id
     ):
         return False
-    for operation in state.current_operations.operations:
-        if awaited_message_id(operation) != posted.reply_to or not isinstance(
-            origin := operation.origin, CodeRunOperationOrigin
-        ):
-            continue
-        active = state.code_runs.running_claim(origin.claim_message_id)
+    request = message_by_id(state.communication, MessageId(anchor))
+    if request is None:
+        # A message sent to an Agent below is held by its receiver only; its
+        # reply reaches this Agent as a received message that answers it.
+        return isinstance(reply.content, TextMessageContent)
+    return item.channel_id == request.channel_id and _answers_in_kind(request, reply)
+
+
+def _open_to_code(state: ContextState, item: ContextConversationInput) -> bool:
+    """Whether awaiting code may still take this input.
+
+    A Run that merely holds the input has not read it. A Run opened for the
+    input answers it, so the input stays with that Run.
+    """
+
+    if item.claimed:
+        return False
+    if item.channel_id is None:
+        if any(run.invocation.wake_message_id == item.message_id for run in state.runs):
+            return False
+    elif state.has_conversation_origin(
+        RunCommunicationOrigin(
+            channel_id=item.channel_id,
+            source_context_id=item.source_context_id,
+            message_id=item.source_message_id,
+        )
+    ):
+        return False
+    if item.assigned_run_id is None:
+        return True
+    position = state.inbox.delivery_position(item.assigned_run_id, item.message_id)
+    return (
+        position is None
+        or state.inbox.deliveries[position].phase is RunInboxDeliveryPhase.PENDING
+    )
+
+
+def claimed_answer(
+    state: ContextState, operation_id: OperationId
+) -> PostedCommunicationMessage | None:
+    """The message this awaiting operation was recorded as the consumer of."""
+
+    claim = _code_claim(operation_id)
+    return next(
+        (
+            state.communication.posted_message(item.source_message_id)
+            for item in state.conversation_inputs
+            if item.claimed_by == claim and item.channel_id is not None
+        ),
+        None,
+    )
+
+
+def settle_awaited_inputs(state: ContextState, message: Message) -> ContextState:
+    """Record awaiting code as the consumer of its input, or let the input go.
+
+    The claim commits with whichever of the two comes second: the input or the
+    wait. A wait that ends without its answer gives the input back, to other
+    code that awaits it or else to the next consumer. A wait lost with its
+    process keeps its input until the CodeRun settles, so the inference that
+    reads the settlement can read the answer as well.
+    """
+
+    data = message.data
+    if isinstance(data, SyscallSettledInError):
+        if message.meta.name == SYSCALL_OUTCOME_UNKNOWN:
+            return state
+        claim = _code_claim(data.operation_id)
+        released = frozenset(
+            item.message_id
+            for item in state.conversation_inputs
+            if item.claimed_by == claim
+        )
+    elif isinstance(data, CodeRunSettlement):
+        released = frozenset(data.unread_answers)
+    elif isinstance(data, SyscallRequested):
+        wait = state.operations.require(data.operation_id)
+        if not _awaits_now(state, wait):
+            return state
+        taken = next(
+            (
+                item
+                for item in state.conversation_inputs
+                if _open_to_code(state, item) and _ends_wait(state, item, wait)
+            ),
+            None,
+        )
+        return state if taken is None else _with_claim(state, taken, wait)
+    else:
+        arrived = state.conversation_input(message.meta.id)
+        return state if arrived is None else _offer_to_code(state, arrived)
+    if not released:
+        return state
+    state = _replace_inputs(
+        state,
+        {
+            item.message_id: item.model_copy(update={"claimed_by": None})
+            for item in state.conversation_inputs
+            if item.message_id in released
+        },
+    )
+    for item in state.conversation_inputs:
+        if item.message_id in released:
+            state = _offer_to_code(state, item)
+    return state
+
+
+def _offer_to_code(state: ContextState, item: ContextConversationInput) -> ContextState:
+    """Give one input to the first live wait it ends, if there is one."""
+
+    if not _open_to_code(state, item):
+        return state
+    for operation in state.unsettled_operations():
         if (
-            active is None
-            or active.goal_revision != state.code_runs.goal_revision.value
-            or operation.phase
-            not in {OperationPhase.REQUEST_COMMITTED, OperationPhase.EXECUTING}
+            _awaits_now(state, operation)
+            and _ends_wait(state, item, operation)
+            and claimed_answer(state, operation.operation_id) is None
         ):
-            continue
-        if awaited_reply(state, posted.reply_to) == posted:
-            return True
-    return False
+            return _with_claim(state, item, operation)
+    return state
+
+
+def _with_claim(
+    state: ContextState, item: ContextConversationInput, operation: OperationRecord
+) -> ContextState:
+    claim = _code_claim(operation.operation_id)
+    return _replace_inputs(
+        state, {item.message_id: item.model_copy(update={"claimed_by": claim})}
+    )
+
+
+def _code_claim(operation_id: OperationId) -> InputClaim:
+    return InputClaim(kind=InputClaimKind.CODE, consumer_id=str(operation_id))
+
+
+def _replace_inputs(
+    state: ContextState, replacements: dict[MessageId, ContextConversationInput]
+) -> ContextState:
+    return state.model_copy(
+        update={
+            "conversation_inputs": tuple(
+                replacements.get(item.message_id, item)
+                for item in state.conversation_inputs
+            )
+        }
+    )
 
 
 def conversation_candidate_runs(
@@ -245,7 +345,7 @@ def conversation_candidate_runs(
 
 
 def _consume_awaited_input(state: ContextState, fact: SyscallSucceeded) -> ContextState:
-    """Record the awaiting code as the consumer of the input its result took."""
+    """Keep the operation whose result returned an input as its consumer."""
 
     operation = state.operations.require(fact.operation_id)
     if not isinstance(operation, NativeOperationRecord) or not isinstance(
@@ -253,32 +353,36 @@ def _consume_awaited_input(state: ContextState, fact: SyscallSucceeded) -> Conte
     ):
         return state
     value = fact.result.value
-    if operation.request.name == AWAIT_WORK_COMPLETION:
-        claimed = value.get("claimed_input") if isinstance(value, dict) else None
-        return _claim_by_code(state, claimed, fact.operation_id)
-    anchor = awaited_message_id(operation)
-    if anchor is None:
+    if not isinstance(value, dict):
         return state
-    reply_id = value.get("message_id") if isinstance(value, dict) else None
-    if operation.request.name == InteractionOperation.GET.value:
-        # A card's answer is its terminal value: a later await reads the same
-        # answer, so only an input still pending is taken from the model.
-        return _claim_by_code(state, reply_id, fact.operation_id)
-    if not isinstance(reply_id, str):
-        raise ValueError("Recorded CodeRun reply requires a request and a reply")
-    reply = awaited_reply(state, MessageId(anchor))
-    if reply is None or reply.message_id != reply_id:
-        raise ValueError("Recorded CodeRun reply must match the pending mailbox input")
-    return _claim_by_code(state, reply.message_id, fact.operation_id)
-
-
-def _claim_by_code(
-    state: ContextState, input_id: object, operation_id: OperationId
-) -> ContextState:
-    return claim_input(
+    if operation.request.name == AWAIT_MESSAGE_REPLY:
+        answer = claimed_answer(state, fact.operation_id)
+        if answer is None or answer.message_id != value.get("message_id"):
+            raise ValueError("Recorded CodeRun reply must be the input its wait took")
+        return state
+    if operation.request.name == AWAIT_WORK_COMPLETION:
+        returned = value.get("claimed_input")
+    elif operation.request.name == InteractionOperation.GET.value:
+        returned = value.get("message_id")
+    else:
+        return state
+    # Several waits can return one card's answer or one WorkItem's end. The
+    # first to return it is its consumer.
+    claim = _code_claim(fact.operation_id)
+    return _replace_inputs(
         state,
-        input_id,
-        InputClaim(kind=InputClaimKind.CODE, consumer_id=str(operation_id)),
+        {
+            item.message_id: item.model_copy(update={"claimed_by": claim})
+            for item in state.conversation_inputs
+            if item.source_message_id == returned
+            and item.claimed_by is not None
+            and item.claimed_by.kind is InputClaimKind.CODE
+            and (
+                holder := state.operations.get(OperationId(item.claimed_by.consumer_id))
+            )
+            is not None
+            and _awaits_now(state, holder)
+        },
     )
 
 
@@ -288,9 +392,7 @@ def claim_input(
     """Record the one consumer of an input no execution and no consumer holds."""
 
     if not any(
-        item.source_message_id == input_id
-        and item.assigned_run_id is None
-        and not item.claimed
+        item.source_message_id == input_id and item.unowned
         for item in state.conversation_inputs
     ):
         return state
@@ -298,9 +400,7 @@ def claim_input(
         update={
             "conversation_inputs": tuple(
                 item.model_copy(update={"claimed_by": claim})
-                if item.source_message_id == input_id
-                and item.assigned_run_id is None
-                and not item.claimed
+                if item.source_message_id == input_id and item.unowned
                 else item
                 for item in state.conversation_inputs
             )
@@ -482,7 +582,7 @@ def assign_conversation_input(state: ContextState, message: Message) -> ContextS
         ),
         None,
     )
-    if item is None or item.assigned_run_id is not None:
+    if item is None or not item.unowned:
         raise ValueError("Conversation admission must assign exactly one pending input")
     delivery = RunInboxDelivery(
         run_id=run_id,

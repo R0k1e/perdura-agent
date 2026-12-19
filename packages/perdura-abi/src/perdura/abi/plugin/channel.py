@@ -3,7 +3,10 @@
 from enum import StrEnum, unique
 from typing import Annotated, Literal, Self
 
-from perdura.abi.execution.run_inbox_delivery import RunInboxDeliveryPhase
+from perdura.abi.execution.run_inbox_delivery import (
+    InputClaim,
+    RunInboxDeliveryPhase,
+)
 from perdura.abi.plugin.interaction_protocol import (
     InteractionIntent,
     InteractionRequest,
@@ -233,12 +236,34 @@ class AddressableChannelMessageMeta(BaseModel, frozen=True, extra="forbid"):
 
 
 class ChannelRunInboxDeliveryView(BaseModel, frozen=True):
+    """One Inference's delivery of a Message, and what took the Message in.
+
+    A consumed delivery names exactly one receiver: the Inference that read
+    the Message, or the claim of awaiting code, a subscription or the router.
+    """
+
     context_id: ContextId
     run_id: RunId
     phase: RunInboxDeliveryPhase
+    # The Inference that read the Message, which may be a later one than the
+    # Inference it was delivered to.
+    read_by_run_id: RunId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    claimed_by: InputClaim | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # The receiving Run failed and nothing will replace it by itself, so the
     # Message it took in stays answered by that failure.
     run_failed: bool
+
+    @model_validator(mode="after")
+    def _validate_receiver(self) -> Self:
+        receivers = (self.read_by_run_id, self.claimed_by).count(None)
+        consumed = self.phase is RunInboxDeliveryPhase.CONSUMED
+        if receivers != (1 if consumed else 2):
+            raise ValueError("Only a consumed delivery names its one receiver")
+        return self
 
 
 class ChannelMessageDataKind(StrEnum):

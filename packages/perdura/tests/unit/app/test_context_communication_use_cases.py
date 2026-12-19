@@ -433,6 +433,11 @@ async def test_channel_history_states_how_far_a_delivery_went(phase, step_kind, 
                 "phase": phase.value,
                 "run_failed": False,
             }
+            | (
+                {"read_by_run_id": "run-0"}
+                if phase is RunInboxDeliveryPhase.CONSUMED
+                else {}
+            )
         ]
         assert runtime.history_reads == []
     finally:
@@ -467,6 +472,41 @@ def test_group_channel_projects_each_run_delivery_once_in_canonical_order():
         (LONG_CONTEXT_ID, RunId("run-0"), RunInboxDeliveryPhase.PENDING),
         (LONG_CONTEXT_ID, RunId("run-1"), RunInboxDeliveryPhase.RESERVED),
     ]
+
+
+@pytest.mark.parametrize(
+    ("phase", "receivers", "accepted"),
+    [
+        ("pending", (), True),
+        ("pending", ("claim",), False),
+        ("reserved", (), True),
+        ("reserved", ("inference",), False),
+        ("consumed", (), False),
+        ("consumed", ("inference",), True),
+        ("consumed", ("claim",), True),
+        ("consumed", ("inference", "claim"), False),
+    ],
+)
+def test_a_delivery_names_the_one_receiver_its_phase_requires(
+    phase: str, receivers: tuple[str, ...], accepted: bool
+):
+    fields = {
+        "inference": {"read_by_run_id": "run-1"},
+        "claim": {"claimed_by": {"kind": "code", "consumer_id": "operation"}},
+    }
+    row: dict[str, object] = {
+        "context_id": LONG_CONTEXT_ID,
+        "run_id": "run-0",
+        "phase": phase,
+        "run_failed": False,
+    }
+    for receiver in receivers:
+        row |= fields[receiver]
+    if accepted:
+        ChannelRunInboxDeliveryView.model_validate(row)
+    else:
+        with pytest.raises(ValidationError):
+            ChannelRunInboxDeliveryView.model_validate(row)
 
 
 def test_channel_attachment_projects_resource_identity_without_a_filesystem_path():

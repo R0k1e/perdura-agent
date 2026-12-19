@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
-
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.primitive.identities import (
     ChannelId,
     ContextId,
@@ -12,31 +11,6 @@ from perdura.primitive.identities import (
     RunId,
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
-
-class InputClaimKind(StrEnum):
-    """Which consumer took one Inbox input, in the order they are asked."""
-
-    # A coroutine awaiting it: a reply, a card answer or a delegated result.
-    CODE = "code"
-    # A subscription whose source is this Agent's messages.
-    SUBSCRIPTION = "subscription"
-    # The router passed it on to the Agent its reply chain names.
-    ROUTED = "routed"
-
-
-class InputClaim(BaseModel):
-    """The one consumer that claimed an input, recorded with the claim.
-
-    ``consumer_id`` is the awaiting Operation, the subscription, or the Agent
-    the input was routed to.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: InputClaimKind
-    consumer_id: str = Field(min_length=1)
-
 
 # Inputs consumed by awaiting code before the consumer was recorded.
 _UNRECORDED_CODE_CONSUMER = "unrecorded"
@@ -71,6 +45,12 @@ class ContextConversationInput(BaseModel):
     @property
     def claimed(self) -> bool:
         return self.claimed_by is not None
+
+    @property
+    def unowned(self) -> bool:
+        """Whether no Run holds this input and no consumer took it."""
+
+        return self.assigned_run_id is None and self.claimed_by is None
 
 
 class RunCommunicationOrigin(BaseModel):

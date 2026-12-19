@@ -47,7 +47,7 @@ def holds_input_to_judge(state: ContextState) -> bool:
     return any(
         state.inbox.frame(item.message_id).meta.name != STEP_REPORT
         for _, item in state.inbox.unread_first_deliveries()
-    ) or any(item.assigned_run_id is None for item in state.conversation_inputs)
+    ) or any(item.unowned for item in state.conversation_inputs)
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ async def prove_read_readiness(
     read_child_operations: ReadReadinessOperations,
 ) -> WakeReadinessEvidence | None:
     """Bound the history needed for pending supported readiness notices."""
-    if any(item.assigned_run_id is None for item in state.conversation_inputs):
+    if any(item.unowned for item in state.conversation_inputs):
         return None
     ordinary: dict[MessageId, OperationId] = {}
     child_operations: set[OperationId] = set()
@@ -145,7 +145,7 @@ def pending_context_event_origins(
         item
         for item in state.conversation_inputs
         if item.channel_id is None
-        and item.assigned_run_id is None
+        and item.unowned
         and item.message_id not in triggered
         and context_input_wakes(state, item.message_id, definitions)
     )
@@ -206,10 +206,10 @@ def carry_pending_input(state: ContextState, execution_id: RunId) -> ContextStat
         item.message_id: item
         for item in pending_context_deliveries(state)
         if (origin := state.conversation_input(item.message_id)) is None
-        or origin.channel_id is None
+        or (origin.channel_id is None and not origin.claimed)
     }
     for item in state.conversation_inputs:
-        if item.channel_id is None and item.assigned_run_id is None:
+        if item.channel_id is None and item.unowned:
             pending.setdefault(
                 item.message_id,
                 RunInboxDelivery(
