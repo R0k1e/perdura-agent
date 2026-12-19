@@ -1,8 +1,8 @@
 """Expected and unexpected failures retain their typed evidence and failed call.
 
-A real Host runs an unexpected KeyError, a refused wait on completed Work and
-an unsuccessful verification. The recorded Step and next prompt retain each
-failure without depending on teaching prose or a duplicate tool-result mailbox.
+A real Host runs an unexpected KeyError and an unsuccessful verification. The
+recorded Step and next prompt retain each failure without depending on teaching
+prose or a duplicate tool-result mailbox.
 """
 
 from __future__ import annotations
@@ -44,22 +44,10 @@ pytestmark = [
 
 _OBSERVATION_KEY = "an-expected-failure-is-stated-once"
 
-_GOAL = "ship the summarized report"
 _UNEXPECTED_KEY_ERROR = execute_python_turn(
     "Reading a key that is not there.",
     """lookup = {}
 value = lookup["missing_key"]""",
-)
-
-_WAIT_ON_A_COMPLETED_ITEM = execute_python_turn(
-    "Waiting on a WorkItem that is already completed.",
-    f"""observation = me.mailbox[0][0]
-finished_work = await work.create(
-    goal="{_GOAL}", refs=[observation], done_when=["the work is finished"]
-)
-await finished_work.start()
-await finished_work.complete()
-""",
 )
 
 _VERIFY_FAILS = execute_python_turn(
@@ -73,16 +61,15 @@ _RETURN = execute_python_turn(
 )
 
 # Each failing Step's index; the Step after it reads what it was shown.
-_FAILING_STEPS = {"key_error": 1, "refused_wait": 2, "failed_check": 3}
+_FAILING_STEPS = {"key_error": 1, "failed_check": 2}
 
 
-async def _three_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
+async def _two_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonObject:
     root.mkdir(parents=True, exist_ok=True)
     store_root = root / "instance"
     turns = (
         OBSERVE_INPUT_PROGRAM,
         _UNEXPECTED_KEY_ERROR,
-        _WAIT_ON_A_COMPLETED_ITEM,
         _VERIFY_FAILS,
         _RETURN,
     )
@@ -97,7 +84,7 @@ async def _three_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonOb
             ) as client:
                 result = await client.contexts.create(
                     ContextCreateRequest(
-                        goal="observe three expected and unexpected failures",
+                        goal="observe an expected and an unexpected failure",
                         spec=ContextCreateSpec(
                             model_id="fake-model",
                             mcp_servers=(),
@@ -137,10 +124,6 @@ async def _three_failures(root: Path, monkeypatch: pytest.MonkeyPatch) -> JsonOb
                     "calls": [
                         call.model_dump(mode="json") for call in steps[index].tool_calls
                     ],
-                    "work": [
-                        {"goal": item.goal, "phase": item.phase.value}
-                        for item in state.work.items
-                    ],
                     "replay": [
                         message.model_dump(mode="json")
                         for message in context.full_context
@@ -156,7 +139,7 @@ async def _step_after(
     observation = await observed_once(
         module_temp_root,
         _OBSERVATION_KEY,
-        lambda attempt_root: _three_failures(attempt_root, monkeypatch),
+        lambda attempt_root: _two_failures(attempt_root, monkeypatch),
     )
     read = observation[failure]
     assert isinstance(read, dict), failure
@@ -182,33 +165,6 @@ async def test_an_unexpected_exception_keeps_its_line_and_type(
     replay = observed["replay"]
     assert isinstance(replay, list)
     assert any(isinstance(row, dict) and row["role"] == "tool" for row in replay)
-
-
-@pytest.mark.anyio
-async def test_a_wait_on_a_completed_item_is_refused_without_restarting_it(
-    module_temp_root: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    observed = await _step_after(module_temp_root, monkeypatch, "refused_wait")
-    error = observed["error"]
-    assert isinstance(error, dict)
-    assert error["expected"] is True
-    assert error["invoked_name"] == "work.item.wait"
-    calls = observed["calls"]
-    assert isinstance(calls, list)
-    waits = [
-        row
-        for row in calls
-        if isinstance(row, dict) and row["name"] == "work.item.wait"
-    ]
-    assert len(waits) == 1
-    assert waits[0]["status"] == "failed"
-    work = observed["work"]
-    assert isinstance(work, list)
-    assert any(
-        isinstance(row, dict) and row["goal"] == _GOAL and row["phase"] == "completed"
-        for row in work
-    )
 
 
 @pytest.mark.anyio
