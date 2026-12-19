@@ -20,6 +20,7 @@ from helpers.tool_sandbox_lane_support import (
     allow_instance_leavings,
     json_object,
 )
+from perdura.abi.context import ContextLifecycle
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.permission import PluginBindingPermissionObject
 from perdura.kernel.actor.state import LOCAL_INSTANCE_ID
@@ -218,8 +219,11 @@ async def test_context_plugin_credentials_persist_and_are_frozen_for_child_run(
             ).services.runtime.resident_state(context_id)
             assert run_outcome(settled_parent_state).status is RunOutcomeStatus.RETURNED
             settled_parent = settled_parent_state.record
-            assert admitted_parent.revision == settled_parent.revision
-            assert admitted_parent.revision >= revision
+            # The Host may already be closing the returned parent, which moves
+            # its revision past the one the child was admitted with.
+            assert revision <= admitted_parent.revision <= settled_parent.revision
+            if settled_parent.lifecycle is ContextLifecycle.OPEN:
+                assert admitted_parent.revision == settled_parent.revision
             assert isinstance(result, Success), result
             child = result.unwrap()
             assert child.status is RunOutcomeStatus.RETURNED, child.error

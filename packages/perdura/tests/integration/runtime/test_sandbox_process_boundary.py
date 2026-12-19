@@ -1689,7 +1689,14 @@ async def test_native_code_submission_settles_through_the_live_sandbox(
                 item.reply_to == anchor for item in state.communication.messages
             )
             assert [note.text for note in state.code_runs.notes] == ["Still working"]
-            settlement, judgment, maintenance = state.code_runs.settled
+            # The two released CodeRuns run at once, so either may settle first.
+            *released_runs, maintenance = state.code_runs.settled
+            (settlement,) = (
+                item
+                for item in released_runs
+                if item.claim.code_run_id == receipt.code_run_id
+            )
+            (judgment,) = (item for item in released_runs if item is not settlement)
             assert maintenance.outcome is CodeRunOutcome.SUCCEEDED
             assert state.maintained_history is not None
             assert state.maintained_history.edit is not None

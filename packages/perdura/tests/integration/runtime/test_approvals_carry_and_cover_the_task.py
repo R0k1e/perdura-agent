@@ -1,7 +1,8 @@
 """Always allow carries across Agents; an approval covers what it was given for.
 
-An approval for the task covers the current goal. Allow once given to a
-subscription covers that subscription while it lives in its goal.
+An approval for the task belongs to the workspace and serves its later
+requests. Allow once given to a subscription covers that subscription while it
+lives.
 """
 
 from __future__ import annotations
@@ -633,7 +634,7 @@ async def test_a_watch_registered_again_after_cancelling_asks_again(
 
 
 @pytest.mark.anyio
-async def test_an_approval_for_the_task_ends_with_its_task(
+async def test_an_approval_for_the_task_serves_the_next_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "ended"
@@ -653,6 +654,7 @@ async def test_an_approval_for_the_task_ends_with_its_task(
                     "Reading the page for the next request.",
                     _fetch(origin.base_url, "/second"),
                 ),
+                _RETURN,
             ),
         }
         with _ByAgentServer(scripts) as server:
@@ -684,11 +686,12 @@ async def test_an_approval_for_the_task_ends_with_its_task(
                 again = await wait_for_context_state(
                     state,
                     context_id=personal_id,
-                    predicate=_waiting_on_cards(2),
-                    what="the next request asking for the host again",
+                    predicate=lambda snapshot: len(snapshot.runs) > len(done.runs)
+                    and _settled_or_asking(1)(snapshot),
+                    what="the next request ending",
                 )
-                assert len(_cards(again)) == 2
-                assert origin.paths == ["/first", "/first-again"]
+                assert len(_cards(again)) == 1
+                assert origin.paths == ["/first", "/first-again", "/second"]
 
 
 @local_launch_effect(

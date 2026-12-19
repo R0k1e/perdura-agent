@@ -392,14 +392,19 @@ async def read_test_contextdir_file(
         if isinstance(context_id, PublicContextId)
         else str(context_id)
     )
-    return await _read_test_dashboard_response(
-        store_root,
-        path=(
-            f"/api/v1/contexts/{quote(context_text, safe='')}"
-            "/files/content"
-            f"?{urlencode({'root': 'agent', 'path': path})}"
-        ),
+    request = (
+        f"/api/v1/contexts/{quote(context_text, safe='')}"
+        "/files/content"
+        f"?{urlencode({'root': 'agent', 'path': path})}"
     )
+    try:
+        return await _read_test_dashboard_response(store_root, path=request)
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code != httpx.codes.CONFLICT:
+            raise
+    # The Host was closing the returned workspace, which changes what the read
+    # was admitted against. A close happens once, so one more read answers.
+    return await _read_test_dashboard_response(store_root, path=request)
 
 
 @contextmanager

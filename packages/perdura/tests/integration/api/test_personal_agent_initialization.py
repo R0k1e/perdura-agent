@@ -1374,7 +1374,7 @@ async def _late_approval_receiver_case(
             else "return {}",
         ),
         execute_python_turn(
-            "An approval whose task ended cannot authorize another task.",
+            "A workspace approval serves the next request too.",
             'try:\n    await workspace.plugins.disable("email")\n    report = {"refused": False}\nexcept Exception:\n    report = {"refused": True}\nawait me.dashboard.send("answer-report: " + repr(report))\nreturn {}',
         ),
     )
@@ -1472,7 +1472,7 @@ async def _late_approval_receiver_case(
                 next(
                     row for row in plugins.json()["bindings"] if row["name"] == "email"
                 )["disabled"]
-                is spend_before_return
+                is True
             )
             history = await host.http.get(_dashboard_history_path(history_path))
             answer = next(
@@ -1488,7 +1488,8 @@ async def _late_approval_receiver_case(
             receiving_result = await _reported_value(
                 host, context_id, consumed["run_id"], history_path
             )
-            assert receiving_result == {"refused": True}
+            # Once the first request spent it, the plugin is already disabled.
+            assert receiving_result == {"refused": spend_before_return}
 
 
 @pytest.mark.anyio
@@ -1499,7 +1500,7 @@ async def test_task_approval_covers_the_existing_receiver_until_goal_return(
 
 
 @pytest.mark.anyio
-async def test_an_unused_late_approval_ends_with_its_receivers_task(
+async def test_an_unused_late_approval_serves_the_next_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _late_approval_receiver_case(tmp_path, monkeypatch, spend_before_return=False)

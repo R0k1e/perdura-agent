@@ -2596,29 +2596,35 @@ async def test_a_code_resource_runs_its_body_and_returns_its_value(
 
 
 @pytest.mark.parametrize(
-    ("code", "payload", "printed"),
+    ("code", "return_line", "printed"),
     [
-        ("print('looked')\nreturn {'ok': True}\n", {"ok": True}, "looked\n"),
-        ("import sys\nsys.stdout.write('raw')\nreturn 'done'\n", "done", "raw"),
+        ("print('looked')\nreturn {'ok': True}\n", 2, "looked\n"),
+        ("import sys\nsys.stdout.write('raw')\nreturn 'done'\n", 3, "raw"),
         (
             "def describe():\n    print('from a helper')\ndescribe()\nreturn 'done'\n",
-            "done",
+            4,
             "from a helper\n",
         ),
         (
             "import sys\nsys.stderr.write('diagnostic')\nreturn 'done'\n",
-            "done",
+            3,
             "diagnostic",
         ),
     ],
 )
-async def test_a_return_reached_after_the_step_printed_finishes_with_its_text(
+async def test_a_return_reached_after_the_step_printed_is_not_taken(
     tmp_path: Path,
     code: str,
-    payload: object,
+    return_line: int,
     printed: str,
 ) -> None:
-    """A Step that printed and then returned ends the Run and keeps its text."""
+    """A Step that ends its Task delivers its text to no later Step.
+
+    The value is one the return rule admits, so what holds the return is the
+    Step's own text, read where the return is reached: however the text got
+    there and on whichever stream, the Step fails at the return and keeps the
+    text for the next Step.
+    """
 
     context, channel, namespace = _sandbox_runtime(tmp_path / "workdir")
 
@@ -2631,12 +2637,16 @@ async def test_a_return_reached_after_the_step_printed_finishes_with_its_text(
     )
 
     exec_result = channel.exec_result()
-    assert exec_result["exit"] == "finish"
+    assert exec_result["exit"] == "failure"
+    assert exec_result["return_not_taken"] is True
+    assert exec_result["failed_line"] == return_line
     assert exec_result["text_output"] == printed
-    assert _read_finish_payload(exec_result) == payload
+    error = await _host_step_error(exec_result)
+    assert error.expected is True
+    assert error.location == f"agent_code:{return_line}"
 
 
-async def test_a_return_reached_after_the_step_showed_something_finishes(
+async def test_a_return_reached_after_the_step_showed_something_is_not_taken(
     tmp_path: Path,
 ) -> None:
     """A show is counted where it crosses the kernel, not where it is written."""
@@ -2655,9 +2665,10 @@ async def test_a_return_reached_after_the_step_showed_something_finishes(
     )
 
     exec_result = channel.exec_result()
-    assert exec_result["exit"] == "finish"
+    assert exec_result["exit"] == "failure"
+    assert exec_result["return_not_taken"] is True
+    assert exec_result["failed_line"] == 2
     assert exec_result["text_output"] == ""
-    assert _read_finish_payload(exec_result) == "done"
 
 
 @pytest.mark.parametrize(
