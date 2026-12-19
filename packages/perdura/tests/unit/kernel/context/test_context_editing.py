@@ -4,6 +4,11 @@ from __future__ import annotations
 
 from helpers.context_execution import bind_responsible
 from perdura.abi.execution.context import ExecutionSettings
+from perdura.abi.execution.source_version import (
+    SourceRead,
+    SourceVersion,
+    SourceVersionKind,
+)
 from perdura.abi.tool.availability import AgentRole
 from perdura.kernel.context.context_editing import (
     OUTSIDE_MAINTENANCE_NOTE,
@@ -12,12 +17,15 @@ from perdura.kernel.context.context_editing import (
     instructions_entry,
 )
 from perdura.kernel.context.context_sections import (
+    ENTRY_READ_LIMIT,
+    CitedReads,
     ContextEdit,
     ContextEditEntry,
     ContextEntry,
     ContextEntryRead,
     ContextSections,
     ContextSegmentEdit,
+    EditSources,
     MaintenanceRequest,
     StagedMaintenance,
     StateOverride,
@@ -306,3 +314,21 @@ def test_a_maintenance_request_is_recorded_once() -> None:
     )
     sections = ContextSections().requested(request).requested(request)
     assert sections.head.requests == (request,)
+
+
+def test_an_entry_resting_on_too_many_sources_says_some_are_not_held() -> None:
+    reads = tuple(
+        SourceRead(
+            source=f"/work/{index}.txt",
+            version=SourceVersion(kind=SourceVersionKind.DIGEST, value=str(index)),
+        )
+        for index in range(ENTRY_READ_LIMIT + 10)
+    )
+    links = EditSources(cited=(CitedReads(reference="r_scan", reads=reads),))
+
+    held = links.reads_for((), ("r_scan",))
+
+    assert len(held) == ENTRY_READ_LIMIT
+    assert held[0].version is None
+    assert held[1:] == reads[-(ENTRY_READ_LIMIT - 1) :]
+    assert links.reads_for(reads[:2], None) == reads[:2]

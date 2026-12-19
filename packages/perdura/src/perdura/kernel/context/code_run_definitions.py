@@ -3,6 +3,7 @@
 from typing import Annotated
 
 from perdura.abi.context import ContextLifecycle
+from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
     OperationRecord,
@@ -58,6 +59,11 @@ from perdura.kernel.context.context_editing import (
     apply_context_edit,
     context_edited_message,
 )
+from perdura.kernel.context.context_sections import (
+    CitedReads,
+    ContextEdit,
+    EditSources,
+)
 from perdura.kernel.context.scheduling.models import (
     EventTimerTarget,
     ScheduleCancelled,
@@ -65,6 +71,13 @@ from perdura.kernel.context.scheduling.models import (
     SchedulePhase,
 )
 from perdura.kernel.context.scheduling.reducer import reduce_schedule_cancelled
+from perdura.kernel.context.source_basis import (
+    cited_reads,
+    code_run_reads,
+    inference_claims,
+    instructions_read,
+    maintained_entries,
+)
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.context.wake_table import code_run_settlement_wakes
 from perdura.kernel.execution.models import StepProgress, text_sha256
@@ -757,7 +770,9 @@ def _settlement_fact(
     operations = tuple(
         operation
         for operation in state.operations.of_code_run(claim.claim_id)
-        if operation.request.name != TOOL_OUTCOME_SYSCALL
+        # Reading a file is not something the code did to anything, so it
+        # neither shows in the settlement nor counts as progress.
+        if operation.request.name not in {TOOL_OUTCOME_SYSCALL, FILE_READ_OPERATION}
     )
     fact = data.settlement.model_copy(
         update={
@@ -824,6 +839,47 @@ def _settlement_fact(
     )
 
 
+def _edit_sources(
+    state: ContextState, edit: ContextEdit, claim: CodeRunClaim
+) -> EditSources:
+    """What the entries this edit writes rest on, from the recorded reads."""
+
+    changed = [
+        item
+        for part in (edit.standing, edit.history, edit.tail)
+        if part is not None
+        for item in part.entries
+        if item.text is not None or item.sources is not None
+    ]
+    references = dict.fromkeys(
+        reference for item in changed for reference in item.sources or ()
+    )
+    edited = {item.id for item in changed if item.id is not None}
+    held = {
+        read.source
+        for entry in maintained_entries(state.context_sections)
+        if entry.id in edited
+        for read in entry.reads
+    }
+    return EditSources(
+        cited=tuple(
+            CitedReads(reference=reference, reads=reads)
+            for reference in references
+            if (reads := cited_reads(state, reference, claim))
+        ),
+        renewed=tuple(
+            read
+            for read in (
+                *code_run_reads(state, inference_claims(state, claim.claim_id)),
+                instructions_read(state, claim.goal_revision),
+            )
+            if read.source in held
+        )
+        if held
+        else (),
+    )
+
+
 def _context_edit(
     state: ContextState,
     data: SettleCodeRun,
@@ -859,12 +915,14 @@ def _context_edit(
         if submission is not None and submission.maintenance and origin is not None
         else None
     )
+    sources = _edit_sources(state, edit, fact.claim)
     _, notes = apply_context_edit(
         state,
         edit,
         author=str(fact.claim.claim_id),
         maintenance_run=maintenance_run,
         now=data.occurred_at,
+        links=sources,
     )
     return (
         fact.model_copy(update={"context_notes": notes}),
@@ -874,6 +932,7 @@ def _context_edit(
                     claim_id=fact.claim.claim_id,
                     maintenance_run=maintenance_run,
                     edit=edit,
+                    sources=sources,
                 ),
                 message_id=derive_message_id(CommandId(str(data.message_id)), 1),
                 at=data.occurred_at,

@@ -11,6 +11,7 @@ from typing import Annotated
 from perdura.abi.execution.run_owned_operations import (
     WorkCancellationOutcome,
 )
+from perdura.abi.execution.source_version import SourceRead
 from perdura.abi.execution.work_claim import validate_claim
 from perdura.abi.notice.message import ExternalProtocolData
 from perdura.kernel.context.work.origin import WorkItemOrigin
@@ -199,6 +200,10 @@ class WorkItemRecord(BaseModel):
     # The value the latest completion returned, if it returned one.
     returned: WorkReturn | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    # The source versions the latest result rests on, as its completion named.
+    sources: tuple[SourceRead, ...] = Field(
+        default=(), exclude_if=lambda value: not value
     )
     # The fact that last ended this item; cleared when it starts again.
     terminal_message_id: MessageId | None = Field(

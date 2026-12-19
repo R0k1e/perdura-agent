@@ -11,6 +11,7 @@ follows them.
 import json
 from dataclasses import dataclass
 
+from perdura.abi.execution.file_read_capture import FILE_READ_OPERATION
 from perdura.abi.execution.syscall import operation_outcome_certainty
 from perdura.abi.notice.agent_context import TimezonePolicy
 from perdura.abi.tool.availability import AgentRole
@@ -86,6 +87,11 @@ longer need; that shows at your next inference. Standing context and history \
 change only in Maintenance, which await me.maintain(reason) asks for. The \
 originals stay readable: await me.history(refs=entry["sources"]).
 
+When an action rests on something you read before, say so: pass \
+based_on=[file path, URL, entry or r_ id] to the send, delegate, complete or \
+other call. If one changed since, the call does nothing and raises StaleSource \
+(.reference, .read, .current): read it again and decide anew.
+
 A submission receipt confirms admission only; report a result only after it \
 is available. Where download is available, use path = await web.download(url); \
 keep download = web.download(url) for a cancellable transfer. Use await \
@@ -104,7 +110,10 @@ MAINTENANCE_PROTOCOL = (
     "together when you end this inference with a reply that calls no tool; "
     "if it fails, nothing changes. Messages that arrive meanwhile stay in the "
     "tail. Edit entries by id, so entries you did not read stay as they are; "
-    "what to keep and how to write it is your decision."
+    "what to keep and how to write it is your decision. changed_sources names "
+    "entries whose source is no longer what they were written from: read it "
+    "again in code, then correct them; me.history(refs=[read_by]) returns the "
+    "original record."
 )
 
 _PERSONAL_PROTOCOL = (
@@ -125,6 +134,18 @@ _WORKSPACE_PROTOCOL = (
     " child.delegate(task, returns=...) gives it work."
 )
 _OMITTED_ID_LIMIT = 40
+
+
+@dataclass(frozen=True)
+class ChangedSource:
+    """A source that is not what the entries resting on it were written from."""
+
+    source: str
+    read: str
+    now: str
+    entries: tuple[str, ...]
+    # The CodeRun that read it, which ``me.history(refs=[...])`` returns.
+    read_by: str | None
 
 
 @dataclass(frozen=True)
@@ -213,6 +234,7 @@ def render_inference_prompt(
     workspaces: tuple[WorkspaceReading, ...] = (),
     now: OccurredAt | None = None,
     budget_chars: int | None = None,
+    changed_sources: tuple[ChangedSource, ...] = (),
 ) -> RenderedInference:
     """Build the prompt one inference sends, and the Dashboard shows.
 
@@ -236,7 +258,7 @@ def render_inference_prompt(
     history = _section("Work history", _render_entries(view.history))
     state_text = _section("Current state", _render_state(current_state))
     current = (
-        _maintenance_input(state)
+        _maintenance_input(state, changed_sources)
         if maintenance
         else _current_input(state, run, origin, conversation_anchor=conversation_anchor)
     )
@@ -293,7 +315,7 @@ def render_inference_prompt(
     return RenderedInference(snapshot=snapshot, omitted=() if maintenance else omitted)
 
 
-def _maintenance_input(state: ContextState) -> str:
+def _maintenance_input(state: ContextState, sources: tuple[ChangedSource, ...]) -> str:
     staged = state.context_sections.head.maintenance
     requests = () if staged is None else staged.requests
     reasons = [request.reason for request in requests] or ["idle"]
@@ -303,8 +325,20 @@ def _maintenance_input(state: ContextState) -> str:
         "reasons": reasons,
         "frozen_version": None if staged is None else staged.frozen_version,
     }
-    if changed:
-        body["changed_sources"] = changed
+    if changed or sources:
+        body["changed_sources"] = [
+            *changed,
+            *(
+                {
+                    "source": item.source,
+                    "read": item.read,
+                    "now": item.now,
+                    "entries": list(item.entries),
+                    **({} if item.read_by is None else {"read_by": item.read_by}),
+                }
+                for item in sources
+            ),
+        ]
     return json.dumps(body, ensure_ascii=False)
 
 
@@ -413,6 +447,7 @@ def _wake_input(
             for operation in state.operations.recent_of_code_run(
                 settlement.claim.claim_id, limit=16
             )
+            if operation.request.name != FILE_READ_OPERATION
         ]
     return current
 
@@ -420,6 +455,7 @@ def _wake_input(
 __all__ = [
     "EXECUTION_PROTOCOL",
     "MAINTENANCE_PROTOCOL",
+    "ChangedSource",
     "RenderedInference",
     "render_inference_prompt",
 ]

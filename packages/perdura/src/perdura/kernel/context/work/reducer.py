@@ -82,6 +82,7 @@ def reduce_work_completed(
                 "phase": next_phase(item.phase, "complete"),
                 "waiting_for": None,
                 "returned": payload.returned,
+                "sources": payload.sources,
                 "terminal_message_id": terminal_message_id,
                 "cancellation_note": None,
             }
