@@ -93,5 +93,9 @@ async def test_registered_public_schema_is_closed_over_context_identities(
             assert response.status_code == 200, response.text
             schema = response.json()
             assert _execution_identity_locations(schema) == []
-            execution_routes = [path for path in schema["paths"] if "/runs/" in path]
+            execution_routes = [
+                path
+                for path in schema["paths"]
+                if "/inferences" in path or "/code-runs" in path
+            ]
             assert execution_routes == []

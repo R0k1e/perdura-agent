@@ -40,25 +40,6 @@
         "markdown-block"
       ]
     },
-    "src/primitives/PromptCompositionBarLayout.test.ts": {
-      "component-produced": [
-        "is-drillable",
-        "prompt-composition-seg"
-      ],
-      "primitive-composition": [
-        "is-blocks",
-        "is-sections",
-        "prompt-composition",
-        "prompt-composition-drill",
-        "prompt-composition-drill-head",
-        "prompt-composition-key",
-        "prompt-composition-label",
-        "prompt-composition-row",
-        "prompt-composition-row-bar",
-        "prompt-composition-row-name",
-        "prompt-composition-size"
-      ]
-    },
     "src/primitives/tree/TreeRowAlignment.layout.test.ts": {
       "absent-from-production": [
         "fixture-glyph"

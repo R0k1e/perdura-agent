@@ -219,10 +219,9 @@ export function ModelFailureStatement({ failure }: { failure: DashboardModelFail
   </Stack>;
 }
 
-/** The typed facts a CodeRun's failure is worded from. */
+/** The typed facts a diagnostic keeps of a CodeRun's failure. */
 export type CodeRunFailureFacts = Readonly<{
   category?: DashboardCodeRunErrorViewOutput["category"] | null;
-  exception_type?: string | null;
   failure_code?: string | null;
   model_failure?: Pick<DashboardModelFailureViewOutput, "code" | "attempts"> | null;
 }>;
@@ -237,6 +236,6 @@ export function codeRunFailureReason(error: CodeRunFailureFacts | DashboardCodeR
     case "execution_failed": return t("failure.codeRun.executionFailed");
     case "sandbox_failed": return t("failure.codeRun.sandboxFailed");
     case "resource_exhausted": return t("failure.codeRun.resourceExhausted");
-    default: return error?.exception_type == null ? t("failure.codeRun.unknown") : t("failure.codeRun.raised", { type: error.exception_type });
+    default: return error == null || !("exception_type" in error) || error.exception_type == null ? t("failure.codeRun.unknown") : t("failure.codeRun.raised", { type: error.exception_type });
   }
 }
