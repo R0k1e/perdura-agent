@@ -21,9 +21,14 @@ and recovers provisioning idempotently. A child starts with an empty
 namespace and its own context. Creation carries no work, arguments or return
 shape.
 
-Code opens a workspace without a folder. A folder needs the person's answer on
-a card, which a CodeRun cannot ask for yet, so `workspace.open(folder=...)` is
-refused there with that reason; the person opens the folder instead.
+A folder needs the person's answer. `workspace.open(folder=...)` in a CodeRun
+posts one folder card in Personal's conversation and the code waits for it.
+Approval opens the workspace on that folder; a refusal raises
+`PermissionError` with the person's words in the waiting code and opens nothing. The
+approval admits one opening of that folder and leaves no standing rule. The
+card stays answerable across a Host restart; the CodeRun that waited is
+interrupted by the restart, so the answer goes to the model, and its next
+opening of the same folder takes the approval.
 
 Instructions say who the Agent is and what it is responsible for. They are
 the head of the standing context section, written only by the creator (the

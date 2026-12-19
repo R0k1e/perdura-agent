@@ -2,8 +2,7 @@
 
 A real Host runs both Agents on the CodeRun path; the model's turns are
 scripted. Creation starts no work: the workspace first acts on the delegated
-task. A folder needs the person's approval, which code cannot ask for, so the
-call that names one opens nothing.
+task.
 """
 
 from pathlib import Path
@@ -18,37 +17,21 @@ from helpers.queued_inference import configure_local_provider, execute_python_tu
 from perdura.abi.tool.availability import AgentRole
 from perdura.primitive.identities import ContextId
 
-from tools.perdura_development.scripts.validation.local_launch_contract import (
-    LaunchEffect,
-    local_launch_effect,
-)
-
 pytestmark = pytest.mark.contract_family("runtime.context")
 
 
-@local_launch_effect(
-    LaunchEffect.DATA_ONLY,
-    reason="Only the repr-quoted path of the test's own folder is inserted into the fixed program.",
-)
 @pytest.mark.anyio
 async def test_personal_opens_a_workspace_and_takes_its_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME", "1")
-    project = tmp_path / "project"
-    project.mkdir()
     instance = tmp_path / "instance"
     with DelegatedWorkInference(
         execute_python_turn(
             "Open the ledger and have the first entry summed.",
-            "from perdura.abi.execution.syscall import OperationFailed\n"
-            "try:\n"
-            f"    await workspace.open('Nowhere', folder={str(project)!r})\n"
-            "except OperationFailed:\n"
-            "    refused = True\n"
             "ledger = await workspace.open('Keep the ledger')\n"
             "item = await ledger.delegate('sum-' + 'the-entry')\n"
-            "(refused, await item)",
+            "await item",
         ),
         "The ledger holds 42.",
         "Nothing more.",
@@ -65,7 +48,7 @@ async def test_personal_opens_a_workspace_and_takes_its_result(
                 what="Personal's code to take the workspace's result",
             )
             (outcome,) = personal.code_runs.settled
-            assert outcome.value_excerpt == "(True, 42)", outcome.detail
+            assert outcome.value_excerpt == "42", outcome.detail
             runtime = host_server_state(host.app).services.runtime
             (opened,) = (
                 entry.intent

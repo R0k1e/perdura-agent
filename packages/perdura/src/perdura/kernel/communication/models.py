@@ -32,6 +32,7 @@ from perdura.abi.plugin.permission import (
     MessagingAccountPermissionObject,
     PermissionDisclosure,
     PermissionDisclosureContext,
+    is_person_answered_object,
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.primitive.email_identity import canonical_email_mailbox
@@ -109,8 +110,16 @@ class InteractionRequestContent(BaseModel):
             self.run_id is None
             and self.subscription_id is None
             and isinstance(self.request, ApprovalRequest)
+            and not all(
+                is_person_answered_object(requirement.object)
+                for permission in self.request.permissions
+                for requirement in permission.requirements
+            )
         ):
-            raise ValueError("An approval request belongs to a Run or subscription")
+            raise ValueError(
+                "An approval of its Context asks only about what the person answers "
+                "for each time"
+            )
         if self.subscription_id is not None and not isinstance(
             self.request, ApprovalRequest
         ):
@@ -351,6 +360,10 @@ class PostedCommunicationMessage(BaseModel):
     addressing: MessageAddressing = MessageAddressing.DIRECTED
     # News the Dashboard reader is notified of until their read cursor passes it.
     alert: bool = False
+    # The CodeRun that posted it; absent for every other author.
+    code_run_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _validate_response_identity(self) -> Self:

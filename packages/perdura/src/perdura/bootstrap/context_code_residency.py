@@ -16,6 +16,7 @@ from perdura.abi.execution.canonical_code import parse_agent_code
 from perdura.abi.execution.context_operations import (
     ContextCreateOptions,
     ContextDelegateRequest,
+    ContextFolderApprovalPending,
     ContextHistoryRequest,
     ContextHostOperation,
     ContextSendRequest,
@@ -72,7 +73,9 @@ from perdura.abi.plugin.events import (
 )
 from perdura.abi.plugin.interaction_protocol import (
     INTERACTION_REQUEST_HANDLE_TYPES,
+    ApprovalRequest,
     InteractionIntent,
+    InteractionRequest,
     interaction_answer,
 )
 from perdura.abi.plugin.ownership import contribution_owner_chain
@@ -132,7 +135,10 @@ from perdura.infra.persistence.context.layout import (
 from perdura.infra.persistence.instance.store_layout import (
     instance_shared_blob_owners_root,
 )
-from perdura.infra.runtime.context_agent_creation import ContextAgentCreation
+from perdura.infra.runtime.context_agent_creation import (
+    ContextAgentCreation,
+    FolderApprovalRequired,
+)
 from perdura.infra.runtime.context_execution import (
     ExecuteCodeRun,
     SettleCodeRunCallback,
@@ -174,6 +180,7 @@ from perdura.infra.runtime.sandbox.process_boundary_resolver import (
     resolve_boundary_for_mode,
 )
 from perdura.infra.runtime.sandbox.process_env import build_task_process_environment
+from perdura.infra.telemetry.otel import get_tracer
 from perdura.kernel.communication.context_opening import parent_context_channel_id
 from perdura.kernel.communication.message_commands import (
     POST_MESSAGE,
@@ -189,6 +196,7 @@ from perdura.kernel.communication.models import (
 )
 from perdura.kernel.communication.queries import (
     channel_by_id,
+    context_operator_channel,
     interaction_response_for,
     members_for_channel,
     message_by_id,
@@ -626,7 +634,9 @@ class ContextCodeEffects:
             )
         if request.name in _CREATION_OPERATIONS:
             try:
-                created = await self._create_agent(request, origin, operation_id)
+                created = await self._create_agent(
+                    request, origin, operation_id, deadline
+                )
             except (OSError, ValueError, LookupError) as refusal:
                 return RecordedSyscallFailure(
                     error=normalize_vfs_error(
@@ -952,7 +962,8 @@ class ContextCodeEffects:
         async with runtime.coordinator.hold():
             await runtime.configurations.require_context_access_held(self.context_id)
             state = await runtime.contexts.current(self.context_id)
-            if state.code_runs.running_claim(origin.claim_message_id) is None:
+            claim = state.code_runs.running_claim(origin.claim_message_id)
+            if claim is None:
                 raise PermissionError("A message requires its current CodeRun")
             communication = state.communication
             channel_id = intent.channel_id
@@ -1001,6 +1012,7 @@ class ContextCodeEffects:
                             occurred_at=runtime.clock(),
                             reply_to=reply_to,
                             origin=None,
+                            code_run_id=str(claim.code_run_id),
                         ),
                     ),
                     deadline=deadline,
@@ -1017,18 +1029,30 @@ class ContextCodeEffects:
         request: SyscallRequest,
         origin: OperationOrigin,
         operation_id: OperationId,
+        deadline: LocalDeadline,
     ) -> JsonObject:
+        if not isinstance(origin, CodeRunOperationOrigin):
+            raise PermissionError("Agent creation requires its current CodeRun")
         operation = ContextHostOperation(str(request.name))
         options = ContextCreateOptions.model_validate(request.arguments)
         async with self.runtime.coordinator.hold():
             state = await self.conversations.require_code_operation_held(
                 self.context_id, origin, operation_id, operation
             )
-            receipt = await self.creation.create_from_code_held(
-                state, options, operation, operation_id=operation_id
+            policy = await self.runtime.configurations.runtime_file_policy(state)
+            answer = await self.creation.create_from_code_held(
+                state,
+                options,
+                operation,
+                operation_id=operation_id,
+                instance_id=policy.instance_id,
             )
+            if isinstance(answer, FolderApprovalRequired):
+                answer = await self._ask_for_folder_held(
+                    state, answer, origin, operation_id, deadline
+                )
         return validate_json_object_projection(
-            receipt.model_dump(mode="json"), location="Agent creation receipt"
+            answer.model_dump(mode="json"), location="Agent creation receipt"
         )
 
     def _attacher(self, files: tuple[str, ...], target_id: ContextId) -> Attach | None:
@@ -1383,68 +1407,132 @@ class ContextCodeEffects:
         card = interaction_request(operation, arguments)
         channel_id = ChannelId(required_text(arguments, "channel_id"))
         runtime = self.runtime
+        async with runtime.coordinator.hold():
+            await runtime.configurations.require_context_access_held(self.context_id)
+            state = await runtime.contexts.current(self.context_id)
+            claim = state.code_runs.running_claim(origin.claim_message_id)
+            if claim is None:
+                raise PermissionError("A card requires its current CodeRun")
+            message_id = await self._post_card_held(
+                state,
+                card,
+                channel_id,
+                code_run_id=str(claim.code_run_id),
+                operation_id=operation_id,
+                deadline=deadline,
+            )
+        return {
+            "request_message_id": str(message_id),
+            "interaction_intent": card.intent.value,
+        }
+
+    async def _post_card_held(
+        self,
+        state: ContextState,
+        card: InteractionRequest,
+        channel_id: ChannelId,
+        *,
+        code_run_id: str,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> MessageId:
+        runtime = self.runtime
         sender = context_endpoint_id(self.context_id)
         command_id = CommandId(
             derive_intent_digest("native-code.card", str(operation_id))
         )
         message_id = derive_message_id(command_id, 0)
-        async with runtime.coordinator.hold():
-            await runtime.configurations.require_context_access_held(self.context_id)
-            state = await runtime.contexts.current(self.context_id)
-            if state.code_runs.running_claim(origin.claim_message_id) is None:
-                raise PermissionError("A card requires its current CodeRun")
-            communication = state.communication
-            if not communication.is_member(channel_id, sender):
-                raise PermissionError("This Agent is not a member of the Channel")
-            if not any(
-                resolve_endpoint_authority(member.endpoint.descriptor)
-                is MessageAuthority.USER
-                for member in members_for_channel(communication, channel_id)
-            ):
-                raise PermissionError("A card needs a person in the Channel")
-            if message_by_id(communication, message_id) is None:
-                policy = await runtime.configurations.runtime_file_policy(state)
-                channel = PermissionRequirement(
-                    object=ChannelPermissionObject(
-                        instance_id=policy.instance_id,
+        communication = state.communication
+        if not communication.is_member(channel_id, sender):
+            raise PermissionError("This Agent is not a member of the Channel")
+        if not any(
+            resolve_endpoint_authority(member.endpoint.descriptor)
+            is MessageAuthority.USER
+            for member in members_for_channel(communication, channel_id)
+        ):
+            raise PermissionError("A card needs a person in the Channel")
+        if message_by_id(communication, message_id) is not None:
+            return message_id
+        policy = await runtime.configurations.runtime_file_policy(state)
+        channel = PermissionRequirement(
+            object=ChannelPermissionObject(
+                instance_id=policy.instance_id,
+                context_id=self.context_id,
+                channel_id=channel_id,
+            ),
+            level=PermissionLevel.READ_WRITE,
+        )
+        decision = policy.resolve((channel,), ownership=(channel,))
+        if not decision.permits_effect:
+            raise PermissionDeniedError(
+                tuple(dict.fromkeys((*decision.denied, *decision.missing))),
+                refusal=decision.refusal,
+            )
+        await runtime.contexts.submit(
+            self.context_id,
+            Command(
+                command_id=command_id,
+                name=POST_MESSAGE,
+                data=PostCommunicationMessage(
+                    channel_id=channel_id,
+                    sender_endpoint_id=sender,
+                    content=InteractionRequestContent(
+                        kind=MessageContentKind.INTERACTION_REQUEST,
                         context_id=self.context_id,
-                        channel_id=channel_id,
+                        run_id=None,
+                        request=card,
                     ),
-                    level=PermissionLevel.READ_WRITE,
-                )
-                decision = policy.resolve((channel,), ownership=(channel,))
-                if not decision.permits_effect:
-                    raise PermissionDeniedError(
-                        tuple(dict.fromkeys((*decision.denied, *decision.missing))),
-                        refusal=decision.refusal,
-                    )
-                await runtime.contexts.submit(
-                    self.context_id,
-                    Command(
-                        command_id=command_id,
-                        name=POST_MESSAGE,
-                        data=PostCommunicationMessage(
-                            channel_id=channel_id,
-                            sender_endpoint_id=sender,
-                            content=InteractionRequestContent(
-                                kind=MessageContentKind.INTERACTION_REQUEST,
-                                context_id=self.context_id,
-                                run_id=None,
-                                request=card,
-                            ),
-                            attachments=(),
-                            message_id=message_id,
-                            occurred_at=runtime.clock(),
-                            reply_to=None,
-                            origin=None,
-                        ),
-                    ),
-                    deadline=deadline,
-                )
-        return {
-            "request_message_id": str(message_id),
-            "interaction_intent": card.intent.value,
-        }
+                    attachments=(),
+                    message_id=message_id,
+                    occurred_at=runtime.clock(),
+                    reply_to=None,
+                    origin=None,
+                    code_run_id=code_run_id,
+                ),
+            ),
+            deadline=deadline,
+        )
+        return message_id
+
+    async def _ask_for_folder_held(
+        self,
+        state: ContextState,
+        required: FolderApprovalRequired,
+        origin: CodeRunOperationOrigin,
+        operation_id: OperationId,
+        deadline: LocalDeadline,
+    ) -> ContextFolderApprovalPending:
+        """The card the waiting code reads: the open one, or one posted now."""
+
+        if required.pending_card is not None:
+            return ContextFolderApprovalPending(
+                folder_approval_id=required.pending_card
+            )
+        channel = context_operator_channel(state.communication, self.context_id)
+        claim = state.code_runs.running_claim(origin.claim_message_id)
+        if channel is None or claim is None:
+            raise PermissionError(
+                "Opening a workspace in a folder needs a person to approve it, "
+                "and no person reads this Agent's conversation"
+            )
+        # One answer opens one workspace, so the card offers no lasting grant.
+        return ContextFolderApprovalPending(
+            folder_approval_id=await self._post_card_held(
+                state,
+                ApprovalRequest(
+                    intent=InteractionIntent.APPROVAL,
+                    title=required.request.reason,
+                    permissions=(required.request,),
+                    goal_epoch=state.record.permission_goal_epoch,
+                    allow_task=False,
+                    allow_always=False,
+                ),
+                channel.definition.channel_id,
+                code_run_id=str(claim.code_run_id),
+                operation_id=operation_id,
+                deadline=deadline,
+            )
+        )
 
     def _own_card(
         self, state: ContextState, query: CodeCardQuery
@@ -2340,7 +2428,16 @@ class _ResidentCodeRuns:
         claim: CodeRunClaim,
         settle: SettleCodeRunCallback,
     ) -> CodeRunSettlement:
-        settlement = await self._execute(submission, claim)
+        origin = submission.inference_origin
+        with get_tracer().start_as_current_span(
+            "code_run",
+            attributes={
+                "perdura.context_id": str(self._owner),
+                "perdura.code_run_id": str(claim.code_run_id),
+                **({} if origin is None else {"perdura.run_id": str(origin.run_id)}),
+            },
+        ):
+            settlement = await self._execute(submission, claim)
         namespace = None
         async with self._commit:
             # A cancelled CodeRun was stopped because its authority, goal or

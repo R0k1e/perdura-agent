@@ -517,3 +517,43 @@ def denied_permission_request(
         ):
             return posted
     return None
+
+
+def context_approval_cards(
+    state: CommunicationState,
+    *,
+    context_id: ContextId,
+    goal_epoch: int,
+    requirement: PermissionRequirement,
+) -> tuple[PostedCommunicationMessage, ...]:
+    """The approvals this Context's code asked for exactly this object, newest first."""
+
+    return tuple(
+        posted
+        for posted in reversed(state.messages)
+        if isinstance(posted.content, InteractionRequestContent)
+        and posted.content.context_id == context_id
+        and posted.content.run_id is None
+        and posted.content.subscription_id is None
+        and isinstance(posted.content.request, ApprovalRequest)
+        and posted.content.request.goal_epoch == goal_epoch
+        and any(
+            requirement in permission.requirements
+            for permission in posted.content.request.permissions
+        )
+    )
+
+
+def approval_answer(
+    state: CommunicationState, request_message_id: MessageId
+) -> ApprovalResponse | None:
+    """What the person answered on one approval card; None while it is open."""
+
+    answer = interaction_response_for(state, request_message_id)
+    if (
+        answer is None
+        or not isinstance(answer.content, InteractionResponseContent)
+        or not isinstance(answer.content.response, ApprovalResponse)
+    ):
+        return None
+    return answer.content.response
