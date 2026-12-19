@@ -151,6 +151,17 @@ class DownloadDestination:
     async def prepare(
         cls, path: str, ctx: DownloadDestinationAuthority
     ) -> "DownloadDestination":
+        try:
+            return await cls._prepare_once(path, ctx)
+        except FileExistsError:
+            # A concurrent download created the missing directory before this
+            # one admitted its creation; it is now reached as an existing target.
+            return await cls._prepare_once(path, ctx)
+
+    @classmethod
+    async def _prepare_once(
+        cls, path: str, ctx: DownloadDestinationAuthority
+    ) -> "DownloadDestination":
         directory = None
         creation = None
         try:
@@ -197,11 +208,27 @@ class DownloadDestination:
         if entry is None:
             raise ValueError("Download destination has no acquired source")
         try:
-            admission = await ctx.admit_filesystem(
-                entry,
-                required_access=FileAccess.READ_WRITE,
-                extent=FilesystemObjectExtent.DIRECTORY,
-            )
+            try:
+                admission = await ctx.admit_filesystem(
+                    entry,
+                    required_access=FileAccess.READ_WRITE,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                )
+            except FileExistsError:
+                if self.creation is None or entry is not self.creation:
+                    raise
+                # A concurrent download created the directory since this one
+                # was prepared; it is now reached as an existing target.
+                self.creation.close()
+                self.creation = None
+                self.directory = ctx.prepare_filesystem_target(
+                    self.path, extent=FilesystemObjectExtent.DIRECTORY
+                )
+                admission = await ctx.admit_filesystem(
+                    self.directory,
+                    required_access=FileAccess.READ_WRITE,
+                    extent=FilesystemObjectExtent.DIRECTORY,
+                )
         except BaseException:
             self.close()
             raise
