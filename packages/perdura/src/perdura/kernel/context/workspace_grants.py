@@ -94,14 +94,6 @@ def apply_workspace_grant(
     return state.model_copy(update={"workspace_grants": granted})
 
 
-def end_workspace_grants(state: ContextState) -> ContextState:
-    """Drop every workspace grant; the caller advances the epoch."""
-
-    if not state.workspace_grants:
-        return state
-    return state.model_copy(update={"workspace_grants": ()})
-
-
 def workspace_grant_fact(
     *,
     state: ContextState,

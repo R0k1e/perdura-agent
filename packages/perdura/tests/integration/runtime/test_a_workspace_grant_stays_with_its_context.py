@@ -226,6 +226,10 @@ _GRAND = "GRAND-READER-5d1"
 _IDLE = tuple(execute_python_turn("Waiting.", "await suspend()") for _ in range(6))
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only a fixed child marker split in two and a variable name are quoted into this agents.create producer.",
+)
 def _create(marker: str, variable: str) -> str:
     head, tail = marker.split("-", 1)
     return f"{variable} = await agents.create({head!r} + '-' + {tail!r} + ': read.')\n"
