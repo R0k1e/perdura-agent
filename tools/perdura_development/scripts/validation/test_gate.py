@@ -49,7 +49,7 @@ from perdura.infra.plugin.builtin_declaration_documents import (
 from perdura.infra.runtime.execution.task_environment import (
     require_shared_task_environment,
 )
-from prepared_environment import preparation_root
+from prepared_environment import preparation_root, prepared_runtime_cache_lease
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from repository_bytecode_cache import (
     restore_repository_bytecode,
@@ -4530,7 +4530,10 @@ def _run_dedicated_inventory(
     if validate_only:
         typer.echo(f"mode={mode} result=validated pytest_started=false")
         return
-    with _temporary_root(GateMode.TARGETED) as temporary_root:
+    with (
+        prepared_runtime_cache_lease(REPO_ROOT),
+        _temporary_root(GateMode.TARGETED) as temporary_root,
+    ):
         environment = _temporary_environment(temporary_root)
         environment["PERDURA_LOCAL_TEST_POLICY"] = "0"
         _build_dashboard_release_input()
@@ -4710,7 +4713,10 @@ def targeted(
     if validate_only:
         typer.echo("mode=targeted result=validated")
         return
-    with _temporary_root(mode) as temporary_root:
+    with (
+        prepared_runtime_cache_lease(REPO_ROOT),
+        _temporary_root(mode) as temporary_root,
+    ):
         with _temporary_directory(
             prefix="perdura-test-gate-targeted-",
             dir=os.fspath(temporary_root),
@@ -4898,7 +4904,10 @@ def changed(
     if not selected_targets and not front_end and not desktop:
         typer.echo("mode=changed result=nothing-selected pytest_started=false")
         return
-    with _temporary_root(mode) as temporary_root:
+    with (
+        prepared_runtime_cache_lease(REPO_ROOT),
+        _temporary_root(mode) as temporary_root,
+    ):
         environment = _temporary_environment(temporary_root)
         if front_end:
             _require_front_end_dependencies()
@@ -6808,6 +6817,26 @@ def _run_shard_plan(
     integration_observation: RamVolumeObservation | None = None,
     coverage_dir: Path | None = None,
     coverage_arguments: tuple[str, ...] = ("--no-cov",),
+) -> ShardPlanResult:
+    """Hold the shared cache from preflight through test process cleanup."""
+    with prepared_runtime_cache_lease(REPO_ROOT):
+        return _run_shard_plan_held(
+            plan,
+            marker_expression,
+            temporary_root,
+            integration_observation,
+            coverage_dir,
+            coverage_arguments,
+        )
+
+
+def _run_shard_plan_held(
+    plan: ShardPlan,
+    marker_expression: str,
+    temporary_root: Path,
+    integration_observation: RamVolumeObservation | None,
+    coverage_dir: Path | None,
+    coverage_arguments: tuple[str, ...],
 ) -> ShardPlanResult:
     """Run selected stages in one order, returning evidence only after success."""
     for planned_shard, planned_spec in (

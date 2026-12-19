@@ -638,9 +638,14 @@ def test_eviction_keeps_a_leased_entry_until_the_reader_releases_it(
         assert (other_entry / "marker").read_text(encoding="utf-8") == "other"
     finally:
         cache.release_reader(stream)
-    assert cache.evict_beyond_bound(current) == (
-        shared_task_environment_cache_key(other),
-    )
+    lock = cache.root / f"{shared_task_environment_cache_key(other)}.lock"
+    with lock.open("ab") as waiting_builder:
+        assert cache.evict_beyond_bound(current) == (
+            shared_task_environment_cache_key(other),
+        )
+        fcntl.flock(waiting_builder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with lock.open("ab") as new_builder, pytest.raises(BlockingIOError):
+            fcntl.flock(new_builder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     assert not other_entry.exists()
     assert (current_entry / "marker").read_text(encoding="utf-8") == "current"
 
