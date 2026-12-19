@@ -131,7 +131,7 @@ class WorkspaceListTool(Tool):
             kind=CallableExecutionKind.KERNEL_CALL,
             kernel_ops=frozenset({ContextHostOperation.LIST.value}),
         ),
-        description="List your open workspaces as AgentHandles; include_archived=True also lists closing and closed ones. Read lifecycle through state(). Perdura archives an idle workspace when it has no running work, open WorkItem, subscription, human wait or app; an open browser does not retain it. A message reopens an automatically archived workspace. reopen() reopens any archived workspace and the Agents its archive stopped; no revision is required.",
+        description="List your open workspaces as AgentHandles; include_archived=True also lists closing and closed ones. Read lifecycle through state(). A message reopens a workspace Perdura archived; one the person archived stays closed. reopen() reopens any archived workspace and the Agents its archive stopped; no revision is required.",
         signature="await workspace.list(*, include_archived: bool = False) -> list[AgentHandle]",
         tier=ToolTier.NAMED,
         call_kind=ToolCallKind.HANDLE_FACTORY,

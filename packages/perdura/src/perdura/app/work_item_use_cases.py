@@ -23,6 +23,10 @@ from perdura.app.application_boundary import (
 )
 from perdura.app.context_actor_access import ContextLogAdvanceSubscription
 from perdura.app.context_delegation import delegation_result, operator_delegation
+from perdura.app.reclaimed_workspace_reopening import (
+    OperatorWorkspaceSenders,
+    deliver_to_workspace,
+)
 from perdura.contracts.public.work_items import (
     WorkItemDelegated,
     WorkItemDelegateRequest,
@@ -88,8 +92,14 @@ def _view(item: WorkItemRecord) -> WorkItemResultView:
 
 
 class WorkItemUseCases:
-    def __init__(self, *, runtime: WorkItemRuntime) -> None:
+    def __init__(
+        self,
+        *,
+        runtime: WorkItemRuntime,
+        reopen_reclaimed: OperatorWorkspaceSenders | None = None,
+    ) -> None:
         self._runtime = runtime
+        self._reopen_reclaimed = reopen_reclaimed
 
     async def delegate(
         self,
@@ -109,12 +119,30 @@ class WorkItemUseCases:
             )
             if not isinstance(command.data, ReceiveDelegation):
                 raise TypeError("Operator delegation builds a receive command")
-            async with self._runtime.hold():
+            work_item_id = command.data.work_item_id
+
+            async def admit() -> tuple[ContextState, ContextId | None]:
                 state = await self._runtime.snapshot(call.call, context_id)
-                if state.work.get(command.data.work_item_id) is None:
+                # A repeated request reopens nothing.
+                held = state.work.get(work_item_id) is not None
+                return state, None if held else context_id
+
+            async def deliver(
+                state: ContextState, _restored: ContextState | None
+            ) -> WorkItemDelegated:
+                if state.work.get(work_item_id) is None:
                     await self._runtime.submit(call, context_id, command)
-            return WorkItemDelegated(
-                context_id=context_id, work_item_id=command.data.work_item_id
+                return WorkItemDelegated(
+                    context_id=context_id, work_item_id=work_item_id
+                )
+
+            return await deliver_to_workspace(
+                self._runtime.hold,
+                None
+                if self._reopen_reclaimed is None
+                else self._reopen_reclaimed.sender(call),
+                admit,
+                deliver,
             )
 
         return await boundary_result(write)

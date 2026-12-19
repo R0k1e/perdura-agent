@@ -26,6 +26,7 @@ from perdura.app.context_runtime_queries import ContextRuntimeQueries
 from perdura.app.context_transport_preparation import ContextTransportPreparation
 from perdura.app.context_use_cases import ContextUseCases
 from perdura.app.file_use_cases import FileUseCases
+from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.plugin.activation import PluginRuntimeLifecycle
 from perdura.app.plugin.use_cases import PluginUseCases
 from perdura.app.plugin_asset_access import PluginAssetGrantAuthority
@@ -497,6 +498,15 @@ async def native_external_runs(
                         deadline=lambda: create_local_deadline(5),
                         execution_config=resolved_execution_config,
                         resources=resources,
+                        reopening=InboundWorkspaces(
+                            coordinator=coordinator,
+                            contexts=contexts,
+                            commands=commands,
+                            lineage_for_held=configurations.lineage_for_held,
+                            directory=lambda: actor.state.contexts,
+                            clock=control.command_time,
+                            deadline=lambda: create_local_deadline(5),
+                        ),
                     )
                     if recover:
                         await creation.reconcile()

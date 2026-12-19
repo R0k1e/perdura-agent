@@ -34,7 +34,7 @@ from perdura.abi.plugin.permission import (
 )
 from perdura.abi.resource_attachment import ResourceAttachment
 from perdura.abi.tool.availability import AgentRole
-from perdura.app.context_actor_access import ContextAccessDenied
+from perdura.app.context_actor_access import ContextAccessDenied, ContextNotFoundError
 from perdura.app.context_admission import ContextAdmissionCoordinator
 from perdura.app.context_command_admission import (
     ContextCommandActorPort,
@@ -46,6 +46,10 @@ from perdura.app.context_delegation import (
     idle_work_reminder,
 )
 from perdura.app.context_runtime_queries import ContextRuntimeQueries
+from perdura.app.reclaimed_workspace_reopening import (
+    ReclaimedWorkspaceSender,
+    deliver_to_workspace,
+)
 from perdura.app.resource_use_cases import ResourceApplicationService
 from perdura.kernel.communication.context_opening import (
     operator_channel_id,
@@ -209,7 +213,9 @@ class ContextConversationDispatcher:
         deadline: Callable[[], LocalDeadline],
         execution_config: StepExecutionConfig,
         resources: Callable[[ContextId], ResourceApplicationService],
+        reopening: ReclaimedWorkspaceSender,
     ) -> None:
+        self._reopening = reopening
         self._contexts = contexts
         self._definitions = definitions
         self._commands = commands
@@ -565,7 +571,9 @@ class ContextConversationDispatcher:
     ) -> MessageId:
         """Post one message from this Agent into an Agent directly below it."""
 
-        async with self._coordinator.hold():
+        receiver_id = request.context_id
+
+        async def admit() -> tuple[ContextState, ContextId]:
             state = await self._require_code_operation(
                 context_id, origin, operation_id, ContextHostOperation.SEND
             )
@@ -576,15 +584,21 @@ class ContextConversationDispatcher:
                 != request
             ):
                 raise ContextAccessDenied("send requires its current CodeRun operation")
-            receiver_id = request.context_id
+            target = await self._contexts.current(receiver_id)
+            if target.record.parent_context_id != context_id:
+                raise ContextAccessDenied(
+                    "send reaches only the Agents directly below you"
+                )
+            return state, receiver_id
+
+        async def deliver(
+            state: ContextState, _restored: ContextState | None
+        ) -> MessageId:
             await self._configurations.require_context_access_held(receiver_id)
             receiver = await self._contexts.current(receiver_id)
             channel_id = parent_context_channel_id(receiver_id, context_id)
             sender = context_endpoint_id(context_id)
-            if (
-                receiver.record.parent_context_id != context_id
-                or not receiver.communication.is_member(channel_id, sender)
-            ):
+            if not receiver.communication.is_member(channel_id, sender):
                 raise ContextAccessDenied(
                     "send reaches only the Agents directly below you"
                 )
@@ -636,6 +650,10 @@ class ContextConversationDispatcher:
             )
             return message_id
 
+        return await deliver_to_workspace(
+            self._coordinator.hold, self._reopening, admit, deliver
+        )
+
     async def delegate_from_code_operation(
         self,
         context_id: ContextId,
@@ -646,7 +664,7 @@ class ContextConversationDispatcher:
     ) -> WorkItemRecord:
         """Delegate the task one CodeRun operation asked for."""
 
-        async with self._coordinator.hold():
+        async def admit() -> tuple[tuple[ContextState, CodeRunClaim], ContextId | None]:
             state = await self._require_code_operation(
                 context_id, origin, operation_id, ContextHostOperation.DELEGATE
             )
@@ -660,27 +678,30 @@ class ContextConversationDispatcher:
             claim = state.code_runs.running_claim(origin.claim_message_id)
             if claim is None:
                 raise ContextAccessDenied("delegate requires a current CodeRun claim")
+            try:
+                target = await self._contexts.current(request.context_id)
+            except ContextNotFoundError:
+                # The delivery below refuses it with its own reason.
+                return (state, claim), None
+            below = target.record.parent_context_id == context_id
+            return (state, claim), request.context_id if below else None
+
+        async def deliver(
+            admitted: tuple[ContextState, CodeRunClaim], _restored: ContextState | None
+        ) -> WorkItemRecord:
+            state, claim = admitted
             return await self._delegate_held(
-                state, claim, operation_id, request, operation.requested_at, attach
+                state,
+                claim,
+                operation_id,
+                request,
+                state.current_operations.require(operation_id).requested_at,
+                attach,
             )
 
-    async def delegate_for_claim(
-        self,
-        claim: CodeRunClaim,
-        operation_id: OperationId,
-        request: ContextDelegateRequest,
-        *,
-        occurred_at: OccurredAt,
-        attach: Attach | None = None,
-    ) -> WorkItemRecord:
-        """Delegate one task for a running CodeRun of the delegating Agent."""
-
-        async with self._coordinator.hold():
-            await self._configurations.require_context_access_held(claim.context_id)
-            state = await self._contexts.current(claim.context_id)
-            return await self._delegate_held(
-                state, claim, operation_id, request, occurred_at, attach
-            )
+        return await deliver_to_workspace(
+            self._coordinator.hold, self._reopening, admit, deliver
+        )
 
     async def _delegate_held(
         self,
@@ -812,7 +833,7 @@ class ContextConversationDispatcher:
             or not isinstance(posted.content, TextMessageContent)
         ):
             return False
-        requests = {
+        delegated = {
             item.delegation.request_message_id: item.delegation
             for item in receiver.work.items
             if item.delegation is not None
@@ -828,7 +849,7 @@ class ContextConversationDispatcher:
             if routed is not None and routed.channel_id == operator:
                 reply_to = routed.message_id
                 break
-            delegation = requests.get(cursor)
+            delegation = delegated.get(cursor)
             if delegation is not None:
                 reply_to = delegation.anchor_message_id
                 break

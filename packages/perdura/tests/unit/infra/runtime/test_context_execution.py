@@ -23,7 +23,10 @@ from helpers.native_run_execution import (
 from helpers.python_values import encoded_python_value, python_value_ref
 from helpers.runtime_budgets import RUNTIME_OBSERVATION_BUDGET_SECONDS
 from perdura.abi.context import ContextControlAction, ContextLifecycle
-from perdura.abi.execution.context_operations import ContextDelegateRequest
+from perdura.abi.execution.context_operations import (
+    ContextDelegateRequest,
+    ContextHostOperation,
+)
 from perdura.abi.execution.developer_diagnostic import DeveloperDiagnostic
 from perdura.abi.execution.filesystem_identity import FilesystemNamespace
 from perdura.abi.execution.run_phase import RunPhase
@@ -61,6 +64,7 @@ from perdura.app.code_run_submission import record_inference_end, submit_model_c
 from perdura.app.context_actor_access import (
     ContextLogAdvanceSubscription,
 )
+from perdura.app.context_conversation_dispatch import ContextConversationDispatcher
 from perdura.app.context_export_reads import ContextExportReads
 from perdura.app.context_step_admission import ContextStepAdmission
 from perdura.contracts.public.context_creation import ContextCreated
@@ -146,7 +150,7 @@ from perdura.kernel.context.work.models import (
     StartWorkItem,
     WorkItemOrigin,
 )
-from perdura.kernel.context.work.records import WorkPhase, WorkReturn
+from perdura.kernel.context.work.records import WorkItemRecord, WorkPhase, WorkReturn
 from perdura.kernel.execution.agent_projection import build_dashboard_work_items
 from perdura.kernel.execution.agent_prompt_segments import RetainedDefinitionSegment
 from perdura.kernel.execution.committed_step_executor import CommittedStepExecution
@@ -2659,6 +2663,59 @@ async def test_deterministic_step_preparation_failure_stops_without_retry(
         assert step.terminal.kind is StepTerminalKind.ERROR
 
 
+async def _delegate_from_code(
+    contexts: ContextSupervisor,
+    conversation: ContextConversationDispatcher,
+    claim: CodeRunClaim,
+    identity: str,
+    request: ContextDelegateRequest,
+) -> WorkItemRecord:
+    """Delegate through the operation a running CodeRun's syscall records."""
+
+    now = OccurredAt(time())
+    origin = CodeRunOperationOrigin(claim_message_id=claim.claim_id)
+    operation_id = OperationId(identity)
+    await contexts.submit(
+        claim.context_id,
+        Command(
+            command_id=CommandId(f"request-{identity}"),
+            name=RECORD_SYSCALL_REQUEST,
+            data=RecordSyscallRequest(
+                operation_id=operation_id,
+                context_id=claim.context_id,
+                run_id=None,
+                origin=origin,
+                request=SyscallRequest(
+                    name=SyscallName(ContextHostOperation.DELEGATE),
+                    arguments=request.model_dump(mode="json"),
+                    result_authority=MessageAuthority.RUNTIME,
+                ),
+                message_id=MessageId(f"requested-{identity}"),
+                occurred_at=now,
+                deadline_at=None,
+                host_handle_source_operation_id=None,
+            ),
+        ),
+        deadline=create_local_deadline(2),
+    )
+    await contexts.submit(
+        claim.context_id,
+        Command(
+            command_id=CommandId(f"started-{identity}"),
+            name=RECORD_SYSCALL_EXECUTION_STARTED,
+            data=RecordSyscallExecutionStarted(
+                operation_id=operation_id,
+                message_id=MessageId(f"started-{identity}"),
+                occurred_at=now,
+            ),
+        ),
+        deadline=create_local_deadline(2),
+    )
+    return await conversation.delegate_from_code_operation(
+        claim.context_id, origin, operation_id, request
+    )
+
+
 async def _record_unsettled_code_effects(
     contexts: ContextSupervisor, claim: CodeRunClaim, now: OccurredAt
 ) -> None:
@@ -3236,11 +3293,12 @@ async def _delegate_two_requests(
         assert submission.inference_origin is not None
         anchor = submission.inference_origin.input_message_id
         workspace, task = routes[anchor]
-        item = await opened.conversation.delegate_for_claim(
+        item = await _delegate_from_code(
+            opened.contexts,
+            opened.conversation,
             claim,
-            OperationId(f"delegate-{anchor}"),
+            f"delegate-{anchor}",
             ContextDelegateRequest(context_id=workspace, task=task),
-            occurred_at=_now(),
         )
         delegated[anchor] = item.work_item_id
         return CodeRunSettlement(claim=claim, outcome=CodeRunOutcome.SUCCEEDED)

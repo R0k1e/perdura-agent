@@ -1,9 +1,10 @@
-"""Perdura reclaims a workspace whose Agent finished and that nothing still uses.
+"""Perdura closes a Context whose Agent finished and that nothing still uses.
 
-An Agent ends its execution with return or RunFailed; it never closes itself.
-Archiving a finished workspace is Perdura's: the residency reconcile loop asks
-this rule about every open workspace at each log advance and at Host start, and
-a workspace that qualifies closes through the one archive cascade. Nothing is
+No Agent closes itself. On the CodeRun runtime a workspace persists until the
+person archives it, and Perdura closes an idle child Agent; on the Step runtime
+it closes a settled workspace. The residency reconcile loop asks this rule
+about every open Context of that layer at each log advance and at Host start,
+and one that qualifies closes through the one archive cascade. Nothing is
 deleted and no timer is involved. A reclaim is told apart from a person's
 archive by its close Command identity, so a message can reopen it.
 """
@@ -129,9 +130,14 @@ def _quiet(
 
     # A parked execution counts as settled here: what could wake it, other
     # than a new message, is each checked below.
-    if state.record.paused or any(
-        run.phase not in _SETTLED_EXECUTIONS for run in state.runs
+    if (
+        state.record.paused
+        or state.code_runs.pending
+        or any(run.phase not in _SETTLED_EXECUTIONS for run in state.runs)
     ):
+        return False
+    # The end of a task it delegated still has to reach it.
+    if any(delegation.outcome is None for delegation in state.delegations):
         return False
     # The runtime's own instruction watches live only while an execution does;
     # what the Agent subscribed is what keeps a workspace going.
@@ -253,8 +259,12 @@ class WorkspaceReclaim:
         coordinator: ContextAdmissionCoordinator,
         deadline: Callable[[], LocalDeadline],
         clock: Callable[[], OccurredAt],
+        layer: AgentRole,
         busy: Callable[[ContextId], bool] = lambda _context_id: False,
     ) -> None:
+        # On the CodeRun runtime a workspace persists and Perdura closes its
+        # idle child Agents; on the Step runtime it closes settled workspaces.
+        self._layer = layer
         self._busy = busy
         self._contexts = contexts
         self._definitions = definitions
@@ -266,11 +276,27 @@ class WorkspaceReclaim:
         self._deadline = deadline
         self._clock = clock
 
+    async def _awaited_by_parent(self, state: ContextState) -> bool:
+        """Whether its parent delegated work it has not yet received the end of."""
+
+        parent_id = state.record.parent_context_id
+        if parent_id is None:
+            return False
+        try:
+            parent = await self._contexts.current(parent_id)
+        except ContextRuntimeUnavailableError:
+            return True
+        return any(
+            delegation.receiver_context_id == state.record.context_id
+            and delegation.outcome is None
+            for delegation in parent.delegations
+        )
+
     async def __call__(self, context_id: ContextId) -> bool:
-        """Close a settled, unused workspace; return whether a close was requested."""
+        """Close a settled, unused Context; return whether a close was requested."""
 
         entry = self._directory().entry(context_id)
-        if entry is None or entry.intent.layer is not AgentRole.WORKSPACE:
+        if entry is None or entry.intent.layer is not self._layer:
             return False
         async with self._coordinator.hold():
             workspace = await self._contexts.current(context_id)
@@ -281,6 +307,8 @@ class WorkspaceReclaim:
             # settled once every Agent in it is.
             container = not record.instructions and not workspace.runs
             if not container and not _reclaimable(workspace):
+                return False
+            if await self._awaited_by_parent(workspace):
                 return False
             directory = self._directory()
             members = [workspace]

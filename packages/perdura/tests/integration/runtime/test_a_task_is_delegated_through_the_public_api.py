@@ -31,6 +31,11 @@ from perdura.sdk import (
 )
 from returns.result import Success
 
+from tools.perdura_development.scripts.validation.local_launch_contract import (
+    LaunchEffect,
+    local_launch_effect,
+)
+
 pytestmark = pytest.mark.contract_family("runtime.execution")
 
 _RETURNS = {
@@ -47,6 +52,10 @@ async def _requests_settle(inference: QueuedInferenceServer) -> None:
     )
 
 
+@local_launch_effect(
+    LaunchEffect.DATA_ONLY,
+    reason="Only the repr-quoted id of the delegated WorkItem is inserted into the fixed completion program.",
+)
 @pytest.mark.anyio
 async def test_a_delegated_task_returns_its_result_to_the_operator(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

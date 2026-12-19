@@ -9,6 +9,7 @@ from anyio import to_thread
 from perdura.abi.execution.deadline import LocalDeadline
 from perdura.abi.plugin.data_plane_binding import OwnedDataPlaneSurfaceBinding
 from perdura.abi.plugin.module_reference import package_module_reference
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.communication_catch_up import CommunicationCatchUp
 from perdura.app.config.experiment import ExperimentConfig
 from perdura.app.config.final_bootstrap import FinalBootstrapConfig
@@ -178,6 +179,7 @@ def compose_context_lifecycle_services(
     enrich_committed_im_event: CommittedIMIngressEnricher,
     inbound_workspaces: InboundWorkspaces,
     task_environment_registry: TaskEnvironmentRegistry,
+    reclaimed_layer: AgentRole,
 ) -> tuple[
     ContextRunClosing,
     ContextResidencyCoordinator,
@@ -232,6 +234,7 @@ def compose_context_lifecycle_services(
             deadline=execution_deadline,
             clock=execution_clock,
             busy=context_observers.naming_in_flight,
+            layer=reclaimed_layer,
         ),
         reclaim_cache=reclaim_package_roots,
         evict_environment=lambda context_id, still_closed: (

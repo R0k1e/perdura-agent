@@ -1,4 +1,7 @@
-"""Perdura's own authority in the one delivery entry, for a message from outside.
+"""Perdura's own authority in the one delivery entry.
+
+It serves a message from outside, and the sends and delegations of CodeRuns,
+whose operation the conversation dispatcher has already checked.
 
 An inbound IM message reaches the Context its conversation is bound to. When
 that Context is in a workspace Perdura reclaimed, the message restores the
@@ -45,7 +48,8 @@ class InboundWorkspaces:
 
     It is both the entry's sender and its restore ports: an inbound message has
     no caller of its own, and its conversation binding already chose the
-    Context it reaches.
+    Context it reaches. A CodeRun's send or delegation reaches only an Agent
+    directly below its own, which its caller checks before the entry restores.
     """
 
     coordinator: ContextAdmissionCoordinator

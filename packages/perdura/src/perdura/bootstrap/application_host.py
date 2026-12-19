@@ -54,6 +54,7 @@ from perdura.abi.runtime_diagnostics import (
     RuntimeDiagnosticDraft,
     TracingCaptureRuntimeConfig,
 )
+from perdura.abi.tool.availability import AgentRole
 from perdura.app.app_command_ports import AppCommandDispatcher, RunAppShellInvocation
 from perdura.app.application_services import (
     ApplicationServices,
@@ -1692,6 +1693,8 @@ async def _open_instance_runtime_capabilities(
             admission=context.admission,
             settings=settings,
         )
+        # The CodeRun runtime; the Step runtime otherwise.
+        code_runtime = os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME") == "1"
         inbound_workspaces = InboundWorkspaces(
             coordinator=context.admission,
             contexts=context.actors,
@@ -1840,7 +1843,7 @@ async def _open_instance_runtime_capabilities(
                                 dashboard_url=dashboard_url,
                             ),
                         )
-                        if os.environ.get("PERDURA_EXPERIMENTAL_ASYNC_RUNTIME") == "1"
+                        if code_runtime
                         else None
                     ),
                 )
@@ -1924,6 +1927,9 @@ async def _open_instance_runtime_capabilities(
                         enrich_committed_im_event=enrich_committed_im_event,
                         inbound_workspaces=inbound_workspaces,
                         task_environment_registry=task_environment_registry,
+                        reclaimed_layer=(
+                            AgentRole.CHILD if code_runtime else AgentRole.WORKSPACE
+                        ),
                     )
                 )
                 email_restore = partial(
@@ -2135,7 +2141,10 @@ async def _build_application_services(
         ),
         context_creation=context_creation,
         work_items=WorkItemUseCases(
-            runtime=capabilities.execution_authorities.operator
+            runtime=capabilities.execution_authorities.operator,
+            reopen_reclaimed=ReclaimedWorkspaceMessages(
+                capabilities.execution_authorities.operator
+            ),
         ),
         history=MessageHistoryUseCases(
             LocalMessageHistoryReads(

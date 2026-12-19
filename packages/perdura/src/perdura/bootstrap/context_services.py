@@ -48,6 +48,7 @@ from perdura.app.dashboard_search import DashboardSearchUseCases
 from perdura.app.dashboard_search_sources import DashboardSearchSources
 from perdura.app.event_use_cases import EventUseCases
 from perdura.app.file_use_cases import FileApplicationService, FileUseCases
+from perdura.app.inbound_workspace_delivery import InboundWorkspaces
 from perdura.app.interaction_use_cases import (
     InteractionApplicationService,
     SecretInteractionApplicationService,
@@ -438,6 +439,15 @@ def compose_context_file_services(
             configurations=context_configurations,
             coordinator=context_admission,
             deadline=context_deadline,
+            reopening=InboundWorkspaces(
+                coordinator=context_admission,
+                contexts=contexts,
+                commands=context_commands,
+                lineage_for_held=context_configurations.lineage_for_held,
+                directory=lambda: runtime.state.contexts,
+                clock=runtime.command_time,
+                deadline=context_deadline,
+            ),
         ),
     )
     export_reads = ContextExportReads(port=library, coordinator=context_admission)
