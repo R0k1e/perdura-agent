@@ -103,12 +103,13 @@ class StepInterruptionEvidence(BaseModel):
 
 
 class StepInterruptedByHostStop(RuntimeError):
-    """This Host's stop ended the Step's model request before it had an outcome.
+    """This Host's stop ended the Step before its code ran.
 
-    The request was retrying or in flight, so its failure is the stop, not the
-    provider's answer. Nothing is recorded for it: the decision stays started
-    and the Step stays open, and the next start recovers it as an interrupted
-    Step, exactly like a Step lost with its process.
+    Either the model request was retrying or in flight, so its failure is the
+    stop and not the provider's answer, or the stop kept the Step's sandbox
+    from starting, so the missing process is the stop and not a crash. Nothing
+    is recorded for it: the Step stays open, and the next start recovers it as
+    an interrupted Step, exactly like a Step lost with its process.
     """
 
 

@@ -61,6 +61,7 @@ from perdura.kernel.execution.namespace_observation import (
     StepNamespaceObservation,
 )
 from perdura.kernel.execution.namespace_transport import encode_generation
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.execution.step_namespace_generations import (
     PublishedStepNamespaceGenerations,
     WithdrawnStepNamespaceGenerations,
@@ -715,6 +716,61 @@ async def test_step_after_recovery_counts_against_the_restored_generation_not_em
         variables=1, functions=0, handles=0
     )
     assert runtime.restored == [recovered_payload]
+
+
+class _StoppedRestoreRuntime(_Runtime):
+    async def restore_namespace(
+        self,
+        payload: bytes,
+        source_step_terminal_message_id: MessageId,
+        *,
+        expected_step_terminal_message_id: MessageId,
+        environment_replaced: bool,
+    ) -> None:
+        del payload, source_step_terminal_message_id
+        del expected_step_terminal_message_id, environment_replaced
+        raise StepInterruptedByHostStop("the host stop ended the sandbox start")
+
+
+@pytest.mark.anyio
+async def test_a_host_stop_during_restore_is_not_a_failed_generation() -> None:
+    reference = NamespaceGenerationRef(
+        step_terminal_message_id=MessageId("step-started-0:terminal"),
+        manifest_sha256=NamespaceManifestChecksum("2" * 64),
+    )
+    runtime = _StoppedRestoreRuntime()
+    observer = _CheckpointObserver()
+    executor = build_committed_step_executor(
+        context_id=ContextId("context-1"),
+        run_id=RunId("run-1"),
+        attempt=AttemptOrdinal(2),
+        runtime=runtime,
+        generations=PublishedStepNamespaceGenerations(
+            context_id=ContextId("context-1"),
+            run_id=RunId("run-1"),
+            generation_store=_CheckpointStore(
+                restored=NamespaceGenerationRead(
+                    reference=reference, payload=b"generation"
+                )
+            ),
+            generation_observer=observer,
+            recovery_generations=(
+                NamespaceLineageEntry(
+                    run_id=RunId("run-1"),
+                    step_id=StepId("step-0"),
+                    generation=reference,
+                ),
+            ),
+        ),
+    )
+
+    with pytest.raises(StepInterruptedByHostStop):
+        await executor.execute(
+            _directive(step_index=1), execution_deadline=create_local_deadline(60.0)
+        )
+
+    assert observer.failures == []
+    assert runtime.executions == []
 
 
 @pytest.mark.anyio

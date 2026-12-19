@@ -427,6 +427,9 @@ driver that still owes it. The Context stays closing until a later close
 confirms the removal and the live release. One release failure does not skip
 the others. A dispatch in progress gets the existing bounded settlement
 opportunity.
+A Step whose model request, sandbox start or sandbox preparation the Host stop
+ends has no outcome: its Step and Run stay open, no recovery attempt is spent,
+and the next start recovers the Step as it recovers one lost with its process.
 A process lost before settlement leaves interrupted CodeRuns for recovery,
 never a fabricated terminal result.
 

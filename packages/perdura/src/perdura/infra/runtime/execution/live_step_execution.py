@@ -499,7 +499,7 @@ class LiveAgentStepExecution:
     ) -> StepExecutionReport | None:
         if not self._started:
             if provider_stop_marked():
-                raise SandboxCrashError(
+                raise StepInterruptedByHostStop(
                     "sandbox start refused: the host stop is already marked"
                 )
             try:
@@ -1055,6 +1055,17 @@ class LiveAgentStepExecution:
         *,
         stage: str,
     ) -> StepExecutionReport:
+        """Report a sandbox that died before the Step's code ran.
+
+        Once the Host stop is marked, the stop and not the sandbox ended this
+        Step, so it has no report and the next start recovers it.
+        """
+
+        if provider_stop_marked():
+            await self._close_dead_sandbox(execution.step_id, stage=stage)
+            raise StepInterruptedByHostStop(
+                f"the host stop ended the sandbox during {stage}"
+            ) from crash
         logger.warning(
             "LiveAgentStepExecution stage={} outcome=sandbox_stopped "
             "run_id={} step_id={} step_index={} error={}",
@@ -1230,10 +1241,17 @@ class LiveAgentStepExecution:
         if not self._started:
             if provider_stop_marked():
                 await self._sandbox.close()
-                raise SandboxCrashError(
+                raise StepInterruptedByHostStop(
                     "sandbox start refused: the host stop is already marked"
                 )
-            await self._sandbox.start()
+            try:
+                await self._sandbox.start()
+            except SandboxCrashError as crash:
+                if provider_stop_marked():
+                    raise StepInterruptedByHostStop(
+                        "the host stop ended the sandbox start"
+                    ) from crash
+                raise
             self._started = True
         generation = decode_generation(payload)
         plan = await plan_handle_recovery(

@@ -64,6 +64,10 @@ from perdura.abi.plugin.provider import (
     ProviderErrorCode,
     UsageMetrics,
 )
+from perdura.abi.plugin.provider_stream_liveness import (
+    ProviderStop,
+    bind_provider_stop,
+)
 from perdura.abi.tool.availability import AgentRole
 from perdura.abi.tool.handle_status import (
     HandleStates,
@@ -143,6 +147,7 @@ from perdura.kernel.execution.sandbox_errors import (
     SandboxCrashError,
     SandboxExecDeadlineExceeded,
 )
+from perdura.kernel.execution.step_interruption import StepInterruptedByHostStop
 from perdura.kernel.execution.step_report import STEP_REPORT
 from perdura.kernel.execution.step_report_transform import StepReportPresentation
 from perdura.kernel.messaging.command import Command
@@ -2415,3 +2420,93 @@ async def test_an_exact_restore_without_a_replacement_adds_no_recovery() -> None
     await _run(runtime, _execution())
 
     assert _namespace_recovery_body(resolver.snapshots[0]) is None
+
+
+@dataclass
+class _StoppedSandbox(_Sandbox):
+    """Dies in one stage, optionally because the Host stop arrived during it."""
+
+    dies_in: str = "start"
+    stop: ProviderStop | None = None
+
+    def _die(self, stage: str) -> None:
+        if stage != self.dies_in:
+            return
+        if self.stop is not None:
+            self.stop.set()
+        raise SandboxCrashError(f"sandbox stopped in {stage}")
+
+    async def start(self) -> None:
+        await super().start()
+        self._die("start")
+
+    async def prepare_step(
+        self, preparation: StepRuntimePreparation
+    ) -> AgentDataPlaneNamespaceObservation:
+        self._die("prepare")
+        return await super().prepare_step(preparation)
+
+
+async def _restore(runtime: LiveAgentStepExecution) -> None:
+    await runtime.restore_namespace(
+        _published_generation(),
+        MessageId("step-terminal"),
+        expected_step_terminal_message_id=MessageId("step-terminal"),
+        environment_replaced=False,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_marked_host_stop_leaves_the_step_open_instead_of_failing_it() -> None:
+    """A Step that reaches its sandbox start after the stop has no outcome.
+
+    Any other error would settle the Run as failed and spend one of its
+    recovery attempts on an ordinary Host restart.
+    """
+
+    sandbox = _Sandbox([])
+    runtime = _live_sandbox_runtime(sandbox)
+    stop = ProviderStop()
+    stop.set()
+    with bind_provider_stop(stop):
+        with pytest.raises(StepInterruptedByHostStop):
+            await _run(runtime, _execution())
+        with pytest.raises(StepInterruptedByHostStop):
+            await _restore(runtime)
+
+    assert sandbox.start_calls == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stage", ["start", "prepare"])
+async def test_a_host_stop_during_sandbox_preparation_leaves_the_step_open(
+    stage: str,
+) -> None:
+    stop = ProviderStop()
+    sandbox = _StoppedSandbox([], dies_in=stage, stop=stop)
+    with bind_provider_stop(stop):
+        with pytest.raises(StepInterruptedByHostStop):
+            await _run(_live_sandbox_runtime(sandbox), _execution())
+
+    assert sandbox.closed == 1
+
+
+@pytest.mark.anyio
+async def test_a_host_stop_during_the_restoring_start_leaves_the_step_open() -> None:
+    stop = ProviderStop()
+    sandbox = _StoppedSandbox([], dies_in="start", stop=stop)
+    with bind_provider_stop(stop):
+        with pytest.raises(StepInterruptedByHostStop):
+            await _restore(_live_sandbox_runtime(sandbox))
+
+    assert sandbox.restored == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stage", ["start", "prepare"])
+async def test_a_sandbox_that_dies_without_a_host_stop_is_reported(stage: str) -> None:
+    sandbox = _StoppedSandbox([], dies_in=stage)
+    with bind_provider_stop(ProviderStop()):
+        report = await _run(_live_sandbox_runtime(sandbox), _execution())
+
+    assert isinstance(report.exit, StepFailedExit)
