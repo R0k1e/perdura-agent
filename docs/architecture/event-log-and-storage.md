@@ -281,15 +281,23 @@ The release format identifies every SQLite root with a stable `application_id`
 revision (`PERSISTENCE_FORMAT_REVISION`). Its schema includes exact execution
 ownership for email connections and bindings, independently admitted delivery
 routes, and declared disposable projections. Revision 1 is the first release
-format and the upgrade baseline. Revision 2 is the current one, and its single
-adjacent step (`settled_input_upgrade`) does two things to a Context store. It
+format and the upgrade baseline. Revision 3 is the current one. The step to
+revision 2 (`settled_input_upgrade`) does two things to a Context store. It
 releases the pending deliveries an ended execution carried and never read,
 keeping each unread Message's original delivery, by the rule the running
 Context applies when an execution settles. It also replaces each Step prompt
 record's full copy with a reference to the log position of the request Message
 that carries the same body (`prompt_reference`); readers resolve the reference
-to the exact recorded bytes and refuse a body whose digest differs. The log is
-never rewritten. Earlier development revisions were never shipped and no step
+to the exact recorded bytes and refuse a body whose digest differs. The step to
+revision 3 (`retired_waits_and_actions_upgrade`) drops the admission-wait log
+index and rewrites the records of removed mechanisms: WorkItem waits, Run wait
+timeouts and wait-boundary refusals lose those fields; work and suspend
+deadline schedules and Operations started by an event `spawn` action are
+removed; a subscription's `msg` action is removed, so each firing wakes the
+owner's model, and a subscription with a `spawn` or `code` action is kept
+cancelled without its action. Only the final revision is validated, because no
+intermediate revision has a structural contract. The log is never rewritten.
+Earlier development revisions were never shipped and no step
 reads them, so a store carrying any other revision is refused without
 rewriting its source bytes. A fresh
 store has the current Context instructions, context sections, Inbox and
