@@ -52,13 +52,13 @@ from perdura.abi.notice.retained_turn_window import (
 from perdura.abi.plugin.provider import ModelCompletion, UsageMetrics
 from perdura.abi.tool.availability import AgentRole
 from perdura.app.recorded_step_decision import RecordedStepInputResolver
-from perdura.contracts.dashboard.code_runs import DashboardPromptRole
 from perdura.infra.persistence.context.layout import context_store_path
 from perdura.infra.persistence.message_log.payload_bytes import decode_payload_bytes
 from perdura.kernel.context.state import ContextState
 from perdura.kernel.execution.agent_prompt import (
     AGENT_PROMPT_CONTRACT_VERSION,
     AgentPromptSnapshot,
+    AgentProviderRole,
 )
 from perdura.kernel.execution.agent_prompt_segments import (
     ContextPrefix,
@@ -214,7 +214,7 @@ def _assert_dashboard_matches(
     system_messages = [
         message.content
         for message in context.full_context
-        if message.role is DashboardPromptRole.SYSTEM
+        if message.role is AgentProviderRole.SYSTEM
     ]
     assert system_messages == [stored.static_prompt_content]
     assert context.capability_instruction == stored.capability_instruction

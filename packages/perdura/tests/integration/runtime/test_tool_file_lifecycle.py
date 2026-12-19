@@ -48,7 +48,7 @@ from helpers.tool_sandbox_lane_support import (
 )
 from perdura.abi.json import JsonObject
 from perdura.abi.plugin.file_shown import FILE_SHOWN
-from perdura.contracts.dashboard.code_runs import DashboardPromptRole
+from perdura.kernel.execution.agent_prompt import AgentProviderRole
 from perdura.primitive.identities import ContextId
 
 # One show() crossing: text, workdir image, json, explicit json mime, and raw
@@ -115,7 +115,7 @@ def _non_assistant_text(step_context) -> str:
     return "\n".join(
         _turn_text(message.content)
         for message in step_context.full_context
-        if message.role is not DashboardPromptRole.ASSISTANT
+        if message.role is not AgentProviderRole.ASSISTANT
     )
 
 

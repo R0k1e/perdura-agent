@@ -28,7 +28,7 @@ from helpers.queued_inference import (
     configure_local_provider,
     execute_python_turn,
 )
-from perdura.contracts.dashboard.code_runs import DashboardPromptRole
+from perdura.kernel.execution.agent_prompt import AgentProviderRole
 from perdura.sdk import (
     Client,
     ContextCreateRequest,
@@ -168,10 +168,10 @@ async def test_step_four_request_carries_step_two_code_before_its_result(
 
             # Full Context re-renders the recorded Step with the calls it replayed.
             assert [message.role for message in context.full_context] == [
-                DashboardPromptRole(message["role"]) for message in step_four
+                AgentProviderRole(message["role"]) for message in step_four
             ]
             replayed = context.full_context[call_position].tool_calls
-            assert [(call.name, call.code) for call in replayed] == [
+            assert [(call.name, call.arguments["code"]) for call in replayed] == [
                 ("execute_python", _STEP_TWO_CODE)
             ]
             assert (

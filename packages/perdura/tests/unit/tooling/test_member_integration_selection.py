@@ -239,7 +239,7 @@ def test_dashboard_member_selects_transitive_contract_readers(tmp_path: Path) ->
         (
             *web,
             f"{_SOURCE}/contracts/dashboard/activity.py",
-            f"{_SOURCE}/contracts/dashboard/runs.py",
+            f"{_SOURCE}/contracts/dashboard/inferences.py",
             f"{_SOURCE}/app/context_activity_queries.py",
             f"{_SOURCE}/app/context_activity_use_cases.py",
             f"{_SOURCE}/app/context_dashboard_queries.py",

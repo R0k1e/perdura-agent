@@ -16,15 +16,17 @@ from perdura.abi.notice.agent_context import (
     AgentDataPlaneVariable,
 )
 from perdura.abi.notice.message_transform import AgentVisibleMessage
-from perdura.app.step_code_runs import step_prompt
 from perdura.contracts.dashboard.code_runs import (
     DashboardCodeRunStatus,
     DashboardCodeRunView,
     DashboardOperationView,
-    DashboardProviderMessageView,
 )
 from perdura.kernel.context.state import ContextState
-from perdura.kernel.execution.agent_prompt import AgentPromptSnapshot
+from perdura.kernel.execution.agent_prompt import (
+    AgentPromptSnapshot,
+    AgentProviderMessage,
+    render_agent_provider_messages,
+)
 from perdura.kernel.execution.agent_prompt_segments import StateSegmentForm
 from perdura.kernel.syscall.recorded_prompt import assemble_recorded_prompt
 from perdura.primitive.identities import ContextId, RunId, StepId
@@ -105,7 +107,7 @@ class RecordedStepPrompt(BaseModel, frozen=True):
     step_id: StepId
     step_seq: int
     snapshot: AgentPromptSnapshot
-    full_context: tuple[DashboardProviderMessageView, ...]
+    full_context: tuple[AgentProviderMessage, ...]
 
     @property
     def data_plane_sections(self) -> tuple[AgentDataPlaneSection, ...]:
@@ -179,18 +181,15 @@ def step_decision_prompt(state: ContextState, step_id: StepId) -> RecordedStepPr
     """The recorded prompt of one Step; fails when none was recorded."""
 
     step = state.step(step_id)
-    messages = step_prompt(state, step)
     snapshot = assemble_recorded_prompt(step_id, state)
-    assert messages is not None and snapshot is not None, (
-        f"no prompt was recorded for Step {step_id}"
-    )
+    assert snapshot is not None, f"no prompt was recorded for Step {step_id}"
     return RecordedStepPrompt(
         context_id=step.context_id,
         run_id=step.run_id,
         step_id=step_id,
         step_seq=int(step.seq),
         snapshot=snapshot,
-        full_context=messages,
+        full_context=render_agent_provider_messages(snapshot),
     )
 
 
