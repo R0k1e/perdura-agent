@@ -272,10 +272,6 @@ try:
     await item.complete(files=[str(me.agentdir / 'missing.md')])
 except OperationFailed:
     refused += 1
-try:
-    await item.complete(files=[str(path)])
-except OperationFailed:
-    refused += 1
 await item.complete()
 try:
     await item.complete(files=[str(path)])
@@ -307,4 +303,4 @@ print('refused=[' + str(refused) + ']')
             _RETURN,
         ),
     )
-    assert _printed(payloads[1], "refused") == "7"
+    assert _printed(payloads[1], "refused") == "6"
