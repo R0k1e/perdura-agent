@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from perdura.abi.execution.run_inbox_delivery import InputClaim, InputClaimKind
 from perdura.abi.execution.run_owned_operations import InteractionOperation
 from perdura.abi.execution.run_phase import RunPhase
 from perdura.abi.execution.syscall import (
@@ -26,8 +27,6 @@ from perdura.kernel.communication.queries import message_by_id
 from perdura.kernel.context.code_run_state import CodeRunSettlement
 from perdura.kernel.context.conversation import (
     ContextConversationInput,
-    InputClaim,
-    InputClaimKind,
     RunCommunicationOrigin,
 )
 from perdura.kernel.context.delegation import (
