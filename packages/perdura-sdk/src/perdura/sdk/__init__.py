@@ -168,6 +168,9 @@ from perdura.sdk._generated.models import (
     WebhookEventSourceView,
     WebhookEventValue,
     WebhookHeader,
+    WorkItemDelegated,
+    WorkItemDelegateRequest,
+    WorkItemResultView,
 )
 from perdura.sdk.channels import ChannelAPI
 from perdura.sdk.contexts import ContextAPI
@@ -355,5 +358,8 @@ __all__ = (
     "WebhookEventSourceView",
     "WebhookEventValue",
     "WebhookHeader",
+    "WorkItemDelegateRequest",
+    "WorkItemDelegated",
+    "WorkItemResultView",
     "WorkspaceAPI",
 )

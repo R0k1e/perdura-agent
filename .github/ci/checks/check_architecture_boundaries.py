@@ -530,7 +530,7 @@ ANY_BOUNDARY_INVENTORY = {
         "external-protocol",
     ),
     "packages/perdura-sdk/src/perdura/sdk/_generated/models.py": (
-        1,
+        4,
         "external-protocol",
     ),
 }

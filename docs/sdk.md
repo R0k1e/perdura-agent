@@ -97,6 +97,16 @@ nothing new. The request carries the workspace's `instructions`: who it is and
 what it answers for. Creation gives it no work item; it starts its first Run
 on its instructions. You may revise the instructions later.
 
+`client.contexts.delegate(context_id, WorkItemDelegateRequest(task=...),
+idempotency_key=...)` gives the workspace a task and returns its
+`work_item_id`. `returns` is an optional JSON Schema the result must match,
+`inputs` an optional JSON object handed over with the task, and `done_when`
+the conditions it is finished by. Repeating a call with the same idempotency
+key returns the same WorkItem. `client.contexts.work_item(context_id,
+work_item_id, wait=True)` waits for the task to end, up to the server's
+deadline, and reads `phase`, `outcome` (`completed`, `failed` or `abandoned`),
+`result`, `note` and `files`.
+
 To give a task existing files, set `ContextCreateSpec(folder=...)` (or
 `"folder"` in the `perdura session` `session.start` spec) to a folder on the
 Host. The workspace uses it as its working directory and keeps its memory in
@@ -108,7 +118,8 @@ directory or any other folder a Dashboard workspace refuses.
 
 ## Observe work
 
-A Context records no outcome of its own. `client.contexts.state` reads its
+A task's outcome is on its WorkItem. A Context records none of its own:
+`client.contexts.state` reads its
 scheduling `status`: `working` while a Run is queued or running, `waiting`
 while a Run waits for input or an event, `paused`, `failed` when its latest Run
 finally failed and needs attention, and `idle` otherwise. Replies, files and
