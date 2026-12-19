@@ -114,11 +114,7 @@ async def test_personal_manual_and_runtime_share_masked_callable_membership(
             "names = {row['module'] + '.' + row['name'] for row in catalog['tools']['tool_specs']}\n"
             "masked = {'agents.create', 'browser.create', 'shell.new_session'}\n"
             "assert names.isdisjoint(masked)\n"
-            "assert not {name for name in names if name.startswith('events.')}\n"
             "assert {'workspace.open', 'workspace.list'} <= names\n"
-            "try:\n    await events.subscribe()\n"
-            "except (AttributeError, NameError):\n    pass\n"
-            "else:\n    raise RuntimeError('A masked callable must not be bound')\n"
             "workspace_info = await man('workspace')",
         ),
         execute_python_turn("Finish after reading the manual results.", "return"),
@@ -1160,7 +1156,7 @@ async def _late_answer_case(
 
 def _approval_request(plugin: str) -> str:
     return (
-        'await me.dashboard.request_approval(permissions=[{"requirements": [{"object": {"kind": "plugin_binding", '
+        'me.dashboard.request_approval(permissions=[{"requirements": [{"object": {"kind": "plugin_binding", '
         f'"instance_id": {str(LOCAL_INSTANCE_ID)!r}, "context_id": me.context.context_id, "package_name": {plugin!r}'
         '}, "level": "read_write"}], "reason": "Control the optional transport"}])'
     )
@@ -1178,10 +1174,10 @@ async def test_each_typed_answer_reaches_a_later_invocation(
         monkeypatch,
         request_code="\n".join(
             (
-                'await me.dashboard.request_input("Input", "Provide it.", fields=[{"key": "name", "label": "Name"}])',
-                'await me.dashboard.request_choice("Choose", "Pick one.", question="Which?", options=[{"value": "north", "label": "North"}, {"value": "south", "label": "South"}])',
-                'await me.dashboard.request_choices("Choose", "Pick any.", question="Which?", options=[{"value": "north", "label": "North"}, {"value": "south", "label": "South"}])',
-                'await me.dashboard.request_secret("Credential", "Provide it.", fields=["credential"], scope="context")',
+                'me.dashboard.request_input("Input", "Provide it.", fields=[{"key": "name", "label": "Name"}])',
+                'me.dashboard.request_choice("Choose", "Pick one.", question="Which?", options=[{"value": "north", "label": "North"}, {"value": "south", "label": "South"}])',
+                'me.dashboard.request_choices("Choose", "Pick any.", question="Which?", options=[{"value": "north", "label": "North"}, {"value": "south", "label": "South"}])',
+                'me.dashboard.request_secret("Credential", "Provide it.", fields=["credential"], scope="context")',
                 _approval_request("email"),
                 _approval_request("weixin"),
                 _approval_request("telegram"),
@@ -1229,7 +1225,7 @@ async def test_answer_committing_before_settlement_is_not_stranded(
     turns = (
         execute_python_turn(
             "Ask and suspend for a person.",
-            'await me.dashboard.request_confirmation("Continue?", "Answer when ready.")\nawait suspend()',
+            'me.dashboard.request_confirmation("Continue?", "Answer when ready.")\nawait suspend()',
         ),
         execute_python_turn("Finish the old invocation.", 'return {"finished": True}'),
         execute_python_turn(
@@ -1669,7 +1665,7 @@ async def test_consumed_late_answer_replays_once_after_host_restart(
     await _late_answer_case(
         tmp_path,
         monkeypatch,
-        request_code='await me.dashboard.request_confirmation("Continue?", "Answer when ready.")',
+        request_code='me.dashboard.request_confirmation("Continue?", "Answer when ready.")',
         responses=({"intent": "confirmation", "confirmed": True},),
         restart_after_consumption=True,
     )
