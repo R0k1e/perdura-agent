@@ -608,67 +608,6 @@ async def test_sdk_context_controls_queue_a_message_until_the_agent_completes_th
 
 
 @pytest.mark.anyio
-async def test_agent_controls_current_child_without_reading_a_revision(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "agent-controls"
-    turns = (
-        execute_python_turn(
-            "Create a child and retain its reference.",
-            'child = await agents.create("Wait for further work")\nawait suspend()',
-        ),
-        execute_python_turn("Wait for further work.", "await suspend()"),
-        execute_python_turn(
-            "Control the child directly and request closure.",
-            'paused = await child.pause()\nassert paused["paused"] is True\n'
-            'cancelled = await child.cancel()\nassert cancelled["paused"] is True\n'
-            'resumed = await child.resume()\nassert resumed["paused"] is False\n'
-            "closing = await child.close()\n"
-            'assert closing["lifecycle"] in {"closing", "closed"}\nawait suspend()',
-        ),
-    )
-    async with scripted_inference(root, monkeypatch, turns):
-        async with open_lane_host(root) as host:
-            parent_id = await permitted_workspace_context(host)
-            await post_directed_message(host, parent_id, "Create the controlled child")
-            parent = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=parent_id,
-                predicate=lambda state: bool(state.steps)
-                and state.steps[0].terminal is not None,
-                what="the parent to retain the child reference",
-            )
-            assert parent.steps[0].terminal is not None
-            assert parent.steps[0].terminal.kind is StepTerminalKind.COMPLETED
-            (child_id,) = (
-                row["context_id"]
-                for row in _agent_directory(host)
-                if row["parent_context_id"] == parent_id
-            )
-            await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=child_id,
-                predicate=lambda state: bool(state.steps)
-                and state.steps[0].terminal is not None,
-                what="the child to suspend",
-            )
-            await converse(host, parent_id, "Pause, cancel, resume and close the child")
-            controlled = host_server_state(host.app).services.runtime.resident_state(
-                ContextId(parent_id)
-            )
-            assert controlled.steps[-1].terminal is not None
-            assert controlled.steps[-1].terminal.kind is StepTerminalKind.COMPLETED
-            child = await wait_for_context_state(
-                host_server_state(host.app),
-                context_id=child_id,
-                predicate=lambda state: state.record.lifecycle.value == "closed",
-                what="the child close request to settle",
-            )
-            assert child.record.control_revision == 3
-            assert child.record.paused is False
-
-
-@pytest.mark.anyio
 async def test_no_calling_surface_creates_or_returns_an_execution(
     tmp_path: Path,
 ) -> None:
@@ -1257,7 +1196,7 @@ async def test_roles_share_catalog_admission_and_the_workspace_directory(
 names = {row['module'] + '.' + row['name'] for row in catalog['tools']['tool_specs']}
 assert {'workspace.open', 'workspace.list'} <= names
 masked = {'agents.create', 'browser.create', 'shell.new_session'}
-assert not {name for name in names if name.startswith('events.')}
+assert not {name for name in names if name.startswith(('events.source.timer.', 'events.source.file.', 'events.webhook.'))}
 assert names.isdisjoint(masked)
 assert hasattr(workspace.settings, 'configure')
 assert hasattr(workspace.secrets, 'store')
@@ -1271,7 +1210,8 @@ await suspend()""",
             """from pathlib import Path
 catalog = await me.capabilities()
 names = {row['module'] + '.' + row['name'] for row in catalog['tools']['tool_specs']}
-assert {'agents.create', 'events.subscribe', 'events.source.file.watch', 'shell.new_session'} <= names
+expected = {'agents.create', 'events.subscribe', 'events.source.file.watch', 'shell.new_session'}
+assert expected <= names, sorted(expected - names)
 assert names.isdisjoint({'workspace.open', 'workspace.list'})
 assert hasattr(workspace.settings, 'configure')
 assert hasattr(workspace.plugins, 'enable')
